@@ -1,0 +1,1303 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index e672065a..4ff2852f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	bfdde211faa9b24e48b8fdac7f26de084efaf93ed87526ec569eadf0b6af758b	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	09a9511641008ec3e7695460b67cabdda4e09f31d76a4cb03b37204bfc19645f	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	e8df3b633834292fe4aac5ff7d5ab324fb6e346501fc235cd2ae6aa42677a102	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d00ae7e0c1be9ed5adcddb95d7bf68d3339158e907050553d3bf5145891cdbff	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	50f23583de8d47fa0c379a1f6ceece9b4f07cb82fdf6a7b7744792d0aa9e9bbf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1239,7 +1239,7 @@ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476
+ assets/locales/pending/work-items-contribution.json	-	09540773219bb856e4d0b12f2737aae6e1e793d31c528402e4815492dead8331	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+-assets/locales/pending/work-items-definition.json	-	86a82435f2fd4bce3b0e690bd5a60584460b3ba1cfc3a86cae94d1b247f9a1d5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-definition.json	-	da6e0084630ff5d5cac6cd9d7757bab642890a772bdd360c9a66d44e2b04ef97	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	04111fc59ee8c4b05f168030d5be2435fc59dc040eb85cf836d27f041717c4f0	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	d364c48fe9ad0cc6b68250bed9497f691a3c5af2a309167c8c9bca23886ca7b1	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	873e489353eb1f914681e5f20e6433f5d2e26e16d8350216d04ca6edeb270600	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 85bfed31..55a6852b 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -16,7 +16,7 @@ fn delegate(fixture: &mut Goal) -> Value {
+     let state = fixture.state();
+     let context = &state["workItemsContext"];
+     fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
+-        "description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}))
++        "draft":{"description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true}}))
+         .expect("the native handoff admits a goal with requirements");
+     settle_delegation(fixture)
+ }
+@@ -26,8 +26,8 @@ fn settle_delegation(fixture: &mut Goal) -> Value {
+     loop {
+         fixture.app.logic(&fixture.ctx);
+         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+-        let receipt = fixture.state()["workItemsDelegation"].clone();
+-        if receipt["request"] == "delegate" && !matches!(receipt["status"].as_str(), Some("recording" | "opening")) {
++        let receipt = fixture.state()["workItems"]["definitionReceipt"].clone();
++        if receipt["request"] == "delegate" {
+             return receipt;
+         }
+         assert!(Instant::now() < deadline, "{receipt}");
+@@ -35,13 +35,46 @@ fn settle_delegation(fixture: &mut Goal) -> Value {
+     }
+ }
+ 
++fn ready_assistant(fixture: &mut Goal) {
++    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
++    struct Ready;
++    impl ChatBackend for Ready {
++        fn poll(&mut self) -> Vec<Event> { Vec::new() }
++        fn prompt(&mut self, _: &[PromptPart]) {}
++        fn cancel(&mut self) {}
++        fn new_session(&mut self) {}
++        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
++        fn authenticate(&mut self, _: &str) {}
++        fn shutdown(&mut self, _: bool) {}
++    }
++    ui::agent_chat::install_test_backend(&mut fixture.app, Box::new(Ready));
++}
++
++fn open_assistant_action(fixture: &mut Goal, id: &str, title: Option<&str>) -> Value {
++    let inbox = fixture.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
++        .any(|goal| goal["goal"] == id && title.is_none_or(|title| goal["title"] == title)));
++    let goal = inbox["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == id).unwrap();
++    json!({"type":"ticket_work_items_resume_goal","context":fixture.state()["workItemsContext"],
++        "generation":inbox["generation"],"goal":id,"seen":goal["seen"]})
++}
++
++fn await_preset(fixture: &mut Goal) {
++    let deadline = Instant::now() + Duration::from_secs(15);
++    while !fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })) {
++        assert!(Instant::now() < deadline, "the goal's preset was not sent");
++        fixture.app.logic(&fixture.ctx);
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        std::thread::yield_now();
++    }
++}
++
+ #[test]
+ fn panel_delegate_records_two_requirements_before_chat() {
+     use intcad_project::work_items::{WorkItems, kinds};
+     let mut fixture = Goal::bare();
+     let receipt = delegate(&mut fixture);
+-    assert_eq!(receipt["status"], "started", "{receipt}");
+-    let id = receipt["goal"].as_str().unwrap();
++    assert_eq!(receipt["status"], "recorded", "{receipt}");
++    let id = receipt["item"].as_str().unwrap();
+     let store = WorkItems::open(&fixture.root).unwrap();
+     let found = store.load(id).unwrap();
+     let item = found.item.unwrap();
+@@ -57,6 +90,11 @@ fn panel_delegate_records_two_requirements_before_chat() {
+         assert_eq!(store.git().blob(&requirement.tip, &path).unwrap().unwrap(), carried);
+         assert_eq!(kinds::requirement(&carried).unwrap().state, kinds::RequirementState::Confirmed);
+     }
++    assert!(!fixture.app.agent_chat.open);
++    ready_assistant(&mut fixture);
++    let action = open_assistant_action(&mut fixture, id, None);
++    fixture.send(action).unwrap();
++    await_preset(&mut fixture);
+     let prompts: Vec<_> = fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+         ui::agent_chat::Item::User { text, .. } => Some(text),
+         _ => None,
+@@ -83,9 +121,17 @@ fn panel_delegate_opens_the_design_from_the_project_inventory() {
+     fixture.git.text(&["commit", "-m", "Add second design"]).unwrap();
+     let state = fixture.state();
+     fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],"request":"delegate",
+-        "description":"Improve the second design","design":"Other.sc","requirements":[]})).unwrap();
++        "draft":{"description":"Improve the second design","design":"Other.sc","requirements":[]}})).unwrap();
+     let receipt = settle_delegation(&mut fixture);
+-    assert_eq!(receipt["status"], "started", "{receipt}");
++    assert_eq!(receipt["status"], "recorded", "{receipt}");
++    let action = open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
++    fixture.send(action).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(15);
++    while !fixture.app.agent_chat.open {
++        assert!(Instant::now() < deadline);
++        fixture.app.logic(&fixture.ctx);
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++    }
+     assert_eq!(fixture.app.session.path.as_deref(), other.to_str());
+     assert_eq!(ui::documents::open_sessions(&fixture.app).len(), 2);
+ }
+@@ -97,18 +143,21 @@ fn panel_delegate_retry_does_not_duplicate_goal() {
+     let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
+     let first = delegate(&mut fixture);
+     assert_eq!(first["status"], "recorded", "{first}");
+-    WorkItems::open(&fixture.root).unwrap()
+-        .comment(first["goal"].as_str().unwrap(), &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let id = first["item"].as_str().unwrap();
++    store.comment(id, &Actor::human("bob").unwrap(), "I can review the finish.", None).unwrap();
++    let found = store.load(id).unwrap();
++    let mut goal = found.item.unwrap();
++    goal.title = "Improve the bracket and its finish".into();
++    store.edit_as(&Actor::human("alice").unwrap(), &goal, Some(&found.tip), None).unwrap();
+     let refs = fixture.git.text(&["show-ref"]).unwrap();
+     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
+-    let state = fixture.state();
+-    fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
+-        "request":"delegate","goal":first["goal"]})).unwrap();
+-    let second = settle_delegation(&mut fixture);
+-    assert_eq!(second["goal"], first["goal"]);
+-    assert_eq!(second["status"], "started");
+-    assert_eq!(delegate(&mut fixture)["status"], "started");
++    ready_assistant(&mut fixture);
++    let action = open_assistant_action(&mut fixture, id, Some(&goal.title));
++    fixture.send(action.clone()).unwrap();
++    await_preset(&mut fixture);
++    assert!(fixture.send(action).is_err());
+     assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
+     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+ }
+@@ -120,13 +169,10 @@ fn panel_delegate_changed_account_cannot_retry_the_recorded_goal() {
+     let first = delegate(&mut fixture);
+     assert_eq!(first["status"], "recorded", "{first}");
+     ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
++    let action = open_assistant_action(&mut fixture, first["item"].as_str().unwrap(), None);
+     let refs = fixture.git.text(&["show-ref"]).unwrap();
+     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+-    let state = fixture.state();
+-    assert!(fixture.send(json!({"type":"ticket_work_items_resume_goal","context":state["workItemsContext"],
+-        "request":"delegate","goal":first["goal"]})).is_err());
+-    assert!(fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":state["workItemsContext"],
+-        "request":"delegate","description":"Improve the bracket","design":"Box.sc","requirements":[]})).is_err());
++    assert!(fixture.send(action).is_err());
+     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+ }
+diff --git a/desktop/assets/locales/pending/work-items-definition.json b/desktop/assets/locales/pending/work-items-definition.json
+index 2bc30e85..8de4869f 100644
+--- a/desktop/assets/locales/pending/work-items-definition.json
++++ b/desktop/assets/locales/pending/work-items-definition.json
+@@ -8,9 +8,9 @@
+     "ui.work_items_handoff_recording": "Preparing the goal and Assistant conversation…",
+     "ui.work_items_handoff_recorded": "The goal and its requirements are saved. To open the Assistant for this goal, use an empty conversation.",
+     "ui.work_items_handoff_open": "Open Assistant",
+-    "ui.work_items_handoff_started": "Goal saved and Assistant opened. Work Items actions aren’t available in this conversation yet.",
+     "ui.work_items_handoff_bound": "Assistant conversation open. Work Items actions aren’t available yet.",
+     "ui.work_items_handoff_unverified": "The change could not be verified. Check this same request before making another.",
++    "ui.work_items_handoff_unlinked": "The goal could not be verified; any requirements saved on their own do not apply until linked to a goal.",
+     "ui.work_items_handoff_recheck": "Check this request again",
+     "ui.work_items_handoff_preset": "The goal and your requirements are saved. Work Items actions aren’t available in this conversation yet. Leave the design and project records unchanged.",
+     "ui.work_items_handoff_extract_preset": "You asked to find requirements in documents. Document extraction hasn’t started.",
+@@ -48,9 +48,9 @@
+     "ui.work_items_handoff_recording": "正在准备目标和助手对话…",
+     "ui.work_items_handoff_recorded": "目标和要求已保存。请使用空对话为此目标打开助手。",
+     "ui.work_items_handoff_open": "打开助手",
+-    "ui.work_items_handoff_started": "目标已保存，助手已打开。此对话暂不能操作工作项。",
+     "ui.work_items_handoff_bound": "助手对话已打开，暂不能操作工作项。",
+     "ui.work_items_handoff_unverified": "无法核实这次更改。请先核查同一请求，再另行提交。",
++    "ui.work_items_handoff_unlinked": "无法核实目标；单独保存的要求在关联目标之前不会生效。",
+     "ui.work_items_handoff_recheck": "再次核查此请求",
+     "ui.work_items_handoff_preset": "目标和你填写的要求已保存。此对话暂不能操作工作项，请勿更改设计或项目记录。",
+     "ui.work_items_handoff_extract_preset": "你希望从文档里找出要求。尚未开始提取。",
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 6beb304e..1f24b7ff 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1911,6 +1911,13 @@ impl Panel {
+         self.submit_definition(host, context, request, DefinitionRequest::Create(draft))
+     }
+ 
++    /// Feed the ordinary definition form the result of its multi-record create worker.
++    pub fn finish_delegated_definition(&mut self, context: &str, request: String, result: DefinitionResult) {
++        if let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) {
++            view.definition_receipt = Some(DefinitionReceipt { request, operation: DefinitionOperation::Create, result });
++        }
++    }
++
+     /// Replace only the selected definition's title and description under the
+     /// same exclusive-access requirement as creation.
+     pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+index 81fab5f9..ee0f2cf1 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -199,6 +199,8 @@ pub enum DefinitionOperation {
+ #[serde(tag = "status", rename_all = "snake_case")]
+ pub enum DefinitionResult {
+     Recorded { item: String, reference: String, commit: String },
++    /// A multi-record create can be reconciled by reusing its reserved request IDs.
++    Unverified { error: super::PageError },
+     Stale,
+     Refused {
+         error: super::PageError,
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index dddc479f..3749fc06 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -734,6 +734,9 @@ impl WorkItems {
+             ..Default::default()
+         };
+         goal.extra.insert("design_path".into(), serde_json::json!(draft.design));
++        if draft.extract {
++            goal.extra.insert("extract_requirements".into(), Value::Bool(true));
++        }
+         let (tip, _, _) = self.ensure_panel_created(actor, &goal_id, goal, verify_only)?;
+         for (id, bytes) in requirements {
+             if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
+@@ -743,6 +746,31 @@ impl WorkItems {
+         Ok(goal_id)
+     }
+ 
++    /// Read the current goal and its exact carries before opening an Assistant.
++    /// Later human edits can change the definition without changing its identity.
++    pub fn handoff_design(&self, id: &str, seen: &str) -> Result<(String, bool), StoreError> {
++        let (tip, item) = self.panel_goal(id)?;
++        if tip != seen {
++            return Err(StoreError::Conflict { ref_name: task_ref(id), expected: seen.into(), found: tip });
++        }
++        let bytes = format::item_bytes(&item)?;
++        let spec = kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
++        let design = spec.design_path.ok_or_else(|| StoreError::Refused("the goal does not name a design".into()))?;
++        let target = spec.delivery_target.expect("panel_goal checked the target");
++        let base = self.git.ref_target(&target)?.ok_or_else(|| StoreError::Missing(target.clone()))?;
++        require_inventory_design(&self.git, &base, &design)?;
++        for link in item.links.iter().filter(|link| link.rel == "requires") {
++            let (_, bytes, _) = self.local_definition(&link.id)?.ok_or_else(|| StoreError::Missing(link.id.clone()))?;
++            let rule = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
++            if rule.state == kinds::RequirementState::Confirmed
++                && self.git.blob(seen, &Item::path(&link.id))?.as_deref() != Some(bytes.as_slice())
++            {
++                return Err(StoreError::Mismatch("the current goal does not carry the confirmed requirement".into()));
++            }
++        }
++        Ok((design, item.extra.get("extract_requirements").and_then(Value::as_bool).unwrap_or(false)))
++    }
++
+     fn local_definition(&self, id: &str) -> Result<Option<(String, Vec<u8>, Item)>, StoreError> {
+         format::safe_id(id)?;
+         let Some(tip) = self.git.ref_target(&task_ref(id))? else { return Ok(None) };
+@@ -808,7 +836,9 @@ impl WorkItems {
+         let (tip, item) = self.panel_goal(goal)?;
+         let id = reserved_panel_id(request, "standalone requirement");
+         let linked = item.links.iter().any(|link| link.rel == "requires" && link.id == id);
+-        if !linked && tip != seen {
++        if !linked && tip != seen
++            && self.git.blob(seen, &Item::path(goal))? != self.git.blob(&tip, &Item::path(goal))?
++        {
+             return Err(StoreError::Conflict { ref_name: task_ref(goal), expected: seen.into(), found: tip });
+         }
+         if let kinds::Constraint::VolumeLimit { path, .. } | kinds::Constraint::Envelope { path, .. } = &constraint {
+@@ -816,7 +846,7 @@ impl WorkItems {
+         }
+         let draft = self.person_requirement_draft(actor, title, "", constraint)?;
+         let (_, bytes, _) = self.ensure_panel_created(actor, &id, draft, linked)?;
+-        let tip = if linked { tip } else { self.link_requirement(actor, goal, &id, seen)?.commit };
++        let tip = if linked { tip } else { self.link_requirement(actor, goal, &id, &tip)?.commit };
+         if self.git.blob(&tip, &Item::path(&id))?.as_deref() != Some(bytes.as_slice()) {
+             return Err(StoreError::Mismatch("the goal does not carry the confirmed requirement".into()));
+         }
+@@ -2387,7 +2417,7 @@ impl WorkItems {
+             changes.push((Item::path(requirement), Some(requirement_bytes)));
+         }
+         let message = format!("Work Items: link requirement\n\n{}", actor.trailers());
+-        self.commit_on_reviewed_tip(&goal_ref, &goal_tip, &changes, &message)
++        commit_reviewed_pinned(&self.git, &goal_ref, &goal_tip, &changes, &message, &[(&requirement_ref, &requirement_tip)])
+     }
+ 
+     /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 44150655..e401090d 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -57,6 +57,26 @@ fn panel_delegate_standalone_requirement_reuses_the_record_and_carries_exact_edi
+     assert_eq!(kinds::goal(&goal_bytes).unwrap().design_path.as_deref(), Some("Bracket.sc"));
+ }
+ 
++#[test]
++fn panel_delegate_standalone_requirement_retry_tolerates_a_goal_comment() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems, kinds};
++    let (root, _) = project();
++    let store = WorkItems::open(&root).unwrap();
++    let actor = Actor::human("alice").unwrap();
++    let goal = store.create_as(&actor, CreateDraft { kind: "goal".into(), title: "Bracket".into(), ..Default::default() }).unwrap();
++    let copy = Temp::new("requirement-link-held");
++    let path = copy.to_str().unwrap();
++    store.git().text(&["worktree", "add", path, &format!("task/{}", goal.item.id)]).unwrap();
++    let submit = || store.create_panel_requirement(&actor, "standalone", &goal.item.id, &goal.commit, "Keep the finish", kinds::Constraint::Manual);
++    assert!(submit().is_err());
++    store.git().text(&["worktree", "remove", path]).unwrap();
++    store.comment(&goal.item.id, &Actor::human("bob").unwrap(), "I can check it.", None).unwrap();
++    let requirement = submit().expect("a comment does not change the goal definition being edited");
++    let tip = store.load(&goal.item.id).unwrap();
++    assert_eq!(tip.item.unwrap().links[0].id, requirement);
++    assert_eq!(store.discover_local().unwrap().len(), 2);
++}
++
+ #[test]
+ #[ignore = "subprocess fixture owned by the editor exit regression"]
+ fn third_editor_child_waits_for_eof() {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 37953430..f5cb8d5d 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -2835,7 +2835,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
+             "workItemsDelegationDesigns": designs,
+-            "workItemsDelegation": app.tickets.work_items_delegation.page(app),
++            "workItemsRequirementWrite": app.tickets.work_items_delegation.requirement(app),
+             "workItemsAccountEntry": account_entry,
+             "workItemsOwned": owner_reason.is_some(),
+             "workItemsOwnerReason": owner_reason,
+@@ -4487,9 +4487,9 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHandoffRecording", "ui.work_items_handoff_recording"),
+         ("workItemsHandoffRecorded", "ui.work_items_handoff_recorded"),
+         ("workItemsHandoffOpen", "ui.work_items_handoff_open"),
+-        ("workItemsHandoffStarted", "ui.work_items_handoff_started"),
+         ("workItemsHandoffBound", "ui.work_items_handoff_bound"),
+         ("workItemsHandoffUnverified", "ui.work_items_handoff_unverified"),
++        ("workItemsHandoffUnlinked", "ui.work_items_handoff_unlinked"),
+         ("workItemsHandoffRecheck", "ui.work_items_handoff_recheck"),
+         ("workItemsActivity", "ui.work_items_activity"),
+         ("workItemsComment", "ui.work_items_comment"),
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs b/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
+index 3a4d4344..9830f44d 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
+@@ -1,18 +1,15 @@
+-//! Native goal handoff and standalone requirement editing. A receipt belongs to the
+-//! admitted checkout and account. The worker records; only the owner starts chat.
++//! Record the form through the definition receipt. Opening the Assistant is an
++//! independent operation on the current goal, with no completed handoff state.
+ 
+-use std::{collections::BTreeMap, path::Path, sync::mpsc};
++use std::{path::PathBuf, sync::mpsc, time::Duration};
+ 
+-use intcad_project::work_items::{Actor, WorkItems, format, kinds, store::GoalDelegation};
++use intcad_project::work_items::{Actor, WorkItems, format, kinds, panel::DefinitionResult, store::GoalDelegation};
+ use serde::{Deserialize, Serialize};
+ use serde_json::Value;
+ 
+-use super::{WorkItemsRootKey, work_items_record};
++use super::{WorkItemsRootKey, work_items_inbox, work_items_record};
+ use crate::{SolveApp, account::RecordWriter, agent_chat, file_load};
+ 
+-const UNAVAILABLE: &str = "ui.work_items_handoff_unverified";
+-
+-#[derive(Clone, PartialEq)]
+ struct Owner {
+     checkout: WorkItemsRootKey,
+     writer: RecordWriter,
+@@ -26,7 +23,7 @@ impl Owner {
+     }
+ }
+ 
+-#[derive(Clone, Deserialize, PartialEq)]
++#[derive(Deserialize)]
+ #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+ enum RequirementChange {
+     Create { goal: String, seen: String, title: String, constraint: RequirementConstraint },
+@@ -34,7 +31,7 @@ enum RequirementChange {
+     Carry { goal: String, seen: String, item: String },
+ }
+ 
+-#[derive(Clone, Deserialize, PartialEq)]
++#[derive(Deserialize)]
+ #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+ enum RequirementConstraint {
+     Manual,
+@@ -50,259 +47,241 @@ impl From<RequirementConstraint> for kinds::Constraint {
+     }
+ }
+ 
+-#[derive(Clone, PartialEq)]
+-enum Change {
+-    Delegate(GoalDelegation),
+-    Requirement(RequirementChange),
+-}
+-
+-#[derive(Clone, Copy, PartialEq, Serialize)]
+-#[serde(rename_all = "camelCase")]
+-enum Status { Recording, Opening, Recorded, Started, Saved, CarryNeeded, Uncertain }
++enum Change { Goal(GoalDelegation), Requirement(RequirementChange) }
++enum Recorded { Definition(DefinitionResult), Requirement(bool) }
+ 
+ #[derive(Serialize)]
+-pub(super) struct Receipt {
++pub(super) struct RequirementReceipt {
+     request: String,
+-    handoff: bool,
+-    status: Status,
+-    goal: Option<String>,
++    status: &'static str,
+     details: Option<String>,
+ }
+ 
+-struct Entry {
++struct Writing {
+     owner: Owner,
+-    change: Change,
+-    receipt: Receipt,
++    context: String,
++    request: String,
++    definition: bool,
++    reply: mpsc::Receiver<Result<Recorded, String>>,
+ }
+ 
+-type Recorded = Result<(Option<String>, Status), String>;
+-
+-struct Writing {
+-    request: String,
+-    checkout: WorkItemsRootKey,
+-    reply: mpsc::Receiver<Recorded>,
++enum OpenStage {
++    Verify(mpsc::Receiver<Result<(String, bool), String>>),
++    Open { path: PathBuf, extract: bool, reply: mpsc::Receiver<Value> },
++    Connect { path: PathBuf, extract: bool },
+ }
+ 
+ struct Opening {
+-    request: String,
+-    path: String,
+-    reply: mpsc::Receiver<crate::control::ControlResponse>,
++    owner: Owner,
++    goal: String,
++    stage: OpenStage,
+ }
+ 
+ #[derive(Default)]
+ pub(super) struct State {
+-    entries: BTreeMap<String, Entry>,
+-    shown: Option<String>,
+     writing: Option<Writing>,
++    requirement: Option<(Owner, RequirementReceipt)>,
+     opening: Option<Opening>,
+ }
+ 
+ impl State {
+     pub(super) fn checkout(&self) -> Option<&WorkItemsRootKey> {
+-        self.writing.as_ref().map(|writing| &writing.checkout)
++        self.writing.as_ref().map(|writing| &writing.owner.checkout)
+     }
+ 
+-    pub(super) fn page(&self, app: &SolveApp) -> Option<&Receipt> {
+-        let entry = self.entries.get(self.shown.as_ref()?)?;
+-        entry.owner.current(app).then_some(&entry.receipt)
++    pub(super) fn requirement(&self, app: &SolveApp) -> Option<&RequirementReceipt> {
++        let (owner, receipt) = self.requirement.as_ref()?;
++        owner.current(app).then_some(receipt)
+     }
+ }
+ 
+-fn owner(app: &mut SolveApp) -> Option<Owner> {
+-    Some(Owner {
+-        checkout: work_items_record::readable_checkout(app)?.clone(),
+-        writer: app.account.record_writer()?,
+-        account: app.account.record_writer_account()?.to_owned(),
+-    })
+-}
+-
+ fn unavailable() -> String {
+-    crate::i18n::tr_reading(UNAVAILABLE).to_owned()
++    crate::i18n::tr_reading("ui.work_items_handoff_unverified").to_owned()
+ }
+ 
+ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Value) -> Result<(), String> {
+-    if !app.tickets.host.enabled || action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
+-        || !work_items_record::verify_shown_checkout(app)
+-    {
++    let context = action["context"].as_str().filter(|context| *context == app.tickets.work_items.context())
++        .ok_or(super::STALE_PAGE)?;
++    if !app.tickets.host.enabled || !work_items_record::verify_shown_checkout(app) {
+         return Err(super::STALE_PAGE.into());
+     }
+-    let owner = owner(app).ok_or_else(unavailable)?;
+-    let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
+-        .ok_or_else(unavailable)?;
+-    let resume = kind == "ticket_work_items_resume_goal";
+-    let change = if resume {
+-        let entry = app.tickets.work_items_delegation.entries.get(request).ok_or_else(unavailable)?;
+-        if !matches!(entry.change, Change::Delegate(_)) || entry.receipt.goal.as_deref() != action["goal"].as_str()
+-        {
+-            return Err(unavailable());
+-        }
+-        entry.change.clone()
+-    } else if kind == "ticket_work_items_delegate_goal" {
+-        let draft: GoalDelegation = serde_json::from_value(serde_json::json!({
+-            "description": action["description"], "design": action["design"], "requirements": action["requirements"],
+-            "extract": action["extract"].as_bool().unwrap_or(false),
+-        })).map_err(|_| unavailable())?;
+-        if draft.description.trim().is_empty() || draft.description.len() > 8_000 || draft.requirements.len() > 64
+-            || draft.requirements.iter().any(|text| text.trim().is_empty() || text.len() > 800)
+-        {
+-            return Err(unavailable());
+-        }
+-        Change::Delegate(draft)
+-    } else {
+-        Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
++    let owner = Owner {
++        checkout: work_items_record::readable_checkout(app).ok_or_else(unavailable)?.clone(),
++        writer: app.account.record_writer().ok_or_else(unavailable)?,
++        account: app.account.record_writer_account().ok_or_else(unavailable)?.into(),
+     };
+     let pipeline = &app.tickets.work_items_delegation;
+-    let previous = pipeline.entries.get(request);
+-    if let Some(entry) = previous {
+-        if entry.owner != owner || entry.change != change {
+-            return Err(unavailable());
+-        }
+-        if !matches!(entry.receipt.status, Status::Uncertain | Status::Recorded) {
+-            app.tickets.work_items_delegation.shown = Some(request.into());
+-            return Ok(());
+-        }
+-    }
+-    if pipeline.writing.is_some() || pipeline.opening.is_some()
++    if pipeline.writing.is_some()
+         || super::work_items_checkout_owner_reason(app, &owner.checkout).is_some()
+         || super::work_items_edit_blocked(app)
+     {
+         return Err(crate::i18n::tr_reading("ui.work_items_inbox_busy").into());
+     }
+-    if pipeline.entries.iter().any(|(id, entry)| id != request && entry.owner == owner
+-        && matches!(entry.change, Change::Delegate(_)) && entry.receipt.status == Status::Uncertain)
+-        && matches!(change, Change::Delegate(_))
+-    {
+-        return Err(unavailable());
++    if kind == "ticket_work_items_resume_goal" {
++        return open_goal(app, ctx, owner, action);
+     }
+-    let goal = previous.and_then(|entry| entry.receipt.goal.clone());
++    let request = action["request"].as_str().filter(|id| id.len() <= 128 && format::safe_id(id).is_ok())
++        .ok_or_else(unavailable)?.to_owned();
++    let definition = kind == "ticket_work_items_delegate_goal";
++    let change = if definition {
++        Change::Goal(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
++    } else {
++        Change::Requirement(serde_json::from_value(action["draft"].clone()).map_err(|_| unavailable())?)
++    };
++    let actor = Actor::human(app.account.record_writer_account().ok_or_else(unavailable)?)
++        .map_err(|_| unavailable())?;
+     let (send, reply) = mpsc::channel();
+-    let worker_owner = owner.clone();
+-    let worker_request = request.to_owned();
+-    let worker_change = change.clone();
+-    let verify_only = goal.is_some();
++    let checkout = owner.checkout.clone();
++    let writer = owner.writer.clone();
++    let id = request.clone();
+     std::thread::Builder::new().name("work-items-panel-record".into()).spawn(move || {
+-        let result = record(&worker_owner, &worker_request, &worker_change, verify_only);
+-        let _ = send.send(result);
++        let _ = send.send(record(&checkout, &writer, &actor, &id, change));
+     }).map_err(|_| unavailable())?;
+     let pipeline = &mut app.tickets.work_items_delegation;
+-    pipeline.writing = Some(Writing { request: request.into(), checkout: owner.checkout.clone(), reply });
+-    pipeline.shown = Some(request.into());
+-    pipeline.entries.insert(request.into(), Entry {
+-        receipt: Receipt { request: request.into(), handoff: matches!(change, Change::Delegate(_)),
+-            status: Status::Recording, goal, details: None },
+-        change, owner,
+-    });
++    if !definition { pipeline.requirement = None; }
++    pipeline.writing = Some(Writing { owner, context: context.into(), request, definition, reply });
+     ctx.request_repaint();
+     Ok(())
+ }
+ 
+-fn record(owner: &Owner, request: &str, change: &Change, verify_only: bool) -> Recorded {
+-    let store = WorkItems::open_exact_writer(&owner.checkout).map_err(|error| error.to_string())?;
+-    if !owner.checkout.verifies_opened(store.git().root()) || !owner.writer.may_start() {
++fn record(checkout: &WorkItemsRootKey, writer: &RecordWriter, actor: &Actor, request: &str, change: Change) -> Result<Recorded, String> {
++    let store = WorkItems::open_exact_writer(checkout).map_err(|error| error.to_string())?;
++    if !checkout.verifies_opened(store.git().root()) || !writer.may_start() {
+         return Err("the writing account or project checkout changed".into());
+     }
+-    let actor = Actor::human(&owner.account).map_err(|error| error.to_string())?;
+     let result = match change {
+-        Change::Delegate(draft) => store.record_delegated_goal(&actor, request, draft, verify_only)
+-            .map(|goal| (Some(goal), Status::Recorded)),
++        Change::Goal(draft) => store.record_delegated_goal(actor, request, &draft, false)
++            .and_then(|item| {
++                let reference = WorkItems::task_ref_for(&item);
++                let commit = store.load(&item)?.tip;
++                Ok(Recorded::Definition(DefinitionResult::Recorded { item, reference, commit }))
++            }),
+         Change::Requirement(RequirementChange::Create { goal, seen, title, constraint }) =>
+-            store.create_panel_requirement(&actor, request, goal, seen, title, constraint.clone().into())
+-                .map(|_| (None, Status::Saved)),
++            store.create_panel_requirement(actor, request, &goal, &seen, &title, constraint.into()).map(|_| Recorded::Requirement(false)),
+         Change::Requirement(RequirementChange::Edit { item, seen, title, constraint }) =>
+-            store.edit_panel_requirement(&actor, item, seen, title, constraint.clone().map(Into::into))
+-                .map(|edited| (None, if edited.skipped.is_empty() { Status::Saved } else { Status::CarryNeeded })),
++            store.edit_panel_requirement(actor, &item, &seen, &title, constraint.map(Into::into))
++                .map(|edited| Recorded::Requirement(!edited.skipped.is_empty())),
+         Change::Requirement(RequirementChange::Carry { goal, seen, item }) =>
+-            store.panel_goal(goal).and_then(|_| store.carry_requirement(&actor, goal, item, seen))
+-                .map(|_| (None, Status::Saved)),
++            store.panel_goal(&goal).and_then(|_| store.carry_requirement(actor, &goal, &item, &seen))
++                .map(|_| Recorded::Requirement(false)),
+     };
+     result.map_err(|error| error.to_string())
+ }
+ 
++fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Value) -> Result<(), String> {
++    let generation = action["generation"].as_u64().ok_or_else(unavailable)?;
++    let goal = action["goal"].as_str().ok_or_else(unavailable)?.to_owned();
++    let seen = action["seen"].as_str().ok_or_else(unavailable)?.to_owned();
++    work_items_inbox::handoff_pin(app, generation, &goal, &seen).map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())?;
++    if app.work_items_session.session_active() || app.tickets.work_items_delegation.opening.is_some() {
++        return Err(crate::i18n::tr_reading("ui.work_items_handoff_recorded").into());
++    }
++    let checkout = owner.checkout.clone();
++    let worker_goal = goal.clone();
++    let (send, reply) = mpsc::channel();
++    std::thread::Builder::new().name("work-items-open-assistant".into()).spawn(move || {
++        let result = WorkItems::open_exact_writer(&checkout).and_then(|store| store.handoff_design(&worker_goal, &seen));
++        let _ = send.send(result.map_err(|error| error.to_string()));
++    }).map_err(|_| unavailable())?;
++    app.tickets.work_items_delegation.opening = Some(Opening { owner, goal, stage: OpenStage::Verify(reply) });
++    ctx.request_repaint();
++    Ok(())
++}
++
+ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+     let pipeline = &mut app.tickets.work_items_delegation;
+     if let Some(writing) = &pipeline.writing {
+         let outcome = match writing.reply.try_recv() {
+             Ok(outcome) => outcome,
+             Err(mpsc::TryRecvError::Empty) => {
+-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
++                ctx.request_repaint_after(Duration::from_millis(50));
+                 return;
+             }
+             Err(mpsc::TryRecvError::Disconnected) => Err("the write did not return a receipt".into()),
+         };
+-        let request = pipeline.writing.take().unwrap().request;
+-        let entry = pipeline.entries.get_mut(&request).unwrap();
+-        match outcome {
+-            Ok((goal, status)) => {
+-                entry.receipt.goal = goal;
+-                entry.receipt.status = status;
+-            }
+-            Err(details) => {
+-                entry.receipt.status = Status::Uncertain;
+-                entry.receipt.details = Some(details);
++        let write = pipeline.writing.take().unwrap();
++        if write.owner.current(app) {
++            match outcome {
++                Ok(Recorded::Definition(result)) => app.tickets.work_items.finish_delegated_definition(&write.context, write.request, result),
++                Err(details) if write.definition => app.tickets.work_items.finish_delegated_definition(&write.context, write.request,
++                    DefinitionResult::Unverified { error: intcad_project::work_items::PageError::interrupted(details) }),
++                outcome => {
++                    let (status, details) = match outcome {
++                        Ok(Recorded::Requirement(true)) => ("carryNeeded", None),
++                        Ok(Recorded::Requirement(false)) => ("saved", None),
++                        Err(details) => ("uncertain", Some(details)),
++                        Ok(Recorded::Definition(_)) => unreachable!("handled above"),
++                    };
++                    app.tickets.work_items_delegation.requirement = Some((write.owner, RequirementReceipt { request: write.request, status, details }));
++                }
+             }
++            app.tickets.work_items_inbox.records_changed();
+         }
+-        let start_chat = entry.receipt.status == Status::Recorded;
+         work_items_record::read_again(app);
+-        if start_chat {
+-            open_design(app, ctx, &request);
+-        }
+         ctx.request_repaint();
+     }
+-    let pipeline = &mut app.tickets.work_items_delegation;
+-    if let Some(opening) = &pipeline.opening {
+-        if matches!(opening.reply.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+-            return;
+-        }
+-        let opening = pipeline.opening.take().unwrap();
+-        pipeline.entries.get_mut(&opening.request).unwrap().receipt.status = Status::Recorded;
+-        start_chat(app, ctx, &opening.request, &opening.path);
+-        ctx.request_repaint();
++    if let Some(mut opening) = app.tickets.work_items_delegation.opening.take()
++        && opening.owner.current(app) && advance_opening(app, ctx, &mut opening)
++    {
++        app.tickets.work_items_delegation.opening = Some(opening);
++        ctx.request_repaint_after(Duration::from_millis(50));
+     }
+ }
+ 
+-fn open_design(app: &mut SolveApp, ctx: &egui::Context, request: &str) {
+-    let entry = &app.tickets.work_items_delegation.entries[request];
+-    let Change::Delegate(draft) = &entry.change else { return };
+-    if !entry.owner.current(app) || app.work_items_session.session_active() {
+-        return;
+-    }
+-    let root = &entry.owner.checkout;
+-    let path = root.join(&draft.design);
+-    if !path.is_file() || intcad_project::path::relative_within(&path, root).is_none() { return }
+-    let Some(path) = path.to_str() else { return };
+-    if displays(app, path) {
+-        start_chat(app, ctx, request, path);
+-        return;
+-    }
+-    if !app.file_load.idle() || app.saving.is_some() || super::work_items_edit_blocked_path(app, Path::new(path)) {
+-        return;
+-    }
+-    let path = path.to_owned();
+-    let (send, reply) = mpsc::channel();
+-    let mut open = file_load::Request::new(&path, file_load::Kind::Open);
+-    open.reply = Some(send);
+-    open.design = app.session.path.clone();
+-    if file_load::begin_request(app, open).is_ok() {
+-        let pipeline = &mut app.tickets.work_items_delegation;
+-        pipeline.entries.get_mut(request).unwrap().receipt.status = Status::Opening;
+-        pipeline.opening = Some(Opening { request: request.into(), path, reply });
+-    }
++fn displays(app: &SolveApp, path: &std::path::Path) -> bool {
++    path.to_str().zip(app.session.path.as_deref()).is_some_and(|(path, current)| crate::documents::same_path(current, path))
+ }
+ 
+-fn displays(app: &SolveApp, path: &str) -> bool {
+-    app.session.path.as_deref().is_some_and(|current| crate::documents::same_path(current, path))
++/// Returns true only while the actual file load or connection is still pending.
++fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
++    match &opening.stage {
++        OpenStage::Verify(reply) => match reply.try_recv() {
++            Err(mpsc::TryRecvError::Empty) => true,
++            Ok(Ok((design, extract))) => {
++                let root = &opening.owner.checkout;
++                let path = root.join(design);
++                if !path.is_file() || intcad_project::path::relative_within(&path, root).is_none() { return false }
++                if displays(app, &path) {
++                    opening.stage = OpenStage::Connect { path, extract };
++                    return begin_connection(app, ctx, opening);
++                }
++                if !app.file_load.idle() || app.saving.is_some() || super::work_items_edit_blocked_path(app, &path) { return false }
++                let Some(text) = path.to_str() else { return false };
++                let (send, reply) = mpsc::channel();
++                let mut request = file_load::Request::new(text, file_load::Kind::Open);
++                request.reply = Some(send);
++                request.design = app.session.path.clone();
++                if file_load::begin_request(app, request).is_err() { return false }
++                opening.stage = OpenStage::Open { path, extract, reply };
++                true
++            }
++            _ => false,
++        },
++        OpenStage::Open { path, extract, reply } => {
++            if matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)) { return true }
++            if !displays(app, path) { return false }
++            opening.stage = OpenStage::Connect { path: path.clone(), extract: *extract };
++            begin_connection(app, ctx, opening)
++        }
++        OpenStage::Connect { path, extract } => {
++            if !app.agent_chat.open || !displays(app, path) || !agent_chat::can_start_goal_handoff(app) { return false }
++            match app.agent_chat.state() {
++                agent_chat::State::Ready => {
++                    let _ = agent_chat::start_goal_handoff(app, ctx, &opening.goal, *extract);
++                    false
++                }
++                agent_chat::State::Starting | agent_chat::State::NeedsAuth => true,
++                _ => false,
++            }
++        }
++    }
+ }
+ 
+-fn start_chat(app: &mut SolveApp, ctx: &egui::Context, request: &str, path: &str) {
+-    let entry = &app.tickets.work_items_delegation.entries[request];
+-    let (Change::Delegate(draft), Some(goal)) = (&entry.change, &entry.receipt.goal) else { return };
+-    if !displays(app, path) || !entry.owner.current(app) || !agent_chat::can_start_goal_handoff(app) {
+-        return;
+-    }
+-    let goal = goal.clone();
+-    let extract = draft.extract;
+-    if agent_chat::start_goal_handoff(app, ctx, &goal, extract).is_ok() {
+-        app.tickets.work_items_delegation.entries.get_mut(request).unwrap().receipt.status = Status::Started;
++fn begin_connection(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
++    if !agent_chat::can_start_goal_handoff(app) { return false }
++    app.agent_chat.open = true;
++    if matches!(app.agent_chat.state(), agent_chat::State::Off | agent_chat::State::Failed | agent_chat::State::Exited) {
++        agent_chat::connect(app, ctx);
+     }
++    advance_opening(app, ctx, opening)
+ }
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 8ea51787..810c9484 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -199,6 +199,12 @@ pub(super) struct State {
+ }
+ 
+ impl State {
++    pub(super) fn records_changed(&mut self) {
++        self.snapshot.generation = generation();
++        self.refs = None;
++        self.next = None;
++    }
++
+     pub(super) fn writing_checkout(&self) -> Option<&super::WorkItemsRootKey> {
+         self.writing.as_ref().map(|(_, checkout, _)| checkout)
+     }
+@@ -774,6 +780,18 @@ pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::V
+     })
+ }
+ 
++pub(super) fn handoff_pin(app: &mut SolveApp, generation: u64, item: &str, seen: &str) -> Result<(), ResponseError> {
++    observe(app);
++    let snapshot = &app.tickets.work_items_inbox.snapshot;
++    if snapshot.read_only { return Err(ResponseError::SignIn) }
++    if snapshot.generation != generation || !snapshot.goals.iter().any(|goal| {
++        goal.goal == item && goal.seen == seen && !goal.legacy && !goal.read_only && goal.design_path.is_some()
++    }) {
++        return Err(ResponseError::Changed);
++    }
++    Ok(())
++}
++
+ fn write(
+     root: &Path, checkout: &super::WorkItemsRootKey, writer: &RecordWriter, actor: &Actor,
+     response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>,
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index b4b4ac30..a13bcc2b 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1546,8 +1546,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1997992,
+-      "sha256": "bfdde211faa9b24e48b8fdac7f26de084efaf93ed87526ec569eadf0b6af758b"
++      "bytes": 1998063,
++      "sha256": "09a9511641008ec3e7695460b67cabdda4e09f31d76a4cb03b37204bfc19645f"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index d602a6e6..79f0a093 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -494,7 +494,7 @@ export type TicketStringKey =
+   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+   | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
+   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
+-  | 'workItemsHandoffStarted' | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffRecheck'
++  | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
+   | 'workItemsSetupAction' | 'workItemsSetupHint'
+   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+   | 'workItemsRecordSupersededSaveAgain'
+@@ -691,6 +691,7 @@ type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unkno
+ 
+ export interface WorkItemsGoalProgress {
+   goal: string;
++  seen?: string;
+   title: string;
+   description: string;
+   designName?: string | null;
+@@ -880,6 +881,7 @@ export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decisi
+ interface WorkItemDefinitionText { title: string; description: string }
+ interface WorkItemPublication { item: string; reference: string; commit: string }
+ export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
++  | { status: 'unverified'; error: WorkItemsError }
+   | ({ status: 'recorded' } & WorkItemPublication)
+   | ({ status: 'uncertain'; error: WorkItemsError } & WorkItemPublication)
+   | { status: 'stale' }
+@@ -1037,10 +1039,8 @@ type WorkItemsNavigation =
+ type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string };
+ 
+ export type WorkItemsDesignChoice = { path: string; name: string };
+-export type WorkItemsDelegationReceipt = {
+-  request: string; status: 'recording' | 'opening' | 'recorded' | 'started' | 'saved' | 'carryNeeded' | 'uncertain';
+-  handoff?: boolean;
+-  goal?: string | null; details?: string | null;
++export type WorkItemsRequirementWriteReceipt = {
++  request: string; status: 'saved' | 'carryNeeded' | 'uncertain'; details?: string | null;
+ };
+ type WorkItemsRequirementConstraint = { kind: 'manual' } | { kind: 'volume'; path: string; max_mm3: number };
+ export type WorkItemsRequirementChange =
+@@ -1048,14 +1048,14 @@ export type WorkItemsRequirementChange =
+   | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint }
+   | { operation: 'carry'; goal: string; seen: string; item: string };
+ type WorkItemsPanelRecord = (
+-  | { type: 'ticket_work_items_delegate_goal'; description: string; design: string; requirements: string[]; extract: boolean }
+-  | { type: 'ticket_work_items_resume_goal'; goal: string | null }
++  | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
+   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
+ ) & { request: string; context: string };
++type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string };
+ 
+ type WorkItemsPanelAction = (
+   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
+-  | WorkItemsSetDestination | WorkItemsPanelRecord
++  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
+   | DeliveredSnapshotAction | DeliveredResultAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+@@ -1084,7 +1084,7 @@ type WorkItemsPanelAction = (
+ export interface TicketsState {
+   workItemsInbox?: WorkItemsInbox;
+   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
+-  workItemsDelegation?: WorkItemsDelegationReceipt | null;
++  workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
+   workItemsCanReturnToMain?: boolean;
+   view: 'tickets';
+   dark: boolean;
+@@ -1265,7 +1265,7 @@ let latest: TicketsState | null = null;
+ const ANSWER_WAIT_MS = 10_000;
+ 
+ /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
+-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord
++export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
+   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+   // A reloaded WebView starts numbering again, but the native host retains
+   // previous answers. Only answers beyond the pre-send host sequence count.
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 0169b2b3..d05d04fa 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -139,7 +139,7 @@ function TicketsContent({ state }: { state: TicketsState }) {
+     <WorkItemsOwned.Provider value={state.workItemsOwned === true}>
+     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+       inbox={state.workItemsInbox} canReturnToMain={state.workItemsCanReturnToMain === true}
+-      designs={state.workItemsDelegationDesigns} delegation={state.workItemsDelegation}
++      designs={state.workItemsDelegationDesigns} requirementWrite={state.workItemsRequirementWrite}
+       activation={state.ticketActivation}
+       readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
+       writeRefusals={state.ticketWriteRefusals}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+index 49a74723..81c724bb 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+@@ -4,7 +4,7 @@ import { Button } from '@/ds/components/Button';
+ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { ask, lastTickets, post, ticketWriteRefusal } from '../host';
+-import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsSnapshot } from '../host';
++import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsDesignChoice, WorkItemsGoalProgress, WorkItemsInbox, WorkItemsSnapshot } from '../host';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ import { GitIdentity } from './GitIdentity';
+ import { TechnicalDetails } from './ErrorNotice';
+@@ -16,9 +16,10 @@ export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
+   | { operation: 'edit'; item: string; title: string; description: string; goal?: boolean }
+ );
+ 
+-export function GoalHandoffForm({ editor, context, designs, receipt, words, canWrite, visible, onClose, onLocked }: {
++export function GoalHandoffForm({ editor, context, designs, receipt, inbox, words, canWrite, visible, onClose, onLocked, openAssistant }: {
+   editor: Extract<DefinitionEditor, { operation: 'create' }>; context: string; designs: WorkItemsDesignChoice[];
+-  receipt?: WorkItemsDelegationReceipt | null; words: TicketsState['strings'];
++  receipt?: WorkItemDefinitionReceipt | null; inbox?: WorkItemsInbox; words: TicketsState['strings'];
++  openAssistant: (goal: WorkItemsGoalProgress) => void;
+   canWrite: boolean; visible: boolean; onClose: () => void; onLocked: (locked: boolean) => void;
+ }) {
+   const [description, setDescription] = useState([editor.title, editor.description].filter(Boolean).join('\n\n'));
+@@ -30,28 +31,33 @@ export function GoalHandoffForm({ editor, context, designs, receipt, words, canW
+   const [noAnswer, setNoAnswer] = useState(false);
+   const intent = useRef<HTMLTextAreaElement>(null);
+   const current = receipt?.request === request ? receipt : null;
+-  const verificationNeeded = current?.status === 'uncertain' || noAnswer;
+-  const busy = (sending && !current) || current?.status === 'recording' || current?.status === 'opening';
+-  const saved = current?.status === 'recorded' || current?.status === 'started';
++  const verificationNeeded = current?.status === 'unverified' || noAnswer;
++  const busy = !current && (sending || (request !== null && !noAnswer));
++  const saved = current?.status === 'recorded';
++  const acted = useRef(false);
+   const lines = requirements.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+   const ready = description.trim() && designs.some(choice => choice.path === design) && lines.length <= 64
+     && lines.every(line => new TextEncoder().encode(line).length <= 800);
+   useEffect(() => { if (visible) intent.current?.focus(); }, [visible]);
+   useLayoutEffect(() => { onLocked(busy || verificationNeeded); }, [busy, verificationNeeded, onLocked]);
++  useEffect(() => {
++    if (!saved || !inbox?.loaded || !canWrite || acted.current) return;
++    const goal = inbox.goals.find(goal => goal.goal === current.item);
++    if (!goal) return;
++    acted.current = true;
++    openAssistant(goal);
++    onClose();
++  }, [saved, current, inbox, canWrite, openAssistant, onClose]);
+ 
+   return <form hidden={!visible} className="space-y-3 rounded-lg border border-border bg-card p-3" onSubmit={event => {
+     event.preventDefault();
+-    if (!canWrite || busy || !ready || current?.status === 'started') return;
++    if (!canWrite || busy || !ready || saved) return;
+     const id = request ?? workItemRequestId();
+     setRequest(id);
+     setNoAnswer(false);
+     setSending(true);
+     const answer = (ok: boolean) => { setSending(false); setNoAnswer(!ok); };
+-    if (current) {
+-      ask({ type: 'ticket_work_items_resume_goal', context, request: id, goal: current.goal ?? null }, answer);
+-    } else {
+-      ask({ type: 'ticket_work_items_delegate_goal', context, request: id, description, design, requirements: lines, extract }, answer);
+-    }
++    ask({ type: 'ticket_work_items_delegate_goal', context, request: id, draft: { description, design, requirements: lines, extract } }, answer);
+   }}>
+     <h2 className="text-sm font-semibold">{words.workItemsGoalNew}</h2>
+     <fieldset disabled={request !== null || !canWrite} className="space-y-2">
+@@ -72,12 +78,11 @@ export function GoalHandoffForm({ editor, context, designs, receipt, words, canW
+     </fieldset>
+     {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
+     {current?.status === 'recorded' && <p role="status" className="text-sm">{words.workItemsHandoffRecorded}</p>}
+-    {current?.status === 'started' && <p role="status" className="text-sm">{words.workItemsHandoffStarted}</p>}
+-    {verificationNeeded && <p role="alert" className="text-sm">{words.workItemsHandoffUnverified}</p>}
+-    {current?.details && <TechnicalDetails words={words} text={current.details} />}
++    {verificationNeeded && <p role="alert" className="text-sm">{words.workItemsHandoffUnlinked}</p>}
++    {current?.status === 'unverified' && <TechnicalDetails words={words} text={current.error.details} />}
+     <div className="flex flex-wrap gap-2">
+-      {current?.status !== 'started' && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
+-        {verificationNeeded ? words.workItemsHandoffRecheck : saved ? words.workItemsHandoffOpen : words.workItemsHandoffSubmit}
++      {!saved && <Button type="submit" size="sm" disabled={!canWrite || busy || !ready}>
++        {verificationNeeded ? words.workItemsHandoffRecheck : words.workItemsHandoffSubmit}
+       </Button>}
+       <Button type="button" size="sm" variant="ghost" disabled={busy || (verificationNeeded && !current)} onClick={onClose}>{words.workItemsCancel}</Button>
+     </div>
+@@ -234,11 +239,14 @@ export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite,
+       </div>
+       <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
+       {readNotice && <p role="status" className="text-sm">{readNotice}</p>}
+-      {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
+-      <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
++      {editor.operation === 'edit' && editor.goal ? <TechnicalDetails text={`${editor.item}\n${pin.reference}\n${pin.tip}`} words={words} /> : <>
++        {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
++        <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
++      </>}
+       {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}
+       {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
+-        <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
++        {editor.operation === 'edit' && editor.goal ? <TechnicalDetails text={`${candidate.pin.reference}\n${candidate.pin.tip}`} words={words} />
++          : <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />}
+         {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
+           <dt className="font-medium">{words.workItemsFieldTitle}</dt>
+           <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
+index 7aaeead8..2ef363e8 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
+@@ -5,7 +5,7 @@ import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
+ import { ask, post, ticketWriteRefusal } from '../host';
+ import { GitIdentity } from './GitIdentity';
+ import { workItemRequestId } from './shared';
+-import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsDelegationReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
++import type { TicketsState, WorkItemDefinitionPin, WorkItemRequirementReceipt, WorkItemsRequirementWriteReceipt, WorkItemsDesignChoice, WorkItemsRequirementChange, WorkItemsSnapshot } from '../host';
+ 
+ /** The most a goal's typed whole-design volume may be, in mm³; the native write refuses more. */
+ const MAX_VOLUME_MM3 = 1e12;
+@@ -17,7 +17,7 @@ export type RequirementEditor = { seen: string } & (
+ );
+ 
+ export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
+-  editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsDelegationReceipt | null;
++  editor: RequirementEditor; context: string; designs: WorkItemsDesignChoice[]; receipt?: WorkItemsRequirementWriteReceipt | null;
+   words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
+ }) {
+   const editing = editor.operation === 'edit';
+@@ -30,7 +30,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+   const [sending, setSending] = useState(false);
+   const [noAnswer, setNoAnswer] = useState(false);
+   const reply = receipt?.request === request ? receipt : null;
+-  const busy = (sending && !reply) || reply?.status === 'recording';
++  const busy = sending && !reply || !canWrite && request !== null && !reply;
+   const uncertain = noAnswer || reply?.status === 'uncertain';
+   const saved = reply?.status === 'saved' || reply?.status === 'carryNeeded';
+   const max = Number(maximum);
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index fa708dfb..8a85b4a7 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -17,7 +17,7 @@ function counts(goal: Goal) {
+   };
+ }
+ 
+-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress';
++type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant';
+ type Group = 'pending' | 'active' | 'completed';
+ type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
+ 
+@@ -44,7 +44,9 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
+   if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
+   if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
+   // Task 11 switches the stopped/undone label and action together when continuation is enabled.
+-  const stopped = { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
++  const stopped = goal.designPath
++    ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
++    : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
+   if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
+   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
+     && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
+@@ -72,10 +74,10 @@ function progressText(goal: Goal, words: Words) {
+   ];
+ }
+ 
+-export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, create, retry }: {
++export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry }: {
+   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
+   otherGoals: { id: string; title: string | null; fetched: boolean }[];
+-  open: (id: string) => void; openResult: (id: string) => void; create: (goal?: Goal) => void; retry: () => void;
++  open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
+ }) {
+   const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
+   const active = cards.filter(({ next }) => next.group !== 'completed')
+@@ -92,7 +94,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open,
+       <p className="break-words text-sm">{next.state}</p>
+       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
+       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
+-      {next.action && (!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
++      {next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+         disabled={next.kind === 'new' && !canCreate}
+         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
+         onClick={() => {
+@@ -100,6 +102,7 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open,
+             case 'new': return create(goal);
+             case 'retry': return retry();
+             case 'result': return next.verifying ? undefined : openResult(goal.goal);
++            case 'openAssistant': return next.verifying ? undefined : openAssistant(goal);
+             default: return open(goal.goal);
+           }
+         }}>{next.action}</Button>}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 6ad02f4a..67ce5cc2 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -93,11 +93,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
+   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
+   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
+-  designs = [], delegation }: {
++  designs = [], requirementWrite }: {
+   inbox?: WorkItemsInbox;
+   canReturnToMain?: boolean;
+   designs?: TicketsState['workItemsDelegationDesigns'];
+-  delegation?: TicketsState['workItemsDelegation'];
++  requirementWrite?: TicketsState['workItemsRequirementWrite'];
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
+   readOnly: boolean; readOnlyNotice?: React.ReactNode;
+   writeRefusals?: TicketsState['ticketWriteRefusals'];
+@@ -227,6 +227,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   const refreshButton = useRef<HTMLElement>(null);
+   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
+   const canWrite = canComment && !view.definitionAdmissionError;
++  const openAssistant = (goal: WorkItemsGoalProgress) => {
++    if (!canWrite || owned || inbox?.generation == null || !goal.seen) return;
++    ask({ type: 'ticket_work_items_resume_goal', context, generation: inbox.generation, goal: goal.goal, seen: goal.seen });
++  };
+   const editedGoal = editor?.operation === 'edit' && editor.goal && inbox
+     ? inbox.goals.find(goal => goal.goal === editor.item) ?? null : undefined;
+   const goalEditorReadOnly = editedGoal === null || !!(editedGoal?.legacy || editedGoal?.readOnly);
+@@ -458,6 +462,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+       case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
+         key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
+         blocked={owned || goalBlocks} words={words} />;
++      case 'openAssistant': return canWrite && <Button size="sm" disabled={owned || goalBlocks}
++        onClick={() => openAssistant(flowGoal)}>{next.action}</Button>;
+       default: return null;
+     }
+   };
+@@ -606,23 +612,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
+         {editor && <div hidden={definitionParked}>
+           {editor.operation === 'create' && editor.goalOnly ? <GoalHandoffForm editor={editor} context={context} words={words}
+-            designs={designs} receipt={delegation} visible={showingDefinition} canWrite={canWrite && !owned}
+-            onLocked={setDefinitionLocked} onClose={closeDefinition} />
++            designs={designs} receipt={view.definitionReceipt} inbox={inbox} visible={showingDefinition} canWrite={canWrite && !owned}
++            openAssistant={openAssistant} onLocked={setDefinitionLocked} onClose={closeDefinition} />
+             : <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
+               canWrite={canWrite && !owned && !goalEditorReadOnly} writeRefusals={writeRefusals}
+               readNotice={goalEditorReadOnly ? inbox?.readNotice || words.workItemsInboxIncomplete : undefined}
+               onLocked={setDefinitionLocked} onClose={closeDefinition} />}
+         </div>}
+         {!showingDefinition && <>
+-        {delegation?.handoff && (delegation.status === 'recorded' || delegation.status === 'uncertain') &&
+-          <div className="mb-3 space-y-2 rounded-md border border-border p-2 text-sm" role="status">
+-            <p>{delegation.status === 'recorded' ? words.workItemsHandoffRecorded : words.workItemsHandoffUnverified}</p>
+-            {delegation.details && <TechnicalDetails words={words} text={delegation.details} />}
+-            {canWrite && <Button size="sm" disabled={owned}
+-              onClick={() => ask({ type: 'ticket_work_items_resume_goal', context, request: delegation.request, goal: delegation.goal ?? null })}>
+-              {delegation.status === 'recorded' ? words.workItemsHandoffOpen : words.workItemsHandoffRecheck}
+-            </Button>}
+-          </div>}
+         {definitionParked && <Button ref={resumeDefinition} className="mb-3" size="sm" onClick={() => {
+           if (editor?.operation === 'edit' && detailId !== editor.item) open(editor.item);
+           setDefinitionParked(false);
+@@ -654,7 +651,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+         {!detail ? (
+           <>
+           {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
+-            canWrite={canWrite} open={open} openResult={openNoticeHistory} create={createGoal} retry={refresh} />}
++            canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
+           <Manual className="mt-3 space-y-2">
+           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+           {canWrite && !editor && !inbox && (
+@@ -735,7 +732,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+               </li>)}
+             </ul>}
+             {standaloneRequirement && showingRequirement && <StandaloneRequirementForm editor={standaloneRequirement} context={context}
+-              designs={designs} receipt={delegation} words={words} canWrite={canWrite && !owned && !goalBlocks}
++              designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
+               onClose={() => setStandaloneRequirement(null)} />}
+             {!inbox && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
+               <Button size="sm" variant="ghost" data-work-items-requirement-start
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+index 00e0b8be..7e84deb3 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+@@ -18,18 +18,39 @@ await fixture(async function newGoalHasNoKindPicker(page, push, language) {
+   await page.locator('#work-item-goal-requirements').fill('Keep the mounting holes\nCheck the finish');
+   await handoff.click();
+   const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
+-  assert.equal(sent.design, 'Box.sc');
+-  assert.deepEqual(sent.requirements, ['Keep the mounting holes', 'Check the finish']);
+-  await push({ ...initial, workItemsDelegation: { request: sent.request, status: 'recorded', goal: 'goal' } });
+-  const retry = page.getByRole('button', { name: zh ? '打开助手' : 'Open Assistant', exact: true });
+-  await retry.click();
++  assert.equal(sent.draft.design, 'Box.sc');
++  assert.deepEqual(sent.draft.requirements, ['Keep the mounting holes', 'Check the finish']);
++  const goal = { goal: 'goal', seen: 'confirmed', designPath: 'Box.sc', title: 'Improve the bracket', requirements: [], tasks: [] };
++  const inbox = { ...initial.workItemsInbox, generation: 2, goals: [goal] };
++  await push({ ...initial, workItemsInbox: inbox,
++    workItems: { ...initial.workItems, definitionReceipt: { request: sent.request, operation: 'create', status: 'recorded', item: 'goal' } } });
+   const resumed = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_resume_goal'));
+-  assert.equal(resumed.request, sent.request);
++  assert.equal(resumed.generation, 2);
++  assert.equal(resumed.seen, 'confirmed');
+   assert.equal(resumed.goal, 'goal');
+   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_delegate_goal').length), 1);
++  await push({ ...initial, workItemsInbox: { ...inbox, generation: 3, goals: [{ ...goal, seen: 'edited' }] } });
++  await page.getByRole('button', { name: zh ? '打开助手' : 'Open Assistant', exact: true }).click();
++  assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_resume_goal').at(-1).seen), 'edited');
+   console.log(`newGoalHasNoKindPicker (${language}): passed`);
+ });
+ 
++await fixture(async function delegatedGoalEditorFoldsTechnicalDetails(page, push, language) {
++  const zh = language === 'zh';
++  const goal = { goal: 'private-goal', designPath: 'Box.sc', title: 'Delegated bracket', requirements: [], tasks: [] };
++  const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-hash' };
++  await push({
++    workItemsInbox: { loaded: true, goals: [goal], requests: [] },
++    workItems: { context: '1', items: [], error: null,
++      detail: { id: goal.goal, definition: { id: goal.goal, title: goal.title, kind: 'goal' }, editTarget: pin, locations: [pin], events: [] } },
++  });
++  await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
++  await page.getByRole('button', { name: zh ? '编辑定义' : 'Edit definition', exact: true }).click();
++  const form = page.locator('form').filter({ has: page.locator('#work-item-title') });
++  assert.equal(await form.getByText('private-hash', { exact: true }).filter({ visible: true }).count(), 0,
++    'delegatedGoalEditorFoldsTechnicalDetails: the saved revision is not shown as ordinary text');
++});
++
+ await fixture(async function standaloneRequirement(page, push, language) {
+   const zh = language === 'zh';
+   const goal = { goal: 'goal', title: 'Goal with typed requirements', description: '', requirements: [], tasks: [] };

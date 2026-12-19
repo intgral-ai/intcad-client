@@ -1,0 +1,426 @@
+5e9c2197 Recompute the closing-round source hashes
+5344d2cb Make the refusal wording true at the folder root and for dots and Windows names
+665e4774 Assert the saved point value and add the project-files result case
+ desktop/SOURCES.tsv                                |  6 ++--
+ .../src/assistant_web/new_project_tests.rs         | 41 ++++++++++++++++++++--
+ .../assets/locales/pending/work-items-project.json | 30 ++++++++--------
+ desktop/crates/project/src/project/mod.rs          |  8 +++--
+ desktop/crates/project/tests/project_refusals.rs   | 22 +++++++++++-
+ desktop/crates/ui-egui/src/new_project.rs          |  8 ++---
+ 6 files changed, 87 insertions(+), 28 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 595d8b62..244cee2f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -525,17 +525,17 @@ crates/ui-egui/src/messages.rs	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c9
+ crates/ui-egui/src/motion.rs	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mouse_gesture.rs	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/move_preview.rs	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation.rs	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar_view.rs	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_cube.rs	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/network_prompt.rs	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	7e36c4d0d3797c7363a36fa6a4db13187a959ae01a45cca9dcc776c5efbcdbed	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	78e83b73efadbcb18fceac975953f044ca5fef1fe34ea6b5d1db6048dabfe788	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/occurrence_drag.rs	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/op_auto.rs	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_elsewhere.rs	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_meshing.rs	9ac79a714f67bb8de540cff5c5a0c233a8545281c5eecc531a7481784c661e67	9ac79a714f67bb8de540cff5c5a0c233a8545281c5eecc531a7481784c661e67	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/app.rs	632ccad196a9e37bfb692002dc0c69d94ff0ddbf7b929b409af858ada679df91	632ccad196a9e37bfb692002dc0c69d94ff0ddbf7b929b409af858ada679df91	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/fixtures.rs	17a4809731ce9a8d47949677b9f22d79778662cf20b25e4d3ac31f7a4616d1c3	17a4809731ce9a8d47949677b9f22d79778662cf20b25e4d3ac31f7a4616d1c3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/host.rs	78f66996282dc9a8358146c1a684eb8dd52b7cf68cee2455a4a2183971fee6a4	78f66996282dc9a8358146c1a684eb8dd52b7cf68cee2455a4a2183971fee6a4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/mod.rs	68e95f50bc33431d3674cecb415e6095720047c0751661492ceda670bc9e1299	68e95f50bc33431d3674cecb415e6095720047c0751661492ceda670bc9e1299	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1165,17 +1165,17 @@ assets/models/test_boat.bin	d22cb6c68d56eb4e55f15fd8edc23a7f3ef21856ea7d288f069c
+ assets/icons/app/windows/exports/solidcraft-executable.ico	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+-crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	3fd70a5a3058d13fb2d8bf80a2362a96e901daad341ba4f1248d98657afe3975	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
++crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	d7ad0174a890f228cd95538e1b981587aa76610651d5848b70e030b25d2ce41a	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	derived	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+ crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	3bf880448c77928fbce16135412e7471a32268772ee8f2f8d8e88b46bc5dcadb	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+ crates/dfm-rules/src/flange_rules.rs	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/flange_rules.rs
+ crates/dfm-rules/src/input_gate.rs	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/input_gate.rs
+ crates/dfm-rules/src/intdfm_report.rs	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/intdfm_report.rs
+@@ -1239,17 +1239,17 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafee5d175c3395fc4366909d6f8ed6b268cff6e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	613a92b23aeccc484de121fe9e4152b5505eb45a5bc39e0807ba134df9e50959	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-project.json	-	21a7fb5a6663051c348a3761cccbc40059273bc176889240020878f92505a3cc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	936b7cc4fbf449069250638ccf6b5fb9ee511ca1fad03bd247d7a76778faa36b	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	5bdd04d87e4d94d689f09d2b103282886cd8b893149d52e55f2037a6c3f9713a	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	3b5c071be8210eeaefff40b50c9ec2f0adc210d6a0ac3c126f3c8441dc6c3b2f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	9dc8808fddd31e4e3fbb870cf7199494bbd2c2b3e9891e9e20413bcf690e0cc9	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index b7889de9..84a6b27a 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -823,24 +823,30 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
+             host.app.new_project = None;
+         };
+ 
+         // Inside another IntCAD project.
+         let outer = host.project("RefusalOuter");
+         let outer_folder = outer.to_string_lossy().into_owned();
+         check(&mut host, "Inner", &outer_folder, None,
+             words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
++        // The project's own root as the chosen folder: the new project folder "would be" inside it.
++        check(&mut host, "AtRoot", &outer_folder, None,
++            words.format("ui.work_items_new_project_inside_project", &[("folder", &outer_folder)]));
+ 
+         // Inside another folder that keeps version history.
+         let repo = host.root.join("versioned");
+         std::fs::create_dir_all(&repo).unwrap();
+         assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
+         let toplevel = git_text(&repo, &["rev-parse", "--show-toplevel"]);
+         check(&mut host, "Inner", &repo.to_string_lossy(), None,
+             words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
++        // The version-history folder's own root as the chosen folder, likewise.
++        check(&mut host, "AtRoot", &repo.to_string_lossy(), None,
++            words.format("ui.work_items_new_project_inside_version_history", &[("folder", &toplevel)]));
+ 
+         // A folder of that name already exists.
+         let parent = host.root.join("exists-parent");
+         std::fs::create_dir_all(parent.join("Taken")).unwrap();
+         check(&mut host, "Taken", &parent.to_string_lossy(), None,
+             words.text("ui.work_items_new_project_folder_exists").to_owned());
+ 
+         // A name this build cannot use.
+@@ -885,33 +891,33 @@ fn new_project_window_refusals_explain_by_type_and_fold_raw_details() {
+ fn setup_words_have_their_own_chinese_text() {
+     for id in [
+         "ui.work_items_new_project_inside_project",
+         "ui.work_items_new_project_inside_project_beside",
+         "ui.work_items_new_project_inside_version_history",
+         "ui.work_items_new_project_inside_version_history_beside",
+         "ui.work_items_new_project_folder_exists",
+         "ui.work_items_new_project_folder_exists_beside",
+-        "ui.work_items_new_project_name_empty",
+         "ui.work_items_new_project_name_too_long",
+         "ui.work_items_new_project_name_separator",
+         "ui.work_items_new_project_name_unusable",
+         "ui.work_items_new_project_failed",
+         "ui.work_items_new_project_failed_beside",
+         "ui.work_items_baseline_folder",
+         "ui.work_items_baseline_result_line",
+         "ui.work_items_baseline_result_saved",
+         "ui.work_items_baseline_result_first",
+         "ui.work_items_baseline_result_project_saved",
+         "ui.work_items_baseline_applied",
+         "ui.work_items_baseline_started_summary",
+         "ui.work_items_baseline_git_absent",
+         "ui.work_items_baseline_git_upgrade_cause",
+         "ui.work_items_baseline_git_install_system",
+         "ui.work_items_baseline_git_install_windows",
++        "ui.work_items_baseline_install_link",
+         "ui.work_items_baseline_git_write_refused",
+         "ui.work_items_baseline_git_write_unverified",
+         "ui.work_items_baseline_git_install_reopen_outcome",
+         "ui.work_items_baseline_history",
+         "ui.work_items_baseline_commit_label",
+     ] {
+         let en = ui::i18n::Locale::for_language("en").text(id);
+         let zh = ui::i18n::Locale::for_language("zh").text(id);
+@@ -976,28 +982,59 @@ fn an_applied_baseline_shows_its_result_first_at_1024x720() {
+         let output = settle_dialog(&mut host, language, size);
+         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+         let ready = ui::scenario::rect_of("dialog:report:baseline_applied").expect("the result is shown first");
+         assert!(screen.contains_rect(ready), "{language}: the ready result is visible at 1024x720: {ready:?}");
+         assert!(says(&output, words.text("ui.work_items_baseline_applied")));
+         for (id, value) in [
+             ("ui.work_items_baseline_folder", root.display().to_string()),
+             ("ui.work_items_baseline_result_line", "main".to_owned()),
+-            ("ui.work_items_baseline_result_saved", words.text("ui.work_items_baseline_result_saved").to_owned()),
++            ("ui.work_items_baseline_result_saved", words.text("ui.work_items_baseline_result_first").to_owned()),
+         ] {
+             let label = words.text(id);
+             let row = ui::scenario::rect_of(&format!("dialog:row:{label}"))
+                 .unwrap_or_else(|| panic!("{language}: {label:?} has a row"));
+             assert!(screen.contains_rect(row), "{language}: {label:?} is visible at 1024x720: {row:?}");
+             assert!(says(&output, &value), "{language}: {label:?} shows {value:?}: {:?}", accessible_texts(&output));
+         }
+         assert_close_step(&mut host, language, size);
+     }
+ }
+ 
++/// A baseline on top of existing history saves the project files as a new version: the saved
++/// point says so, and its value (not only its label) is asserted.
++#[test]
++fn an_applied_project_files_baseline_shows_its_saved_point() {
++    for language in ["en", "zh"] {
++        let words = Words(language);
++        let mut host = Host::new();
++        host.app.preferences.language = language.into();
++        let repo = host.root.join("applied-project-files");
++        init_repository(&repo);
++        let design = repo.join("Part.sc");
++        host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
++        host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
++        let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
++        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++        assert!(baseline.plan.as_ref().unwrap().project_files_commit());
++        enter_identity(&mut baseline);
++        host.app.new_project_baseline = Some(baseline);
++        let size = egui::vec2(1024.0, 720.0);
++        settle_dialog(&mut host, language, size);
++        click_dialog(&mut host, language, size, "dialog:ok");
++        let output = settle_dialog(&mut host, language, size);
++        let label = words.text("ui.work_items_baseline_result_saved");
++        let row = ui::scenario::rect_of(&format!("dialog:row:{label}")).expect("the saved-point row is laid out");
++        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(row));
++        assert!(says(&output, words.text("ui.work_items_baseline_result_project_saved")),
++            "{language}: the saved point states the project files are saved: {:?}", accessible_texts(&output));
++        assert_close_step(&mut host, language, size);
++    }
++}
++
+ #[test]
+ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
+     for language in ["en", "zh"] {
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project("FitDialog");
+         assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+         std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index 2adda7a6..d97fd7bd 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -53,26 +53,25 @@
+     "ui.work_items_baseline_not_found": "No version history was created. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_not_saved": "Your name and email were not saved. Review the form, then choose “{action}”.",
+     "ui.work_items_baseline_history_not_created": "No version history was created.",
+     "ui.work_items_baseline_project_files_not_saved": "The project files were not saved to version history.",
+     "ui.work_items_baseline_retry_project_files": "The project files were not saved to version history. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_identity_not_saved": "Your name and email were not saved.",
+     "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
+     "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
+-    "ui.work_items_new_project_inside_project": "This folder is inside the IntCAD project at {folder}. Choose a folder outside it.",
+-    "ui.work_items_new_project_inside_project_beside": "This design is already in the IntCAD project at {folder}. Close this window and keep working in it.",
+-    "ui.work_items_new_project_inside_version_history": "This folder is inside another folder that already keeps its own version history ({folder}). Choose a folder outside it.",
++    "ui.work_items_new_project_inside_project": "The project folder would be inside the IntCAD project at {folder}. Choose a folder outside it.",
++    "ui.work_items_new_project_inside_project_beside": "This design is already in the IntCAD project at {folder}. Close this window and keep working in that project.",
++    "ui.work_items_new_project_inside_version_history": "The project folder would be inside another folder that already keeps its own version history ({folder}). Choose a folder outside it.",
+     "ui.work_items_new_project_inside_version_history_beside": "The folder holding this design is inside a larger folder that keeps version history ({folder}). Save the design at that folder's top level or in a folder outside it, then try again.",
+-    "ui.work_items_new_project_folder_exists": "A folder with this name already exists in the chosen folder. Choose another name or folder.",
+-    "ui.work_items_new_project_folder_exists_beside": "This design's folder already has unfinished project files (.intcad). Move or remove them, then try again.",
+-    "ui.work_items_new_project_name_empty": "Enter a name for the project.",
++    "ui.work_items_new_project_folder_exists": "A file or folder with this name already exists in the chosen folder. Choose another name or folder.",
++    "ui.work_items_new_project_folder_exists_beside": "This design's folder already has unfinished project files. Move or remove them (see Technical details), then try again.",
+     "ui.work_items_new_project_name_too_long": "The name is too long. Use at most {max} characters.",
+-    "ui.work_items_new_project_name_separator": "The name cannot contain “/” or “\\”.",
+-    "ui.work_items_new_project_name_unusable": "This name cannot be used on this computer. Choose another name.",
++    "ui.work_items_new_project_name_separator": "The name cannot contain “/” or “\\”, or be only dots.",
++    "ui.work_items_new_project_name_unusable": "This name cannot be used in a project that may be opened on Windows. Choose another name.",
+     "ui.work_items_new_project_failed": "The project could not be created. See Technical details for the reason, then change the name or folder and try again.",
+     "ui.work_items_new_project_failed_beside": "Project files could not be added beside this design. See Technical details for the reason, then try again.",
+     "ui.work_items_setup_action": "Set up version history",
+     "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes.",
+     "ui.work_items_baseline_not_on_normal_line": "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “{check}” to check again."
+   },
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+@@ -128,25 +127,24 @@
+     "ui.work_items_baseline_not_found": "尚未创建版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_not_saved": "姓名和邮箱未保存。请检查表单，然后选择“{action}”。",
+     "ui.work_items_baseline_history_not_created": "尚未创建版本历史。",
+     "ui.work_items_baseline_project_files_not_saved": "项目文件未保存到版本历史。",
+     "ui.work_items_baseline_retry_project_files": "项目文件未保存到版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_identity_not_saved": "姓名和邮箱未保存。",
+     "ui.work_items_baseline_close_next": "请选择“{cancel}”。",
+     "ui.work_items_baseline_set_up_history_next": "请选择“{cancel}”，然后为此项目设置版本历史。",
+-    "ui.work_items_new_project_inside_project": "此文件夹位于 IntCAD 项目 {folder} 内。请选择该项目以外的文件夹。",
+-    "ui.work_items_new_project_inside_project_beside": "此设计已位于 IntCAD 项目 {folder} 内。请关闭此窗口，继续在该项目中工作。",
+-    "ui.work_items_new_project_inside_version_history": "此文件夹位于另一个已保存自身版本历史的文件夹（{folder}）内。请选择该文件夹以外的文件夹。",
++    "ui.work_items_new_project_inside_project": "新项目文件夹将位于 IntCAD 项目 {folder} 内。请选择该项目以外的文件夹。",
++    "ui.work_items_new_project_inside_project_beside": "此设计已位于 IntCAD 项目 {folder} 内。请关闭此窗口，并在该项目中继续工作。",
++    "ui.work_items_new_project_inside_version_history": "新项目文件夹将位于另一个已保存自身版本历史的文件夹（{folder}）内。请选择该文件夹以外的文件夹。",
+     "ui.work_items_new_project_inside_version_history_beside": "此设计所在的文件夹位于一个更大的、已保存版本历史的文件夹（{folder}）内。请将设计保存到该文件夹的顶层或该文件夹以外的位置，然后重试。",
+-    "ui.work_items_new_project_folder_exists": "所选文件夹中已有同名文件夹。请换一个名称或文件夹。",
+-    "ui.work_items_new_project_folder_exists_beside": "此设计所在的文件夹中已有未完成的项目文件（.intcad）。请移走或删除后重试。",
+-    "ui.work_items_new_project_name_empty": "请输入项目名称。",
++    "ui.work_items_new_project_folder_exists": "所选文件夹中已有同名文件或文件夹。请换一个名称或文件夹。",
++    "ui.work_items_new_project_folder_exists_beside": "此设计所在的文件夹中已有未完成的项目文件。请移走或删除（见“技术详情”），然后重试。",
+     "ui.work_items_new_project_name_too_long": "名称过长。请最多使用 {max} 个字符。",
+-    "ui.work_items_new_project_name_separator": "名称不能包含“/”或“\\”。",
+-    "ui.work_items_new_project_name_unusable": "此名称无法在此电脑上使用。请换一个名称。",
++    "ui.work_items_new_project_name_separator": "名称不能包含“/”或“\\”，也不能只由点组成。",
++    "ui.work_items_new_project_name_unusable": "此名称无法用于可能在 Windows 上打开的项目。请换一个名称。",
+     "ui.work_items_new_project_failed": "无法创建项目。请在“技术详情”中查看原因，修改名称或文件夹后重试。",
+     "ui.work_items_new_project_failed_beside": "无法在此设计旁添加项目文件。请在“技术详情”中查看原因，然后重试。",
+     "ui.work_items_setup_action": "设置版本历史",
+     "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。",
+     "ui.work_items_baseline_not_on_normal_line": "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“{check}”再次检查。"
+   }
+ }
+diff --git a/desktop/crates/project/src/project/mod.rs b/desktop/crates/project/src/project/mod.rs
+index e68e517f..dd6b8b73 100644
+--- a/desktop/crates/project/src/project/mod.rs
++++ b/desktop/crates/project/src/project/mod.rs
+@@ -135,16 +135,18 @@ impl ProjectError {
+ 
+     /// The typed reason a person can act on, decided when the refusal was decided.
+     pub fn refusal(&self) -> Refusal {
+         match self {
+             Self::TargetExists { .. } => Refusal::FolderExists,
+             Self::AlreadyInProject { path } => Refusal::AlreadyInProject { folder: path.clone() },
+             Self::InsideProject { folder } => Refusal::InsideProject { folder: folder.clone() },
+             Self::InsideVersionHistory { folder } => Refusal::InsideVersionHistory { folder: folder.clone() },
++            // The window disables Create for an empty name, so it never shows that refusal.
++            Self::Name { rule: NameRule::Empty, .. } => Refusal::Other,
+             Self::Name { rule, .. } => Refusal::Name { rule: *rule },
+             _ => Refusal::Other,
+         }
+     }
+ }
+ 
+ /// The ordinary spelling of a project folder. On Windows a verbatim path is reduced to the form
+ /// Git and the page can use; a folder that only the verbatim API can name is refused.
+@@ -737,18 +739,20 @@ pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
+     let Some(root) = design.parent() else {
+         return Err(ProjectError::Io { path: design.display().to_string(), message: "the design has no folder".into() });
+     };
+     if let Some(project) = Project::locate(root) {
+         return Err(ProjectError::AlreadyInProject { path: project.display().to_string() });
+     }
+     let folder = root.join(FOLDER);
+     let building = root.join(format!("{FOLDER}.new"));
+-    if folder.exists() || building.exists() {
+-        return Err(ProjectError::TargetExists { path: folder.display().to_string() });
++    // Name the path that actually exists: a half-written `.intcad.new` is not `.intcad`.
++    let existing = [&folder, &building].into_iter().find(|path| path.exists());
++    if let Some(path) = existing {
++        return Err(ProjectError::TargetExists { path: path.display().to_string() });
+     }
+     // A design already inside a repository rooted at its own folder is allowed (the project is
+     // that repository); a design in a subfolder of a larger repository is ambiguous and is
+     // refused before `.intcad/` or any Spec file is written.
+     refuse_nested_repository(root, true)?;
+     let name = design.file_stem().and_then(|stem| stem.to_str()).map(str::trim).filter(|stem| !stem.is_empty()).unwrap_or("design").to_string();
+     let specs = match build_project(root, &building, &name, &design) {
+         Ok(specs) => specs,
+diff --git a/desktop/crates/project/tests/project_refusals.rs b/desktop/crates/project/tests/project_refusals.rs
+index 3150eb56..7937614c 100644
+--- a/desktop/crates/project/tests/project_refusals.rs
++++ b/desktop/crates/project/tests/project_refusals.rs
+@@ -33,21 +33,27 @@ fn create_and_attach_decide_each_refusal_by_type() {
+     assert!(!outer_root.join("Inner").exists());
+ 
+     let taken = temp.join("Taken");
+     fs::create_dir(&taken).unwrap();
+     let exists = project::create(&temp, "Taken", "Taken").unwrap_err();
+     assert_eq!(exists.refusal(), Refusal::FolderExists);
+     assert!(exists.to_string().contains("already exists"), "{exists}");
+ 
++    // The window disables Create for an empty name, so it maps to Other there; the project
++    // layer still carries the typed rule for the CLI.
++    let empty = project::create(&temp, "", "").unwrap_err();
++    assert!(matches!(empty, ProjectError::Name { rule: NameRule::Empty, .. }), "{empty}");
++    assert_eq!(empty.refusal(), Refusal::Other);
+     let long = "n".repeat(project::MAX_NAME_CHARS + 1);
+     for (name, design, rule) in [
+-        ("", "", NameRule::Empty),
+         (long.as_str(), "", NameRule::TooLong { max: project::MAX_NAME_CHARS }),
+         ("Bad/Name", "", NameRule::PathSeparator),
++        (".", "", NameRule::PathSeparator),
++        ("..", "", NameRule::PathSeparator),
+         ("Named", "CON", NameRule::UnusableHere),
+     ] {
+         let error = project::create(&temp, name, design).unwrap_err();
+         assert_eq!(error.refusal(), Refusal::Name { rule }, "{name:?}/{design:?}");
+     }
+ 
+     let repo = temp.join("versioned");
+     fs::create_dir(&repo).unwrap();
+@@ -90,16 +96,30 @@ fn create_and_attach_decide_each_refusal_by_type() {
+     fs::create_dir(&unfinished).unwrap();
+     fs::write(unfinished.join(".intcad"), b"half-written").unwrap();
+     let unfinished_design = unfinished.join("Unfinished.sc");
+     fs::write(&unfinished_design, b"design").unwrap();
+     let refused = project::attach(&unfinished_design).unwrap_err();
+     assert_eq!(refused.refusal(), Refusal::FolderExists);
+     assert!(!unfinished.join("requirements.md").exists());
+ 
++    // Only a half-written `.intcad.new` exists: Technical details must name that path, not `.intcad`.
++    let half = temp.join("half-written");
++    fs::create_dir(&half).unwrap();
++    fs::create_dir(half.join(".intcad.new")).unwrap();
++    let half_design = half.join("Half.sc");
++    fs::write(&half_design, b"design").unwrap();
++    let refused = project::attach(&half_design).unwrap_err();
++    assert_eq!(refused.refusal(), Refusal::FolderExists);
++    match &refused {
++        ProjectError::TargetExists { path } => assert!(path.ends_with(".intcad.new"), "{path}"),
++        other => panic!("expected the existing path: {other}"),
++    }
++    assert!(refused.to_string().contains(".intcad.new"), "{refused}");
++
+     let missing = temp.join("missing-parent");
+     let io = project::create(&missing, "Inner", "Inner").unwrap_err();
+     assert_eq!(io.refusal(), Refusal::Other);
+     assert!(!missing.join("Inner").exists());
+ 
+     // A broken `.git` file is an inspection failure with its own text, not guessed as a folder
+     // that keeps version history.
+     let broken = temp.join("broken");
+diff --git a/desktop/crates/ui-egui/src/new_project.rs b/desktop/crates/ui-egui/src/new_project.rs
+index 957712f8..36d670ba 100644
+--- a/desktop/crates/ui-egui/src/new_project.rs
++++ b/desktop/crates/ui-egui/src/new_project.rs
+@@ -113,34 +113,34 @@ fn attach(app: &mut SolveApp, design: &str) -> Result<String, ProjectError> {
+ 
+ /// The short explanation and next action for a refusal. No Git term appears: a folder that keeps
+ /// version history is described by what it means for the person choosing a place.
+ fn explanation(refusal: &Refusal, beside: bool) -> String {
+     let folder = |id: &str, folder: &str| crate::i18n::format(id, &[("folder", folder)]);
+     match (refusal, beside) {
+         (Refusal::FolderExists, false) => crate::i18n::tr("ui.work_items_new_project_folder_exists").to_owned(),
+         (Refusal::FolderExists, true) => crate::i18n::tr("ui.work_items_new_project_folder_exists_beside").to_owned(),
+-        (Refusal::AlreadyInProject { folder: root }, _) | (Refusal::InsideProject { folder: root }, true) => {
++        (Refusal::AlreadyInProject { folder: root }, _) => {
+             folder("ui.work_items_new_project_inside_project_beside", root)
+         }
+-        (Refusal::InsideProject { folder: root }, false) => folder("ui.work_items_new_project_inside_project", root),
++        // Only Create reaches this refusal; beside a design finds the project and says so.
++        (Refusal::InsideProject { folder: root }, _) => folder("ui.work_items_new_project_inside_project", root),
+         (Refusal::InsideVersionHistory { folder: root }, false) => {
+             folder("ui.work_items_new_project_inside_version_history", root)
+         }
+         (Refusal::InsideVersionHistory { folder: root }, true) => {
+             folder("ui.work_items_new_project_inside_version_history_beside", root)
+         }
+-        (Refusal::Name { rule: NameRule::Empty }, _) => crate::i18n::tr("ui.work_items_new_project_name_empty").to_owned(),
+         (Refusal::Name { rule: NameRule::TooLong { max } }, _) => {
+             crate::i18n::format("ui.work_items_new_project_name_too_long", &[("max", &max.to_string())])
+         }
+         (Refusal::Name { rule: NameRule::PathSeparator }, _) => {
+             crate::i18n::tr("ui.work_items_new_project_name_separator").to_owned()
+         }
+-        (Refusal::Name { rule: NameRule::UnusableHere }, _) => {
++        (Refusal::Name { rule: NameRule::Empty | NameRule::UnusableHere }, _) => {
+             crate::i18n::tr("ui.work_items_new_project_name_unusable").to_owned()
+         }
+         (Refusal::Other, false) => crate::i18n::tr("ui.work_items_new_project_failed").to_owned(),
+         (Refusal::Other, true) => crate::i18n::tr("ui.work_items_new_project_failed_beside").to_owned(),
+     }
+ }
+ 
+ /// Draw the window when it is open. Called once per frame.

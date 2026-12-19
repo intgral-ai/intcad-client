@@ -1,0 +1,1684 @@
+fd2e8636 Update the restart guidance locale inventory hash
+6f3cf215 Present freshly verified setup status as information
+331b905f Use one restart step for Git blockers and read reopened setup afresh
+1bc3ebb5 Distinguish an unreadable Git version from missing or old Git
+1b27c5ec Test restart-only Git guidance and fresh setup after an interrupted write
+ desktop/SOURCES.tsv                                |   2 +-
+ .../src/assistant_web/new_project_tests.rs         | 326 +++++++++++++--------
+ .../assets/locales/pending/work-items-project.json |  26 +-
+ desktop/crates/project/src/work_items/git.rs       |  76 ++++-
+ desktop/crates/project/src/work_items/situation.rs |  28 +-
+ desktop/crates/project/src/work_items/store.rs     |   2 +-
+ desktop/crates/project/tests/page_error_summary.rs |  21 +-
+ desktop/crates/ui-egui/src/new_project_baseline.rs | 135 ++++++---
+ desktop/packages/assistant-web/src/host.ts         |   2 +-
+ 9 files changed, 420 insertions(+), 198 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 2a85fd28..cb52ee98 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1237,21 +1237,21 @@ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476
+ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8ceabbcb83aa82db377bfe5b2685628e1a7ec57300	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	98cb6ec738ee8d046093ae87901a251aa69896bf2d350bbfc879c8f7321aca46	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	2fd73a29d4f44066a63ed7ba23d2cc716c9a9897f41a7c68a42339fef1778dee	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-project.json	-	fd910e35db9a24c0720f5012c7caaaf3b00866d8ec1b1a4182a9f2f186813716	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index b8432620..ce7d0e75 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -1552,127 +1552,82 @@ fn new_project_check_again_with_missing_git_says_so_and_recovers() {
+ #[test]
+ fn new_project_check_again_git_missing_child() {
+     if std::env::var_os("INTCAD_CHECK_GIT_MISSING_CHILD").is_none() {
+         return;
+     }
+     use std::os::unix::fs::PermissionsExt;
+ 
+     let git_dir = PathBuf::from(std::env::var_os("INTCAD_GIT_DIR").expect("the parent names the fake Git directory"));
+     let real = PathBuf::from(std::env::var_os("INTCAD_REAL_GIT").expect("the parent names the real Git"));
+     for language in ["en", "zh"] {
+-        let (summary, still, not_found, create) = if language == "zh" {
+-            (
+-                "未安装 Git 或 Git 不可用。",
+-                "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“检查”。",
+-                "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+-                "创建仓库和基线",
+-            )
+-        } else {
+-            (
+-                "Git is not installed or is unavailable.",
+-                "It still could not be checked because Git is not installed. Install Git, then choose “Check again”.",
+-                "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+-                "Create repository and baseline",
+-            )
+-        };
+         let size = egui::vec2(1400.0, 1000.0);
+         let git_path = git_dir.join("git");
+         let hidden_git = git_dir.join("disabled-git");
++        let mut host = Host::new();
++        host.app.preferences.language = language.into();
++        host.ctx.set_os(egui::os::OperatingSystem::Windows);
++        let root = host.project("CheckGitMissing");
++        assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
++        std::fs::write(root.join(".git/intcad-work-items"), b"blocked").unwrap();
++        ui::new_project_baseline::open(&mut host.app, &root);
++        enter_identity(host.app.new_project_baseline.as_mut().unwrap());
++        settle_dialog(&mut host, language, size);
++        click_dialog(&mut host, language, size, "dialog:ok");
++        settle_dialog(&mut host, language, size);
++        std::fs::remove_file(&git_path).unwrap();
++        click_dialog(&mut host, language, size, "dialog:check_again");
++        assert_git_install_step(&mut host, language, GitInstallCase::Missing, true, egui::os::OperatingSystem::Windows);
++        std::fs::write(&git_path, format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display())).unwrap();
++        std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o755)).unwrap();
++        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
++
++        let os = egui::os::OperatingSystem::Nix;
+         let mut initial = Host::new();
++        initial.ctx.set_os(os);
+         let initial_root = initial.project("GitGoneBeforeCreate");
+         let mut baseline = ui::new_project_baseline::Baseline::new(&initial_root);
+         enter_identity(&mut baseline);
+         assert!(baseline.ready());
+         initial.app.new_project_baseline = Some(baseline);
+         settle_dialog(&mut initial, language, size);
+         std::fs::rename(&git_path, &hidden_git).unwrap();
+         click_dialog(&mut initial, language, size, "dialog:ok");
+-        let install = if language == "zh" {
+-            "请为此系统安装最新版 Git，然后重启 IntCAD。"
+-        } else {
+-            "Install a current version of Git for this system, then restart IntCAD."
+-        };
+-        let output = settle_dialog(&mut initial, language, size);
+-        assert!(says(&output, summary));
+-        assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
+-        assert_dialog_step(&mut initial, language, size, install, None);
+-        click_dialog(&mut initial, language, size, "dialog:cancel");
+-        assert!(initial.app.new_project_baseline.is_none());
++        assert_git_install_step(&mut initial, language, GitInstallCase::Missing, false, os);
+         assert!(!initial_root.join(".git").exists());
+         std::fs::rename(&hidden_git, &git_path).unwrap();
+ 
+         for explicit_form in [false, true] {
+             let mut identity = Host::new();
++            identity.ctx.set_os(os);
+             let root = identity.project("GitGoneBeforeSave");
+             assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+             assert!(git(&root, &["add", "--all"]).status.success());
+             assert!(
+                 git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"])
+                     .status.success()
+             );
+             if explicit_form {
+                 ui::new_project_baseline::open_identity(&mut identity.app, &root);
+             } else {
+                 ui::new_project_baseline::open(&mut identity.app, &root);
+             }
+             let baseline = identity.app.new_project_baseline.as_mut().unwrap();
+             assert!(baseline.identity_only());
+             enter_identity(baseline);
+             settle_dialog(&mut identity, language, size);
+             std::fs::rename(&git_path, &hidden_git).unwrap();
+             click_dialog(&mut identity, language, size, "dialog:ok");
+-            let output = settle_dialog(&mut identity, language, size);
+-            assert!(says(&output, summary));
+-            assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
+-            assert_dialog_step(&mut identity, language, size, install, None);
+-            click_dialog(&mut identity, language, size, "dialog:cancel");
+-            assert!(identity.app.new_project_baseline.is_none());
++            assert_git_install_step(&mut identity, language, GitInstallCase::Missing, false, os);
+             std::fs::rename(&hidden_git, &git_path).unwrap();
+             assert!(!git(&root, &["config", "--local", "user.name"]).status.success());
+         }
+ 
+-        let mut host = Host::new();
+-        host.app.preferences.language = language.into();
+-        let root = host.project(&format!("CheckGitMissing{}", if language == "zh" { "Zh" } else { "En" }));
+-        assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+-        std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+-        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+-        enter_identity(&mut baseline);
+-        host.app.new_project_baseline = Some(baseline);
+-        settle_dialog(&mut host, language, size);
+-        click_dialog(&mut host, language, size, "dialog:ok");
+-        settle_dialog(&mut host, language, size);
+-
+-        // Git disappears: the only executable on PATH is removed, so the next read is a real
+-        // "not found" rather than a failed Git command.
+-        std::fs::remove_file(git_dir.join("git")).unwrap();
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let output = settle_dialog(&mut host, language, size);
+-        assert!(!says(&output, summary), "{language}: the write outcome owns the summary");
+-        assert!(says(&output, still), "{language}: the still-unreadable step names the Git cause and Check again: {:?}", accessible_texts(&output));
+-        assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again stays offered");
+-        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled");
+-        assert!(ui::scenario::rect_of("dialog:report:baseline_install").is_none(), "{language}: the confirm failure owns the single next step");
+-        assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no preview next step competes");
+-        let git = git_dir.join("git");
+-        std::fs::write(&git, format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display())).unwrap();
+-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+-
+-        let checked = assert_dialog_step(&mut host, language, size, still, Some("dialog:check_again")).unwrap();
+-        assert!(says(&checked, not_found), "{language}: restoring Git lets the check report no baseline: {:?}", accessible_texts(&checked));
+-        assert!(says(&checked, create), "{language}: the result names the Create control");
+-        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+-        assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+-        std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
+-        assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
+-        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+-        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ #[test]
+ fn new_project_missing_git_is_reported_by_error_kind() {
+     let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
+     std::fs::create_dir_all(&empty).unwrap();
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
+         .env("INTCAD_MISSING_GIT_CHILD", "1")
+@@ -1705,119 +1660,275 @@ fn new_project_missing_git_child() {
+     assert!(root.join("NoGit.sc").is_file());
+     let baseline = ui::new_project_baseline::Baseline::new(&root);
+     assert!(baseline.git_missing, "the missing executable is recognised by error kind");
+     assert!(baseline.plan.is_none());
+     assert!(!root.join(".git").exists());
+ 
+     for language in ["en", "zh"] {
+         for os in [egui::os::OperatingSystem::Windows, egui::os::OperatingSystem::Nix] {
+             host.ctx.set_os(os);
+             ui::new_project_baseline::open(&mut host.app, &root);
+-            assert_git_install_step(&mut host, language, false, os);
++            assert_git_install_step(&mut host, language, GitInstallCase::Missing, false, os);
+         }
+     }
+ 
+     // Without Git, an IntCAD project marker still makes the target root ambiguous.
+     let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
+     assert!(error.to_string().contains("IntCAD project") || error.to_string().contains("inside another project"), "{error}");
+     assert!(!root.join("Nested").exists(), "no nested project is written");
+ }
+ 
+-fn assert_git_install_step(host: &mut Host, language: &str, outdated: bool, os: egui::os::OperatingSystem) {
++#[derive(Clone, Copy)]
++enum GitInstallCase {
++    Missing,
++    Old,
++    Unknown(&'static str),
++}
++
++fn assert_git_install_step(
++    host: &mut Host, language: &str, cause: GitInstallCase, unresolved: bool, os: egui::os::OperatingSystem,
++) {
+     let size = egui::vec2(1024.0, 720.0);
+     let zh = language == "zh";
+     let windows = os == egui::os::OperatingSystem::Windows;
+-    let summary = match (zh, outdated) {
+-        (true, true) => "此电脑上的 Git 版本为 2.25.9，版本过旧，无法用于版本历史。未写入任何内容。",
+-        (false, true) => "This computer has Git 2.25.9, which is too old for version history. Nothing was written.",
+-        (true, false) => "未安装 Git 或 Git 不可用。",
+-        (false, false) => "Git is not installed or is unavailable.",
++    let cause_text = match (zh, cause) {
++        (true, GitInstallCase::Old) => "此电脑上的 Git 版本为 2.25.9，版本过旧，无法用于版本历史。",
++        (false, GitInstallCase::Old) => "This computer has Git 2.25.9, which is too old for version history.",
++        (true, GitInstallCase::Missing) => "未安装 Git。",
++        (false, GitInstallCase::Missing) => "Git is not installed.",
++        (true, GitInstallCase::Unknown(_)) => "IntCAD 无法确定 Git 的版本。",
++        (false, GitInstallCase::Unknown(_)) => "IntCAD could not determine the Git version.",
+     };
+-    let next = match (zh, windows) {
++    let summary = match (zh, unresolved, cause) {
++        (true, true, _) => format!("IntCAD 无法确认此文件夹中写入了哪些内容。{cause_text}"),
++        (false, true, _) => format!("IntCAD could not verify what was written to this folder. {cause_text}"),
++        (_, false, GitInstallCase::Missing) => cause_text.to_owned(),
++        (true, false, _) => format!("{cause_text}未写入任何内容。"),
++        (false, false, _) => format!("{cause_text} Nothing was written."),
++    };
++    let install = match (zh, windows) {
+         (true, true) => "请使用默认选项安装最新版 Git for Windows，然后重启 IntCAD。",
+         (false, true) => "Install the current Git for Windows using the default options, then restart IntCAD.",
+         (true, false) => "请为此系统安装最新版 Git，然后重启 IntCAD。",
+         (false, false) => "Install a current version of Git for this system, then restart IntCAD.",
+     };
++    let next = if unresolved {
++        if zh {
++            format!("{install}重新打开此项目，并在工作项面板中查看设置状态。如果面板仍提供设置入口，请重新打开设置。")
++        } else {
++            format!("{install} Open this project again and check its setup in Work Items. If setup is still offered, open it again.")
++        }
++    } else {
++        install.to_owned()
++    };
+     let versions = if zh {
+         "版本历史需要 Git 2.26 或更高版本。在工作项面板中记录更改（例如定义、目标和任务）需要 Git 2.34 或更高版本。"
+     } else {
+         "Version history needs Git 2.26 or later. Recording changes in the Work Items panel, such as definitions, goals and tickets, needs Git 2.34 or later."
+     };
+     let urls = |output: &egui::FullOutput| output.platform_output.commands.iter()
+         .filter_map(|command| match command {
+             egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+             _ => None,
+         }).collect::<Vec<_>>();
+     for _ in 0..2 {
+         let frame = host.dialog_frame(language, size, Vec::new());
+         assert!(urls(&frame).is_empty(), "no automatic navigation");
+     }
+     let output = settle_dialog(host, language, size);
+-    assert!(says(&output, summary), "{language}: {summary}: {:?}", accessible_texts(&output));
++    assert!(says(&output, &summary), "{language}: {summary}: {:?}", accessible_texts(&output));
+     assert!(says(&output, versions), "{language}: {versions}: {:?}", accessible_texts(&output));
+     assert!(accessible_texts(&output).iter().all(|text| !text.contains("PATH")));
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0));
+-    assert!(ui::scenario::handle_at("dialog:check_again").is_none());
+-    assert!(ui::scenario::rect_of("dialog:details_text:baseline_error").is_none());
++    for handle in ["dialog:ok", "dialog:check_again", "dialog:refresh_preview"] {
++        assert!(ui::scenario::handle_at(handle).is_none(), "{handle}");
++    }
++    let close = if zh { "关闭" } else { "Close" };
++    assert_eq!(button_enabled(&output, close), Some(true));
++    assert!(accessible_texts(&output).iter().all(|text| {
++        !text.contains("Check again") && !text.contains("检查”") && !text.contains("0.0.0")
++    }));
++    let details = if unresolved { "baseline_confirm_error" } else { "baseline_error" };
++    assert!(ui::scenario::rect_of(&format!("dialog:details_text:{details}")).is_none());
+     let link = "dialog:baseline:git_for_windows";
+     if windows {
+         let label = if zh {
+             "打开 Git for Windows 官方网站（gitforwindows.org）"
+         } else {
+             "Open the Git for Windows website (gitforwindows.org)"
+         };
+         assert!(says(&output, label));
+         let at = ui::scenario::handle_at(link).expect("the official download link is visible");
+         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(at));
+         assert_eq!(urls(&click_dialog(host, language, size, link)), ["https://gitforwindows.org/"]);
+         assert!(urls(&settle_dialog(host, language, size)).is_empty(), "one click opens exactly once");
+     } else {
+         assert!(ui::scenario::handle_at(link).is_none());
+     }
+-    let needle = if outdated { "Work Items needs Git" } else { "could not run" };
+-    let raw = check_folded_details(host, language, "baseline_error", needle);
+-    assert!(raw.contains(needle) && raw.contains("Git"));
+-    assert_dialog_step(host, language, size, next, None);
++    let needle = match cause {
++        GitInstallCase::Old => "Work Items needs Git",
++        GitInstallCase::Missing => "could not run",
++        GitInstallCase::Unknown(raw) => raw,
++    };
++    let raw = check_folded_details(host, language, details, needle);
++    assert!(raw.contains(needle));
++    assert_dialog_step(host, language, size, &next, None);
+     click_dialog(host, language, size, "dialog:cancel");
+     assert!(host.app.new_project_baseline.is_none());
+ }
+ 
+ #[cfg(unix)]
+ #[test]
+ fn new_project_outdated_git_disables_confirm_before_any_write() {
++    run_git_version_child("new_project_outdated_git_child");
++}
++
++#[cfg(unix)]
++#[test]
++fn new_project_unknown_git_version_uses_restart_without_guessing() {
++    run_git_version_child("new_project_unknown_git_version_child");
++}
++
++#[cfg(unix)]
++fn run_git_version_child(test: &str) {
+     use std::os::unix::fs::PermissionsExt;
+     let dir = Host::new();
+     let wrapper = dir.root.join("git");
+     std::fs::write(&wrapper,
+-        b"#!/bin/sh\nif [ -f \"$INTCAD_OLD_GIT_DIR/old\" ]; then\n\
+-          for last; do :; done\n\
+-          case \"$last\" in version|--version) echo 'git version 2.25.9'; exit 0;; esac\n\
+-          fi\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n").unwrap();
++        b"#!/bin/sh\nfor last; do :; done\n\
++          case \"$last\" in version|--version)\n\
++            if [ -f \"$INTCAD_OLD_GIT_DIR/old\" ]; then echo 'git version 2.25.9'; exit 0; fi\n\
++            if [ -f \"$INTCAD_OLD_GIT_DIR/malformed\" ]; then echo 'git version bad-version-probe'; exit 0; fi\n\
++            if [ -f \"$INTCAD_OLD_GIT_DIR/failed\" ]; then echo 'failed-version-probe' >&2; exit 1; fi\n\
++          ;; esac\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n").unwrap();
+     std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+     let config = dir.root.join("gitconfig");
+     std::fs::write(&config, "").unwrap();
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+-        .args(["--exact", "assistant_web::new_project_tests::new_project_outdated_git_child", "--nocapture", "--test-threads=1"])
++        .args(["--exact", &format!("assistant_web::new_project_tests::{test}"), "--nocapture", "--test-threads=1"])
+         .env("INTCAD_OLD_GIT_DIR", &dir.root)
+         .env("INTCAD_REAL_GIT", real_git())
+         .env("PATH", &dir.root)
+         .env("GIT_CONFIG_GLOBAL", config)
+         .env("GIT_CONFIG_NOSYSTEM", "1")
+         .env_remove("GIT_AUTHOR_NAME").env_remove("GIT_AUTHOR_EMAIL")
+         .env_remove("GIT_COMMITTER_NAME").env_remove("GIT_COMMITTER_EMAIL")
+         .output().unwrap();
+     let stdout = String::from_utf8_lossy(&output.stdout);
+     assert!(output.status.success() && stdout.contains("1 passed"),
+         "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+ }
+ 
++#[cfg(unix)]
++#[test]
++fn new_project_unknown_git_version_child() {
++    let Some(dir) = std::env::var_os("INTCAD_OLD_GIT_DIR").map(PathBuf::from) else { return };
++    let size = egui::vec2(1024.0, 720.0);
++    for language in ["en", "zh"] {
++        for (mode, diagnostic) in [("malformed", "bad-version-probe"), ("failed", "failed-version-probe")] {
++            for at_confirm in [false, true] {
++                let mut host = Host::new();
++                let root = host.project("UnknownGitVersion");
++                let os = egui::os::OperatingSystem::Windows;
++                host.ctx.set_os(os);
++                let marker = dir.join(mode);
++                if !at_confirm {
++                    std::fs::write(&marker, "").unwrap();
++                }
++                ui::new_project_baseline::open(&mut host.app, &root);
++                if at_confirm {
++                    enter_identity(host.app.new_project_baseline.as_mut().unwrap());
++                    settle_dialog(&mut host, language, size);
++                    std::fs::write(&marker, "").unwrap();
++                    click_dialog(&mut host, language, size, "dialog:ok");
++                }
++                let current = host.app.new_project_baseline.as_ref().unwrap();
++                assert_eq!(current.error.as_ref().map(|error| error.situation().code()), Some("git_version_unknown"));
++                assert!(current.confirm_error.is_none());
++                assert!(!root.join(".git").exists());
++                assert_git_install_step(&mut host, language, GitInstallCase::Unknown(diagnostic), false, os);
++                std::fs::remove_file(marker).unwrap();
++            }
++        }
++    }
++}
++
++#[test]
++fn new_project_fresh_setup_can_finish_history_started_before_restart() {
++    for language in ["en", "zh"] {
++        let mut host = Host::new();
++        let root = host.project("HistoryStarted");
++        for args in [
++            &["init", "-q", "-b", "main"][..],
++            &["config", "--local", "user.name", "Test"],
++            &["config", "--local", "user.email", "test@example.invalid"],
++        ] {
++            assert!(git(&root, args).status.success());
++        }
++        assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
++        assert_eq!(host.state()["workItems"]["baselineMissing"], true);
++        ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_setup"}"#).unwrap();
++        let size = egui::vec2(1400.0, 1000.0);
++        let (summary, next) = if language == "zh" {
++            ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“创建仓库和基线”。")
++        } else {
++            ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Create repository and baseline”.")
++        };
++        assert!(says(&settle_dialog(&mut host, language, size), summary));
++        assert_dialog_step(&mut host, language, size, next, Some("dialog:ok"));
++        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
++        assert_close_step(&mut host, language, size);
++    }
++}
++
++#[test]
++fn new_project_fresh_setup_recognizes_history_written_before_restart() {
++    for language in ["en", "zh"] {
++        let mut host = Host::new();
++        let root = host.project("HistoryWritten");
++        let plan = WorkItems::plan_init(&root).unwrap();
++        WorkItems::apply_init_with_identity(&plan, Some(("Test", "test@example.invalid"))).unwrap();
++        let head = git_text(&root, &["rev-parse", "HEAD"]);
++        let state = host.state();
++        assert_eq!(state["workItems"]["baselineMissing"], false);
++        assert!(state["workItemsSetup"].is_null(), "the page does not offer setup after a completed write");
++        ui::new_project_baseline::open(&mut host.app, &root);
++        let size = egui::vec2(1400.0, 1000.0);
++        let summary = if language == "zh" { "版本历史已就绪。" } else { "Version history is ready." };
++        assert!(says(&settle_dialog(&mut host, language, size), summary));
++        assert!(ui::scenario::handle_at("dialog:ok").is_none());
++        assert_close_step(&mut host, language, size);
++        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
++    }
++}
++
++#[test]
++fn new_project_fresh_identity_setup_recognizes_identity_saved_before_restart() {
++    for language in ["en", "zh"] {
++        let mut host = Host::new();
++        let root = host.project("IdentityWritten");
++        let plan = WorkItems::plan_init(&root).unwrap();
++        WorkItems::apply_init_with_identity(&plan, Some(("Test", "test@example.invalid"))).unwrap();
++        WorkItems::set_local_identity(&root, "Saved Name", "saved@example.invalid").unwrap();
++        let head = git_text(&root, &["rev-parse", "HEAD"]);
++        let config = std::fs::read(root.join(".git/config")).unwrap();
++        ui::new_project_baseline::open_identity(&mut host.app, &root);
++        let size = egui::vec2(1400.0, 1000.0);
++        let summary = if language == "zh" { "姓名和邮箱已设置。" } else { "Name and email are already set." };
++        assert!(says(&settle_dialog(&mut host, language, size), summary));
++        assert!(ui::scenario::handle_at("dialog:ok").is_none());
++        assert_close_step(&mut host, language, size);
++        assert_eq!(std::fs::read(root.join(".git/config")).unwrap(), config);
++        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
++    }
++}
++
+ #[cfg(unix)]
+ #[test]
+ fn new_project_outdated_git_child() {
+     fn directory_listing(root: &Path) -> BTreeSet<PathBuf> {
+         let mut paths = BTreeSet::new();
+         for entry in std::fs::read_dir(root).unwrap() {
+             let entry = entry.unwrap();
+             paths.insert(entry.path());
+             if entry.file_type().unwrap().is_dir() {
+                 paths.extend(directory_listing(&entry.path()));
+@@ -1853,21 +1964,20 @@ fn new_project_outdated_git_child() {
+             let before = directory_listing(&root);
+             let config_before = std::fs::read(root.join(".git/config")).ok();
+             if !changed_after_preview {
+                 std::fs::write(&marker, "").unwrap();
+             }
+             ui::new_project_baseline::open(&mut host.app, &root);
+             if changed_after_preview {
+                 let baseline = host.app.new_project_baseline.as_mut().unwrap();
+                 assert_eq!(baseline.identity_only(), existing);
+                 enter_identity(baseline);
+-                assert!(baseline.ready());
+                 settle_dialog(&mut host, language, size);
+                 std::fs::write(&marker, "").unwrap();
+                 click_dialog(&mut host, language, size, "dialog:ok");
+             }
+             assert_eq!(directory_listing(&root), before, "nothing was created");
+             assert_eq!(std::fs::read(root.join(".git/config")).ok(), config_before, "identity was not changed");
+             assert_eq!(root.join(".git").exists(), existing);
+             assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none());
+             if existing && !changed_after_preview {
+                 host.app.preferences.language = language.into();
+@@ -1876,76 +1986,46 @@ fn new_project_outdated_git_child() {
+                 assert_eq!(notice["situation"], "git_too_old", "{state}");
+                 let (summary, next) = if language == "zh" {
+                     ("已安装的 Git 版本过旧。", "请安装较新版本的 Git，然后重启 IntCAD。")
+                 } else {
+                     ("The installed Git is too old.", "Install a newer version of Git, then restart IntCAD.")
+                 };
+                 assert_eq!(notice["summary"], summary);
+                 assert_eq!(notice["next"], next);
+                 assert!(notice["details"].as_str().unwrap().contains("2.25.9"));
+             }
+-            assert_git_install_step(&mut host, language, true, os);
++            assert_git_install_step(&mut host, language, GitInstallCase::Old, false, os);
+             std::fs::remove_file(&marker).unwrap();
+         }
+ 
+         let mut host = Host::new();
++        host.ctx.set_os(egui::os::OperatingSystem::Windows);
+         let root = host.project("OldGitDuringVerification");
+         assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+         let blocker = root.join(".git/intcad-work-items");
+         std::fs::write(&blocker, "").unwrap();
+         ui::new_project_baseline::open(&mut host.app, &root);
+         enter_identity(host.app.new_project_baseline.as_mut().unwrap());
+         settle_dialog(&mut host, language, size);
+         click_dialog(&mut host, language, size, "dialog:ok");
+         assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_some());
+         std::fs::write(&marker, "").unwrap();
+         let first_check = if language == "zh" {
+             "请选择“检查”查看已写入的内容，然后再重试。"
+         } else {
+             "Choose “Check again” to see what was written before trying again."
+         };
+-        let output = assert_dialog_step(&mut host, language, size, first_check, Some("dialog:check_again")).unwrap();
+-        let (busy, old, missing) = if language == "zh" {
+-            (
+-                "另一个程序正在使用此项目。没有丢失任何内容。",
+-                "Git 2.25.9 版本过旧，无法检查已写入的内容。请安装较新版本的 Git，然后选择“检查”。",
+-                "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“检查”。",
+-            )
+-        } else {
+-            (
+-                "Another program is using this project. Nothing was lost.",
+-                "Git 2.25.9 is too old to check what was written. Install a newer version of Git, then choose “Check again”.",
+-                "It still could not be checked because Git is not installed. Install Git, then choose “Check again”.",
+-            )
+-        };
+-        assert!(says(&output, busy));
+-        assert!(ui::scenario::rect_of("dialog:report:baseline_install").is_none());
+-        let wrapper = dir.join("git");
+-        let hidden = dir.join("disabled-git");
+-        std::fs::rename(&wrapper, &hidden).unwrap();
+-        let output = assert_dialog_step(&mut host, language, size, old, Some("dialog:check_again")).unwrap();
+-        assert!(says(&output, busy));
+-        assert!(!accessible_texts(&output).iter().any(|text| text.contains("2.25.9")));
++        assert_dialog_step(&mut host, language, size, first_check, Some("dialog:check_again"));
++        assert_git_install_step(&mut host, language, GitInstallCase::Old, true, egui::os::OperatingSystem::Windows);
+         std::fs::remove_file(&marker).unwrap();
+-        std::fs::rename(&hidden, &wrapper).unwrap();
+-        let output = assert_dialog_step(&mut host, language, size, missing, Some("dialog:check_again")).unwrap();
+         assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
+-        let not_found = if language == "zh" {
+-            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
+-        } else {
+-            "No version history was created. Review the current preview, then choose “Create repository and baseline”."
+-        };
+-        assert!(says(&output, not_found));
+         std::fs::remove_file(blocker).unwrap();
+-        assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
+-        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+-        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ fn assert_preview_failure_is_plain(language: &str) {
+     let (summary, next, close) = if language == "zh" {
+         (
+             "此项目无法用于工作项。",
+             "请解决问题，然后选择“关闭”并重新打开此步骤以重新检查。",
+             "关闭",
+         )
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index ba389a5e..cec63789 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -1,106 +1,116 @@
+ {
+   "en": {
+     "ui.work_items_baseline_title": "Version history",
+     "ui.work_items_baseline_intro": "Review what version history will create in this project. Nothing is written until you confirm.",
+-    "ui.work_items_baseline_git_missing_summary": "Git is not installed or is unavailable.",
+-    "ui.work_items_baseline_git_upgrade_summary": "This computer has Git {version}, which is too old for version history. Nothing was written.",
++    "ui.work_items_baseline_git_absent": "Git is not installed.",
++    "ui.work_items_baseline_git_upgrade_cause": "This computer has Git {version}, which is too old for version history.",
++    "ui.work_items_baseline_git_version_unknown": "IntCAD could not determine the Git version.",
++    "ui.work_items_baseline_git_write_refused": "{cause} Nothing was written.",
++    "ui.work_items_baseline_git_write_unverified": "IntCAD could not verify what was written to this folder. {cause}",
+     "ui.work_items_baseline_git_install_system": "Install a current version of Git for this system, then restart IntCAD.",
+     "ui.work_items_baseline_git_install_windows": "Install the current Git for Windows using the default options, then restart IntCAD.",
++    "ui.work_items_baseline_git_install_reopen_setup": "{install} Open this project again and check its setup in Work Items. If setup is still offered, open it again.",
+     "ui.work_items_baseline_install_link": "Open the Git for Windows website (gitforwindows.org)",
+     "ui.work_items_baseline_git_versions": "Version history needs Git {history} or later. Recording changes in the Work Items panel, such as definitions, goals and tickets, needs Git {recording} or later.",
+     "ui.work_items_baseline_repository": "Repository",
+     "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
+     "ui.work_items_baseline_repository_existing": "This project already has a place to store version history",
+     "ui.work_items_baseline_commit_label": "First baseline",
+     "ui.work_items_baseline_create": "Save the files below as the first version",
+     "ui.work_items_baseline_commit_project": "Save the project files below as a new version",
+     "ui.work_items_baseline_existing": "The project already has a first version",
+     "ui.work_items_baseline_identity_save": "Save name and email",
+     "ui.work_items_baseline_identity_title": "Set name and email",
+     "ui.work_items_baseline_identity_intro": "Set the name and email shown with changes in this project’s version history.",
+     "ui.work_items_baseline_identity_needs_history": "This project does not have a place to save your name and email yet.",
+     "ui.work_items_baseline_identity_applied": "Name and email saved.",
++    "ui.work_items_baseline_identity_already_set": "Name and email are already set.",
+     "ui.work_items_baseline_checkout_branch": "Open a branch in the project, then choose “{check}” to re-read it.",
+     "ui.work_items_baseline_files": "Baseline files",
+     "ui.work_items_baseline_no_files": "No files will be added to the baseline",
+     "ui.work_items_baseline_pending": "Changes that must be reviewed first",
+     "ui.work_items_baseline_exclusions": "Excluded from the baseline",
+     "ui.work_items_baseline_exclusions_note": "Local caches, work in progress, and files not listed above are excluded.",
+     "ui.work_items_baseline_identity": "Your name and email will be saved for this project only.",
+     "ui.work_items_baseline_name": "Name",
+     "ui.work_items_baseline_email": "Email",
+     "ui.work_items_baseline_confirm": "Create repository and baseline",
+     "ui.work_items_baseline_later": "Not now",
+     "ui.work_items_baseline_applied": "Version history is ready.",
++    "ui.work_items_baseline_started_summary": "Version history was started, but the first version has not been saved.",
++    "ui.work_items_baseline_finish_next": "Review the preview, then choose “{action}”.",
+     "ui.work_items_baseline_check_again": "Check again",
+     "ui.work_items_baseline_preview_next": "Fix the cause, then choose “{cancel}” and reopen this step to check again.",
+     "ui.work_items_baseline_identity_fields_next": "Correct the “{name}” and “{email}” fields.",
+     "ui.work_items_baseline_applied_unread_summary": "Version history was created, but it could not be confirmed.",
+     "ui.work_items_baseline_applied_unread_next": "Choose “{check}” to confirm it. Nothing else will be written.",
+     "ui.work_items_baseline_maybe_written_next": "Choose “{check}” to see what was written before trying again.",
+     "ui.work_items_baseline_still_unreadable": "It still could not be checked. Choose “{check}” after fixing the cause.",
+-    "ui.work_items_baseline_still_unreadable_git": "It still could not be checked because Git is not installed. Install Git, then choose “{check}”.",
+-    "ui.work_items_baseline_still_unreadable_git_version": "Git {version} is too old to check what was written. Install a newer version of Git, then choose “{check}”.",
+     "ui.work_items_baseline_not_found": "No version history was created. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_not_saved": "Your name and email were not saved. Review the form, then choose “{action}”.",
+     "ui.work_items_baseline_history_not_created": "No version history was created.",
+     "ui.work_items_baseline_project_files_not_saved": "The project files were not saved to version history.",
+     "ui.work_items_baseline_retry_project_files": "The project files were not saved to version history. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_identity_not_saved": "Your name and email were not saved.",
+     "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
+     "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
+     "ui.work_items_setup_action": "Set up version history",
+     "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes."
+   },
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
+-    "ui.work_items_baseline_git_missing_summary": "未安装 Git 或 Git 不可用。",
+-    "ui.work_items_baseline_git_upgrade_summary": "此电脑上的 Git 版本为 {version}，版本过旧，无法用于版本历史。未写入任何内容。",
++    "ui.work_items_baseline_git_absent": "未安装 Git。",
++    "ui.work_items_baseline_git_upgrade_cause": "此电脑上的 Git 版本为 {version}，版本过旧，无法用于版本历史。",
++    "ui.work_items_baseline_git_version_unknown": "IntCAD 无法确定 Git 的版本。",
++    "ui.work_items_baseline_git_write_refused": "{cause}未写入任何内容。",
++    "ui.work_items_baseline_git_write_unverified": "IntCAD 无法确认此文件夹中写入了哪些内容。{cause}",
+     "ui.work_items_baseline_git_install_system": "请为此系统安装最新版 Git，然后重启 IntCAD。",
+     "ui.work_items_baseline_git_install_windows": "请使用默认选项安装最新版 Git for Windows，然后重启 IntCAD。",
++    "ui.work_items_baseline_git_install_reopen_setup": "{install}重新打开此项目，并在工作项面板中查看设置状态。如果面板仍提供设置入口，请重新打开设置。",
+     "ui.work_items_baseline_install_link": "打开 Git for Windows 官方网站（gitforwindows.org）",
+     "ui.work_items_baseline_git_versions": "版本历史需要 Git {history} 或更高版本。在工作项面板中记录更改（例如定义、目标和任务）需要 Git {recording} 或更高版本。",
+     "ui.work_items_baseline_repository": "仓库",
+     "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
+     "ui.work_items_baseline_repository_existing": "此项目已有保存版本历史的位置",
+     "ui.work_items_baseline_commit_label": "初始基线",
+     "ui.work_items_baseline_create": "将下列文件保存为初始版本",
+     "ui.work_items_baseline_commit_project": "将下列项目文件保存为新版本",
+     "ui.work_items_baseline_existing": "项目已有初始版本",
+     "ui.work_items_baseline_identity_save": "保存姓名和邮箱",
+     "ui.work_items_baseline_identity_title": "设置姓名和邮箱",
+     "ui.work_items_baseline_identity_intro": "设置此项目的版本历史中随更改显示的姓名和邮箱。",
+     "ui.work_items_baseline_identity_needs_history": "此项目还没有保存姓名和邮箱的位置。",
+     "ui.work_items_baseline_identity_applied": "姓名和邮箱已保存。",
++    "ui.work_items_baseline_identity_already_set": "姓名和邮箱已设置。",
+     "ui.work_items_baseline_checkout_branch": "请在项目中打开一个分支，然后选择“{check}”重新读取。",
+     "ui.work_items_baseline_files": "基线文件",
+     "ui.work_items_baseline_no_files": "不会向基线添加文件",
+     "ui.work_items_baseline_pending": "需要先检查的更改",
+     "ui.work_items_baseline_exclusions": "不纳入基线",
+     "ui.work_items_baseline_exclusions_note": "本地缓存、进行中的工作和上方未列出的文件不纳入基线。",
+     "ui.work_items_baseline_identity": "姓名和邮箱仅为此项目保存。",
+     "ui.work_items_baseline_name": "姓名",
+     "ui.work_items_baseline_email": "邮箱",
+     "ui.work_items_baseline_confirm": "创建仓库和基线",
+     "ui.work_items_baseline_later": "暂不创建",
+     "ui.work_items_baseline_applied": "版本历史已就绪。",
++    "ui.work_items_baseline_started_summary": "版本历史已开始设置，但尚未保存初始版本。",
++    "ui.work_items_baseline_finish_next": "请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_check_again": "检查",
+     "ui.work_items_baseline_preview_next": "请解决问题，然后选择“{cancel}”并重新打开此步骤以重新检查。",
+     "ui.work_items_baseline_identity_fields_next": "请修正“{name}”和“{email}”字段。",
+     "ui.work_items_baseline_applied_unread_summary": "版本历史已创建，但无法确认。",
+     "ui.work_items_baseline_applied_unread_next": "请选择“{check}”以确认；不会写入其他内容。",
+     "ui.work_items_baseline_maybe_written_next": "请选择“{check}”查看已写入的内容，然后再重试。",
+     "ui.work_items_baseline_still_unreadable": "仍然无法检查。请解决问题后再次选择“{check}”。",
+-    "ui.work_items_baseline_still_unreadable_git": "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“{check}”。",
+-    "ui.work_items_baseline_still_unreadable_git_version": "Git {version} 版本过旧，无法检查已写入的内容。请安装较新版本的 Git，然后选择“{check}”。",
+     "ui.work_items_baseline_not_found": "尚未创建版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_not_saved": "姓名和邮箱未保存。请检查表单，然后选择“{action}”。",
+     "ui.work_items_baseline_history_not_created": "尚未创建版本历史。",
+     "ui.work_items_baseline_project_files_not_saved": "项目文件未保存到版本历史。",
+     "ui.work_items_baseline_retry_project_files": "项目文件未保存到版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_identity_not_saved": "姓名和邮箱未保存。",
+     "ui.work_items_baseline_close_next": "请选择“{cancel}”。",
+     "ui.work_items_baseline_set_up_history_next": "请选择“{cancel}”，然后为此项目设置版本历史。",
+     "ui.work_items_setup_action": "设置版本历史",
+     "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。"
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 21c1d734..5fe93e41 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -14,20 +14,22 @@ use std::time::{Duration, Instant};
+ 
+ use super::git_history_process::{bounded_ref_transaction, capture_history_output, capture_history_output_stdin};
+ 
+ /// A Git command that did not succeed, or Git that is not installed.
+ #[derive(Debug)]
+ pub enum GitError {
+     /// No `git` executable was found, or it could not run.
+     Unavailable(String),
+     /// Git can run, but is below the required floor.
+     TooOld { found: Version, required: Version },
++    /// The probe did not report a usable version. Its diagnostic is kept for support.
++    VersionUnknown(String),
+     /// A command returned a non-zero status.
+     Failed {
+         command: String,
+         status: Option<i32>,
+         stderr: String,
+     },
+     /// A command failed because another process holds Git's index or HEAD lock.
+     Busy {
+         command: String,
+         status: Option<i32>,
+@@ -45,20 +47,21 @@ pub enum GitError {
+ 
+ impl fmt::Display for GitError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+             Self::Unavailable(message) => {
+                 write!(f, "{message}; install Git to use versioned Work Items")
+             }
+             Self::TooOld { found, required } => {
+                 write!(f, "Work Items needs Git {required} or later; this computer has Git {found}")
+             }
++            Self::VersionUnknown(message) => write!(f, "{message}"),
+             Self::Failed {
+                 command,
+                 status,
+                 stderr,
+             }
+             | Self::Busy {
+                 command,
+                 status,
+                 stderr,
+             } => {
+@@ -1736,39 +1739,51 @@ fn run_definition_protocol(
+ /// The installed Git version.
+ pub fn version() -> Result<Version, GitError> {
+     let output = crate::path::git_program()
+         .arg("version")
+         .env_remove("GIT_DIR")
+         .env_remove("GIT_COMMON_DIR")
+         .env_remove("GIT_WORK_TREE")
+         .env_remove("GIT_INDEX_FILE")
+         .env("LC_ALL", "C")
+         .output()
+-        .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
++        .map_err(|error| {
++            if error.kind() == std::io::ErrorKind::NotFound {
++                GitError::Unavailable(format!("could not run `git`: {error}"))
++            } else {
++                GitError::VersionUnknown(format!("could not run `git version`: {error}"))
++            }
++        })?;
+     version_from_output(&output)
+ }
+ 
+ fn version_from_output(output: &Output) -> Result<Version, GitError> {
+-    if !output.status.success() {
+-        return Err(GitError::Unavailable("`git version` failed".into()));
+-    }
+-    let text = String::from_utf8_lossy(&output.stdout);
+-    let number = text.split_whitespace().nth(2).unwrap_or("");
+-    let mut parts = number.split('.').map(|part| {
+-        part.chars()
+-            .take_while(|c| c.is_ascii_digit())
+-            .collect::<String>()
+-    });
+-    let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+-    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+-    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+-    Ok(Version(major, minor, patch))
++    let parse = || {
++        if !output.status.success() {
++            return None;
++        }
++        // Git for Windows adds dot-separated components; some prereleases have a suffix.
++        // Neither allows us to infer a missing numeric component.
++        let text = std::str::from_utf8(&output.stdout).ok()?;
++        let number = text.strip_prefix("git version ")?.split_whitespace().next()?;
++        let mut parts = number.split('.');
++        let major = parts.next()?.parse().ok()?;
++        let minor = parts.next()?.parse().ok()?;
++        let patch = parts.next()?.split('-').next()?.parse().ok()?;
++        Some(Version(major, minor, patch))
++    };
++    parse().ok_or_else(|| GitError::VersionUnknown(format!(
++        "`git version` did not report a usable version ({}).\nstdout:\n{}\nstderr:\n{}",
++        output.status,
++        String::from_utf8_lossy(&output.stdout),
++        String::from_utf8_lossy(&output.stderr),
++    )))
+ }
+ 
+ /// A path that becomes a Git argument, in the ordinary spelling. It need not exist yet (a new
+ /// worktree's folder), so it is not canonicalized.
+ fn plain_argument_path(path: &Path) -> Result<PathBuf, GitError> {
+     crate::path::plain_path(path).map_err(|error| GitError::Repository(error.to_string()))
+ }
+ 
+ /// A resolved directory in the ordinary spelling: Git for Windows refuses an index lock below a
+ /// verbatim path, so no path that later becomes a command argument or environment value keeps
+@@ -2269,20 +2284,44 @@ mod tests {
+         assert!(scratch.join("ready").is_file(), "the descendant inherited stdout before the deadline");
+         std::thread::sleep(Duration::from_millis(800));
+         assert!(!scratch.join("survived").exists(), "the descendant must not outlive cleanup");
+     }
+ 
+     #[test]
+     fn installed_git_is_recent_enough() {
+         require_version(version().unwrap()).unwrap();
+     }
+ 
++    #[test]
++    fn git_version_rejects_malformed_success_without_guessing() {
++        let mut output = crate::path::git_program().arg("version").output().unwrap();
++        for raw in ["not a version", "git version 2.26.broken", "git version 2.26"] {
++            output.stdout = raw.as_bytes().to_vec();
++            let error = version_from_output(&output).unwrap_err();
++            let notice = crate::work_items::PageError::of_git_read(&error);
++            assert_eq!(notice.situation().code(), "git_version_unknown");
++            assert!(notice.details().contains(raw), "{notice:?}");
++        }
++        output.stdout = b"git version 2.46.0.windows.1\n".to_vec();
++        assert_eq!(version_from_output(&output).unwrap(), Version(2, 46, 0));
++    }
++
++    #[test]
++    fn failed_git_version_preserves_stderr_and_is_not_missing() {
++        let output = crate::path::git_program().arg("--intcad-test-invalid-option").output().unwrap();
++        assert!(!output.status.success());
++        let error = version_from_output(&output).unwrap_err();
++        let notice = crate::work_items::PageError::of_git_read(&error);
++        assert_eq!(notice.situation().code(), "git_version_unknown");
++        assert!(notice.details().contains("--intcad-test-invalid-option"), "{notice:?}");
++    }
++
+     #[test]
+     fn work_items_requires_git_2_26_with_a_clear_message() {
+         let error = require_version(Version(2, 25, 9)).unwrap_err().to_string();
+         assert_eq!(
+             error,
+             "Work Items needs Git 2.26.0 or later; this computer has Git 2.25.9"
+         );
+         assert_eq!(require_version(Version(2, 26, 0)).unwrap(), Version(2, 26, 0));
+         assert!(require_version(Version(2, 26, 0)).is_ok());
+     }
+@@ -2696,20 +2735,27 @@ mod tests {
+         }
+         let parent = PathBuf::from(std::env::var_os("INTCAD_OLD_GIT_TEST").unwrap());
+         let create = |name| {
+             crate::project::create(&parent, name, name).unwrap();
+             parent.join(name)
+         };
+         let blank = create("Blank");
+         let existing = create("Existing");
+         let apply = create("Apply");
+         let command_root = create("Command");
++        for args in [
++            &["init", "-q", "-b", "main"][..],
++            &["config", "--local", "maintenance.auto", "false"],
++            &["config", "--local", "gc.auto", "0"],
++        ] {
++            assert!(crate::path::git_program().current_dir(&existing).args(args).status().unwrap().success());
++        }
+         let good = WorkItems::plan_init(&apply).unwrap();
+         let confirmation = WorkItems::plan_init(&command_root).unwrap().confirmation().unwrap();
+         WorkItems::apply_init_with_identity(
+             &WorkItems::plan_init(&existing).unwrap(), Some(("Test", "test@example.invalid")),
+         ).unwrap();
+         let before = [&blank, &existing, &apply, &command_root].map(|root| snapshot(root));
+         std::fs::write(parent.join("old"), "").unwrap();
+         let opened = Git::open(&existing).err().unwrap();
+         let previews = [&blank, &existing].map(|root| WorkItems::plan_init(root).err());
+         let applied = WorkItems::apply_init_with_identity(&good, Some(("Test", "test@example.invalid"))).err();
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index b603078d..752cb21e 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -29,20 +29,22 @@ use super::{
+ #[serde(rename_all = "snake_case")]
+ pub enum Situation {
+     /// Another program is using the project's Git index or writer lock.
+     Busy,
+     /// The project has changes Intcad did not make.
+     ForeignChanges,
+     /// Git is not installed or cannot run.
+     GitMissing,
+     /// The installed Git is below the required floor.
+     GitTooOld,
++    /// The Git version probe did not return a usable version.
++    GitVersionUnknown,
+     /// The design was saved but not recorded as a version.
+     NotRecorded,
+     /// Something changed since the page looked.
+     Changed,
+     /// The project is not a usable Work Items repository.
+     ProjectUnusable,
+     /// Git has no author name and email for version records.
+     Identity,
+     /// Reading the project history took too long.
+     Slow,
+@@ -58,39 +60,41 @@ pub enum Situation {
+ }
+ 
+ impl Situation {
+     /// The stable code the page reads.
+     pub fn code(self) -> &'static str {
+         match self {
+             Self::Busy => "busy",
+             Self::ForeignChanges => "foreign_changes",
+             Self::GitMissing => "git_missing",
+             Self::GitTooOld => "git_too_old",
++            Self::GitVersionUnknown => "git_version_unknown",
+             Self::NotRecorded => "not_recorded",
+             Self::Changed => "changed",
+             Self::ProjectUnusable => "project_unusable",
+             Self::Identity => "identity",
+             Self::Slow => "slow",
+             Self::Interrupted => "interrupted",
+             Self::Incomplete => "incomplete",
+             Self::Refused => "refused",
+             Self::Unknown => "unknown",
+         }
+     }
+ 
+     /// The stable code, read back without matching message text.
+     pub fn from_code(code: &str) -> Option<Self> {
+         Some(match code {
+             "busy" => Self::Busy,
+             "foreign_changes" => Self::ForeignChanges,
+             "git_missing" => Self::GitMissing,
+             "git_too_old" => Self::GitTooOld,
++            "git_version_unknown" => Self::GitVersionUnknown,
+             "not_recorded" => Self::NotRecorded,
+             "changed" => Self::Changed,
+             "project_unusable" => Self::ProjectUnusable,
+             "identity" => Self::Identity,
+             "slow" => Self::Slow,
+             "interrupted" => Self::Interrupted,
+             "incomplete" => Self::Incomplete,
+             "refused" => Self::Refused,
+             "unknown" => Self::Unknown,
+             _ => return None,
+@@ -102,27 +106,31 @@ impl Situation {
+         match self {
+             Self::Busy => (
+                 "Another program is using this project. Nothing was lost.",
+                 "另一个程序正在使用此项目。没有丢失任何内容。",
+             ),
+             Self::ForeignChanges => (
+                 "The project has changes Intcad did not make.",
+                 "项目中存在并非 Intcad 所做的更改。",
+             ),
+             Self::GitMissing => (
+-                "Git is not installed or is too old for Work Items.",
+-                "未安装 Git，或 Git 版本过旧，无法使用工作项。",
++                "Git is not installed.",
++                "未安装 Git。",
+             ),
+             Self::GitTooOld => (
+                 "The installed Git is too old.",
+                 "已安装的 Git 版本过旧。",
+             ),
++            Self::GitVersionUnknown => (
++                "IntCAD could not determine the Git version.",
++                "IntCAD 无法确定 Git 的版本。",
++            ),
+             Self::NotRecorded => (
+                 "Your file is saved. It has not been recorded as a version yet.",
+                 "文件已保存，但尚未记录为版本。",
+             ),
+             Self::Changed => (
+                 "Something changed since you looked.",
+                 "自你上次查看后，内容已发生变化。",
+             ),
+             Self::ProjectUnusable => (
+                 "This project cannot be used for Work Items.",
+@@ -159,23 +167,23 @@ impl Situation {
+     pub fn next(self) -> (&'static str, &'static str) {
+         match self {
+             Self::Busy => (
+                 "Wait a moment, then try again.",
+                 "请稍等片刻，然后重试。",
+             ),
+             Self::ForeignChanges => (
+                 "Use Recover, or review the files, then try again.",
+                 "请使用“恢复”，或检查这些文件，然后重试。",
+             ),
+-            Self::GitMissing => (
+-                "Install Git 2.26 or later. Work Items is unavailable until it is installed.",
+-                "请安装 Git 2.26 或更高版本。安装前无法使用工作项。",
++            Self::GitMissing | Self::GitVersionUnknown => (
++                "Install a current version of Git, then restart IntCAD.",
++                "请安装最新版 Git，然后重启 IntCAD。",
+             ),
+             Self::GitTooOld => (
+                 "Install a newer version of Git, then restart IntCAD.",
+                 "请安装较新版本的 Git，然后重启 IntCAD。",
+             ),
+             Self::NotRecorded => (
+                 "Use Recover or Record now to record the saved file.",
+                 "请使用“恢复”或“立即记录”来记录已保存的文件。",
+             ),
+             Self::Changed => (
+@@ -680,31 +688,31 @@ impl RefusalReason {
+             ),
+             Self::Unspecified => (
+                 "Refresh and try again.",
+                 "请刷新后重试。",
+             ),
+         }
+     }
+ }
+ 
+ impl Situation {
+-    pub const ALL: [Self; 13] = [
+-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::NotRecorded, Self::Changed,
++    pub const ALL: [Self; 14] = [
++        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::Changed,
+         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
+         Self::Refused, Self::Unknown,
+     ];
+ 
+     pub fn action(self) -> Action {
+         match self {
+             Self::Busy => Action::RetryRead,
+             Self::ForeignChanges => Action::Recover,
+-            Self::GitMissing | Self::GitTooOld => Action::None,
++            Self::GitMissing | Self::GitTooOld | Self::GitVersionUnknown => Action::None,
+             Self::NotRecorded => Action::RecordNow,
+             Self::Changed => Action::Refresh,
+             Self::ProjectUnusable => Action::Refresh,
+             Self::Identity => Action::Identity,
+             Self::Slow => Action::RetryRead,
+             Self::Interrupted => Action::Recover,
+             Self::Incomplete => Action::Recover,
+             Self::Refused => Action::Refresh,
+             Self::Unknown => Action::RetryRead,
+         }
+@@ -1068,20 +1076,21 @@ impl PageError {
+     pub fn of_delivery_snapshot(error: &DeliverySnapshotError) -> Self {
+         Self::new(Situation::of_delivery_snapshot(error), error.details())
+     }
+ }
+ 
+ impl Situation {
+     pub(crate) fn of_git(error: &GitError) -> Self {
+         match error {
+             GitError::Unavailable(_) => Self::GitMissing,
+             GitError::TooOld { .. } => Self::GitTooOld,
++            GitError::VersionUnknown(_) => Self::GitVersionUnknown,
+             GitError::Busy { .. } => Self::Busy,
+             // A failed Git command may follow a write whose position is unknown.
+             GitError::Failed { .. } => Self::Incomplete,
+             GitError::Identity(_) => Self::Identity,
+             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
+             GitError::ReadLimited => Self::Slow,
+         }
+     }
+ 
+     pub(crate) fn of_git_read(error: &GitError) -> Self {
+@@ -1099,21 +1108,21 @@ impl Situation {
+             other => Self::of_check(other),
+         }
+     }
+ 
+     pub(crate) fn of_store_read(error: &StoreError) -> Self {
+         match error {
+             StoreError::Git(error) => Self::of_git_read(error),
+             StoreError::Action(ActionError::Git(error)) => Self::of_git_read(error),
+             StoreError::Action(error) => Self::of_action_read(error),
+             // A read that failed before writing says so; no recovery is claimed.
+-            StoreError::Io(_) | StoreError::GitMissing(_) => Self::Unknown,
++            StoreError::Io(_) => Self::Unknown,
+             other => Self::of_store(other),
+         }
+     }
+ 
+     pub fn of_action_read(error: &ActionError) -> Self {
+         match error {
+             ActionError::Git(error) => Self::of_git_read(error),
+             // A read does not partially publish the project's files.
+             ActionError::Io(_) | ActionError::Verification(_) => Self::Unknown,
+             other => Self::of_action(other),
+@@ -1291,20 +1300,21 @@ mod tests {
+         GitError::Failed { command: "add -- Box.sc".into(), status: Some(128), stderr: stderr.into() }
+     }
+ 
+     #[test]
+     fn every_situation_has_a_stable_code_and_words_in_both_languages() {
+         let all = [
+             Situation::Busy,
+             Situation::ForeignChanges,
+             Situation::GitMissing,
+             Situation::GitTooOld,
++            Situation::GitVersionUnknown,
+             Situation::NotRecorded,
+             Situation::Changed,
+             Situation::ProjectUnusable,
+             Situation::Identity,
+             Situation::Slow,
+             Situation::Interrupted,
+             Situation::Incomplete,
+             Situation::Refused,
+             Situation::Unknown,
+         ];
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 1d6e87c3..9a3d7812 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -407,21 +407,21 @@ impl WorkItems {
+     /// Whether Git can name an author and committer for this project now, from its repository,
+     /// user or system configuration. An unborn repository has no local configuration to read yet.
+     pub fn identity_available(root: &Path) -> Result<bool, StoreError> {
+         let root = crate::path::plain_path(root)
+             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+         // Inside a repository, ask the same command path every writer uses: the answer must not
+         // differ from what `Git::require_identity` will decide when the person confirms.
+         match Git::open(&root) {
+             Ok(git) => return Ok(git.require_identity().is_ok()),
+             Err(GitError::Unavailable(message)) => return Err(StoreError::GitMissing(message)),
+-            Err(error @ GitError::TooOld { .. }) => return Err(error.into()),
++            Err(error @ (GitError::TooOld { .. } | GitError::VersionUnknown(_))) => return Err(error.into()),
+             Err(_) => {}
+         }
+         for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+             let output = crate::path::git_command_in(&root)
+                 .map_err(|error| StoreError::NotAProject(error.to_string()))?
+                 .args(["var", name])
+                 .env_remove("GIT_DIR")
+                 .env_remove("GIT_WORK_TREE")
+                 .env("LC_ALL", "C")
+                 .output()
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index 4f4771ed..9a8cbeeb 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -157,20 +157,38 @@ fn visible_words_do_not_name_git_internals() {
+         assert!(!summary.to_lowercase().contains("parent"), "{summary}");
+         assert!(!summary.contains("父提交") && !next.contains("父提交"), "{summary} / {next}");
+         let (summary, next) = PageError::refused(RefusalReason::LineEndings, "details").localized(zh);
+         assert!(!summary.contains(".gitattributes") && !next.contains(".gitattributes"), "{summary} / {next}");
+         let (summary, next) = PageError::refused(RefusalReason::CheckoutMoved, "details").localized(zh);
+         assert!(!summary.to_lowercase().contains("checkout") && !next.to_lowercase().contains("checkout"));
+         assert!(!summary.contains("检出") && !next.contains("检出"), "{summary} / {next}");
+     }
+ }
+ 
++#[test]
++fn missing_git_on_a_store_read_offers_restart_and_no_retry() {
++    let error = StoreError::GitMissing("could not run `git`: installer-path".to_owned());
++    for notice in [PageError::of_store_read(&error), PageError::of_store(&error)] {
++        assert_eq!(notice.situation(), Situation::GitMissing);
++        assert_eq!(notice.action(), Action::None);
++        assert_eq!(notice.localized(false), (
++            "Git is not installed.".into(),
++            "Install a current version of Git, then restart IntCAD.".into(),
++        ));
++        assert_eq!(notice.localized(true), (
++            "未安装 Git。".into(),
++            "请安装最新版 Git，然后重启 IntCAD。".into(),
++        ));
++        assert!(notice.details().contains("installer-path"));
++    }
++}
++
+ #[test]
+ fn a_record_status_offers_retry_only_for_a_retryable_save() {
+     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
+     assert_eq!(retry.action(), Action::Retry);
+     let (summary, next) = retry.localized(false);
+     assert_eq!(summary, "Your file is saved. It has not been recorded as a version yet.");
+     assert_eq!(next, "Use Retry to record it.");
+     let blocked = PageError::of_record_status(Situation::NotRecorded, false, false, "the record cannot be retried");
+     assert_eq!(blocked.action(), Action::None);
+     let identity = PageError::of_record_status(Situation::Identity, false, true, "no Git identity");
+@@ -262,30 +280,31 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+     use intcad_project::work_items::format::FormatError;
+     use intcad_project::work_items::git::Version;
+     use intcad_project::work_items::integrate::IntegrationError;
+     use intcad_project::work_items::lock::LockError;
+ 
+     let text = dynamic();
+     let (found, required) = (Version(2, 25, 9), Version(2, 26, 0));
+     let git_all = vec![
+         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::TooOld { found, required },
++        GitError::VersionUnknown(text.clone()),
+         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Identity(text.clone()), GitError::Repository(text.clone()),
+         GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+     ];
+     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+     fn git_exhaustive(error: &GitError) {
+         match error {
+             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
+             | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
+-            | GitError::ReadLimited | GitError::TooOld { .. } => {}
++            | GitError::ReadLimited | GitError::TooOld { .. } | GitError::VersionUnknown(_) => {}
+         }
+     }
+     for error in &git_all { git_exhaustive(error); }
+ 
+     let lock_all = vec![
+         LockError::Busy { pid: Some(1), path: text.clone().into() },
+         LockError::Io { path: text.clone().into(), message: text.clone() },
+     ];
+     for error in &lock_all {
+         assert_closed(&PageError::of_store(&StoreError::Lock(match error {
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 169fc9c0..6f83a0b1 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -2,29 +2,35 @@
+ //!
+ //! It shows exactly what `WorkItems::plan_init` would create: the repository, the baseline files
+ //! and the exclusions, or the project files that need one commit when the repository already has
+ //! history. Nothing is written until the person confirms. When Git has no identity, the name and
+ //! email typed here are written into the repository's own configuration only; the same form is
+ //! opened as "Set Git name and email" from the Work Items view, including when a baseline exists.
+ 
+ use std::path::{Path, PathBuf};
+ 
+ use intcad_project::work_items::{
+-    MIN_TRANSACTION_GIT, PageError, StoreError, WorkItems,
++    GitError, MIN_TRANSACTION_GIT, PageError, Situation, StoreError, WorkItems,
+     git::{Version, WORK_ITEMS_GIT}, store::InitPlan,
+ };
+ 
+ use crate::{SolveApp, ui_kit};
+ use crate::i18n::{format as localize, tr};
+ 
+ const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
+ 
++// Only these store errors prove the version check failed before any write was attempted.
++fn git_version_block(error: &StoreError) -> bool {
++    matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }
++        | StoreError::Git(GitError::VersionUnknown(_)))
++}
++
+ /// How far a confirmation attempt got before it failed.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum ConfirmState {
+     /// No failed attempt is waiting to be checked.
+     #[default]
+     None,
+     /// A write may have happened or been partly done; the preview may be stale.
+     MayHaveWritten,
+     /// The write is known to have landed, but its branch or commit could not be read back.
+     AppliedUnread,
+@@ -141,40 +147,47 @@ impl Baseline {
+         self.error = None;
+         self.git_missing = false;
+         self.git_too_old = None;
+         self.needs_identity = false;
+         self.preview_details_open = false;
+         match WorkItems::plan_init(&self.root) {
+             Ok(plan) => {
+                 // Offer the identity form whenever Git has no author, even when the repository
+                 // already has a baseline: a missing identity later blocks every Work Items write
+                 // and the desktop needs one place to set it.
+-                self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
++                self.needs_identity = match WorkItems::identity_available(&self.root) {
++                    Ok(available) => !available,
++                    Err(error) if git_version_block(&error) => {
++                        self.set_preview_error(&error);
++                        return;
++                    }
++                    Err(_) => true,
++                };
+                 self.plan = Some(plan);
+                 self.error = None;
+             }
+             Err(error) => {
+                 self.set_preview_error(&error);
+             }
+         }
+     }
+ 
+     fn set_preview_error(&mut self, error: &StoreError) -> PageError {
+         self.plan = None;
+         self.needs_identity = false;
+-        self.git_missing = matches!(error, StoreError::GitMissing(_));
+         self.git_too_old = match error {
+             StoreError::GitTooOld { found, .. } => Some(*found),
+             _ => None,
+         };
+         self.preview_details_open = false;
+         let error = PageError::of_store_read(error);
++        self.git_missing = error.situation() == Situation::GitMissing;
+         self.error = Some(error.clone());
+         error
+     }
+ 
+     /// Whether the plan itself would create a repository or a baseline commit.
+     fn plan_has_work(&self) -> bool {
+         self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline)
+     }
+ 
+     /// Whether confirming would create a repository or a baseline commit. The identity-only
+@@ -251,32 +264,32 @@ impl Baseline {
+             ));
+         }
+         self.attempted_identity = self.identity_only();
+         if self.attempted_identity {
+             if plan.create_repository {
+                 return Err(intcad_project::work_items::PageError::refused(
+                     intcad_project::work_items::RefusalReason::ProjectUnavailable,
+                     "this project has no Git repository yet; set up version history first",
+                 ));
+             }
+-            if let Err(error @ (StoreError::GitMissing(_) | StoreError::GitTooOld { .. })) =
+-                WorkItems::identity_available(&self.root)
++            if let Err(error) = WorkItems::identity_available(&self.root)
++                && git_version_block(&error)
+             {
+                 return Err(self.set_preview_error(&error));
+             }
+             // An identity save never reads HEAD or the current branch, so it works on a detached
+             // HEAD. The normal and identity-only forms share this path.
+             let name = self.name.trim().to_string();
+             let email = self.email.trim().to_string();
+             WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
+                 // The store checks Git in open, before it can acquire the lock or set identity.
+-                if matches!(error, StoreError::GitTooOld { .. }) {
++                if git_version_block(&error) {
+                     return self.set_preview_error(&error);
+                 }
+                 self.confirm_state = ConfirmState::MayHaveWritten;
+                 self.reload();
+                 intcad_project::work_items::PageError::of_store(&error)
+             })?;
+             self.needs_identity = false;
+             self.confirm_error = None;
+             self.confirm_state = ConfirmState::None;
+             self.check_outcome = CheckOutcome::NotRun;
+@@ -310,21 +323,21 @@ impl Baseline {
+             Some((self.name.trim().to_string(), self.email.trim().to_string()))
+         } else {
+             None
+         };
+         let store = WorkItems::apply_init_with_identity(
+             &plan,
+             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
+         )
+         .map_err(|error| {
+             // These variants are produced by the version check/revalidation, before a write.
+-            if matches!(error, StoreError::GitMissing(_) | StoreError::GitTooOld { .. }) {
++            if git_version_block(&error) {
+                 return self.set_preview_error(&error);
+             }
+             // The repository may now exist with no baseline; show its current state so a retry
+             // works instead of repeating the stale preview.
+             self.confirm_state = ConfirmState::MayHaveWritten;
+             self.reload();
+             intcad_project::work_items::PageError::of_store(&error)
+         })?;
+         // The initialization was applied. From here a failure is about reading the result, not
+         // about whether it happened; never let the preview be confirmed again until it is checked.
+@@ -385,23 +398,29 @@ impl Baseline {
+             self.setup_success_pending = true;
+             return;
+         }
+         if self.needs_identity {
+             self.confirm_error = None;
+             self.confirm_state = ConfirmState::None;
+             self.check_outcome = CheckOutcome::NotFoundIdentity;
+             self.setup_success_pending = true;
+             return;
+         }
+-        let Ok(store) = WorkItems::open(&self.root) else {
+-            self.check_outcome = CheckOutcome::Unreadable;
+-            return;
++        let store = match WorkItems::open(&self.root) {
++            Ok(store) => store,
++            Err(error) => {
++                if git_version_block(&error) || matches!(error, StoreError::Git(GitError::Unavailable(_))) {
++                    self.set_preview_error(&error);
++                }
++                self.check_outcome = CheckOutcome::Unreadable;
++                return;
++            }
+         };
+         let (Ok(branch), Ok(commit)) = (store.git().branch(), store.git().resolve("HEAD")) else {
+             self.check_outcome = CheckOutcome::Unreadable;
+             return;
+         };
+         self.confirm_error = None;
+         self.confirm_state = ConfirmState::None;
+         self.check_outcome = CheckOutcome::Found;
+         self.applied = Some(Applied { branch, commit, identity_saved: false });
+         self.setup_success_pending = true;
+@@ -443,114 +462,143 @@ impl ReadAction {
+     }
+ }
+ 
+ struct DialogStep {
+     // The footer slots are Confirm and Close. There is at most one in-body action.
+     primary: &'static str,
+     primary_enabled: bool,
+     cancel: &'static str,
+     read: Option<ReadAction>,
+     summary: Option<(&'static str, String)>,
++    summary_warning: bool,
+     next: Option<(&'static str, String)>,
+     git_versions: Option<String>,
+     git_website: Option<&'static str>,
+     name: &'static str,
+     email: &'static str,
+ }
+ 
+-/// Select the one instruction and all its controls from the same snapshot. An unresolved
+-/// write owns the step, then missing Git, then too-old Git, then the preview/branch and fields.
++/// Select the one instruction and all its controls from the same snapshot. Git installation
++/// failures always need a restart; the summary still puts an unresolved write first.
+ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
+     let unresolved = baseline.confirm_state != ConfirmState::None;
+     let identity_without_history = baseline.identity_mode
+         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository);
+     let mut step = DialogStep {
+         primary: "",
+         primary_enabled: baseline.ready(),
+         cancel: tr("ui.close"),
+         read: None,
+         summary: None,
++        summary_warning: true,
+         next: None,
+         git_versions: None,
+         git_website: None,
+         name: tr("ui.work_items_baseline_name"),
+         email: tr("ui.work_items_baseline_email"),
+     };
++    let cause = if baseline.git_missing {
++        Some(tr("ui.work_items_baseline_git_absent").to_owned())
++    } else if let Some(found) = baseline.git_too_old {
++        Some(localize("ui.work_items_baseline_git_upgrade_cause", &[("version", &found.to_string())]))
++    } else if baseline.error.as_ref().is_some_and(|error| error.situation() == Situation::GitVersionUnknown) {
++        Some(tr("ui.work_items_baseline_git_version_unknown").to_owned())
++    } else {
++        None
++    };
++    if let Some(cause) = cause {
++        let install = tr(if windows {
++            "ui.work_items_baseline_git_install_windows"
++        } else {
++            "ui.work_items_baseline_git_install_system"
++        });
++        let (summary, next) = if unresolved {
++            (
++                localize("ui.work_items_baseline_git_write_unverified", &[("cause", &cause)]),
++                localize("ui.work_items_baseline_git_install_reopen_setup", &[("install", install)]),
++            )
++        } else {
++            let summary = if baseline.git_missing {
++                cause
++            } else {
++                localize("ui.work_items_baseline_git_write_refused", &[("cause", &cause)])
++            };
++            (summary, install.to_owned())
++        };
++        let floor = |version: Version| {
++            let text = version.to_string();
++            text.strip_suffix(".0").unwrap_or(&text).to_owned()
++        };
++        let key = if unresolved { "baseline_confirm_error" } else { "baseline_error" };
++        step.summary = Some((key, summary));
++        step.next = Some(("baseline_install", next));
++        step.git_versions = Some(localize("ui.work_items_baseline_git_versions", &[
++            ("history", &floor(WORK_ITEMS_GIT)),
++            ("recording", &floor(MIN_TRANSACTION_GIT)),
++        ]));
++        step.git_website = windows.then(|| tr("ui.work_items_baseline_install_link"));
++        return step;
++    }
+     if baseline.applied.is_none() && !identity_without_history
+         && (unresolved || baseline.has_work() || baseline.needs_identity)
+     {
+         let identity = if unresolved { baseline.attempted_identity } else { baseline.identity_only() };
+         step.primary = if identity {
+             tr("ui.work_items_baseline_identity_save")
+         } else {
+             tr("ui.work_items_baseline_confirm")
+         };
+         step.cancel = tr("ui.work_items_baseline_later");
+     }
+ 
+     if let Some(error) = baseline.confirm_error.as_ref().filter(|_| unresolved) {
+         let summary = if baseline.confirm_state == ConfirmState::AppliedUnread {
+             tr("ui.work_items_baseline_applied_unread_summary").to_owned()
+         } else {
+             error.localized(language_is_zh()).0
+         };
+         let read = ReadAction::CheckWrite;
+         let check = read.label();
+-        let next = if baseline.git_missing {
+-            localize("ui.work_items_baseline_still_unreadable_git", &[("check", check)])
+-        } else if let Some(found) = baseline.git_too_old {
+-            localize("ui.work_items_baseline_still_unreadable_git_version", &[("check", check), ("version", &found.to_string())])
+-        } else if baseline.check_outcome == CheckOutcome::Unreadable {
++        let next = if baseline.check_outcome == CheckOutcome::Unreadable {
+             localize("ui.work_items_baseline_still_unreadable", &[("check", check)])
+         } else if baseline.confirm_state == ConfirmState::AppliedUnread {
+             localize("ui.work_items_baseline_applied_unread_next", &[("check", check)])
+         } else {
+             localize("ui.work_items_baseline_maybe_written_next", &[("check", check)])
+         };
+         step.summary = Some(("baseline_confirm_error", summary));
+         step.next = Some(("baseline_confirm_error_next", next));
+         step.read = Some(read);
+-    } else if baseline.git_missing || baseline.git_too_old.is_some() {
+-        let summary = match (baseline.git_missing, baseline.git_too_old) {
+-            (false, Some(found)) => localize("ui.work_items_baseline_git_upgrade_summary", &[("version", &found.to_string())]),
+-            _ => tr("ui.work_items_baseline_git_missing_summary").to_owned(),
+-        };
+-        let key = if windows {
+-            "ui.work_items_baseline_git_install_windows"
+-        } else {
+-            "ui.work_items_baseline_git_install_system"
+-        };
+-        let floor = |version: Version| {
+-            let text = version.to_string();
+-            text.strip_suffix(".0").unwrap_or(&text).to_owned()
+-        };
+-        step.summary = Some(("baseline_error", summary));
+-        step.next = Some(("baseline_install", tr(key).to_owned()));
+-        step.git_versions = Some(localize("ui.work_items_baseline_git_versions", &[
+-            ("history", &floor(WORK_ITEMS_GIT)),
+-            ("recording", &floor(MIN_TRANSACTION_GIT)),
+-        ]));
+-        step.git_website = windows.then(|| tr("ui.work_items_baseline_install_link"));
+     } else if let Some(error) = &baseline.error {
+         step.summary = Some(("baseline_error", error.localized(language_is_zh()).0));
+         step.next = Some(("baseline_error_next", localize("ui.work_items_baseline_preview_next", &[("cancel", step.cancel)])));
+     } else if let Some(applied) = &baseline.applied {
+         let (key, label) = if applied.identity_saved {
+             ("baseline_identity_applied", "ui.work_items_baseline_identity_applied")
+         } else {
+             ("baseline_applied", "ui.work_items_baseline_applied")
+         };
+         step.summary = Some((key, tr(label).to_owned()));
++        step.summary_warning = false;
+         step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
+     } else if identity_without_history {
+         step.summary = Some(("identity_needs_history", tr("ui.work_items_baseline_identity_needs_history").to_owned()));
+         step.next = Some(("baseline_next", localize("ui.work_items_baseline_set_up_history_next", &[("cancel", step.cancel)])));
++    } else if baseline.plan.is_some() && !baseline.has_work() && !baseline.needs_identity {
++        let (key, label) = if baseline.identity_mode {
++            ("baseline_identity_applied", "ui.work_items_baseline_identity_already_set")
++        } else {
++            ("baseline_applied", "ui.work_items_baseline_applied")
++        };
++        step.summary = Some((key, tr(label).to_owned()));
++        step.summary_warning = false;
++        step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
+     } else {
+         let not_found = match baseline.check_outcome {
+             CheckOutcome::NotFoundBaseline => Some(if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
+                 ("ui.work_items_baseline_project_files_not_saved", "ui.work_items_baseline_retry_project_files")
+             } else {
+                 ("ui.work_items_baseline_history_not_created", "ui.work_items_baseline_not_found")
+             }),
+             CheckOutcome::NotFoundIdentity => Some(("ui.work_items_baseline_identity_not_saved", "ui.work_items_baseline_not_saved")),
+             _ => None,
+         };
+@@ -558,20 +606,29 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
+             let read = ReadAction::RefreshPreview;
+             step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_checkout_branch", &[("check", read.label())])));
+             step.read = Some(read);
+         } else if baseline.needs_identity && !baseline.identity_valid() {
+             step.next = Some(("baseline_identity_fields_next", localize(
+                 "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
+             )));
+         } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
+             step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
+             return step;
++        } else if step.primary_enabled
++            && !baseline.identity_mode
++            && baseline.plan.as_ref().is_some_and(|plan| {
++                plan.create_baseline && !plan.create_repository && !plan.project_files_commit()
++            })
++        {
++            step.summary = Some(("baseline_started", tr("ui.work_items_baseline_started_summary").to_owned()));
++            step.summary_warning = false;
++            step.next = Some(("baseline_next", localize("ui.work_items_baseline_finish_next", &[("action", step.primary)])));
+         }
+         if let Some((summary, _)) = not_found {
+             step.summary = Some(("baseline_check_summary", tr(summary).to_owned()));
+         }
+     }
+     step
+ }
+ 
+ /// Draw the step when it is open. Called once per frame.
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+@@ -658,21 +715,21 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option<ReadAction> {
+     if step.next.is_none() {
+         let intro = if baseline.identity_mode {
+             tr("ui.work_items_baseline_identity_intro")
+         } else {
+             tr("ui.work_items_baseline_intro")
+         };
+         ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+     }
+     if let Some((key, summary)) = &step.summary {
+-        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, baseline.applied.is_none()));
++        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, step.summary_warning));
+         if baseline.scroll_to_confirm_error {
+             response.scroll_to_me(Some(egui::Align::TOP));
+             baseline.scroll_to_confirm_error = false;
+         }
+     }
+     if let Some((key, sentence)) = &step.next {
+         failure_note(ui, sentence, key);
+     }
+     if let Some(label) = step.git_website {
+         let link = ui.hyperlink_to(label, GIT_FOR_WINDOWS_URL);
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index e2d30e18..32b42d76 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -570,21 +570,21 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
+   | 'Uncertain' | 'HistoryEmpty' | 'HistoryFailed' | 'Scope' | 'Procedure' | 'Reference' | 'Tip' | 'Tree' | 'Actor'
+   | 'ActorUnverified' | 'Model' | 'Requirement' | 'Blob' | 'Selection' | 'Method' | 'Version' | 'Units' | 'Measured'
+   | 'Maximum' | 'Commit' | 'CheckPath' | 'ClosurePath' | 'HistoricalCheck' | 'Applicable' | 'NotApplicable'
+   | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
+ 
+ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ 
+ /** One Work Items page error: the typed situation, the plain summary and next step, and the
+  * original technical text behind the disclosure. */
+ export interface WorkItemsError {
+-  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'not_recorded' | 'changed' | 'project_unusable'
++  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'git_too_old' | 'git_version_unknown' | 'not_recorded' | 'changed' | 'project_unusable'
+     | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
+   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
+   summary: string;
+   next: string;
+   details: string;
+ }
+ 
+ /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+ export type WorkItemsRecord =
+   | { status: 'recording'; path?: string | null }

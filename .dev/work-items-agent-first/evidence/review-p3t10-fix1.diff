@@ -1,0 +1,631 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index b5828efa..beecfb70 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	4d48dcfad5aa5eee61fb3f29936e01410050e1c5e57ee37110cb946d91c32630	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	0d2f0c42f524262fbed3539df817283a7813c583942dd0f335dc49162309cb6b	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	02c0e1db2c29e61375c0715e2b7b90494cd1043048b675a97816f406ef4bf2e6	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	8bf377a54882e601e4b23c213f81b1203ac4d69c665a76fa0265f940b163db03	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	eea1269326cab6faedda0f4e2bd04d3312b4f2e8d7eb62012e1a6e18c238628a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	b0039da494022febeacb7086bed51b443e83eac95c4af9a59ad7d6540f494e56	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1245,16 +1245,16 @@ assets/locales/pending/work-items-goal.json	-	9e4e181998e35240de04bb0b85524e7f09
+ assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-history.json	-	85cab258c064d438b0d1b4c4267b9a24ce84ec6a78fe270163f13f6cabc34599	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-history.json	-	b4a95225fff247df6ada35109f8183ab82490b83d41d8d3a76300c5aaa26674b	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	3eea6cccf533652fd380de0d1bf977c092adf21ad300448e6cec6274d48317a5	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	7e6e01c2ca8a5693dbb42d308eb551673d4658721fbd0ccbcd4347fb4c9b30c9	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-read-only.json	-	87ebf91fa721a3f929768d1334d72be1903b6b2fe96e32e68e35e46dfa5be789	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-read-only.json	-	012cce94b31280ff0b43ea782ab30f923ffa3e24289ef389eb7e7dca58df69d8	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	e1bd0c8aab76715ac9d8c9457f28633bfcedf8fde68a22c9def67c4f5d3a9fae	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	f275d777a9cb82ff66ea29de94aa5f685ff13be7d8995a610a38b88be01d17e9	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	98539560d365a1646407ce66044f5d6a872cdc84569e336d39ebc285739cda45	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-signed-out.json	-	7207ace9442c3863e09d0a2515ddd013c3b33201b504044ae1fd5fb9bafa5fd0	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+-assets/locales/pending/work-items-snapshot.json	-	59b4eda631781c0688ec43b7d99fdabd36c97e899304dc7b5574ef4965033de7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-snapshot.json	-	0575cb08f6607e38e90337d34cd965f151987c16ddc23cce99b95d3a7537e34f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	75887bdc7b2d1a696cb2b4a936e5d1b784e71c29b1afba72805835de5e02f550	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	713516326c2bc5a4a3b70df9720fc08c055fc714593c9fc4aba1a69f0617cf93	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	18f44f3ad65c575262cb88266978cb89b70d8b3dce329eaa2c536050162448d8	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/assets/locales/pending/work-items-history.json b/desktop/assets/locales/pending/work-items-history.json
+index 642a1af2..035fdc31 100644
+--- a/desktop/assets/locales/pending/work-items-history.json
++++ b/desktop/assets/locales/pending/work-items-history.json
+@@ -11,7 +11,7 @@
+     "ui.work_items_history_targets_limited_plain": "The version list reached its limit. A complete list is unavailable.",
+     "ui.work_items_history_targets_unavailable_plain": "Could not read the project's saved versions.",
+     "ui.work_items_history_targets_empty_plain": "No saved versions are available to inspect.",
+-    "ui.work_items_history_pending": "Checking delivery receipts…",
++    "ui.work_items_history_pending": "Checking delivery records…",
+     "ui.work_items_history_stale_plain": "The selected version moved or disappeared. Reload the versions and choose one again.",
+     "ui.work_items_history_limited": "The history check reached its read limit. Results are not complete.",
+     "ui.work_items_history_incomplete": "The history check could not be completed.",
+@@ -39,8 +39,8 @@
+     "ui.work_items_change_restore_write_scope_plain": "Only confirmation records the chosen file version in the project.",
+     "ui.work_items_change_version": "Exact restore version",
+     "ui.work_items_change_choose_version": "Choose an exact version",
+-    "ui.work_items_change_delivery_version": "Delivery commit",
+-    "ui.work_items_change_parent_version": "Delivery target version",
++    "ui.work_items_change_delivery_version": "The delivered version",
++    "ui.work_items_change_parent_version": "The version before the delivery",
+     "ui.work_items_change_path": "Literal regular-file path",
+     "ui.work_items_change_path_too_long": "The path must be at most 1,024 bytes in UTF-8.",
+     "ui.work_items_change_tip": "Pinned branch tip",
+@@ -80,7 +80,7 @@
+     "ui.work_items_history_targets_limited_plain": "版本列表读取已达到限制，无法列出完整列表。",
+     "ui.work_items_history_targets_unavailable_plain": "无法读取项目的已保存版本。",
+     "ui.work_items_history_targets_empty_plain": "没有可供检查的已保存版本。",
+-    "ui.work_items_history_pending": "正在检查交付回执…",
++    "ui.work_items_history_pending": "正在检查交付记录…",
+     "ui.work_items_history_stale_plain": "所选版本已变化或不存在。请重新读取版本并再次选择。",
+     "ui.work_items_history_limited": "历史检查已达到读取限制，结果不完整。",
+     "ui.work_items_history_incomplete": "无法完成历史检查。",
+@@ -108,8 +108,8 @@
+     "ui.work_items_change_restore_write_scope_plain": "只有确认后才会将文件所选版本记录到项目中。",
+     "ui.work_items_change_version": "要恢复的确切版本",
+     "ui.work_items_change_choose_version": "选择一个确切版本",
+-    "ui.work_items_change_delivery_version": "交付提交",
+-    "ui.work_items_change_parent_version": "交付目标版本",
++    "ui.work_items_change_delivery_version": "交付的版本",
++    "ui.work_items_change_parent_version": "交付前的版本",
+     "ui.work_items_change_path": "普通文件的字面路径",
+     "ui.work_items_change_path_too_long": "路径采用 UTF-8 编码时不得超过 1,024 字节。",
+     "ui.work_items_change_tip": "选定的分支顶端提交",
+diff --git a/desktop/assets/locales/pending/work-items-read-only.json b/desktop/assets/locales/pending/work-items-read-only.json
+index f75d1bc3..b5aa005f 100644
+--- a/desktop/assets/locales/pending/work-items-read-only.json
++++ b/desktop/assets/locales/pending/work-items-read-only.json
+@@ -6,7 +6,7 @@
+     "ui.work_items_empty": "No Work Items found in this project.",
+     "ui.work_items_repair": "Work item needs repair",
+     "ui.work_items_divergent": "Versions differ",
+-    "ui.work_items_locations": "Branches and revisions",
++    "ui.work_items_locations": "Copies of this item",
+     "ui.work_items_unverified": "Reported, not verified",
+     "ui.work_items_submit_comment": "Submit comment",
+     "ui.work_items_comment_stale": "The local work item changed. Refresh and submit again; your draft is still here.",
+@@ -34,6 +34,10 @@
+     "ui.work_items_delivery_open_in_window": "open in this window",
+     "ui.work_items_delivery_window_update_plain": "This version is open in this window. Confirming updates this window's files to the delivered version.",
+     "ui.work_items_delivery_source_plain": "Where this work comes from",
++    "ui.work_items_relation_parent": "Part of",
++    "ui.work_items_relation_requires": "Needs",
++    "ui.work_items_relation_resolves": "Resolves",
++    "ui.work_items_relation_other": "Related work",
+     "ui.work_items_delivery_open": "Review delivery",
+     "ui.work_items_delivery_heading": "Review this delivery",
+     "ui.work_items_delivery_prepare": "Prepare this delivery",
+@@ -66,7 +70,7 @@
+     "ui.work_items_empty": "此项目中没有工作项。",
+     "ui.work_items_repair": "工作项需要修复",
+     "ui.work_items_divergent": "版本有分歧",
+-    "ui.work_items_locations": "分支和版本",
++    "ui.work_items_locations": "此工作项的副本",
+     "ui.work_items_unverified": "已报告，未验证",
+     "ui.work_items_submit_comment": "提交评论",
+     "ui.work_items_comment_stale": "本地工作项已更新。草稿仍在，请刷新后重新提交。",
+@@ -94,6 +98,10 @@
+     "ui.work_items_delivery_open_in_window": "已在当前窗口打开",
+     "ui.work_items_delivery_window_update_plain": "此版本已在当前窗口打开。确认交付后，当前窗口的文件将更新为交付的版本。",
+     "ui.work_items_delivery_source_plain": "此工作的来源",
++    "ui.work_items_relation_parent": "属于",
++    "ui.work_items_relation_requires": "需要",
++    "ui.work_items_relation_resolves": "解决",
++    "ui.work_items_relation_other": "相关工作",
+     "ui.work_items_delivery_open": "审阅交付",
+     "ui.work_items_delivery_heading": "审阅此交付",
+     "ui.work_items_delivery_prepare": "准备此交付",
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+index b5138d76..37404bc6 100644
+--- a/desktop/assets/locales/pending/work-items-snapshot.json
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -13,7 +13,7 @@
+     "ui.work_items_snapshot_building": "Preparing the selected historical model…",
+     "ui.work_items_snapshot_ready": "The delivered model is ready to view.",
+     "ui.work_items_snapshot_empty": "This delivered version has no model file that can be shown here.",
+-    "ui.work_items_snapshot_stale": "This snapshot selection expired. Return to delivery history and select a verified receipt again.",
++    "ui.work_items_snapshot_stale": "This snapshot selection expired. Return to delivery history and select a verified delivery record again.",
+     "ui.work_items_snapshot_busy": "Another Tickets operation is still running.",
+     "ui.work_items_snapshot_limited": "The snapshot reached its read limit.",
+     "ui.work_items_snapshot_incomplete": "The local snapshot could not be read completely.",
+@@ -41,7 +41,7 @@
+     "ui.work_items_result_version_delivery": "Delivery version",
+     "ui.work_items_result_version_parent": "Delivery target version",
+     "ui.work_items_result_parent": "Version",
+-    "ui.work_items_result_commit": "Result commit",
++    "ui.work_items_result_commit": "Recorded version",
+     "ui.work_items_result_changed_paths": "Changed paths",
+     "ui.work_items_result_evidence": "Recorded evidence applicability",
+     "ui.work_items_result_no_evidence": "No recorded volume check or goal closure evidence applies to this result.",
+@@ -89,7 +89,7 @@
+     "ui.work_items_snapshot_building": "正在准备选定的历史模型……",
+     "ui.work_items_snapshot_ready": "可以查看交付的模型了。",
+     "ui.work_items_snapshot_empty": "此交付版本没有可在此显示的模型文件。",
+-    "ui.work_items_snapshot_stale": "此快照选择已失效。请返回交付历史并重新选择已验证的回执。",
++    "ui.work_items_snapshot_stale": "此快照选择已失效。请返回交付历史并重新选择已验证的交付记录。",
+     "ui.work_items_snapshot_busy": "另一项工作项操作仍在运行。",
+     "ui.work_items_snapshot_limited": "快照读取已达到限制。",
+     "ui.work_items_snapshot_incomplete": "无法完整读取本地快照。",
+@@ -117,7 +117,7 @@
+     "ui.work_items_result_version_delivery": "交付版本",
+     "ui.work_items_result_version_parent": "交付目标版本",
+     "ui.work_items_result_parent": "版本",
+-    "ui.work_items_result_commit": "结果提交",
++    "ui.work_items_result_commit": "已记录的版本",
+     "ui.work_items_result_changed_paths": "更改的路径",
+     "ui.work_items_result_evidence": "记录的证据适用性",
+     "ui.work_items_result_no_evidence": "此结果没有适用的已记录体积检查或目标达成证据。",
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index a7f0ca98..9b152bda 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -4624,6 +4624,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsRepair", "ui.work_items_repair"),
+         ("workItemsDivergent", "ui.work_items_divergent"),
+         ("workItemsLocations", "ui.work_items_locations"),
++        ("workItemsRelationParent", "ui.work_items_relation_parent"),
++        ("workItemsRelationRequires", "ui.work_items_relation_requires"),
++        ("workItemsRelationResolves", "ui.work_items_relation_resolves"),
++        ("workItemsRelationOther", "ui.work_items_relation_other"),
+         ("workItemsUnverified", "ui.work_items_unverified"),
+         ("workItemsSubmitComment", "ui.work_items_submit_comment"),
+         ("workItemsCommentStale", "ui.work_items_comment_stale"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 2fae2fbc..d12c7ec9 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1551,8 +1551,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2037317,
+-      "sha256": "4d48dcfad5aa5eee61fb3f29936e01410050e1c5e57ee37110cb946d91c32630"
++      "bytes": 2037209,
++      "sha256": "0d2f0c42f524262fbed3539df817283a7813c583942dd0f335dc49162309cb6b"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 56176e34..d6d68564 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -557,7 +557,8 @@ export type TicketStringKey =
+   | 'workItemsRequirementRecording' | 'workItemsRequirementRecorded' | 'workItemsRequirementStale'
+   | 'workItemsRequirementRefused' | 'workItemsRequirementUncertain' | 'workItemsRequirementRequires'
+   | 'workItemsRequirementUnavailable'
+-  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
++  | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsRelationParent'
++  | 'workItemsRelationRequires' | 'workItemsRelationResolves' | 'workItemsRelationOther' | 'workItemsUnverified'
+   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
+   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
+   | 'workItemsCompare' | 'workItemsAncestor' | 'workItemsCurrent' | 'workItemsIncoming'
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsComparisonView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsComparisonView.tsx
+index e121bf41..7ad6ebd3 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsComparisonView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsComparisonView.tsx
+@@ -7,7 +7,7 @@ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
+ import { WorkItemsReview } from './WorkItemsReview';
+-import { fill } from './shared';
++import { designNames, fill } from './shared';
+ 
+ export function WorkItemsComparisonView({ view, checkout, context, words, canChoose, error, identity, checkoutPending, checkoutError, thirdEditor, thirdBusy, thirdRetained, accessNotices, activation, goalDesign, goalReview, targetLabel }: {
+   view: WorkItemsComparison; checkout?: WorkItemsCheckout | null; context: string; words: TicketsState['strings']; canChoose: boolean; error?: WorkItemsError | null;
+@@ -23,6 +23,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
+ }) {
+   const comparison = view.id;
+   const candidate = view.candidate;
++  const names = designNames(view.conflicts.map(entry => entry.path));
+   const previewOrder = (a: { path: string }, b: { path: string }) => Number(b.path === goalDesign) - Number(a.path === goalDesign);
+   const formalDelivery = view.formalDelivery === true;
+   const cancel = () => post({ type: 'ticket_work_items_compare_cancel', context, comparison, keepSaved: goalReview });
+@@ -163,9 +164,10 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
+               {!goalReview && <Button size="sm" variant="primary" disabled={publish.disabled} onClick={publish.run}>{publish.label}</Button>}
+             </>)}
+         </div>}
+-        {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={path.path}>
++        {view.conflicts.slice().sort(previewOrder).map(path => <section key={path.path} className="space-y-2 rounded-lg border border-border p-3" aria-label={names.get(path.path)}>
+           <div className="flex flex-wrap items-center gap-2">
+-            <h2 className="min-w-0 flex-1 break-all text-sm font-semibold">{path.path}</h2>
++            <h2 className="min-w-0 flex-1 break-words text-sm font-semibold">{names.get(path.path)}</h2>
++            <TechnicalDetails words={words} text={path.path} />
+             <Badge variant="neutral" emphasis="subtle" size="sm">{path.choice
+               ? path.choice === 'current' ? words.workItemsKeepCurrent : path.choice === 'incoming' ? words.workItemsTakeIncoming : words.workItemsThirdChoice
+               : words.workItemsUnresolved}</Badge>
+@@ -176,7 +178,7 @@ export function WorkItemsComparisonView({ view, checkout, context, words, canCho
+               const image = view.preview;
+               const showImage = image && image.path === path.path && image.stage === side.stage
+                 && image.revision === side.revision && image.object === stage?.object;
+-              const label = `${side.name}: ${path.path}`;
++              const label = `${side.name}: ${names.get(path.path)}`;
+               return <div key={side.stage} className="min-w-0 space-y-1 rounded border border-border bg-card p-2">
+                 <h3 className="text-xs font-semibold">{side.name}</h3>
+                 {stage ? <TechnicalDetails words={words} text={`${stage.object} · ${stage.mode}`} />
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+index 1359056d..b033007a 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+@@ -4,8 +4,9 @@ import { post } from '../host';
+ import type {
+   TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsError, WorkItemsHistoryReceipt,
+ } from '../host';
+-import { ErrorNotice } from './ErrorNotice';
++import { ErrorNotice, TechnicalDetails } from './ErrorNotice';
+ import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
++import { designNames } from './shared';
+ import { GitIdentity } from './GitIdentity';
+ import { WorkItemsReview } from './WorkItemsReview';
+ import type { ResultAttempt } from './WorkItemsSnapshotView';
+@@ -270,7 +271,8 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
+           <h2 className="font-medium">{words.workItemsChangePaths}</h2>
+           <ul className="space-y-2">
+             {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
+-              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
++              <p className="break-words">{designNames(review.paths.map(change => change.path)).get(entry.path)}</p>
++              <TechnicalDetails text={entry.path} words={words} />
+               <details><summary>{words.workItemsTechnicalDetails}</summary><dl className="space-y-1">
+                 <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
+                 <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+index 817c0186..6b7a1eef 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -135,13 +135,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+         {kind === 'result' ? words.workItemsResultClose : words.workItemsSnapshotClose}
+       </Button>
+       <p className="text-sm text-muted-foreground">{kind === 'result' ? words.workItemsResultScope : words.workItemsSnapshotScope}</p>
+-      {snapshot && !resultView && <details className="text-xs">
+-        <summary>{words.workItemsTechnicalDetails}</summary>
+-        <dl className="space-y-2">
+-          <Field label={words.workItemsSnapshotCommit} value={snapshot.commit} />
+-          <Field label={words.workItemsHistoryPath} value={snapshot.receiptPath} />
+-        </dl>
+-      </details>}
++      {snapshot && !resultView && <TechnicalDetails words={words}
++        text={`${words.workItemsSnapshotCommit}: ${snapshot.commit}\n${words.workItemsHistoryPath}: ${snapshot.receiptPath}`} />}
+       {resultView && <>
+         <dl className="space-y-2">
+           <Field label={words.workItemsResultOperation}
+@@ -149,19 +144,15 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+           {resultView.header.operation === 'restore' && <Field label={words.workItemsResultRestoreVersion}
+             value={resultView.header.version === 'delivery' ? words.workItemsResultVersionDelivery : words.workItemsResultVersionParent} />}
+         </dl>
+-        <details className="space-y-2 rounded-md border border-border p-3">
+-          <summary className="text-sm font-semibold">{words.workItemsTechnicalDetails}</summary>
+-          <dl className="space-y-2">
+-            {resultView.header.operation === 'restore' && <Field label={words.workItemsResultRestorePath} value={resultView.header.path} />}
+-            <Field label={words.workItemsResultParent} value={resultView.header.parent} />
+-            <Field label={words.workItemsResultCommit} value={resultView.header.commit} />
+-          </dl>
+-          <h2 className="text-sm font-semibold">{words.workItemsResultChangedPaths}</h2>
+-          {resultView.header.paths.length > 0 && <ul className="space-y-1 text-xs">
+-            {resultView.header.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}
+-          </ul>}
++        <div className="space-y-2 rounded-md border border-border p-3">
++          <TechnicalDetails words={words} text={[
++            resultView.header.operation === 'restore' ? `${words.workItemsResultRestorePath}: ${resultView.header.path}` : null,
++            `${words.workItemsResultParent}: ${resultView.header.parent}`,
++            `${words.workItemsResultCommit}: ${resultView.header.commit}`,
++            ...(resultView.header.paths.length > 0 ? [`${words.workItemsResultChangedPaths}:`, ...resultView.header.paths] : []),
++          ].filter(Boolean).join('\n')} />
+           <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />
+-        </details>
++        </div>
+       </>}
+       {view && deliveredDesignPath === undefined && !!models?.length && <div className="space-y-1">
+         <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">
+@@ -180,13 +171,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+           retry={retryDiagnosis ? { run: retryDiagnosis } : null} />}
+       </div>
+       {view && selected && <>
+-        <details className="text-xs">
+-          <summary>{words.workItemsTechnicalDetails}</summary>
+-          <dl>
+-            <Field label={kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath} value={selected.model.path} />
+-            <Field label={words.workItemsGoalBlob} value={selected.model.object} />
+-          </dl>
+-        </details>
++        <TechnicalDetails words={words}
++          text={`${kind === 'result' ? words.workItemsResultPath : words.workItemsSnapshotPath}: ${selected.model.path}\n${words.workItemsGoalBlob}: ${selected.model.object}`} />
+         {exactModel && modelReply?.status === 'ready' && (snapshot ?
+           <WorkItemsModelPreview key={selected.request} picture={modelReply.png} title={modelName(selected.model.path)}
+             words={words} onMotion={motion => post({ type: 'ticket_work_items_snapshot_camera', page, context,
+@@ -237,11 +223,8 @@ function Definition({ details, title, technicalDetails }: {
+     <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{title}</h2>
+     <p className="break-words text-sm font-medium">{details.title}</p>
+     {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
+-    {!!details.links?.length && <details className="text-xs">
+-      <summary>{technicalDetails}</summary>
+-      <ul className="space-y-1">{details.links.map((link, index) =>
+-        <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>
+-    </details>}
++    {!!details.links?.length && <TechnicalDetails words={{ workItemsTechnicalDetails: technicalDetails } as Words}
++      text={details.links.map(link => `${link.rel}: ${link.id}`).join('\n')} />}
+   </section>;
+ }
+ 
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 30438e1d..8202f411 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -441,7 +441,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+     }
+     if (!inHistory && returnFromHistory.current) {
+       const trigger = historyButton.current;
+-      (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
++      const reachable = trigger && !trigger.matches(':disabled') && trigger.getClientRects().length > 0;
++      (reachable ? trigger : heading.current)?.focus();
+       returnFromHistory.current = false;
+     }
+   }, [historyItem, inHistory]);
+@@ -825,7 +826,10 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+           <p>{words.workItemsDefRecorded}</p>
+           <TechnicalDetails text={`${recorded.item}\n${recorded.reference}\n${recorded.commit}`} words={words} />
+         </div>}
+-        {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
++        {thirdRetained && <div role="status" className="text-xs">
++          <p>{words.workItemsThirdRetained}</p>
++          <TechnicalDetails text={thirdRetained} words={words} />
++        </div>}
+         {view.comparisonError && <div className="space-y-2">
+           <ErrorNotice error={view.comparisonError} words={words} context={context} />
+           {view.comparisonIdentity && <GitIdentity context={context} words={words} />}
+@@ -1095,12 +1099,19 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+               {links.map((link, i) => {
+                 const volume = link.rel === 'requires' && detail?.volumeRequirement?.id === link.id
+                   ? detail.volumeRequirement : null;
++                const related = byId.get(link.id);
++                const relation = link.rel === 'parent' ? words.workItemsRelationParent
++                  : link.rel === 'requires' ? words.workItemsRelationRequires
++                  : link.rel === 'resolves' ? words.workItemsRelationResolves : words.workItemsRelationOther;
+                 return <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+                   {volume
+                     ? fill(words.workItemsRequirementRequires, {
+-                        title: volume.title, max: String(volume.maxMm3), path: volume.path,
++                        title: volume.title, max: String(volume.maxMm3), path: volume.path.split('/').pop() ?? volume.path,
+                       })
+-                    : <>{link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}</>}
++                    : <>{relation}: {related
++                      ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{related.title || related.key || words.workItemsRelationOther}</button>
++                      : <span>{words.workItemsRelationOther}</span>}</>}
++                  <TechnicalDetails text={`${link.rel}: ${link.id}`} words={words} />
+                 </li>;
+               })}
+             </ul> : null}
+diff --git a/desktop/packages/assistant-web/src/tickets/shared.ts b/desktop/packages/assistant-web/src/tickets/shared.ts
+index 26757fcc..96c72d6b 100644
+--- a/desktop/packages/assistant-web/src/tickets/shared.ts
++++ b/desktop/packages/assistant-web/src/tickets/shared.ts
+@@ -165,3 +165,17 @@ export function whyNotAssistant(ticket: Full, state: TicketsState, tickets: Full
+   const busy = tickets.find(other => other.state === 'in_progress' && other.worker === 'assistant');
+   return busy ? fill(state.strings.whyBusy, { id: busy.id }) : null;
+ }
++
++/** The plain label for a design path: its file name; when two rows would share one name, the
++ * folder name is added. Full paths belong only in collapsed technical details. */
++export function designNames(paths: string[]): Map<string, string> {
++  const nameOf = (path: string) => path.split('/').pop() ?? path;
++  const count = new Map<string, number>();
++  for (const path of paths) count.set(nameOf(path), (count.get(nameOf(path)) ?? 0) + 1);
++  return new Map(paths.map(path => {
++    const name = nameOf(path);
++    if ((count.get(name) ?? 0) < 2) return [path, name] as const;
++    const folder = path.split('/').slice(-2, -1)[0] ?? '';
++    return [path, folder ? `${name} · ${folder}` : name] as const;
++  }));
++}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index 38b7be1b..13ab1a67 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -561,6 +561,8 @@ await fixture(async function oneVisiblePrimaryAt1024x720(page, push, language, s
+     'oneVisiblePrimaryAt1024x720: the primary stays in view at the bottom');
+   assert.equal(!!box && box.x + box.width > 1024 * 0.45, true,
+     'oneVisiblePrimaryAt1024x720: the primary stays at the bottom-right');
++  assert.equal(!!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1024 && box.y + box.height <= 720, true,
++    'oneVisiblePrimaryAt1024x720: the whole primary stays inside the viewport');
+ });
+ 
+ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, strings) {
+@@ -574,7 +576,10 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
+   const shell = await openAcceptance(page, push, strings, review);
+   await page.mouse.move(512, 360);
+   await page.mouse.wheel(0, 4000);
+-  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
++  const manualRow = shell.getByRole('checkbox', { name: 'Inspect finish', exact: true });
++  await manualRow.focus();
++  await page.keyboard.press('Space');
++  assert.equal(await manualRow.isChecked(), true, 'goalJourneyByWheelTabEnter: Space ticks the manual row');
+   const primary = shell.locator('button[type=submit]');
+   let reached = false;
+   for (let step = 0; step < 40 && !reached; step += 1) {
+@@ -586,4 +591,8 @@ await fixture(async function goalJourneyByWheelTabEnter(page, push, language, st
+   await page.keyboard.press('Enter');
+   const submitted = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
+   assert.equal(!!submitted, true, 'goalJourneyByWheelTabEnter: Enter submits the reviewed action');
++  await page.keyboard.press('Escape');
++  const focused = await page.evaluate(() => document.activeElement?.textContent ?? '');
++  assert.equal(focused.includes(strings.workItemsAcceptReview), true,
++    'goalJourneyByWheelTabEnter: Back returns focus to the review entry');
+ });
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs b/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
+index ee5d0976..78cb80b1 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
+@@ -1,6 +1,7 @@
+ import { readdir, readFile } from 'node:fs/promises';
+ import { createServer } from 'node:http';
+ import { createRequire } from 'node:module';
++import { scanWorkItemsSurfaces } from './scan.mjs';
+ import { resolve } from 'node:path';
+ 
+ export async function fixture(test) {
+@@ -53,6 +54,7 @@ export async function fixture(test) {
+             if (crashes.length) throw crashes[0];
+           };
+           await test(page, push, language, strings);
++          await scanWorkItemsSurfaces(page, push, language, strings);
+         } finally {
+           await page.close();
+         }
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/scan.mjs b/desktop/packages/assistant-web/tools/work-items-browser/scan.mjs
+new file mode 100644
+index 00000000..04349cd4
+--- /dev/null
++++ b/desktop/packages/assistant-web/tools/work-items-browser/scan.mjs
+@@ -0,0 +1,132 @@
++/**
++ * One shared scan of every Work Items surface.
++ *
++ * Every fixture calls it after its own assertions. It pushes states whose technical values are
++ * unique sentinels (a filesystem path, a project path, an item id, a relation code, a ref, a
++ * hash and an account id) and checks that they appear only inside collapsed technical details:
++ * not in visible text, `title` or accessible names. It also opens every technical disclosure
++ * from the keyboard and checks it offers Copy.
++ */
++
++const SENTINELS = {
++  file: '/private/fs-sentinel-7719/Secret.sc',
++  project: 'project-sentinel-7719/Part.sc',
++  id: 'id-sentinel-7719',
++  rel: 'rel-sentinel-7719',
++  ref: 'refs/heads/ref-sentinel-7719',
++  hash: 'deadbeefcafe7719',
++  account: 'acct-sentinel-7719',
++};
++
++function withSentinels(state) {
++  const value = JSON.parse(JSON.stringify(state));
++  const workItems = value.workItems;
++  if (workItems && typeof workItems === 'object') {
++    workItems.checkout = { root: SENTINELS.file, branch: SENTINELS.ref, head: SENTINELS.hash, kind: 'main' };
++    if (workItems.detail) {
++      const detail = workItems.detail;
++      detail.editTarget = { reference: SENTINELS.ref, tip: SENTINELS.hash };
++      detail.locations = [{ reference: SENTINELS.ref, tip: SENTINELS.hash }];
++      detail.links = [{ rel: SENTINELS.rel, id: SENTINELS.id }];
++      detail.events = [{ type: 'comment', actor: SENTINELS.account, text: 'a note' }];
++    }
++    if (workItems.comparison) {
++      const comparison = workItems.comparison;
++      comparison.sourceRef = SENTINELS.ref;
++      comparison.sourceTip = SENTINELS.hash;
++      comparison.targetRef = SENTINELS.ref;
++      comparison.targetTip = SENTINELS.hash;
++      comparison.base = SENTINELS.hash;
++      comparison.conflicts = [];
++    }
++  }
++  value.workItemsThirdRetained = SENTINELS.file;
++  value.workItemsUnrecorded = {
++    paths: [SENTINELS.project], manual: [SENTINELS.project], inspect: [{ path: SENTINELS.project, base: SENTINELS.hash, current: SENTINELS.hash }],
++    error: null, lock: null,
++  };
++  value.workItemsNotice = {
++    root: SENTINELS.file, headline: 'Delivery recorded.', summary: 'The delivered version was recorded.',
++    primaryAction: 'history', operation: 'delivered', outcome: 'recorded', item: SENTINELS.id,
++    paths: [SENTINELS.project], target: SENTINELS.ref, commit: SENTINELS.hash, receiptPath: SENTINELS.project,
++    actor: SENTINELS.account, at: 1,
++  };
++  return value;
++}
++
++async function rendered(page) {
++  return page.evaluate(() => {
++    const attributes = Array.from(document.querySelectorAll('body [title], body [aria-label], body [alt]'))
++      .flatMap(node => [node.getAttribute('title'), node.getAttribute('aria-label'), node.getAttribute('alt')])
++      .filter(Boolean).join('\n');
++    return `${document.body.innerText}\n${attributes}`;
++  });
++}
++
++async function closeDisclosures(page) {
++  await page.evaluate(() => {
++    document.querySelectorAll('[aria-expanded="true"][aria-controls]').forEach(node => node.click());
++  });
++}
++
++async function scanState(page, push, language, state, label) {
++  try {
++    await push(withSentinels(state));
++  } catch (error) {
++    throw new Error(`${language}/${label}: the surface failed to render: ${error.message}`);
++  }
++  await closeDisclosures(page);
++  const text = await rendered(page);
++  for (const [kind, sentinel] of Object.entries(SENTINELS)) {
++    if (text.includes(sentinel)) {
++      throw new Error(`${language}/${label}: the ${kind} value ${sentinel} is outside the details`);
++    }
++  }
++}
++
++/** Every technical disclosure is reachable from the keyboard and offers Copy. */
++async function scanCopies(page, strings) {
++  const details = page.getByRole('button', { name: strings.workItemsTechnicalDetails });
++  const count = await details.count();
++  for (let index = 0; index < count; index += 1) {
++    const toggle = details.nth(index);
++    if (!(await toggle.isVisible())) continue;
++    await toggle.focus();
++    await page.keyboard.press('Enter');
++    const expanded = await page.evaluate(() => document.activeElement?.getAttribute('aria-expanded'));
++    const copies = page.getByRole('button', { name: strings.workItemsTechnicalCopy });
++    if ((await copies.count()) === 0 || expanded !== 'true') {
++      throw new Error('a technical disclosure has no keyboard-reachable Copy');
++    }
++    await copies.last().focus();
++    await page.keyboard.press('Enter');
++    await toggle.focus();
++    await page.keyboard.press('Enter');
++  }
++}
++
++export async function scanWorkItemsSurfaces(page, push, language, strings) {
++  const base = { workItemsContext: '1', workItemsCanComment: true, strings };
++  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [] };
++  const detail = (kind) => ({
++    id: 'bracket', definition: { kind, title: 'Finish the bracket' }, locations: [], editTarget: null, events: [], error: null,
++  });
++  const surfaces = [
++    ['home', { ...base, workItems: { context: '1', items: [], detail: null, error: null },
++      workItemsInbox: { loaded: true, generation: 2, goals: [goal], requests: [] } }],
++    ['detail', { ...base, workItems: { context: '1', error: null,
++        items: [{ id: 'bracket', kind: 'ticket', title: 'Finish the bracket', locations: [] }], detail: detail('ticket') } }],
++    ['goal detail', { ...base, workItems: { context: '1', error: null,
++        items: [{ id: 'bracket', kind: 'goal', title: 'Finish the bracket', locations: [] }], detail: detail('goal') },
++      workItemsInbox: { loaded: true, generation: 2, goals: [goal], requests: [] }, workItemsGoalPage: 'page' }],
++    ['comparison', { ...base, workItems: { context: '1', error: null,
++        items: [{ id: 'bracket', kind: 'ticket', title: 'Finish the bracket', locations: [] }], detail: detail('ticket'),
++        comparison: { id: 'cmp', item: 'bracket', sourceRef: '', sourceTip: '', targetRef: '', targetTip: '', base: '',
++          conflicts: [], choicesLocked: false, candidate: null, published: false, formalDelivery: false, deliveryBlocked: false } } }],
++    ['notice', { ...base, workItems: { context: '1', items: [], detail: null, error: null } }],
++  ];
++  for (const [label, state] of surfaces) {
++    await scanState(page, push, language, state, label);
++    await scanCopies(page, strings);
++  }
++}

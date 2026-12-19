@@ -1,0 +1,398 @@
+diff stat (dist/assistant.js content excluded below; it is listed in this stat)
+
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 100 ++++++++++++++++++++-
+ .../locales/pending/work-items-snapshot.json       |   4 +
+ desktop/crates/ui-egui/src/tickets.rs              |   2 +
+ desktop/crates/ui-egui/src/tickets/goal.rs         |  39 +++++++-
+ desktop/crates/ui-egui/src/tickets/snapshot.rs     |   1 +
+ desktop/packages/assistant-web/dist/assistant.js   |   2 +-
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   4 +-
+ .../src/tickets/WorkItemsDeliveryChangeView.tsx    |  28 ++++--
+ .../src/tickets/WorkItemsSnapshotView.tsx          |   6 +-
+ 10 files changed, 169 insertions(+), 21 deletions(-)
+
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 503dd6e..b9a29ab 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -10,10 +10,10 @@ use super::{AssistantWeb, SolveApp};
+ 
+ const GOAL_REF: &str = "refs/heads/task/goal";
+ 
+-struct Account;
++struct Account(&'static str);
+ impl AccountPort for Account {
+     fn view(&self) -> AccountView {
+-        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
++        AccountView { signed_in: true, account_label: Some(self.0.into()), ..AccountView::signed_out() }
+     }
+     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+@@ -67,7 +67,7 @@ impl Goal {
+         session.path = Some(path.to_string_lossy().into_owned());
+         session.mark_saved();
+         let mut app = SolveApp::new(session, Default::default());
+-        app.account = ui::account::State::with_port(Box::new(Account));
++        app.account = ui::account::State::with_port(Box::new(Account("alice")));
+         app.home.open = false;
+         app.preferences.right_rail = true;
+         app.preferences.part_tickets = true;
+@@ -917,6 +917,100 @@ fn tickets_result_host_late_result_cannot_take_ownership_from_a_ready_delivery_r
+     assert_eq!(refused["workItemsSnapshotBusy"], false);
+ }
+ 
++#[test]
++fn tickets_result_host_keeps_recorded_result_across_account_transitions() {
++    let (mut fixture, history) = delivered_history();
++    let commit = recorded_delivery(&mut fixture, &history);
++    // Sign-out is an account transition, not a checkout change. The terminal
++    // Recorded outcome stays visible; every actionable review is gone.
++    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
++    let signed_out = fixture.state();
++    assert_eq!(signed_out["workItemsCanComment"], false);
++    assert_eq!(signed_out["workItemsDeliveryChange"]["result"]["status"], "recorded", "{signed_out}");
++    assert_eq!(signed_out["workItemsDeliveryChange"]["result"]["commit"], commit);
++    let open = result_open(&mut fixture, &history, &commit, "after-sign-out");
++    fixture.post(open.clone());
++    assert_eq!(fixture.state()["workItemsSnapshot"]["kind"], "result");
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++    assert_eq!(fixture.state()["workItemsSnapshot"]["view"]["header"]["commit"], commit);
++
++    // A switch to a different account keeps an open result inspection and the
++    // recorded outcome, then still admits a fresh inspection.
++    fixture.frame(vec![], false, |app| {
++        app.account = ui::account::State::with_port(Box::new(Account("bob")));
++    });
++    let switched = fixture.state();
++    assert_eq!(switched["workItemsSnapshot"]["status"], "ready", "{switched}");
++    assert_eq!(switched["workItemsSnapshot"]["view"]["request"]["commit"], commit);
++    assert_eq!(switched["workItemsDeliveryChange"]["result"]["status"], "recorded");
++    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],
++        "context":open["context"],"result":open["request"]}));
++    assert!(fixture.state()["workItemsSnapshot"].is_null());
++    let again = result_open(&mut fixture, &history, &commit, "after-switch");
++    fixture.post(again);
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++}
++
++#[test]
++fn tickets_result_host_keeps_recorded_result_across_a_direct_account_switch() {
++    let (mut fixture, history) = delivered_history();
++    let commit = recorded_delivery(&mut fixture, &history);
++    fixture.frame(vec![], false, |app| {
++        app.account = ui::account::State::with_port(Box::new(Account("bob")));
++    });
++    let state = fixture.state();
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
++    let open = result_open(&mut fixture, &history, &commit, "after-direct-switch");
++    fixture.post(open);
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++}
++
++#[test]
++fn tickets_result_host_account_transition_drops_a_pending_confirmation() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
++    let state = fixture.state();
++    assert!(state["workItemsDeliveryChange"].is_null(), "a pending confirmation survived sign-out");
++    assert_eq!(state["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_result_host_models_the_recorded_result_with_correlated_errors() {
++    let (mut fixture, history) = delivered_history();
++    let commit = recorded_delivery(&mut fixture, &history);
++    let open = result_open(&mut fixture, &history, &commit, "result-model");
++    fixture.post(open.clone());
++    settle_snapshot(&mut fixture);
++    let ready = fixture.state()["workItemsSnapshot"].clone();
++    let result_id = ready["view"]["request"]["id"].clone();
++    let invalid = json!({"type":"ticket_work_items_result_model","page":open["page"],"context":open["context"],
++        "request":"result-model-invalid","result":result_id,"path":"not-listed.sc"});
++    fixture.post(invalid.clone());
++    let refused = fixture.state();
++    let reply = assert_view_refusal(&refused, &invalid, "result", "refused");
++    assert_eq!(reply["snapshot"], result_id);
++    assert!(refused["workItemsSnapshot"]["model"].is_null());
++    let model = json!({"type":"ticket_work_items_result_model","page":open["page"],"context":open["context"],
++        "request":"result-model-valid","result":result_id,"path":"Box.sc"});
++    fixture.post(model.clone());
++    assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["status"], "pending");
++    settle_snapshot(&mut fixture);
++    let shown = fixture.state();
++    let reply = shown["workItemsSnapshot"]["model"].clone();
++    assert_eq!(reply["request"], model["request"]);
++    assert_eq!(reply["pin"]["result"], ready["view"]["request"]);
++    assert_eq!(reply["pin"]["model"]["path"], "Box.sc");
++    assert!(matches!(reply["status"].as_str(), Some("ready" | "render_failed")), "{reply}");
++    if reply["status"] == "ready" {
++        assert!(reply["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
++    }
++}
++
+ #[test]
+ fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
+     let mut release = None;
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+index 8aa6ecf..c59a5c6 100644
+--- a/desktop/assets/locales/pending/work-items-snapshot.json
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -48,6 +48,7 @@
+     "ui.work_items_result_evidence_overflow": "Additional evidence rows were omitted; the most applicable rows are shown.",
+     "ui.work_items_result_actor_note": "Each actor is the one recorded in the claim; it is reported, not verified.",
+     "ui.work_items_result_definition_absent": "No Work Item definition exists at this result commit. This undo removed the item's first delivery.",
++    "ui.work_items_result_definition_absent_restore": "No Work Item definition exists at this result commit. The restore changed only the selected file.",
+     "ui.work_items_result_definition": "Work Item definition at the result commit",
+     "ui.work_items_result_activity": "Work Item activity at the result commit",
+     "ui.work_items_result_no_activity": "No Work Item activity exists at the result commit.",
+@@ -55,6 +56,7 @@
+     "ui.work_items_result_closure_claim": "Goal closure claim",
+     "ui.work_items_result_recomputed_pass": "Locally recomputed: pass",
+     "ui.work_items_result_recomputed_miss": "Locally recomputed: miss",
++    "ui.work_items_result_recomputed_unmeasured": "Locally recomputed: not measurable (not checked)",
+     "ui.work_items_result_evidence_stale": "Stale",
+     "ui.work_items_result_evidence_unverified": "Reported, not verified",
+     "ui.work_items_result_reading": "Reading the recorded result…",
+@@ -122,6 +124,7 @@
+     "ui.work_items_result_evidence_overflow": "已省略其他证据行；仅显示最适用的证据。",
+     "ui.work_items_result_actor_note": "每个操作者均为记录中的声明者；该信息仅为报告，未经核验。",
+     "ui.work_items_result_definition_absent": "此结果提交中没有工作项定义。此次撤销移除了该工作项的首次交付。",
++    "ui.work_items_result_definition_absent_restore": "此结果提交中没有工作项定义。此次恢复仅更改了选定的文件。",
+     "ui.work_items_result_definition": "结果提交时的工作项定义",
+     "ui.work_items_result_activity": "结果提交时的工作项活动",
+     "ui.work_items_result_no_activity": "结果提交时没有此工作项的活动记录。",
+@@ -129,6 +132,7 @@
+     "ui.work_items_result_closure_claim": "目标达成声明",
+     "ui.work_items_result_recomputed_pass": "已在本地重新计算：通过",
+     "ui.work_items_result_recomputed_miss": "已在本地重新计算：未通过",
++    "ui.work_items_result_recomputed_unmeasured": "已在本地重新计算：无法测量（未检查）",
+     "ui.work_items_result_evidence_stale": "已过期",
+     "ui.work_items_result_evidence_unverified": "仅报告，未经核验",
+     "ui.work_items_result_reading": "正在读取已记录的结果……",
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 97d3820..37ee8e7 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -2343,6 +2343,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsResultNoEvidence", "ui.work_items_result_no_evidence"),
+         ("workItemsResultActorNote", "ui.work_items_result_actor_note"),
+         ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent"),
++        ("workItemsResultDefinitionAbsentRestore", "ui.work_items_result_definition_absent_restore"),
+         ("workItemsResultDefinition", "ui.work_items_result_definition"),
+         ("workItemsResultActivity", "ui.work_items_result_activity"),
+         ("workItemsResultNoActivity", "ui.work_items_result_no_activity"),
+@@ -2350,6 +2351,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsResultClosureClaim", "ui.work_items_result_closure_claim"),
+         ("workItemsResultRecomputedPass", "ui.work_items_result_recomputed_pass"),
+         ("workItemsResultRecomputedMiss", "ui.work_items_result_recomputed_miss"),
++        ("workItemsResultRecomputedUnmeasured", "ui.work_items_result_recomputed_unmeasured"),
+         ("workItemsResultEvidenceStale", "ui.work_items_result_evidence_stale"),
+         ("workItemsResultEvidenceUnverified", "ui.work_items_result_evidence_unverified"),
+         ("workItemsResultReading", "ui.work_items_result_reading"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 8d6137a..1699839 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -31,7 +31,7 @@ pub(super) struct State {
+     delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
+ }
+ 
+-#[derive(PartialEq, Eq)]
++#[derive(Clone, PartialEq, Eq)]
+ struct Live {
+     context: String,
+     design: Option<String>,
+@@ -155,6 +155,31 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
+     state.work_items_goal.ready = ready;
+ }
+ 
++/// An account transition keeps only a finished, read-only delivery outcome and
++/// any open result inspection. Every actionable review, confirmation, pending
++/// worker reply and snapshot receipt view is revoked exactly as before.
++fn account_transition(state: &mut super::State) {
++    let context = state.work_items.context();
++    state.work_items.cancel_goal_review(&context);
++    state.work_items.cancel_delivery_change(&context);
++    let keep_delivery = state.work_items_goal.reply.as_ref().is_some_and(|reply| {
++        reply.request.delivery()
++            && matches!(&reply.outcome, Outcome::DeliveryResult { result: DeliveryChangeOutcome::Recorded { .. } })
++    });
++    if !keep_delivery {
++        state.work_items_goal.reply = None;
++    }
++    if !state.work_items_snapshot.result_open() {
++        snapshot::invalidate(state);
++    }
++    // The page generation is kept only while a terminal Recorded outcome or an
++    // open result inspection needs it; accepted IDs stay retired either way.
++    if !keep_delivery && !state.work_items_snapshot.result_open() {
++        state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
++        state.work_items_goal.accepted.clear();
++    }
++}
++
+ /// Refresh is allowed with a displayed review. Keep its old evidence but
+ /// permanently revoke confirmation when Refresh observes a different pin.
+ pub(super) fn after_refresh(state: &mut super::State) {
+@@ -196,8 +221,16 @@ pub(super) fn observe(app: &mut SolveApp) {
+         None
+     };
+     let live = Live { context: app.tickets.work_items.context(), design: app.session.path.clone(), actor };
+-    if app.tickets.work_items_goal.live.as_ref() != Some(&live) {
+-        invalidate(&mut app.tickets);
++    let previous = app.tickets.work_items_goal.live.clone();
++    if previous.as_ref() != Some(&live) {
++        let account_only = previous.as_ref().is_some_and(|old| {
++            old.context == live.context && old.design == live.design && old.actor != live.actor
++        });
++        if account_only {
++            account_transition(&mut app.tickets);
++        } else {
++            invalidate(&mut app.tickets);
++        }
+         app.tickets.work_items_goal.live = Some(live);
+         app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
+     }
+diff --git a/desktop/crates/ui-egui/src/tickets/snapshot.rs b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+index c46858e..6e49c67 100644
+--- a/desktop/crates/ui-egui/src/tickets/snapshot.rs
++++ b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+@@ -28,6 +28,7 @@ pub(super) struct State {
+ impl State {
+     pub(super) fn busy(&self) -> bool { self.worker.is_some() }
+     pub(super) fn open(&self) -> bool { self.reply.is_some() }
++    pub(super) fn result_open(&self) -> bool { self.reply.as_ref().is_some_and(|reply| reply.kind == RESULT_KIND) }
+     pub(super) fn reply(&self) -> Option<&Reply> { self.reply.as_ref() }
+     pub(super) fn refusals(&self) -> &[Refusal] { &self.refusals }
+     pub(super) fn refusal_overflow(&self) -> bool { self.refusal_overflow }
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 06b8797..9e98ec0 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1540,8 +1540,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1935625,
+-      "sha256": "a70476bce8916c785482e17da781e4b7331a791adb237f82d450318f97f71a6a"
++      "bytes": 1936248,
++      "sha256": "51770492acd3a676d7153d3beea236960d9cd2a57ab6029d8fbc6a24e745d30a"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 384e2b9..86c9928 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -532,8 +532,8 @@ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Clo
+ 
+ type WorkItemsResultString = `workItemsResult${'Inspect' | 'Heading' | 'Close' | 'Scope' | 'Operation' | 'Undo' | 'Partial'
+   | 'RestorePath' | 'RestoreVersion' | 'VersionDelivery' | 'VersionParent' | 'Parent' | 'Commit' | 'ChangedPaths'
+-  | 'Evidence' | 'EvidenceOverflow' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'Definition' | 'Activity' | 'NoActivity'
+-  | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'EvidenceStale' | 'EvidenceUnverified'
++  | 'Evidence' | 'EvidenceOverflow' | 'NoEvidence' | 'ActorNote' | 'DefinitionAbsent' | 'DefinitionAbsentRestore' | 'Definition' | 'Activity' | 'NoActivity'
++  | 'CheckClaim' | 'ClosureClaim' | 'RecomputedPass' | 'RecomputedMiss' | 'RecomputedUnmeasured' | 'EvidenceStale' | 'EvidenceUnverified'
+   | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete' | 'Unsupported'
+   | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Model' | 'Choose' | 'Path'}`;
+ 
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+index 25b1bc1..c1355dd 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+@@ -12,6 +12,7 @@ type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['versi
+ type Attempt =
+   | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
+   | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
++type InspectionRetired = { kind: 'stale' | 'request_limit' } | { kind: 'refused'; error: string | null };
+ 
+ const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
+ const pathEncoder = new TextEncoder();
+@@ -29,7 +30,7 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
+ }) {
+   const [attempt, setAttempt] = useState<Attempt | null>(null);
+   const [inspection, setInspection] = useState<ResultAttempt | null>(null);
+-  const [inspectionRetired, setInspectionRetired] = useState(false);
++  const [inspectionRetired, setInspectionRetired] = useState<InspectionRetired | null>(null);
+   const requestInFlight = useRef(false);
+   const heading = useRef<HTMLHeadingElement>(null);
+   const status = useRef<HTMLDivElement>(null);
+@@ -63,8 +64,13 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
+     refusal.page === inspection.page && (refusal.kind ?? 'snapshot') === 'result' && refusal.request === inspection.request);
+   const inspectionReply = inspection && snapshotReply?.page === inspection.page && snapshotReply.request === inspection.request
+     && snapshotReply.kind === 'result' ? snapshotReply : null;
+-  const inspectionTerminal = inspectionRefusal?.status === 'stale' || inspectionRefusal?.status === 'refused'
+-    || inspectionRefusal?.status === 'request_limit' || inspectionReply?.status === 'stale';
++  const retiredKind: InspectionRetired['kind'] | null = inspectionRefusal?.status === 'stale'
++      || inspectionReply?.status === 'stale' ? 'stale'
++    : inspectionRefusal?.status === 'request_limit' ? 'request_limit'
++    : inspectionRefusal?.status === 'refused' ? 'refused'
++    : inspectionReply?.status === 'refused' ? 'refused' : null;
++  const retiredError = inspectionRefusal?.status === 'refused' ? inspectionRefusal.error
++    : inspectionReply?.status === 'refused' ? inspectionReply.error : null;
+   const pathTooLong = pathEncoder.encode(path).length > MAX_RESTORE_PATH_BYTES;
+   const canPreviewRestore = !!version && path.length > 0 && !pathTooLong && !busy;
+ 
+@@ -88,10 +94,11 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
+     if (ready || result?.status || failed !== null) status.current?.focus();
+   }, [ready, result?.status, failed]);
+   useLayoutEffect(() => {
+-    if (inspectionTerminal) setInspectionRetired(true);
+-  }, [inspectionTerminal]);
++    if (!retiredKind) return;
++    setInspectionRetired(retiredKind === 'refused' ? { kind: 'refused', error: retiredError } : { kind: retiredKind });
++  }, [retiredKind, retiredError]);
+   useLayoutEffect(() => {
+-    setInspectionRetired(false);
++    setInspectionRetired(null);
+   }, [recordedCommit]);
+   useLayoutEffect(() => {
+     if (inspection || !returnToInspect.current) return;
+@@ -146,11 +153,16 @@ export function WorkItemsDeliveryChangeView({ context, page, generation, item, t
+         </div>
+       </div>
+       {recordedCommit && <div className="space-y-1">
+-        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || inspectionRetired} onClick={inspect}>
++        <Button ref={inspectButton} size="sm" variant="secondary" disabled={snapshotBusy || !!inspectionRetired} onClick={inspect}>
+           {words.workItemsResultInspect}
+         </Button>
+         {snapshotBusy && <p role="status" className="text-sm">{words.workItemsResultBusy}</p>}
+-        {inspectionRetired && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
++        {inspectionRetired?.kind === 'stale' && <p role="status" className="text-sm">{words.workItemsResultStale}</p>}
++        {inspectionRetired?.kind === 'request_limit' && <p role="status" className="text-sm">{words.workItemsResultRequestLimit}</p>}
++        {inspectionRetired?.kind === 'refused' && <>
++          <p role="status" className="text-sm">{words.workItemsResultRefused}</p>
++          {inspectionRetired.error && <p role="status" className="break-all text-xs">{inspectionRetired.error}</p>}
++        </>}
+       </div>}
+       <dl className="space-y-2 text-xs">
+         <Pin label={words.workItemsHistoryBranch} value={target} />
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+index 87c8419..1f2ba13 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -161,7 +161,9 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+       </>}
+       {resultView?.definition && <Definition details={resultView.definition} title={words.workItemsResultDefinition} />}
+       {resultView && !resultView.definition &&
+-        <p className="rounded-md border border-border p-3 text-sm">{words.workItemsResultDefinitionAbsent}</p>}
++        <p className="rounded-md border border-border p-3 text-sm">
++          {resultView.header.partial ? words.workItemsResultDefinitionAbsentRestore : words.workItemsResultDefinitionAbsent}
++        </p>}
+       {details && <Definition details={details} title={words.workItemsSnapshotDefinition} />}
+       {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
+         <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">
+@@ -222,7 +224,7 @@ function Applicability({ applicability, words }: { applicability: DeliveredResul
+   if (applicability.status === 'locally_recomputed') {
+     const result = applicability.check.result;
+     return <p>{result === 'pass' ? words.workItemsResultRecomputedPass
+-      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsGoalUncovered}</p>;
++      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>;
+   }
+   if (applicability.status === 'stale') {
+     return <p className="break-words">{words.workItemsResultEvidenceStale}: {applicability.reasons.join(' ')}</p>;

@@ -1,0 +1,784 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index f8df765e..676fc075 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -6,7 +6,7 @@ apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9
+ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc54a6b9a8589c1c12de7627a3b9	locally-authored	Client #137: maps account status snapshots to credits and schedules fetches; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	53a4b258966af6c268dcba924a569649b11e2d3ae936af32f64c970776b86bf5	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state; Client #101 Work Items page goal hooks and page-load reset
++apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	72871e842816c43daf424bbcaf682fa54d8f88d743f6db325f197c434df455cd	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state; Client #101 Work Items page goal hooks and page-load reset
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	ac33c333a0759bad9326cbf7e70b56e21adc81cdb70ab28a554de2cd1b66c881	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	503e3de4889d0e9040ead8456c9e95adbc3801619c6093b9f8bc24401868e3d8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	6484b935a238494a57b101de363071b3c2c4e21c5c8fc92329d28d263cc9f194	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	e8df3b633834292fe4aac5ff7d5ab324fb6e346501fc235cd2ae6aa42677a102	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -414,7 +414,7 @@ crates/ui-egui/src/agent_chat/settings.rs	17650ee16fe424a16d557e6bfeb03d358ee45a
+ crates/ui-egui/src/agent_chat/skill.rs	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/summary.rs	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/task_runtime.rs	5b9bb9a3c6d38572ef1b003f999ac5ae90308a367b1cf691b4f15d0bbf957d57	3ae0a9f6f1ec6cdc267124a889b25f7b253aa4440e53b34bfa1549be9b2dd0ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	29db7ff7a288a8e06311524bb72a9201a42c749a51538fb203106b1686cb8e5d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	2bb2c68137b03f2fd882c2f445052404b31e4ec1da5607a8aa87e078732d74b7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/words.rs	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_cursor.rs	d86963de4bfb0b83a0c7da278997777817749a876b6722bd836bc06b880248cb	d9a0c1ab5fc018cea8e0d608ca7d5d44f9aa08164a31f00020ab343d841404b1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/ai_connect.rs	15d0fb1b67a3a6ace94c0b48825c26818f3ab2f72d18793bee6b1db2e5160ab8	4f9e5cbcee09b09664ec3f25d491c73bbac9252841c24dd63d318b031acef238	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	48fa81f0798fb9920ee55d30077ed32005e30038edca186fe7a5ff03f12aeebf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	47dc64f3eae3900fed3578610183f32128f90c5b6201fefea341c01c46cba8e9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	64f38770d8a92db1003a483ca864b4a9b2e0f3c8420c71386b1228954e6dd4b0	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	fb7fb9c48ef3375eb7df446ec782083694aec7d28abe8943246215071bd850b7	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web.rs b/desktop/apps/solidcraft/src/assistant_web.rs
+index 42a70408..992510d2 100644
+--- a/desktop/apps/solidcraft/src/assistant_web.rs
++++ b/desktop/apps/solidcraft/src/assistant_web.rs
+@@ -720,6 +720,8 @@ impl AssistantWeb {
+                 self.told.clear();
+                 if self.page == Page::Tickets {
+                     solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
++                } else {
++                    web::page_ready(solve);
+                 }
+                 #[cfg(target_os = "linux")]
+                 {
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 05f69d69..626ababe 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -12,6 +12,45 @@ use super::{AssistantWeb, SolveApp};
+ 
+ const GOAL_REF: &str = "refs/heads/task/goal";
+ 
++#[test]
++fn panel_partial_confirmation_refuses_the_previous_assistant_page_activation() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
++
++    let mut fixture = Goal::bare();
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let person = Actor::human("alice").unwrap();
++    let requirement = store.create_as(&person, CreateDraft {
++        kind: "requirement".into(), title: "Keep the mounting holes".into(),
++        description: "Leave the four slots open".into(), extra: serde_json::from_value(json!({"state":"pending"})).unwrap(),
++        ..Default::default()
++    }).unwrap();
++    let goal = store.create_as(&person, CreateDraft {
++        kind: "goal".into(), title: "Bracket".into(),
++        links: vec![Link { rel: "requires".into(), id: requirement.item.id.clone(), extra: Default::default() }],
++        ..Default::default()
++    }).unwrap().item.id;
++    ui::work_items_session::bind(&mut fixture.app, &goal).unwrap();
++    let inbox = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter()
++        .any(|row| row["item"] == requirement.item.id));
++    let mut web = AssistantWeb::default();
++    let mut state = || serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
++    let old = state();
++    web.receive(&mut fixture.app, &fixture.ctx, r#"{"type":"ready"}"#);
++    let live: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
++    let mut action = json!({"type":"ticket_work_items_request_respond","activation":old["ticketActivation"],
++        "generation":inbox["generation"],"goal":goal,"item":requirement.item.id,"seen":requirement.commit,
++        "response":{"kind":"confirm"}});
++    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).is_err(),
++        "panel_partial_confirmation: an earlier Assistant page cannot respond after the page reload");
++    assert_ne!(old["ticketActivation"], live["ticketActivation"]);
++    assert_eq!(old["workItemsInbox"]["generation"], live["workItemsInbox"]["generation"]);
++    assert_eq!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
++    action["activation"] = live["ticketActivation"].clone();
++    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &action.to_string()).unwrap();
++    fixture.inbox(|inbox| inbox["lastResponse"]["item"] == requirement.item.id && inbox["lastResponse"]["error"].is_null());
++    assert_ne!(store.load(&requirement.item.id).unwrap().tip, requirement.commit);
++}
++
+ #[test]
+ fn panel_partial_confirmation_and_stale_card() {
+     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+@@ -77,7 +116,8 @@ fn panel_partial_confirmation_and_stale_card() {
+         std::thread::yield_now();
+     }
+     let before = fixture.git.text(&["show-ref"]).unwrap();
+-    let stale = json!({"type":"ticket_work_items_request_respond","generation":first["generation"],"goal":id,
++    let chat_state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
++    let stale = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":first["generation"],"goal":id,
+         "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});
+     assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &stale.to_string()).is_err());
+     assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
+@@ -97,7 +137,7 @@ fn panel_partial_confirmation_and_stale_card() {
+     let path = Item::path(&ideas[0]);
+     assert_eq!(fixture.git.blob(&tip, &path).unwrap(), fixture.git.blob(&definition.tip, &path).unwrap());
+     let pending = after["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
+-    let edit = json!({"type":"ticket_work_items_request_respond","generation":after["generation"],"goal":id,
++    let edit = json!({"type":"ticket_work_items_request_respond","activation":chat_state["ticketActivation"],"generation":after["generation"],"goal":id,
+         "item":ideas[1],"seen":pending["seen"],"response":{"kind":"edit","title":"Keep the finish intact",
+         "constraint":{"kind":"volume","design":"Box.sc","max_mm3":123.0}}});
+     ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).unwrap();
+diff --git a/desktop/crates/ui-egui/src/agent_chat/web.rs b/desktop/crates/ui-egui/src/agent_chat/web.rs
+index 612d921d..87ed9c9d 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/web.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/web.rs
+@@ -744,10 +744,18 @@ pub fn state(app: &mut SolveApp) -> String {
+         fields.insert("suggestion".into(), super::predict::page(app));
+     }
+     #[cfg(not(target_arch = "wasm32"))]
+-    { page["workItemsInbox"] = json!(inbox); }
++    {
++        page["workItemsInbox"] = json!(inbox);
++        page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
++    }
+     page.to_string()
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++pub fn page_ready(app: &mut SolveApp) {
++    crate::tickets::activate_assistant_page(app);
++}
++
+ /// One message from the page, as JSON `{"type": …}`. Only these are acted on, each checked
+ /// against the chat as it is now. The conversation: `send` (`text`; `now` also sends what is
+ /// queued, stopping the running step), `stop`, `approve` (`id`, `allow`: true, false or
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index c4c3562c..b0914d19 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -162,7 +162,9 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     page_owner: Option<PageOwner>,
+     #[cfg(not(target_arch = "wasm32"))]
+-    page_activation: u64,
++    page_activation: PageActivation,
++    #[cfg(not(target_arch = "wasm32"))]
++    assistant_page_activation: PageActivation,
+     #[cfg(not(target_arch = "wasm32"))]
+     write_refusals: Vec<serde_json::Value>,
+     #[cfg(not(target_arch = "wasm32"))]
+@@ -382,7 +384,7 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+         };
+         if app.tickets.page_owner.as_ref() != Some(&owner) {
+             app.tickets.page_owner = Some(owner);
+-            app.tickets.page_activation = app.tickets.page_activation.wrapping_add(1);
++            app.tickets.page_activation.advance();
+         }
+     }
+     app.tickets.root.clone()
+@@ -391,7 +393,30 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn page_activation(app: &mut SolveApp) -> u64 {
+     root(app);
+-    app.tickets.page_activation
++    app.tickets.page_activation.0
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++#[derive(Default)]
++struct PageActivation(u64);
++
++#[cfg(not(target_arch = "wasm32"))]
++impl PageActivation {
++    fn advance(&mut self) { self.0 = self.0.wrapping_add(1); }
++
++    fn read(action: &serde_json::Value) -> Option<u64> {
++        action["activation"].as_str()?.parse().ok()
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn activate_assistant_page(app: &mut SolveApp) {
++    app.tickets.assistant_page_activation.advance();
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn assistant_page_activation(app: &SolveApp) -> String {
++    app.tickets.assistant_page_activation.0.to_string()
+ }
+ 
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+@@ -1277,6 +1302,9 @@ pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn receive_work_items_request(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), String> {
++    if from_chat && PageActivation::read(action) != Some(app.tickets.assistant_page_activation.0) {
++        return Err(crate::i18n::tr_reading("ui.work_items_inbox_changed").into());
++    }
+     if !from_chat && action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
+         return Err(STALE_PAGE.into());
+     }
+@@ -2840,7 +2868,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsContext": app.tickets.work_items.context(),
+             "workItemsSetupError": app.tickets.work_items_setup_error,
+             "ticketPanelReadOnly": read_only,
+-            "ticketActivation": app.tickets.page_activation.to_string(),
++            "ticketActivation": app.tickets.page_activation.0.to_string(),
+             "ticketWriteRefusals": app.tickets.write_refusals,
+             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
+             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
+@@ -2917,7 +2945,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+         "view": "tickets",
+         "workItemsInbox": inbox,
+         "ticketPanelReadOnly": read_only,
+-        "ticketActivation": tickets.page_activation.to_string(),
++        "ticketActivation": tickets.page_activation.0.to_string(),
+         "workItemsAccountEntry": account_entry,
+         "workItemsContext": tickets.work_items.context(),
+         "workItemsOwned": owner_reason.is_some(),
+@@ -3333,7 +3361,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     }
+     let write = access == Some(PageMessageAccess::Write);
+     let needs_activation = write || (kind.starts_with("ticket_") && !kind.starts_with("ticket_work_items_"));
+-    if needs_activation && !action["activation"].as_str().and_then(|value| value.parse::<u64>().ok()).is_some_and(|activation| {
++    if needs_activation && !PageActivation::read(&action).is_some_and(|activation| {
+         if write {
+             verify_page_activation(app, activation)
+         } else {
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index bbcec492..9004f27a 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -71,6 +71,9 @@ pub struct GoalProgress {
+ pub struct ScanLayout {
+     outcome: Option<OutcomeKind>,
+     all_tasks_integrated: bool,
++    passed: usize,
++    waived: usize,
++    integrated: usize,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+@@ -145,6 +148,7 @@ pub struct HumanRequest {
+     pub seen: String,
+     pub goal: String,
+     pub title: String,
++    pub description: String,
+     pub kind: RequestKind,
+     pub alternatives: Vec<kinds::Alternative>,
+     pub answerable: bool,
+@@ -177,6 +181,19 @@ pub enum HumanAction {
+     OpenItem,
+ }
+ 
++impl HumanAction {
++    fn operation(&self) -> &'static str {
++        match self {
++            Self::Confirm => "confirm",
++            Self::Edit { .. } => "edit",
++            Self::Carry => "carry",
++            Self::Choose { .. } => "choose",
++            Self::SetTarget { .. } => "setTarget",
++            Self::OpenItem => "open",
++        }
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
+@@ -199,6 +216,7 @@ pub struct ResponseOutcome {
+     pub item: String,
+     pub goal: String,
+     pub operation: &'static str,
++    pub submission: Option<String>,
+     pub error: Option<ResponseError>,
+     pub skipped_goals: Vec<String>,
+ }
+@@ -311,6 +329,9 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+                 goal.scan_layout = Some(ScanLayout {
+                     outcome: goal.outcome.as_ref().map(|outcome| outcome.kind),
+                     all_tasks_integrated: goal.tasks.iter().all(|task| task.integrated),
++                    passed: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Pass).count(),
++                    waived: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Waived).count(),
++                    integrated: goal.tasks.iter().filter(|task| task.integrated).count(),
+                 });
+             }
+         }
+@@ -337,6 +358,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
+         ("save", "ui.work_items_save"),
+         ("cancel", "ui.work_items_requirement_cancel"),
+         ("title", "ui.work_items_requirement_title"),
++        ("description", "ui.work_items_description"),
+         ("type", "ui.work_items_inbox_check_type"),
+         ("design", "ui.work_items_handoff_design"),
+         ("volume", "ui.work_items_inbox_volume"),
+@@ -410,7 +432,8 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             result => {
+                 if state.scope.as_ref() == Some(owner) {
+                     state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
+-                        item: String::new(), goal: String::new(), operation: "", error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
++                        item: String::new(), goal: String::new(), operation: "", submission: None,
++                        error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                     }));
+                 }
+                 state.writing = None;
+@@ -751,7 +774,7 @@ fn check_error(error: CheckError) -> StoreError {
+ fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
+     HumanRequest {
+         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
+-        kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
++        description: item.description.clone(), kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
+     }
+ }
+ 
+@@ -805,6 +828,10 @@ fn recorded_outcome(
+ /// Accept a response from a trusted native panel. Success means the response was
+ /// queued; the owner publishes its recorded outcome only after the worker returns.
+ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
++    apply_human_with_submission(app, response, None)
++}
++
++fn apply_human_with_submission(app: &mut SolveApp, response: HumanResponse, submission: Option<String>) -> Result<(), ResponseError> {
+     observe(app);
+     let state = &mut app.tickets.work_items_inbox;
+     let scope = state.scope.clone().ok_or(ResponseError::Unavailable)?;
+@@ -849,17 +876,10 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     let (send, receive) = mpsc::channel();
+     let worker_checkout = checkout.clone();
+     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
+-        let operation = match response.action {
+-            HumanAction::Confirm => "confirm",
+-            HumanAction::Edit { .. } => "edit",
+-            HumanAction::Carry => "carry",
+-            HumanAction::Choose { .. } => "choose",
+-            HumanAction::SetTarget { .. } => "setTarget",
+-            HumanAction::OpenItem => unreachable!("opened on the owner"),
+-        };
++        let operation = response.action.operation();
+         let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
+         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
+-        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, error, skipped_goals });
++        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, error, skipped_goals });
+     }).map_err(|_| ResponseError::Unavailable)?;
+     let state = &mut app.tickets.work_items_inbox;
+     state.writing = Some((scope, checkout, receive));
+@@ -877,6 +897,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
+     let goal = field("goal")?;
+     let item = field("item")?;
+     let seen = field("seen")?;
++    let submission = action["submission"].as_str().filter(|value| value.len() <= 128).map(str::to_owned);
+     let action = if open { HumanAction::OpenItem } else {
+         let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
+         if matches!(response, HumanAction::OpenItem) { return Err(ResponseError::Refused) }
+@@ -889,7 +910,17 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
+     {
+         return Err(ResponseError::Changed);
+     }
+-    apply_human(app, HumanResponse { generation, goal, item, seen, action })?;
++    let operation = action.operation();
++    let response = HumanResponse { generation, goal: goal.clone(), item: item.clone(), seen, action };
++    if let Err(error) = apply_human_with_submission(app, response, submission.clone()) {
++        let state = &mut app.tickets.work_items_inbox;
++        if submission.is_some() && state.writing.is_none() {
++            state.snapshot.last_response = Some(ResponseOutcome {
++                goal, item, operation, submission, error: Some(error), skipped_goals: Vec::new(),
++            });
++        }
++        return Err(error);
++    }
+     if open {
+         app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
+     }
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 3b601656..93718673 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1547,8 +1547,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2006292,
+-      "sha256": "503e3de4889d0e9040ead8456c9e95adbc3801619c6093b9f8bc24401868e3d8"
++      "bytes": 2007639,
++      "sha256": "6484b935a238494a57b101de363071b3c2c4e21c5c8fc92329d28d263cc9f194"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/App.tsx b/desktop/packages/assistant-web/src/App.tsx
+index 47a851cf..b17a1f48 100644
+--- a/desktop/packages/assistant-web/src/App.tsx
++++ b/desktop/packages/assistant-web/src/App.tsx
+@@ -2618,7 +2618,7 @@ export function App({ state }: { state: AssistantState | null }) {
+                   </div>
+                 )}
+                 {confirmNew}
+-                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} />}
++                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} activation={state.ticketActivation} />}
+                 {signIn && <SignIn state={state} />}
+                 {turns.length === 0 && state.pending.length === 0 && !signIn && <Welcome state={state} />}
+                 {turns.map((turn, index) => {
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 41b2a28d..ed127052 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -170,6 +170,7 @@ export interface MissingAgent {
+ 
+ export interface AssistantState {
+   workItemsInbox?: WorkItemsInbox;
++  ticketActivation?: string;
+   items: Item[];
+   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
+   filePreview: { name: string; text: string; markdown: boolean } | null;
+@@ -689,13 +690,14 @@ export interface WorkItemsInbox {
+   requests: WorkItemsHumanRequest[];
+   designs?: WorkItemsDesignChoice[];
+   words?: WorkItemsRequestWords;
+-  lastResponse?: { item: string; goal?: string; operation?: string; error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
++  lastResponse?: { item: string; goal?: string; operation?: string; submission?: string | null;
++    error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
+     skippedGoals?: string[] } | null;
+ }
+ 
+ export type WorkItemsRequestWords = Record<
+   'confirm' | 'edit' | 'carry' | 'choose' | 'reason' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+-  'save' | 'cancel' | 'title' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
++  'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
+ 
+ export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
+@@ -703,7 +705,7 @@ export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: s
+ 
+ export interface WorkItemsHumanRequest {
+   goal: string; item: string; seen?: string; answerable?: boolean;
+-  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string;
++  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string; description?: string;
+   source?: { quote?: string; path?: string; locator?: string } | null;
+   constraint?: RequestConstraint | null;
+   edited?: boolean;
+@@ -731,7 +733,8 @@ export interface WorkItemsGoalProgress {
+   editingHere?: boolean;
+   legacy?: boolean;
+   readOnly?: boolean;
+-  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean };
++  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean;
++    passed?: number; waived?: number; integrated?: number };
+   unknown?: boolean;
+   satisfied: boolean;
+   assistantClosureReady: boolean;
+@@ -1086,7 +1089,7 @@ type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context:
+ type WorkItemsRequestAction = (
+   | { type: 'ticket_work_items_request_open' }
+   | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
+-) & { context?: string; generation: number; goal: string; item: string; seen: string };
++) & { context?: string; activation?: string; submission?: string; generation: number; goal: string; item: string; seen: string };
+ 
+ type WorkItemsPanelAction = (
+   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
+@@ -1278,7 +1281,8 @@ export function pictureUrl(key: string) {
+ }
+ 
+ export function post(action: Action | TicketAction | WorkItemsPanelAction) {
+-  const activation = action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
++  const activation = 'activation' in action && action.activation !== undefined ? action.activation
++    : action.type.startsWith('ticket_') ? latest?.ticketActivation : undefined;
+   window.ipc?.postMessage(JSON.stringify(activation === undefined ? action : { ...action, activation }));
+ }
+ 
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index f0f69b3d..34364ad1 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -12,9 +12,9 @@ function counts(goal: Goal) {
+   const confirmed = goal.requirements.filter(row => row.confirmed === true);
+   return {
+     total: confirmed.length,
+-    passed: confirmed.filter(row => row.verdict === 'pass').length,
+-    waived: confirmed.filter(row => row.verdict === 'waived').length,
+-    integrated: goal.tasks.filter(task => task.integrated).length,
++    passed: goal.scanLayout?.passed ?? confirmed.filter(row => row.verdict === 'pass').length,
++    waived: goal.scanLayout?.waived ?? confirmed.filter(row => row.verdict === 'waived').length,
++    integrated: goal.scanLayout?.integrated ?? goal.tasks.filter(task => task.integrated).length,
+   };
+ }
+ 
+@@ -24,7 +24,7 @@ type NextStep = { kind: GoalAction; group: Group; state: string; action: string;
+ 
+ export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): NextStep {
+   const next = describeGoal(goal, request, words);
+-  return goal.scanLayout ? { ...next, state: words.workItemsGoalProblem, verifying: true } : next;
++  return goal.scanLayout ? { ...next, verifying: true } : next;
+ }
+ 
+ function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
+@@ -96,9 +96,11 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open,
+       </h2>
+       {goal.editingHere && <p className="text-xs font-medium">{words.workItemsGoalHere}</p>}
+       {goal.designName && <p className="break-words text-xs"><bdi>{goal.designName}</bdi></p>}
+-      <p className="break-words text-sm">{next.state}</p>
+-      {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
+-      {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
++      <p className={`break-words text-sm ${next.verifying ? 'text-muted-foreground' : ''}`} aria-busy={next.verifying}>
++        {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
++      </p>
++      {task && <p className="break-words text-xs">{task.title}</p>}
++      <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
+       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
+       {!shared && next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+         disabled={next.kind === 'new' && !canCreate}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+index eb1c4929..ee0412b1 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+@@ -1,35 +1,45 @@
+-import { useEffect, useState } from 'react';
++import { useEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { post } from '../host';
+ import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
++import { workItemRequestId } from './shared';
+ 
+-type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string };
++type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
+ type Draft = {
+   seen: string; title: string; kind: RequestConstraint['kind']; design: string;
+   values: [string, string, string]; largerUnits: boolean;
+ };
+ 
+ /** The shared request list is a projection, including what remains after an answer. */
+-export function WorkItemsRequestCards({ inbox, goal, context }: Props) {
++export function WorkItemsRequestCards({ inbox, goal, context, activation }: Props) {
+   const words = inbox.words;
+   if (!words || !inbox.humanControlsReady) return null;
+   const rows = inbox.requests.filter(row => row.goal === goal.goal && (row.kind !== 'setTarget' || goal.targetChoices?.length));
+-  const response = inbox.lastResponse?.goal === goal.goal ? inbox.lastResponse : null;
+   return <>
+-    {rows.map(row => <WorkItemsRequestCard key={`${row.kind}/${row.item}`} inbox={inbox} goal={goal} row={row} context={context} />)}
+-    {response && <p role="status" className="text-sm">
+-      {response.error ? words[response.error] : response.skippedGoals?.length ? words.partial : words.recorded}
+-    </p>}
++    {rows.map(row => <WorkItemsRequestCard key={`${row.kind}/${row.item}`} inbox={inbox} goal={goal} row={row} context={context} activation={activation} />)}
++    <WorkItemsResponse inbox={inbox} goal={goal.goal} />
+   </>;
+ }
+ 
++function WorkItemsResponse({ inbox, goal, item }: { inbox: WorkItemsInbox; goal: string; item?: string }) {
++  const { lastResponse: response, words } = inbox;
++  if (!response || !words || (item ? response.item !== item : response.goal !== goal)) return null;
++  return <p role="status" className="text-sm">
++    {response.error ? words[response.error] : response.skippedGoals?.length ? words.partial : words.recorded}
++  </p>;
++}
++
+ /** Same controls and revision pin in the goal panel and in the bound conversation. */
+-export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = false, onClose }: Props & {
++export function WorkItemsRequestCard({ inbox, goal, row, context, activation, editOnly = false, onClose }: Props & {
+   row: WorkItemsHumanRequest; editOnly?: boolean; onClose?: () => void;
+ }) {
+   const words = inbox.words!;
+   const designs = inbox.designs ?? [];
+   const constraint = row.constraint;
++  const designPath = constraint && 'design' in constraint ? constraint.design : undefined;
++  const designName = designs.find(design => design.path === designPath)?.name
++    ?? designPath?.split('/').at(-1)?.replace(/\.[^.]+$/, '');
++  const submission = useRef<string>();
+   const initialDraft = (): Draft => ({
+     seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
+     design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
+@@ -44,19 +54,23 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
+   const enabled = !inbox.readOnly && inbox.loaded && row.answerable !== false && !goal.legacy && !goal.readOnly;
+   const send = (response?: WorkItemsHumanAnswer) => {
+     if (inbox.generation == null || !row.seen) return;
+-    const target = { context, generation: inbox.generation, goal: row.goal, item: row.item, seen: row.seen };
++    const target = { context, activation, generation: inbox.generation, goal: row.goal, item: row.item, seen: row.seen };
+     if (!response) post({ type: 'ticket_work_items_request_open', ...target });
+-    else if (enabled) post({ type: 'ticket_work_items_request_respond', ...target, response });
++    else if (enabled) {
++      const id = workItemRequestId();
++      if (response.kind === 'edit') submission.current = id;
++      post({ type: 'ticket_work_items_request_respond', ...target, response, submission: id });
++    }
+   };
+   const stale = !!draft && draft.seen !== row.seen;
+   const editing = enabled && !stale;
+   const response = inbox.lastResponse;
+   useEffect(() => {
+-    if (stale && response?.goal === row.goal && response.item === row.item && response.operation === 'edit' && !response.error) {
++    if (submission.current && response?.submission === submission.current && response.operation === 'edit' && !response.error) {
++      submission.current = undefined;
+       setDraft(null);
+-      onClose?.();
+     }
+-  }, [stale, response, row.goal, row.item, onClose]);
++  }, [response]);
+   const validModel = designs.some(design => design.path === draft?.design);
+   const values = draft?.values.map(Number) ?? [];
+   let bound: RequestConstraint | null = null;
+@@ -82,12 +96,18 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
+   }[row.kind];
+   return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
+     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
++    {row.description && <dl>
++      <dt className="text-xs font-medium">{words.description}</dt>
++      <dd className="whitespace-pre-wrap break-words">{row.description}</dd>
++    </dl>}
+     {row.edited && <p>{words.edited}</p>}
+     {row.source?.quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
+     {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
+     {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
++    {designName && <p className="break-words">{words.design}: <bdi>{designName}</bdi></p>}
+     {constraint?.kind === 'volume' && <p>≤ {constraint.max_mm3} mm³</p>}
+     {constraint?.kind === 'envelope' && <p>≤ {constraint.max_mm.join(' × ')} mm</p>}
++    {editOnly && <WorkItemsResponse inbox={inbox} goal={row.goal} item={row.item} />}
+     {draft ? <form className="space-y-2" onSubmit={event => {
+       event.preventDefault();
+       if (!editing || !bound || !draft.title.trim()) return;
+@@ -137,7 +157,16 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = fal
+         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
+         <Button size="sm" type="button" variant="ghost" onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
+       </div>
+-    </form> : <>
++    </form> : editOnly ? <>
++      {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {
++        const target = inbox.goals.find(candidate => candidate.goal === retry.goal);
++        return target && <div key={target.goal}>
++          <p>{target.title}</p>
++          <WorkItemsRequestCard inbox={inbox} goal={target} row={retry} context={context} activation={activation} />
++        </div>;
++      })}
++      <Button size="sm" variant="ghost" onClick={onClose}>{words.cancel}</Button>
++    </> : <>
+       {selector && <label className="block">{action}
+         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
+             value={selected} onChange={event => {
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index ce395da0..a0bc1175 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -745,7 +745,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+             {standaloneRequirement && showingRequirement && (inbox && linkedGoal && linkedRequirement
+               ? <WorkItemsRequestCard editOnly inbox={inbox} goal={linkedGoal} context={context}
+                 row={{ goal: linkedGoal.goal, item: linkedRequirement.item, seen: linkedRequirement.seen ?? undefined, kind: 'confirm',
+-                  title: linkedRequirement.title, source: linkedRequirement.source, constraint: linkedRequirement.constraint,
++                  title: linkedRequirement.title, description: linkedRequirement.description,
++                  source: linkedRequirement.source, constraint: linkedRequirement.constraint,
+                   answerable: canWrite && !owned && !goalBlocks }}
+                 onClose={() => setStandaloneRequirement(null)} />
+               : <StandaloneRequirementForm editor={standaloneRequirement} context={context}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs
+new file mode 100644
+index 00000000..e265ab0d
+--- /dev/null
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs
+@@ -0,0 +1,97 @@
++import assert from 'node:assert/strict';
++import { fixture } from './fixture.mjs';
++
++function inboxFixture(strings) {
++  const row = { goal: 'goal', item: 'requirement', seen: 'shown', kind: 'confirm', answerable: true,
++    title: 'Limit volume', description: 'Include the mounting feet in the measurement.',
++    constraint: { kind: 'volume', design: 'internal/Box.sc', max_mm3: 90 } };
++  const goal = { goal: row.goal, title: 'Bracket', session: 1, currentTicket: 'ticket',
++    requirements: [{ ...row, confirmed: true, verdict: 'pass' }],
++    tasks: [{ item: 'ticket', title: 'Make the bracket', integrated: true }] };
++  const words = {
++    confirm: strings.workItemsInboxConfirm, edit: strings.workItemsRequirementEdit, changed: strings.workItemsInboxChanged,
++    title: strings.workItemsRequirementTitle, description: strings.workItemsDescription,
++    type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
++    cancel: strings.workItemsCancel, design: strings.workItemsHandoffDesign, volume: strings.workItemsInboxVolume,
++    units: strings.workItemsInboxUnits, partial: strings.workItemsRequirementCarryNeeded,
++    refused: strings.workItemsInboxRefused, carry: strings.workItemsInboxCarry,
++  };
++  return { row, goal, words, loaded: true, generation: 2, humanControlsReady: true,
++    goals: [goal], requests: [row], designs: [{ path: 'internal/Box.sc', name: 'Mounting bracket' }] };
++}
++
++const findings = await Promise.allSettled([
++  fixture(async function confirmationDisclosesDesignAndDescription(page, push, _language, strings) {
++    const inbox = inboxFixture(strings);
++    await push({ workItems: { context: '1', items: [], detail: null }, workItemsInbox: inbox });
++    const card = page.locator('[data-work-items-request]');
++    assert.equal(await card.getByText(inbox.row.description, { exact: true }).count(), 1,
++      'confirmationDisclosesDesignAndDescription: the exact requirement description is shown');
++    assert.match(await card.innerText(), /Mounting bracket/);
++    assert.doesNotMatch(await card.innerText(), /internal\/Box\.sc/);
++  }),
++  fixture(async function scanningKeepsRequestAndProgressInPlace(page, push, _language, strings) {
++    const inbox = inboxFixture(strings);
++    const workItems = { context: '1', items: [], detail: null };
++    await push({ workItems, workItemsInbox: inbox });
++    const card = page.locator('[data-work-items-request]');
++    const button = card.getByRole('button', { name: inbox.words.confirm, exact: true });
++    await button.focus();
++    const y = (await button.boundingBox()).y;
++    await push({ workItems, workItemsInbox: { ...inbox, loaded: false, refreshing: true,
++      goals: [{ ...inbox.goal, unknown: true, scanLayout: { allTasksIntegrated: true } }] } });
++    assert.equal(await page.getByText('Make the bracket', { exact: true }).count(), 1,
++      'scanningKeepsRequestAndProgressInPlace: the task row stays during refresh');
++    assert.equal((await button.boundingBox()).y, y);
++    assert.equal(await button.evaluate(node => node === document.activeElement), true);
++  }),
++  fixture(async function anotherEditorsReceiptKeepsThisDraft(page, push, _language, strings) {
++    const inbox = inboxFixture(strings);
++    const workItems = { context: '1', items: [], detail: null };
++    await push({ workItems, workItemsInbox: inbox });
++    const card = page.locator('[data-work-items-request]');
++    await card.getByRole('button', { name: inbox.words.edit, exact: true }).click();
++    await card.getByRole('textbox').fill('Unsaved sidebar draft');
++    await push({ workItems, workItemsInbox: { ...inbox, generation: 3,
++      requests: [{ ...inbox.row, seen: 'elsewhere' }],
++      lastResponse: { item: inbox.row.item, goal: inbox.goal.goal, operation: 'edit', submission: 'other-editor' } } });
++    const draft = card.getByRole('textbox');
++    assert.equal(await draft.count(), 1, 'anotherEditorsReceiptKeepsThisDraft: a save elsewhere retains this editor');
++    assert.equal(await draft.inputValue(), 'Unsaved sidebar draft');
++    assert.equal(await card.getByRole('button', { name: inbox.words.save, exact: true }).isDisabled(), true);
++  }),
++  fixture(async function requirementEditShowsRefusalAndCarryRetry(page, push, _language, strings) {
++    const inbox = inboxFixture(strings);
++    const pin = { reference: 'refs/heads/task/requirement', tip: inbox.row.seen };
++    const workItems = { context: '1', items: [], detail: { id: inbox.row.item, locations: [pin], editTarget: pin, events: [],
++      definition: { id: inbox.row.item, kind: 'requirement', title: inbox.row.title } } };
++    await push({ workItems, workItemsInbox: inbox });
++    await page.getByText(strings.workItemsGoalManual, { exact: true }).click();
++    await page.getByRole('button', { name: inbox.words.edit, exact: true }).click();
++    const card = page.locator('[data-work-items-request]');
++    await card.getByRole('textbox').fill('New limit wording');
++    const save = card.getByRole('button', { name: inbox.words.save, exact: true });
++    const submit = async () => {
++      await save.click();
++      return page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
++    };
++    let sent = await submit();
++    const receipt = { item: inbox.row.item, goal: inbox.goal.goal, operation: 'edit' };
++    await push({ workItems, workItemsInbox: { ...inbox,
++      lastResponse: { ...receipt, submission: sent.submission, error: 'refused' } } });
++    assert.equal(await card.getByText(inbox.words.refused, { exact: true }).count(), 1,
++      'requirementEditShowsRefusalAndCarryRetry: the in-force editor shows a refused save');
++    sent = await submit();
++    const carried = { ...inbox.row, seen: 'edited', kind: 'carry' };
++    const goal = { ...inbox.goal, requirements: [{ ...inbox.goal.requirements[0], seen: carried.seen }] };
++    await push({ workItems, workItemsInbox: { ...inbox, generation: 4, goals: [goal], requests: [carried],
++      lastResponse: { ...receipt, submission: sent.submission, skippedGoals: [goal.goal] } } });
++    assert.equal(await page.getByText(inbox.words.partial, { exact: true }).count(), 1);
++    await page.getByRole('button', { name: inbox.words.carry, exact: true }).click();
++    const retry = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
++    assert.equal(retry.response.kind, 'carry');
++    assert.equal(retry.seen, carried.seen);
++  }),
++]);
++const failures = findings.filter(result => result.status === 'rejected');
++if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Shared inbox review findings');
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+index 23719d7e..4ee5ed5b 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+@@ -135,7 +135,7 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push,
+   assert.equal(edit.seen, finish.seen);
+   const edited = { ...finish, seen: 'finish-edited', title: 'Draft revision', edited: true };
+   await push({ ...chat, workItemsInbox: { ...next, generation: 4, requests: [edited],
+-    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit' } } });
++    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit', submission: edit.submission } } });
+   assert.equal(await cards.getByText(words.edited, { exact: true }).count(), 1);
+   await cards.getByRole('button', { name: confirm, exact: true }).click();
+   const confirmation = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));

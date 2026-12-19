@@ -1,0 +1,241 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index f515e151..0c504f64 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4674,6 +4674,50 @@ fn window_work_inbox_budget_retries_timeout_without_ref_change() {
+     assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
+ }
+ 
++#[test]
++fn window_work_inbox_retries_transient_destination_history_error() {
++    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_fail_next_inbox_git_read};
++
++    let mut host = Host::new("inbox-retry-history");
++    let (ready_goal, _, ready_decision) = inbox_records(&host);
++    let (affected_goal, requirements, _) = inbox_records(&host);
++    let affected_item = &requirements[0];
++    let store = WorkItems::open(&host.root).unwrap();
++    let base = host.git_text(&["rev-parse", "main"]);
++    let tip = host.git_text(&["commit-tree", &store.git().commit_tree(&base).unwrap(), "-p", &base, "-m", "Separate destination"]);
++    host.git_text(&["branch", "other-destination", &tip]);
++    let seen = store.load(&affected_goal).unwrap().tip;
++    store.set_delivery_target(&Actor::human("alice").unwrap(), &affected_goal, &seen, "refs/heads/other-destination").unwrap();
++    let refs = host.git_text(&["for-each-ref"]);
++
++    test_fail_next_inbox_git_read(&mut host.app, &tip);
++    let incomplete = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    let response = |inbox: &Value, goal: &str, item: &str, action| {
++        let row = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == item && row["goal"] == goal).unwrap();
++        HumanResponse {
++            generation: inbox["generation"].as_u64().unwrap(), item: item.into(), goal: goal.into(),
++            seen: row["seen"].as_str().unwrap().into(), action,
++        }
++    };
++    let confirm = |inbox: &Value| response(inbox, &affected_goal, affected_item, HumanAction::Confirm);
++    assert_eq!(apply_human(&mut host.app, confirm(&incomplete)), Err(ResponseError::Unavailable));
++    // An absent alternative is checked only after admitting the complete goal's request.
++    // This proves it reaches response validation without a write that could force a refresh.
++    assert_eq!(apply_human(&mut host.app, response(&incomplete, &ready_goal, &ready_decision, HumanAction::Choose {
++        alternative: "absent".into(), reason: "Review fixture".into(), waive: None,
++    })), Err(ResponseError::Changed));
++    let affected = incomplete["goals"].as_array().unwrap().iter().find(|goal| goal["goal"] == affected_goal).unwrap();
++    assert_eq!(affected["unknown"], true);
++    assert_eq!(incomplete["readLimited"], false);
++    assert!(incomplete["readNotice"].as_str().is_some_and(|notice| notice.contains("Could not read everything")), "{incomplete}");
++
++    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readNotice"].is_null());
++    assert_eq!(host.git_text(&["for-each-ref"]), refs);
++    apply_human(&mut host.app, confirm(&recovered)).unwrap();
++    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *affected_item);
++    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
++}
++
+ #[test]
+ fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
+     use std::{io::Write, process::{Command, Stdio}};
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 9d94d72b..baf4736d 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -9,7 +9,7 @@ use serde::Serialize;
+ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
+ 
+ const RECHECK: Duration = Duration::from_secs(2);
+-const LIMITED_RECHECK: Duration = Duration::from_secs(10);
++const INCOMPLETE_RECHECK: Duration = Duration::from_secs(10);
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -169,6 +169,8 @@ pub(super) struct State {
+     next: Option<Instant>,
+     reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
+     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
++    #[cfg(feature = "test-support")]
++    fail_next_read_arg: Option<String>,
+ }
+ 
+ impl State {
+@@ -179,6 +181,13 @@ impl State {
+ 
+ type Refs = Vec<(String, String)>;
+ 
++/// Fail one matching Git call in the next inbox worker without changing any refs.
++#[cfg(feature = "test-support")]
++#[doc(hidden)]
++pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
++    app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
++}
++
+ /// Feed the owner the projection a worker would return if only its final ref probe timed out.
+ #[cfg(feature = "test-support")]
+ #[doc(hidden)]
+@@ -192,6 +201,7 @@ pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
+         }).collect(),
+         requests: state.snapshot.requests.clone(),
+         unknown: state.snapshot.unknown,
++        incomplete: true,
+         limited: true,
+         spawn_count: state.snapshot.test_spawn_count,
+     }))).unwrap();
+@@ -204,6 +214,7 @@ struct Projection {
+     goals: Vec<GoalProgress>,
+     requests: Vec<HumanRequest>,
+     unknown: bool,
++    incomplete: bool,
+     limited: bool,
+     #[cfg(feature = "test-support")]
+     spawn_count: usize,
+@@ -249,13 +260,17 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+ fn suppress_success(snapshot: &mut InboxSnapshot) {
+     snapshot.unknown = true;
+     for goal in &mut snapshot.goals {
+-        goal.unknown = true;
+-        goal.satisfied = false;
+-        for requirement in &mut goal.requirements {
+-            if matches!(requirement.verdict, Verdict::Pass | Verdict::Waived) {
+-                requirement.verdict = Verdict::Unknown;
+-                requirement.waiver = None;
+-            }
++        suppress_goal_success(goal);
++    }
++}
++
++fn suppress_goal_success(goal: &mut GoalProgress) {
++    goal.unknown = true;
++    goal.satisfied = false;
++    for requirement in &mut goal.requirements {
++        if matches!(requirement.verdict, Verdict::Pass | Verdict::Waived) {
++            requirement.verdict = Verdict::Unknown;
++            requirement.waiver = None;
+         }
+     }
+ }
+@@ -309,7 +324,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             match result {
+                 Ok(Ok(Some(mut data))) => {
+                     state.snapshot.generation = generation();
+-                    if data.limited {
++                    if data.incomplete {
+                         for previous in &state.snapshot.goals {
+                             if !data.goals.iter().any(|goal| goal.goal == previous.goal)
+                                 && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
+@@ -321,24 +336,25 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                     }
+                     state.snapshot.goals = data.goals;
+                     state.snapshot.requests = data.requests;
+-                    state.snapshot.unknown = data.unknown;
++                    state.snapshot.unknown = data.unknown || data.incomplete;
+                     state.snapshot.loaded = true;
+                     state.snapshot.read_limited = data.limited;
+-                    state.snapshot.read_notice = data.limited.then(|| crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
++                    state.snapshot.read_notice = data.incomplete.then(|| crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
+                     #[cfg(feature = "test-support")]
+                     { state.snapshot.test_spawn_count = data.spawn_count; }
+-                    if data.limited {
+-                        suppress_success(&mut state.snapshot);
++                    if data.incomplete {
++                        for goal in state.snapshot.goals.iter_mut().filter(|goal| goal.unknown || !goal.write_ready) {
++                            suppress_goal_success(goal);
++                        }
+                     }
+-                    // An unchanged ref list does not prove that a timed-out read is now complete.
+-                    state.refs = (!data.limited).then_some(data.refs);
++                    state.refs = (!data.incomplete).then_some(data.refs);
+                 }
+                 Ok(Ok(None)) => {}
+                 result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
+             }
+         }
+         state.reading = None;
+-        let delay = if state.snapshot.read_limited { LIMITED_RECHECK } else { RECHECK };
++        let delay = if state.snapshot.read_notice.is_some() { INCOMPLETE_RECHECK } else { RECHECK };
+         state.next = Some(Instant::now() + delay);
+     }
+     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
+@@ -346,13 +362,20 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+     if state.next.is_none_or(|next| next <= now) {
+         let (send, read) = mpsc::channel();
+         let known = state.refs.clone();
++        #[cfg(feature = "test-support")]
++        let fail_next_read_arg = state.fail_next_read_arg.take();
+         state.next = Some(now + RECHECK);
+         if std::thread::Builder::new().name("work-items-inbox".into()).spawn(move || {
++            #[cfg(feature = "test-support")]
++            if let Some(argument) = fail_next_read_arg {
++                intcad_project::work_items::git::set_test_fail_command_after(&argument, 0);
++            }
+             let _ = send.send(load(&scope, known.as_ref()));
+         }).is_ok() {
+             state.reading = Some((state.snapshot.generation, read));
+         } else {
+             read_failed(state, false);
++            state.next = Some(now + INCOMPLETE_RECHECK);
+         }
+     }
+     let delay = if state.reading.is_some() {
+@@ -409,6 +432,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+     let mut goals = Vec::new();
+     let mut requests = Vec::new();
+     let mut unknown = false;
++    let mut incomplete = unknown_waivers || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
+     for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
+         let item = found.item.as_ref().expect("local goal");
+         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
+@@ -423,8 +447,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                 }
+             }
+         };
++        let unreadable_items = gate.as_ref().is_some_and(|gate| !gate.unreadable_items.is_empty());
+         let mut goal_unknown = unknown_waivers || !incomplete_history.is_empty() || goal_spec.is_none()
+-            || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
++            || unreadable_items || gate.as_ref().is_none_or(|gate| !gate.current);
+         // Historical outcomes can be incomplete on another destination without making
+         // this goal's exact request revision or its own destination unreadable.
+         let mut write_ready = !destinations_limited && goal_spec.is_some()
+@@ -514,6 +539,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             requirements.iter().any(|requirement| waiver.requirements.contains(&requirement.item))
+         }).cloned().collect();
+         unknown |= goal_unknown;
++        incomplete |= !write_ready || unreadable_items;
+         goals.push(GoalProgress {
+             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
+             session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
+@@ -523,14 +549,14 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+     match git.refs(&patterns) {
+         Ok(current) if current == refs => {}
+         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
+-        Err(GitError::ReadLimited) => {
+-            limited = true;
++        Err(error) => {
++            limited |= matches!(error, GitError::ReadLimited);
++            incomplete = true;
+             for goal in &mut goals { goal.write_ready = false; }
+         }
+-        Err(error) => return Err(error.into()),
+     }
+     Ok(Some(Projection {
+-        refs, goals, requests, unknown, limited,
++        refs, goals, requests, unknown, incomplete: incomplete || limited, limited,
+         #[cfg(feature = "test-support")]
+         spawn_count: intcad_project::work_items::git::test_spawn_count(),
+     }))

@@ -1,0 +1,150 @@
+b3d783819ba3aa963fefa9b949b0ef2a4c9313fe
+Local rehearsal only: merge #165 test ownership (e468b85) into the joint snapshot
+
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+remerge CONFLICT (content): Merge conflict in desktop/SOURCES.tsv
+index 4f596ee6..716c3b6f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1170,15 +1170,9 @@ assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf	6a3412f058c7d8dfd9170c41e85ad
+ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+ crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	ebdeef1b5b5a18a569ab7865262e064144b24cad9a3bc838924bb4a64b30d242	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	derived	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+-crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	aeab693e2833a5120b18dac9eca8caf871c0abb40f4d64f6cb75f9188fbcfdcf	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+-=======
+-crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	1816ceed439592ff1f994ebf70a21de340f6dbeda34fdb41af1577e24cd22979	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+-crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	verbatim	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+-crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	de352f422906611d35a0345bb31cbc6489a28c6feb02e925d22f979fae4d3496	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
++crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	a5d4f8b96e7fbbfc33aaf911898496d501488bfd163db14d6d86a2395aac1df9	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/src/work_items/action.rs
+index 867cd793..96eb9bdd 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -5608,14 +5608,8 @@ pub(super) mod tests {
+         assert_eq!(std::fs::read(archived_label(&directory, "new", b"new\n")).unwrap(), b"new\n");
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert_eq!(git.resolve(source).unwrap(), commit);
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
+-        std::fs::remove_dir_all(root).unwrap();
+-=======
+-        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+-        assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
+     }
+ 
+     fn archived_publication_fixture(_label: &str, move_ref: bool) -> (PathBuf, Git, String, Vec<u8>, Vec<u8>) {
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/tests/work_items_commands.rs
+index a7b8e4ee..f174d6da 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1,15 +1,12 @@
+ //! The command surface the desktop and CLI call for Work Items.
+ 
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+ // Test fixtures compare owned commit ids with one-element slices; the clone is the clearest
+ // spelling there and never reaches production code.
+ #![allow(clippy::cloned_ref_to_slice_refs)]
+ 
+-=======
+ mod common;
+ 
+ use common::Temp;
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
+ use std::path::PathBuf;
+ use std::process::Command;
+ 
+@@ -158,13 +155,8 @@ fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, S
+ 
+ #[test]
+ fn the_command_surface_creates_lists_comments_and_inspects() {
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+-    let (path, mut session) = project();
+-    let host = signed_in("fixture");
+-=======
+     let (_path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
++    let host = signed_in("fixture");
+     let created = command::execute(
+         &mut session,
+         &host,
+@@ -1160,12 +1152,8 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     use intcad_project::work_items::{Git, Item, format, panel::Panel};
+     let (root, mut session) = project();
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+-    let host = signed_in("fixture");
+-=======
+     let owner = Temp::new("linked");
+-    let host = Host { enabled: true, ..Default::default() };
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
++    let host = signed_in("fixture");
+     let created = command::execute(&mut session, &host, "work_item.create",
+         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
+     let id = created["item"]["id"].as_str().unwrap();
+@@ -1677,7 +1665,6 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
+     assert_eq!(restored["undone"], true);
+ }
+ 
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+ fn checked_out_delivery() -> (PathBuf, intcad_project::work_items::Git, String, intcad_project::work_items::deliver::Confirm) {
+     use intcad_project::work_items::{Git, deliver::Confirm, integrate};
+     let (root, mut session) = project();
+@@ -1816,10 +1803,7 @@ fn panel_delivery_change_publishes_on_the_checked_out_main() {
+     );
+ }
+ 
+-fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+-=======
+ fn history_panel() -> (Temp, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+     let item = command::execute(&mut session, &signed_in("fixture"),
+@@ -4433,13 +4417,8 @@ fn resume_checkpoint_in_child() {
+ 
+ #[test]
+ fn initialization_command_requires_the_confirmation_from_its_preview() {
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+-    let (path, mut session) = project();
+-    let host = signed_in("fixture");
+-=======
+     let (_path, mut session) = project();
+-    let host = Host { enabled: true, ..Default::default() };
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
++    let host = signed_in("fixture");
+     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+     assert!(refused.is_err());
+ 
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/tests/work_items_git.rs
+index 54db57e8..c6dac7ec 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1,13 +1,10 @@
+ //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
+ 
+-<<<<<<< c5378f5d (Local rehearsal only: combine #101, #145 and f405cce with reconciled inventory)
+-use std::collections::BTreeSet;
+-use std::path::{Path, PathBuf};
+-=======
+ mod common;
+ 
+ use common::Temp;
+->>>>>>> e468b858 (Assert prepared definition lock results after Git exits (#165))
++use std::collections::BTreeSet;
++use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+ use intcad_project::project;

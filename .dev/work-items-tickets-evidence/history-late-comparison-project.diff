@@ -1,0 +1,122 @@
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -253,7 +482,14 @@ impl Panel {
+             view.comparison = None;
+         }
+         if refresh && result.is_ok() {
++            // This internal reread must not drop a terminal reply the page
++            // could not display while the comparison was open.
++            let refusal = self.snapshot.as_mut().and_then(|view| view.comment
++                .take_if(|reply| matches!(reply.result, CommentResult::Refused { .. })));
+             self.refresh(context);
++            if let Some(view) = self.snapshot.as_mut().filter(|view| view.comment.is_none()) {
++                view.comment = refusal;
++            }
+         }
+         result
+     }
+@@ -337,10 +573,14 @@ impl Panel {
+     /// This port is for the trusted native Tickets host only. The request
+     /// cannot choose an actor, a repository, a branch, or an event path.
+     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else { return };
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
+         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
+             return;
+         }
++        let comparing = view.comparison.is_some();
++        if comparing && view.detail.as_ref().is_none_or(|detail| detail.id != id) {
++            return;
++        }
+         if let Some(receipt) = self.comment_receipts.iter().find(|receipt| receipt.request == request) {
+             if view.comment.as_ref().is_none_or(|latest| latest.request == request) {
+                 view.comment = Some(receipt.clone());
+@@ -355,6 +595,8 @@ impl Panel {
+             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
+             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
+             match (&self.store, tip) {
++                // A comment queued behind a delayed comparison still needs a reply.
++                _ if comparing => refuse("close the open comparison before submitting a comment"),
+                 (Some(store), Some(tip)) if tip.tip == seen => {
+                     let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
+                     record_comment(store, id, &reference, seen, actor, text)
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -879,6 +879,75 @@ mod panel_definitions {
+     }
+ }
+ 
++#[test]
++fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writing() {
++    use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
++    let (root, mut session) = project();
++    let git = Git::open(&root).unwrap();
++    let host = Host {
++        enabled: true, account: Some(tickets::Person { account: "native-account".into(), name: "Pat".into() }),
++        ..Default::default()
++    };
++    let created = command::execute(&mut session, &host, "work_item.create",
++        &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
++    let item = created["item"]["id"].as_str().unwrap();
++    let task = format!("refs/heads/task/{item}");
++    let before = git.resolve(&task).unwrap();
++    let source = format!("refs/heads/work/{item}/bob");
++    let tree = git.tree_from(Some(&before), &[("Notes.txt".into(), Some(b"Contribution\n".to_vec()))]).unwrap();
++    let contribution = git.commit_object(&tree, &[before.clone()], "contribution\n").unwrap();
++    git.text(&["update-ref", &source, &contribution]).unwrap();
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    let context = panel.context();
++    let view = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    assert!(panel.open(&context, item));
++    panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
++    let recorded = view(&panel)["comment"].clone();
++    assert_eq!(recorded["status"], "recorded");
++    let tip = git.resolve(&task).unwrap();
++    assert!(panel.refresh(&context));
++    assert!(view(&panel)["comment"].is_null());
++    panel.start_comparison(&host, &context, &source, &contribution).unwrap();
++    let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
++    let refs = git.text(&["for-each-ref"]).unwrap();
++    let index = std::fs::read(git.git_dir().join("index")).unwrap();
++
++    panel.submit_comment(&host, "old-context", item, &tip, "wrong-context", "Do not record");
++    panel.submit_comment(&host, &context, "other-item", &tip, "wrong-item", "Do not record");
++    panel.submit_comment(&host, &context, item, &tip, "invalid/request", "Do not record");
++    assert!(view(&panel)["comment"].is_null());
++
++    panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
++    let refused = view(&panel);
++    assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
++        "error": "close the open comparison before submitting a comment"}));
++    assert_eq!(refused["comparison"]["id"], review);
++    assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
++    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
++    panel.cancel_comparison(&context, &review).unwrap();
++    assert_eq!(view(&panel)["comment"], refused["comment"], "closing review must preserve the terminal refusal");
++
++    assert!(panel.refresh(&context));
++    panel.start_comparison(&host, &context, &source, &contribution).unwrap();
++    let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
++    panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
++    assert_eq!(view(&panel)["comment"], recorded, "review must not replace a cached success with refusal");
++    assert_eq!(git.resolve(&task).unwrap(), tip);
++    panel.submit_comment(&host, &context, item, &tip, "queued-before-publish", "Keep this draft too");
++    let refusal = view(&panel)["comment"].clone();
++    assert_eq!(refusal["status"], "refused");
++    panel.prepare_comparison(&host, &context, &review).unwrap();
++    let candidate = view(&panel)["comparison"]["candidate"]["commit"].as_str().unwrap().to_owned();
++    panel.publish_comparison(&host, &context, &review, &candidate).unwrap();
++    panel.cancel_comparison(&context, &review).unwrap();
++    assert_eq!(view(&panel)["comment"], refusal, "rereading after publishing the comparison must preserve the refusal");
++    assert_eq!(git.resolve(&task).unwrap(), candidate);
++    assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
++    assert!(git.status().unwrap().is_empty());
++    std::fs::remove_dir_all(root).unwrap();
++}
++
+ #[test]
+ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};

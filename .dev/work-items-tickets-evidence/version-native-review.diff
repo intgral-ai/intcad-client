@@ -1,0 +1,1062 @@
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ desktop/crates/project/src/work_items/panel.rs     |  94 ++++++++
+ .../crates/project/src/work_items/panel_preview.rs | 260 +++++++++++++++++----
+ .../crates/project/tests/work_items_commands.rs    | 215 ++++++++++++++++-
+ 4 files changed, 521 insertions(+), 49 deletions(-)
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 3f78e83..4d37069 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -21,6 +21,7 @@ mod panel_delivery;
+ mod panel_editor;
+ mod panel_goal;
+ mod panel_history_change;
++mod panel_history_snapshot;
+ mod panel_preview;
+ mod panel_third;
+ pub mod store;
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 91e0dde..708cd80 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -11,6 +11,7 @@ use super::panel_compare::{Branch, Comparison, contributions};
+ use super::panel_definition::{self, Request as DefinitionRequest};
+ use super::panel_goal;
+ use super::panel_history_change as delivery_change;
++use super::panel_history_snapshot as delivery_snapshot;
+ use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+@@ -21,6 +22,11 @@ pub use super::panel_history_change::{
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
+     DeliveryParent, DeliveryPathChange, DeliveryVersion,
+ };
++pub use super::panel_history_snapshot::{
++    DeliverySnapshotActivity, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry,
++    DeliverySnapshotJob, DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob,
++    DeliverySnapshotModelRequest, DeliverySnapshotPicture, DeliverySnapshotRequest, DeliverySnapshotView,
++};
+ 
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -275,12 +281,92 @@ pub struct Panel {
+     delivery_change_review: Option<delivery_change::Review>,
+     pending_delivery_confirmation: Option<delivery_change::Request>,
+     uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
++    delivery_snapshot: delivery_snapshot::SnapshotState,
+ }
+ 
+ // Do not evict a request that may be redelivered with the same checkout context.
+ const MAX_DEFINITION_REQUESTS: usize = 512;
+ 
+ impl Panel {
++    /// Accept an exact receipt from the displayed history, with no account or
++    /// checked-out-branch precondition. The ref may move after history loads.
++    pub fn begin_delivery_snapshot(
++        &mut self, context: &str, generation: &str, commit: &str, receipt_path: &str,
++    ) -> Result<DeliverySnapshotJob, DeliverySnapshotError> {
++        let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
++        let receipt = history_receipt(history, commit, receipt_path)
++            .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
++        if self.delivery_snapshot.flight.upgrade().is_some() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliverySnapshotRequest {
++            id: format::new_id(), context: context.into(), generation: generation.into(),
++            item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
++        };
++        self.delivery_snapshot.clear();
++        self.delivery_snapshot.pending = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_snapshot.flight = Arc::downgrade(&flight);
++        Ok(DeliverySnapshotJob { git, request, _flight: flight })
++    }
++
++    /// On the native owner, observe the live checkout before accepting either
++    /// completion. A discarded worker must not replace the displayed view.
++    pub fn complete_delivery_snapshot(
++        &mut self, completion: DeliverySnapshotCompletion,
++    ) -> Result<DeliverySnapshotView, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_snapshot.pending.as_ref() != Some(request) || !self.delivery_snapshot_live(request) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_snapshot.pending = None;
++        let view = completion.result?;
++        self.delivery_snapshot.inventory = Some((view.request.clone(), view.models.clone()));
++        Ok(view)
++    }
++
++    /// A model selection supplies a path, never the revision, mode or blob.
++    pub fn begin_delivery_snapshot_model(
++        &mut self, context: &str, snapshot_id: &str, path: &str,
++    ) -> Result<DeliverySnapshotModelJob, DeliverySnapshotError> {
++        let (snapshot, models) = self.delivery_snapshot.inventory.as_ref()
++            .filter(|(pin, _)| pin.context == context && pin.id == snapshot_id && self.delivery_snapshot_live(pin))
++            .ok_or(DeliverySnapshotError::Stale)?;
++        let model = models.iter().find(|model| model.path == path)
++            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
++        if self.delivery_snapshot.flight.upgrade().is_some() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliverySnapshotModelRequest { id: format::new_id(), snapshot: snapshot.clone(), model: model.clone() };
++        self.delivery_snapshot.selected = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_snapshot.flight = Arc::downgrade(&flight);
++        Ok(DeliverySnapshotModelJob { git, request, _flight: flight })
++    }
++
++    pub fn complete_delivery_snapshot_model(
++        &mut self, completion: DeliverySnapshotModelCompletion,
++    ) -> Result<DeliverySnapshotGeometry, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_snapshot.selected.as_ref() != Some(request) || !self.delivery_snapshot_live(&request.snapshot) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_snapshot.selected = None;
++        completion.result
++    }
++
++    pub fn close_delivery_snapshot(&mut self, context: &str) -> bool {
++        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.delivery_snapshot.clear()
++    }
++
++    fn delivery_snapshot_live(&self, request: &DeliverySnapshotRequest) -> bool {
++        self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
++            history.request.item == request.item && history_receipt(history, &request.commit, &request.receipt_path).is_some()
++        })
++    }
++
+     /// A signed-in read-only review of an exact receipt in the displayed history.
+     /// Target, tip and item are taken from that history, never from a free-form revision.
+     pub fn begin_delivery_change_preview(
+@@ -562,6 +648,7 @@ impl Panel {
+         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
+         view.history = None;
+         let job = HistoryTargetsJob { git: git.clone(), request };
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -597,6 +684,7 @@ impl Panel {
+         };
+         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
+         let job = HistoryJob { git: git.clone(), request };
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -625,6 +713,7 @@ impl Panel {
+         if let Some(detail) = view.detail.as_mut() {
+             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
+         }
++        closed |= self.delivery_snapshot.clear();
+         self.clear_delivery_change() || closed
+     }
+ 
+@@ -710,6 +799,7 @@ impl Panel {
+         let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -733,6 +823,7 @@ impl Panel {
+             .map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -963,6 +1054,7 @@ impl Panel {
+         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+         view.history = None;
+         self.clear_goal_review();
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         true
+     }
+@@ -1024,11 +1116,13 @@ impl Panel {
+         view.detail = None;
+         view.history = None;
+         self.clear_goal_review();
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         true
+     }
+ 
+     fn read(&mut self, id: Option<&str>) {
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         self.store = None;
+         self.discovered.clear();
+diff --git a/desktop/crates/project/src/work_items/panel_preview.rs b/desktop/crates/project/src/work_items/panel_preview.rs
+index ad1f8ac..070a560 100644
+--- a/desktop/crates/project/src/work_items/panel_preview.rs
++++ b/desktop/crates/project/src/work_items/panel_preview.rs
+@@ -3,15 +3,16 @@
+ use std::io::{Cursor, Read};
+ 
+ use serde::Serialize;
+-use solidcraft_engine::{Session, capture, doc::{Document, FeatureKind, canvas}, render::{Camera, Scene, StandardView}, view};
++use solidcraft_engine::{Session, capture, doc::{Document, FeatureKind, Operation, canvas}, render::{Camera, Scene, StandardView}, view};
+ 
+-use super::Git;
++use super::{Git, GitError};
+ 
+ const WIDTH: u32 = 320;
+ const HEIGHT: u32 = 240;
+ pub(super) const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+ const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
+ const MAX_EDITOR_EXPANDED_BYTES: u64 = 8 * 1024 * 1024;
++const MAX_HISTORICAL_PACKAGE_ENTRIES: u16 = 256;
+ 
+ /// Geometry computed by Engine without opening or retargeting the live session.
+ pub struct ComparisonGeometry {
+@@ -44,11 +45,7 @@ impl ComparisonPreviewJob {
+     pub(super) fn geometry(&self) -> Result<ComparisonGeometry, String> {
+         let bytes = self.checked_blob()?;
+         let session = reopen_model(&bytes)?;
+-        let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
+-        let mut camera = Camera::default();
+-        camera.set_view(StandardView::Iso);
+-        camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
+-        let scene = view::scene(&session, &camera).map_err(|error| error.to_string())?;
++        let (camera, scene) = detached_scene(&session)?;
+         Ok(ComparisonGeometry { revision: self.revision.clone(), object: self.object.clone(), camera, scene })
+     }
+ 
+@@ -64,13 +61,36 @@ impl ComparisonPreviewJob {
+ 
+ impl ComparisonGeometry {
+     fn picture(self, path: &str, stage: u8) -> Result<ComparisonPicture, String> {
+-        let png = capture::png(&self.scene, &self.camera, WIDTH, HEIGHT)?.bytes;
+-        Ok(ComparisonPicture { path: path.into(), stage, revision: self.revision, object: self.object, png: canvas::base64_encode(&png) })
++        let png = capture_picture(&self.scene, &self.camera)?;
++        Ok(ComparisonPicture { path: path.into(), stage, revision: self.revision, object: self.object, png })
+     }
+ }
+ 
++fn detached_scene(session: &Session) -> Result<(Camera, Scene), String> {
++    let bounds = view::bounds(session).map_err(|error| error.to_string())?;
++    let mut camera = Camera::default();
++    camera.set_view(StandardView::Iso);
++    camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
++    let scene = view::scene(session, &camera).map_err(|error| error.to_string())?;
++    Ok((camera, scene))
++}
++
++pub(super) fn capture_picture(scene: &Scene, camera: &Camera) -> Result<String, String> {
++    let png = capture::png(scene, camera, WIDTH, HEIGHT)?.bytes;
++    Ok(canvas::base64_encode(&png))
++}
++
++pub(super) fn regular_mode(mode: &str) -> bool {
++    matches!(mode, "100644" | "100755")
++}
++
+ pub(super) fn is_preview_file(path: &str, mode: &str) -> bool {
+-    matches!(mode, "100644" | "100755") && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
++    regular_mode(mode) && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
++}
++
++pub(super) fn matches_tree_entry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<bool, GitError> {
++    Ok(regular_mode(mode) && git.tree_entry(revision, path)?
++        .is_some_and(|(found_mode, found_object)| found_mode == mode && found_object == object))
+ }
+ 
+ fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<Vec<u8>, String> {
+@@ -81,8 +101,7 @@ fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str)
+     if git.is_partial_clone().map_err(|error| error.to_string())? {
+         return Err("geometry preview needs a complete local repository".into());
+     }
+-    let entry = git.tree_entry(revision, path).map_err(|error| error.to_string())?;
+-    if !matches!(entry, Some((ref found_mode, ref found_object)) if found_mode == mode && found_object == object) {
++    if !matches_tree_entry(&git, revision, path, mode, object).map_err(|error| error.to_string())? {
+         return Err("the merge stage does not match the file in this pinned commit".into());
+     }
+     let size = git.text(&["cat-file", "-s", object]).map_err(|error| error.to_string())?;
+@@ -127,59 +146,206 @@ fn reopen(bytes: &[u8], native_package: bool) -> Result<Session, String> {
+                 .map_err(|error| format!("native reopen refused the pinned CAD container: {error}"))?;
+             admit_model(&doc)?;
+         }
+-        let session = Session::opened(doc, None);
+-        if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
+-            feature.error.is_some() || feature.warning.is_some() || feature.skipped || feature.stale)
+-        {
+-            return Err("the pinned CAD design did not evaluate cleanly".into());
++        evaluate(doc)
++    })
++}
++
++fn evaluate(doc: Document) -> Result<Session, String> {
++    let session = Session::opened(doc, None);
++    if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
++        feature.error.is_some() || feature.warning.is_some() || feature.skipped || feature.stale)
++    {
++        return Err("the pinned CAD design did not evaluate cleanly".into());
++    }
++    let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
++    if bounds.is_empty() || !bounds.diagonal().is_finite() {
++        return Err("the pinned CAD design has no visible geometry".into());
++    }
++    Ok(session)
++}
++
++pub(super) enum PreviewError {
++    Limited(String),
++    Unsupported(String),
++}
++
++impl PreviewError {
++    fn unsupported(message: &str) -> Self { Self::Unsupported(message.into()) }
++    fn limited(message: &str) -> Self { Self::Limited(message.into()) }
++
++    fn message(self) -> String {
++        match self { Self::Limited(message) | Self::Unsupported(message) => message }
++    }
++}
++
++/// `.json` alone is not a model. Admit a native format declaration or an
++/// identifiable untagged design, not a generic object with similar keys.
++pub(super) fn is_historical_native_json(bytes: &[u8]) -> bool {
++    fn tag(value: &serde_json::Value) -> Option<&str> { value.get("format")?.as_str() }
++    if solidcraft_io::is_design_container(bytes) {
++        return (|| {
++            let mut zip = historical_zip(bytes).ok()?;
++            let descriptor = bounded_part(&mut zip, "container.json", 4096).ok()?;
++            let value: serde_json::Value = serde_json::from_slice(&descriptor).ok()?;
++            Some(tag(&value).is_some_and(|tag| tag.starts_with("solidcraft-container/") || tag.starts_with("solvecraft-container/")))
++        })().unwrap_or(false);
++    }
++    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
++    tag(&value).is_some_and(|tag| tag.starts_with("solidcraft/") || tag.starts_with(solidcraft_doc::format::LEGACY_FORMAT_PREFIX)
++        || tag.starts_with("solidcraft-drawing/"))
++        || (value.get("format").is_none()
++            && value["name"].is_string() && value["params"].is_array()
++            && value["features"].as_array().is_some_and(|features| !features.is_empty())
++            && without_files(|| metadata(bytes, false, true).is_ok()))
++}
++
++fn historical_zip(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, PreviewError> {
++    // Native packages are single-disk ZIP files with no prefix. Check their
++    // directory bounds before giving a count/offset to the ZIP parser.
++    let invalid = || PreviewError::unsupported("the pinned CAD package has an invalid ZIP directory");
++    let tail = &bytes[bytes.len().saturating_sub(22 + usize::from(u16::MAX))..];
++    let end = tail.windows(4).rposition(|value| value == b"PK\x05\x06").ok_or_else(invalid)?;
++    let directory = tail.get(end..).filter(|end| end.len() >= 22).ok_or_else(invalid)?;
++    let field = |offset| u16::from_le_bytes([directory[offset], directory[offset + 1]]);
++    let size = u32::from_le_bytes(directory[12..16].try_into().map_err(|_| invalid())?);
++    let start = u32::from_le_bytes(directory[16..20].try_into().map_err(|_| invalid())?);
++    let count = field(10);
++    if count > MAX_HISTORICAL_PACKAGE_ENTRIES {
++        return Err(PreviewError::limited("the pinned CAD container has too many entries"));
++    }
++    if field(4) != 0 || field(6) != 0 || field(8) != count || directory.len() != 22 + usize::from(field(20))
++        || u64::from(start) + u64::from(size) != (bytes.len() - directory.len()) as u64
++    {
++        return Err(invalid());
++    }
++    let config = zip::read::Config { archive_offset: zip::read::ArchiveOffset::Known(0) };
++    let zip = zip::ZipArchive::with_config(config, Cursor::new(bytes)).map_err(|_| invalid())?;
++    if zip.len() != usize::from(count) { return Err(invalid()); }
++    Ok(zip)
++}
++
++/// Historical evaluation is intentionally smaller than editing: no booleans,
++/// external references, saved model caches or model sessions escape this scope.
++pub(super) fn historical_geometry(bytes: &[u8]) -> Result<(Camera, Scene), PreviewError> {
++    without_files(|| {
++        let doc = metadata(bytes, true, true)?;
++        admit_model(&doc).map_err(PreviewError::Unsupported)?;
++        if !doc.assembly.is_empty() || doc.features.iter().any(|feature| {
++            feature.component != 0 || feature.inserted || !feature.link_faces.is_empty()
++                || match &feature.kind {
++                    FeatureKind::Box { operation, .. } | FeatureKind::Sphere { operation, .. }
++                    | FeatureKind::Torus { operation, .. } | FeatureKind::Cone { operation, .. } => *operation != Operation::NewBody,
++                    FeatureKind::Cylinder { operation, references, .. } => *operation != Operation::NewBody || !references.is_empty(),
++                    _ => true,
++                }
++        }) {
++            return Err(PreviewError::unsupported("only independent self-contained primitives are supported"));
++        }
++        // Check the native package contract after rejecting the document kinds
++        // that could hydrate any parts. Evaluate from metadata, never a saved mesh.
++        if solidcraft_io::is_design_container(bytes) {
++            let native = solidcraft_io::read_design(bytes)
++                .map_err(|error| PreviewError::Unsupported(format!("the pinned CAD package was refused: {error}")))?;
++            if native != doc {
++                return Err(PreviewError::unsupported("the pinned CAD package requires hydrated content"));
++            }
+         }
+-        let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
+-        if bounds.is_empty() || !bounds.diagonal().is_finite() {
+-            return Err("the pinned CAD design has no visible geometry".into());
++        let session = evaluate(doc).map_err(PreviewError::Unsupported)?;
++        let (camera, scene) = detached_scene(&session).map_err(PreviewError::Unsupported)?;
++        if scene.meshes.is_empty() {
++            return Err(PreviewError::unsupported("the pinned CAD design has no visible geometry"));
+         }
+-        Ok(session)
++        Ok((camera, scene))
+     })
+ }
+ 
++fn without_files<T>(read: impl FnOnce() -> T) -> T {
++    let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
++    solidcraft_io::vfs::scoped(Some(scope), read)
++}
++
+ /// A preview never hydrates embedded resources or reads caches. Decode only
+ /// the document and its tiny container descriptor, with actual read limits.
+ pub(super) fn read_metadata(bytes: &[u8], native_package: bool) -> Result<Document, String> {
+-    fn decode(bytes: &[u8]) -> Result<Document, String> {
+-        let text = std::str::from_utf8(bytes).map_err(|_| "the pinned CAD metadata is not UTF-8")?;
+-        Document::from_json(text).map_err(|_| "the pinned blob is not a readable native design".into())
++    metadata(bytes, native_package, false).map_err(PreviewError::message)
++}
++
++fn metadata(bytes: &[u8], native_package: bool, historical: bool) -> Result<Document, PreviewError> {
++    fn decode(bytes: &[u8], historical: bool) -> Result<Document, PreviewError> {
++        let text = std::str::from_utf8(bytes).map_err(|_| PreviewError::unsupported("the pinned CAD metadata is not UTF-8"))?;
++        if historical {
++            // Engine parses expression strings separately from JSON. Bound the
++            // structural complexity and inputs before native migrations and evaluation.
++            let value: serde_json::Value = serde_json::from_str(text)
++                .map_err(|_| PreviewError::unsupported("the pinned blob is not a readable native design"))?;
++            fn within_budget(value: &serde_json::Value, depth: usize, nodes: &mut usize) -> bool {
++                if depth > 32 || *nodes == 0 { return false; }
++                *nodes -= 1;
++                match value {
++                    serde_json::Value::Array(items) => items.len() <= 256
++                        && items.iter().all(|child| within_budget(child, depth + 1, nodes)),
++                    serde_json::Value::Object(items) => items.len() <= 256
++                        && items.values().all(|child| within_budget(child, depth + 1, nodes)),
++                    _ => true,
++                }
++            }
++            if !within_budget(&value, 0, &mut 4096) {
++                return Err(PreviewError::limited("the pinned CAD design exceeds the historical metadata structure limit"));
++            }
++            fn long_input(value: &serde_json::Value) -> bool {
++                match value {
++                    serde_json::Value::String(s) => s.len() > 512,
++                    serde_json::Value::Array(items) => items.iter().any(long_input),
++                    serde_json::Value::Object(items) => items.iter().any(|(key, val)| key.len() > 512 || long_input(val)),
++                    _ => false,
++                }
++            }
++            for (key, max) in [("features", 32), ("params", 256)] {
++                let inputs = &value[key];
++                if inputs.as_array().is_some_and(|input| input.len() > max) || long_input(inputs) {
++                    return Err(PreviewError::limited("the pinned CAD design exceeds the historical primitive input limit"));
++                }
++            }
++        }
++        Document::from_json(text).map_err(|_| PreviewError::unsupported("the pinned blob is not a readable native design"))
+     }
+ 
+     if !solidcraft_io::is_design_container(bytes) {
+-        return decode(bytes);
++        return decode(bytes, historical);
+     }
+-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "the pinned CAD container is unreadable")?;
++    let unreadable = || PreviewError::unsupported("the pinned CAD container is unreadable");
++    let mut zip = if historical { historical_zip(bytes)? }
++        else { zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| unreadable())? };
+     if native_package {
+         let mut total = 0_u64;
+         for i in 0..zip.len() {
+-            let file = zip.by_index_raw(i).map_err(|_| "the pinned CAD container is unreadable")?;
++            let file = zip.by_index_raw(i).map_err(|_| unreadable())?;
+             total = total.saturating_add(file.size());
+             if total > MAX_EDITOR_EXPANDED_BYTES {
+-                return Err("the pinned CAD container exceeds the third editor's expanded size limit".into());
++                return Err(PreviewError::limited("the pinned CAD container exceeds the expanded size limit"));
+             }
+         }
+     }
+-    let mut part = |name, max| -> Result<Vec<u8>, String> {
+-        let file = zip.by_name(name).map_err(|_| "the pinned CAD container is missing metadata")?;
+-        let size = file.size();
+-        if size > max {
+-            return Err("the pinned CAD container exceeds the expanded metadata limit".into());
+-        }
+-        let mut bytes = Vec::new();
+-        file.take(max + 1).read_to_end(&mut bytes).map_err(|_| "could not decode pinned CAD metadata")?;
+-        if bytes.len() as u64 > max || bytes.len() as u64 != size {
+-            return Err("the pinned CAD container exceeds the expanded metadata limit or declares a wrong size".into());
+-        }
+-        Ok(bytes)
+-    };
+-    let descriptor: serde_json::Value = serde_json::from_slice(&part("container.json", 4096)?)
+-        .map_err(|_| "the pinned CAD container descriptor is unreadable")?;
+-    if descriptor["format"].as_str() != Some("solidcraft-container/1") || descriptor.get("content").is_some() {
+-        return Err("geometry preview does not support this CAD container type or version".into());
+-    }
+-    decode(&part("document.json", MAX_METADATA_BYTES)?)
++    let descriptor: serde_json::Value = serde_json::from_slice(&bounded_part(&mut zip, "container.json", 4096)?)
++        .map_err(|_| PreviewError::unsupported("the pinned CAD container descriptor is unreadable"))?;
++    let supported = descriptor["format"].as_str() == Some("solidcraft-container/1")
++        || (historical && descriptor["format"].as_str() == Some("solvecraft-container/1"));
++    if !supported || descriptor.get("content").is_some() {
++        return Err(PreviewError::unsupported("geometry preview does not support this CAD container type or version"));
++    }
++    decode(&bounded_part(&mut zip, "document.json", MAX_METADATA_BYTES)?, historical)
++}
++
++fn bounded_part(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, max: u64) -> Result<Vec<u8>, PreviewError> {
++    let file = zip.by_name(name).map_err(|_| PreviewError::unsupported("the pinned CAD container is missing metadata"))?;
++    let size = file.size();
++    if size > max {
++        return Err(PreviewError::limited("the pinned CAD container exceeds the expanded metadata limit"));
++    }
++    let mut bytes = Vec::new();
++    file.take(max + 1).read_to_end(&mut bytes).map_err(|_| PreviewError::unsupported("could not decode pinned CAD metadata"))?;
++    if bytes.len() as u64 > max || bytes.len() as u64 != size {
++        return Err(PreviewError::limited("the pinned CAD container exceeds the expanded metadata limit or declares a wrong size"));
++    }
++    Ok(bytes)
+ }
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 19e06d0..19f1a4b 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1567,6 +1567,13 @@ impl DeliveryChangeFixture {
+     }
+ 
+     fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
++        Self::with_delivered_files(later, old, delivered, executable_baseline, Vec::new())
++    }
++
++    fn with_delivered_files(
++        later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool,
++        files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
+         use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
+         let (root, git, panel, item) = history_panel();
+         std::fs::write(root.join(CHANGE_FILE), old).unwrap();
+@@ -1584,9 +1591,11 @@ impl DeliveryChangeFixture {
+         let task = format!("refs/heads/task/{item}");
+         let item_path = Item::path(&item);
+         let record = git.blob(&task, &item_path).unwrap();
+-        let tree = git.tree_from(Some(&parent), &[
++        let mut changes = vec![
+             (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
+-        ]).unwrap();
++        ];
++        changes.extend(files);
++        let tree = git.tree_from(Some(&parent), &changes).unwrap();
+         let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
+         git.text(&["update-ref", &task, &source]).unwrap();
+         let review = integrate::Integration::start(&root, &task, "main").unwrap()
+@@ -1642,6 +1651,208 @@ impl Drop for DeliveryChangeFixture {
+     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+ }
+ 
++fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
++    let mut design = Session::new(Default::default());
++    design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
++    if packed { solidcraft_io::write_design_container(&design.doc).unwrap() }
++    else { solidcraft_io::write_design(&design.doc) }
++}
++
++fn begin_delivery_snapshot(f: &mut DeliveryChangeFixture) -> intcad_project::work_items::panel::DeliverySnapshotJob {
++    let history = history_state(&f.panel);
++    f.panel.begin_delivery_snapshot(&f.panel.context(), history["generation"].as_str().unwrap(), &f.commit, &f.receipt).unwrap()
++}
++
++#[test]
++fn panel_delivery_snapshot_reads_old_models_and_typed_records_without_touching_live_state() {
++    use intcad_project::work_items::Item;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[("Bracket[1].sc", Some(&delivered_box(30, false)))], b"old", b"delivered", false,
++        vec![
++            ("Bracket[1].sc".into(), Some(delivered_box(3, true))),
++            ("Second.json".into(), Some(delivered_box(6, false))),
++            ("settings.json".into(), Some(br#"{"format":"custom/1","features":[]}"#.to_vec())),
++            ("tools.json".into(), Some(br#"{"name":"Options","params":[],"features":[{"id":1,"name":"Autoupdate","type":"flag"}]}"#.to_vec())),
++            ("package.json".into(), Some(br#"{"name":"example","version":"1.1.1"}"#.to_vec())),
++            ("tool.json".into(), Some(b"{not a native design}".to_vec())),
++        ],
++    );
++    let mut later_item = Item::new(f.item.clone(), "ticket", "Later title".into());
++    later_item.description = "Not delivered".into();
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (Item::path(&f.item), Some(serde_json::to_vec(&later_item).unwrap())),
++    ]).unwrap();
++    let later = f.git.commit_object(&tree, &[f.tip.clone()], "moved since history").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &later, &f.tip]).unwrap();
++    std::fs::write(f.root.join("Bracket[1].sc"), delivered_box(60, false)).unwrap();
++    let mut live = Session::new(Default::default());
++    live.execute("solid.box", &json!({"length":90,"width":90,"height":90})).unwrap();
++    let live_doc = live.doc.to_json();
++    let before = |f: &DeliveryChangeFixture| (
++        f.git.resolve("HEAD").unwrap(), f.git.refs(&["refs"]).unwrap(),
++        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
++        std::fs::read(f.git.git_dir().join("index")).unwrap(),
++        std::fs::read(f.root.join("Bracket[1].sc")).unwrap(),
++        f.git.git_dir().join("intcad-work-items/tmp").read_dir().ok().map(|dir| dir.map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()),
++    );
++    let unchanged = before(f);
++    let context = f.panel.context();
++    let history = history_state(&f.panel);
++    let generation = history["generation"].as_str().unwrap();
++    for (commit, path) in [(&f.parent, f.receipt.as_str()), (&f.tip, f.receipt.as_str()), (&f.commit, "bogus")] {
++        assert!(f.panel.begin_delivery_snapshot(&context, generation, commit, path).is_err());
++    }
++    let worker = begin_delivery_snapshot(f);
++    let completion = std::thread::spawn(move || worker.run()).join().unwrap();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    assert_eq!(view.request.commit, f.commit);
++    assert_eq!(serde_json::to_value(&view.request).unwrap()["receiptPath"], f.receipt);
++    assert_eq!(view.definition.title, "Read delivery history");
++    assert_eq!(view.definition.id, f.item);
++    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery" && row.event.actor == "original"));
++    assert!(!view.activity.iter().any(|row| row.event.actor == "later"));
++    // The unchanged `Bracket.sc` came from the project's base; this is a
++    // delivery snapshot inventory, not a list of changed paths.
++    assert_eq!(view.models.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Bracket[1].sc", "Second.json"]);
++    assert!(f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "Bracket1.sc").is_err());
++    let mut frames = Vec::new();
++    for path in ["Bracket[1].sc", "Second.json"] {
++        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path).unwrap();
++        let completion = std::thread::spawn(move || job.run()).join().unwrap();
++        let frame = f.panel.complete_delivery_snapshot_model(completion).unwrap();
++        assert_eq!(frame.request.snapshot, view.request);
++        assert_eq!(frame.request.model.path, path);
++        assert_eq!(frame.request.model.mode, "100644");
++        assert_eq!(frame.request.model.object, f.git.resolve(&format!("{}:{path}", f.commit)).unwrap());
++        assert!(!frame.scene.meshes.is_empty());
++        frames.push(frame);
++    }
++    for (frame, size) in frames.iter().zip([3.0_f64, 6.0]) {
++        assert!((frame.scene.meshes[0].mesh.bounds().diagonal() - 3.0_f64.sqrt() * size).abs() < 1e-6);
++    }
++    assert!((frames[1].camera.distance / frames[0].camera.distance - 2.0).abs() < 1e-6);
++    assert_eq!(live.doc.to_json(), live_doc);
++    assert_eq!(before(f), unchanged);
++}
++
++#[test]
++fn panel_delivery_snapshot_discards_late_close_reselect_history_and_checkout_results() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![
++            ("First.sc".into(), Some(delivered_box(3, false))),
++            ("Second.sc".into(), Some(delivered_box(6, false))),
++        ],
++    );
++    let context = f.panel.context();
++    let job = begin_delivery_snapshot(f);
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    assert!(matches!(f.panel.begin_delivery_snapshot(&context, &generation, &f.commit, &f.receipt), Err(DeliverySnapshotError::Busy)));
++    let late = job.run();
++    assert!(f.panel.close_delivery_snapshot(&context));
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++    let pending = begin_delivery_snapshot(f).run();
++    let replacement = begin_delivery_snapshot(f).run();
++    assert!(matches!(f.panel.complete_delivery_snapshot(pending), Err(DeliverySnapshotError::Stale)));
++    let view = f.panel.complete_delivery_snapshot(replacement).unwrap();
++    let id = &view.request.id;
++    let late = f.panel.begin_delivery_snapshot_model(&context, id, "First.sc").unwrap().run();
++    let selected = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    assert_eq!(f.panel.complete_delivery_snapshot_model(selected).unwrap().request.model.path, "Second.sc");
++    let late = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
++    f.reload();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    let ready = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(ready).unwrap();
++    let late = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "First.sc").unwrap().run();
++    assert!(f.panel.close_delivery_snapshot(&context));
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    let late = begin_delivery_snapshot(f).run();
++    assert!(f.panel.open(&context, &f.item));
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++    f.reload();
++    let late = begin_delivery_snapshot(f).run();
++    let linked = f.root.join("alternate-checkout");
++    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.parent]).unwrap();
++    f.panel.observe(Some(&linked));
++    assert_ne!(f.panel.context(), context);
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++}
++
++#[test]
++fn panel_delivery_snapshot_reports_unsupported_and_limited_models_and_stays_offline() {
++    use intcad_project::work_items::panel::DeliverySnapshotError as Error;
++    let mut design = Session::new(Default::default());
++    design.execute("solid.box", &json!({"length":3,"width":3,"height":3})).unwrap();
++    let doc = std::sync::Arc::make_mut(&mut design.doc);
++    doc.links.insert(0, solidcraft_engine::doc::DesignLink {
++        path: "file:///does-not-exist.sc".into(), feature: doc.features[0].id,
++        inherited: Vec::new(), file_sha256: None,
++    });
++    let linked = solidcraft_io::write_design(doc);
++    doc.links.clear();
++    doc.name = "x".repeat(2 * 1024 * 1024 + 1);
++    let expanded = solidcraft_io::write_design_container(doc).unwrap();
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![
++            ("Linked.sc".into(), Some(linked)),
++            ("Draw.scdwg".into(), Some(b"drawing".to_vec())),
++            ("Future.json".into(), Some(br#"{"format":"solidcraft/100000","params":[],"features":[]}"#.to_vec())),
++            ("Huge.sc".into(), Some(vec![b'x'; 1024 * 1024 + 1])),
++            ("Expanded.sc".into(), Some(expanded)),
++            ("Valid.sc".into(), Some(delivered_box(3, false))),
++        ],
++    );
++    let context = f.panel.context();
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    let mut model = |path| {
++        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path)?;
++        f.panel.complete_delivery_snapshot_model(job.run())
++    };
++    for path in ["Linked.sc", "Draw.scdwg", "Future.json"] {
++        assert!(matches!(model(path), Err(Error::Unsupported { .. })), "{path}");
++    }
++    for path in ["Huge.sc", "Expanded.sc"] {
++        assert!(matches!(model(path), Err(Error::Limited { .. })), "{path}");
++    }
++    let blob = f.git.resolve(&format!("{}:Valid.sc", f.commit)).unwrap();
++    let path = f.git.git_dir().join("objects").join(&blob[..2]).join(&blob[2..]);
++    std::fs::remove_file(path).unwrap();
++    assert!(matches!(model("Valid.sc"), Err(Error::Incomplete { .. })));
++    let offline = begin_delivery_snapshot(f);
++    f.git.text(&["config", "remote.absent.promisor", "true"]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_snapshot(offline.run()), Err(Error::Incomplete { .. })));
++}
++
++#[test]
++fn panel_delivery_snapshot_does_not_return_a_truncated_inventory() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, (0..65).map(|i| (
++            format!("model{i}.sc"), Some(delivered_box(3, false)),
++        )).collect(),
++    );
++    let completion = begin_delivery_snapshot(f).run();
++    assert!(matches!(f.panel.complete_delivery_snapshot(completion), Err(DeliverySnapshotError::Limited { .. })));
++}
++
++#[test]
++fn panel_delivery_snapshot_bounds_native_parser_input_before_typed_validation() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let mut doc: serde_json::Value = serde_json::from_slice(&delivered_box(3, false)).unwrap();
++    doc["timeline_groups"] = json!(vec![0; 257]);
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![("ManyGroups.sc".into(), Some(serde_json::to_vec(&doc).unwrap()))],
++    );
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    let job = f.panel.begin_delivery_snapshot_model(&f.panel.context(), &view.request.id, "ManyGroups.sc").unwrap();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(job.run()), Err(DeliverySnapshotError::Limited { .. })));
++}
++
+ #[test]
+ fn panel_delivery_undo_previews_without_writing_and_preserves_later_decisions() {
+     use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome}};
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+new file mode 100644
+index 0000000..a779201
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -0,0 +1,291 @@
++//! Immutable delivery snapshots. Jobs have no live document or publication authority.
++
++use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}};
++
++use serde::Serialize;
++use solidcraft_engine::render::{Camera, Scene};
++
++use super::{Event, Git, GitError, Item, format, panel_preview};
++
++const MAX_ENTRIES: usize = 4096;
++const MAX_MODELS: usize = 64;
++const MAX_ACTIVITY: usize = 128;
++const MAX_RECORD_BYTES: u64 = 128 * 1024;
++const MAX_RECORD_TOTAL: usize = 1024 * 1024;
++// The existing bounded exact-object reader has a 1 MiB per-command output cap.
++const MAX_MODEL_BYTES: u64 = 1024 * 1024;
++
++#[derive(Debug, Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum DeliverySnapshotError {
++    Stale,
++    Busy,
++    Limited { error: String },
++    Incomplete { error: String },
++    Unsupported { error: String },
++    Refused { error: String },
++}
++
++impl DeliverySnapshotError {
++    fn limited(error: impl Into<String>) -> Self { Self::Limited { error: error.into() } }
++    pub(super) fn incomplete(error: impl Into<String>) -> Self { Self::Incomplete { error: error.into() } }
++    fn unsupported(error: impl Into<String>) -> Self { Self::Unsupported { error: error.into() } }
++    pub(super) fn refused(error: impl Into<String>) -> Self { Self::Refused { error: error.into() } }
++}
++
++impl From<GitError> for DeliverySnapshotError {
++    fn from(error: GitError) -> Self {
++        match error {
++            GitError::ReadLimited => Self::limited("the local delivery snapshot exceeded its Git read budget"),
++            _ => Self::incomplete(error.to_string()),
++        }
++    }
++}
++
++type Result<T> = std::result::Result<T, DeliverySnapshotError>;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliverySnapshotRequest {
++    pub id: String,
++    pub context: String,
++    pub generation: String,
++    pub item: String,
++    pub commit: String,
++    pub receipt_path: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliverySnapshotModel {
++    pub path: String,
++    pub mode: String,
++    pub object: String,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotActivity {
++    pub path: String,
++    pub event: Event,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotView {
++    pub request: DeliverySnapshotRequest,
++    pub definition: Item,
++    pub activity: Vec<DeliverySnapshotActivity>,
++    pub models: Vec<DeliverySnapshotModel>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct DeliverySnapshotModelRequest {
++    pub id: String,
++    pub snapshot: DeliverySnapshotRequest,
++    pub model: DeliverySnapshotModel,
++}
++
++/// A view-owned camera and scene; no writable Engine session or document path.
++pub struct DeliverySnapshotGeometry {
++    pub request: DeliverySnapshotModelRequest,
++    pub camera: Camera,
++    pub scene: Scene,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotPicture {
++    pub request: DeliverySnapshotModelRequest,
++    pub png: String,
++}
++
++impl DeliverySnapshotGeometry {
++    /// Capture using the installed renderer. Call on the renderer's owning thread.
++    pub fn picture(self) -> std::result::Result<DeliverySnapshotPicture, String> {
++        let png = panel_preview::capture_picture(&self.scene, &self.camera)?;
++        Ok(DeliverySnapshotPicture { request: self.request, png })
++    }
++}
++
++#[derive(Default)]
++pub(super) struct SnapshotState {
++    pub(super) flight: Weak<()>,
++    pub(super) pending: Option<DeliverySnapshotRequest>,
++    pub(super) inventory: Option<(DeliverySnapshotRequest, Vec<DeliverySnapshotModel>)>,
++    pub(super) selected: Option<DeliverySnapshotModelRequest>,
++}
++
++impl SnapshotState {
++    pub(super) fn clear(&mut self) -> bool {
++        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
++        // Closing the view revokes a completion, but does not free a still-running worker.
++        open
++    }
++}
++
++pub struct DeliverySnapshotJob {
++    pub(super) git: Git,
++    pub(super) request: DeliverySnapshotRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliverySnapshotCompletion {
++    pub(super) request: DeliverySnapshotRequest,
++    pub(super) result: Result<DeliverySnapshotView>,
++}
++
++impl DeliverySnapshotRequest {
++    pub fn unavailable(self) -> DeliverySnapshotCompletion {
++        DeliverySnapshotCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery snapshot worker is unavailable")) }
++    }
++}
++
++impl DeliverySnapshotJob {
++    pub fn request(&self) -> &DeliverySnapshotRequest { &self.request }
++
++    pub fn run(self) -> DeliverySnapshotCompletion {
++        let result = local_read(&self.git).and_then(|git| inventory(&git, &self.request));
++        DeliverySnapshotCompletion { request: self.request, result }
++    }
++}
++
++pub struct DeliverySnapshotModelJob {
++    pub(super) git: Git,
++    pub(super) request: DeliverySnapshotModelRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliverySnapshotModelCompletion {
++    pub(super) request: DeliverySnapshotModelRequest,
++    pub(super) result: Result<DeliverySnapshotGeometry>,
++}
++
++impl DeliverySnapshotModelRequest {
++    pub fn unavailable(self) -> DeliverySnapshotModelCompletion {
++        DeliverySnapshotModelCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery model worker is unavailable")) }
++    }
++}
++
++impl DeliverySnapshotModelJob {
++    pub fn request(&self) -> &DeliverySnapshotModelRequest { &self.request }
++
++    pub fn run(self) -> DeliverySnapshotModelCompletion {
++        let result = local_read(&self.git).and_then(|git| model_geometry(&git, &self.request));
++        DeliverySnapshotModelCompletion { request: self.request, result }
++    }
++}
++
++fn local_read(git: &Git) -> Result<Git> {
++    let git = git.bounded_history(false);
++    if git.is_partial_clone()? {
++        return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
++    }
++    Ok(git)
++}
++
++fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySnapshotView> {
++    let incomplete = || DeliverySnapshotError::incomplete("could not read the pinned delivery tree");
++    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", &request.commit])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(incomplete());
++    }
++    let tree = std::str::from_utf8(&output.stdout).map_err(|_| incomplete())?;
++    if !tree.is_empty() && !tree.ends_with('\0') { return Err(incomplete()); }
++    let definition_path = Item::path(&request.item);
++    let event_dir = Item::event_dir(&request.item);
++    let event_prefix = format!("{event_dir}/");
++    let mut definition = None;
++    let mut activity = Vec::new();
++    let mut models = Vec::new();
++    let mut seen = BTreeSet::new();
++    let mut record_total = 0;
++    for (i, entry) in tree.split_terminator('\0').enumerate() {
++        if i == MAX_ENTRIES { return Err(DeliverySnapshotError::limited("too many entries in the pinned delivery tree")); }
++        let (metadata, path) = entry.split_once('\t').ok_or_else(incomplete)?;
++        let mut fields = metadata.split_whitespace();
++        let (Some(mode), Some(kind), Some(object), None) = (fields.next(), fields.next(), fields.next(), fields.next())
++            else { return Err(incomplete()); };
++        if path.is_empty() || !seen.insert(path) || object.len() != request.commit.len()
++            || !object.bytes().all(|byte| byte.is_ascii_hexdigit())
++        {
++            return Err(incomplete());
++        }
++        let regular = kind == "blob" && panel_preview::regular_mode(mode);
++        if path == event_dir && kind != "tree" {
++            return Err(DeliverySnapshotError::incomplete("the pinned activity directory is not a Git tree"));
++        }
++        if path == definition_path || path.starts_with(&event_prefix) {
++            if !regular { return Err(DeliverySnapshotError::incomplete("a pinned Work Item record is not a regular file")); }
++            if path != definition_path && activity.len() == MAX_ACTIVITY {
++                return Err(DeliverySnapshotError::limited("too many activity records in the pinned delivery"));
++            }
++            let bytes = read_blob(git, object, MAX_RECORD_BYTES)?;
++            record_total += bytes.len();
++            if record_total > MAX_RECORD_TOTAL { return Err(DeliverySnapshotError::limited("the pinned Work Item records exceed the total byte limit")); }
++            if path == definition_path {
++                let item = format::parse_item(&bytes).map_err(record_error)?;
++                if item.id != request.item { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
++                if item.v != format::SCHEMA_VERSION || !format::KINDS.contains(&item.kind.as_str()) {
++                    return Err(DeliverySnapshotError::unsupported("the pinned Work Item definition uses an unsupported schema or kind"));
++                }
++                definition = Some(item);
++            } else {
++                let event_id = format::event_id(path, &request.item).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
++                format::safe_id(&event_id).map_err(record_error)?;
++                let event = format::parse_event(&bytes).map_err(record_error)?;
++                if event.v != format::SCHEMA_VERSION { return Err(DeliverySnapshotError::unsupported("the pinned activity uses an unsupported schema")); }
++                activity.push(DeliverySnapshotActivity { path: path.into(), event });
++            }
++            continue;
++        }
++        if path == ".intcad" || path.starts_with(".intcad/") || kind == "tree" { continue; }
++        let explicit = solidcraft_io::is_design_container_path(Path::new(path)) || solidcraft_io::is_drawing_path(path);
++        if !explicit {
++            if !regular || !solidcraft_io::is_design_path(path) { continue; }
++            if !panel_preview::is_historical_native_json(&read_blob(git, object, MAX_MODEL_BYTES)?) { continue; }
++        }
++        if models.len() == MAX_MODELS {
++            return Err(DeliverySnapshotError::limited("too many model paths in the pinned delivery"));
++        }
++        models.push(DeliverySnapshotModel { path: path.into(), mode: mode.into(), object: object.into() });
++    }
++    let definition = definition.ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
++    if !activity.iter().any(|row| row.path == request.receipt_path && row.event.kind == "delivery") {
++        return Err(DeliverySnapshotError::incomplete("the selected receipt is missing from the pinned activity"));
++    }
++    Ok(DeliverySnapshotView { request: request.clone(), definition, activity, models })
++}
++
++fn record_error(error: format::FormatError) -> DeliverySnapshotError {
++    match error {
++        format::FormatError::NewerVersion { .. } => DeliverySnapshotError::unsupported(error.to_string()),
++        _ => DeliverySnapshotError::incomplete(error.to_string()),
++    }
++}
++
++fn read_blob(git: &Git, object: &str, max: u64) -> Result<Vec<u8>> {
++    let output = git.output(&["cat-file", "-s", object])?;
++    let size = std::str::from_utf8(&output.stdout).ok().and_then(|s| s.trim().parse::<u64>().ok());
++    let size = size.filter(|_| output.status.success() && output.stderr.is_empty())
++        .ok_or_else(|| DeliverySnapshotError::incomplete("a pinned blob is unavailable locally"))?;
++    if size > max { return Err(DeliverySnapshotError::limited("a pinned blob exceeds its byte limit")); }
++    let output = git.output(&["cat-file", "blob", object])?;
++    if !output.status.success() || !output.stderr.is_empty() || output.stdout.len() as u64 != size {
++        return Err(DeliverySnapshotError::incomplete("could not read the exact pinned blob"));
++    }
++    Ok(output.stdout)
++}
++
++fn model_geometry(git: &Git, request: &DeliverySnapshotModelRequest) -> Result<DeliverySnapshotGeometry> {
++    let model = &request.model;
++    if !panel_preview::is_preview_file(&model.path, &model.mode) {
++        return Err(DeliverySnapshotError::unsupported("only regular self-contained native CAD designs can be previewed"));
++    }
++    if !panel_preview::matches_tree_entry(git, &request.snapshot.commit, &model.path, &model.mode, &model.object)? {
++        return Err(DeliverySnapshotError::incomplete("the selected model does not match its pinned tree entry"));
++    }
++    let bytes = read_blob(git, &model.object, MAX_MODEL_BYTES)?;
++    let (camera, scene) = panel_preview::historical_geometry(&bytes).map_err(|error| match error {
++        panel_preview::PreviewError::Limited(error) => DeliverySnapshotError::limited(error),
++        panel_preview::PreviewError::Unsupported(error) => DeliverySnapshotError::unsupported(error),
++    })?;
++    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
++}

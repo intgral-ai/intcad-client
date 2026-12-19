@@ -1,0 +1,2925 @@
+32805b7cb03be954642ba1c35a4509f09fae05f6
+Local rehearsal only: merge the agent-first branch head (f35365d) into the joint snapshot
+
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+remerge CONFLICT (content): Merge conflict in desktop/SOURCES.tsv
+index 9874973c..6b9bda9a 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -516,11 +516,7 @@ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	776f74001058af3d2c5452fb074076d3513450841c7d189e9feaf7b0d8208dfe	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+-=======
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	58b7a01bb264883fa5c9523c20c421a871ec85806a2caf61914347f6cdc564cf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -640,11 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	dd6f0529c050d7f7c02fb97975d180ee27384b5e19ac3f42af774844715bfbe5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-=======
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	76c5740ea617f4c052888233851881d88de7e47858cd2a6c2e93f66a065072fd	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1179,13 +1171,8 @@ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e5
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+ crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	ebdeef1b5b5a18a569ab7865262e064144b24cad9a3bc838924bb4a64b30d242	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	derived	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+ crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	a5d4f8b96e7fbbfc33aaf911898496d501488bfd163db14d6d86a2395aac1df9	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+-=======
+-crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	verbatim	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+-crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	aeab693e2833a5120b18dac9eca8caf871c0abb40f4d64f6cb75f9188fbcfdcf	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/src/work_items/check.rs
+index ef642a6a..f89f32c7 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -1079,11 +1079,7 @@ mod tests {
+         design: &[u8],
+         requirement: crate::work_items::Item,
+         linked: bool,
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     ) -> (crate::work_items::test_support::Temp, Git, String) {
+-=======
+-    ) -> (std::path::PathBuf, Git, String) {
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         use crate::work_items::{Item, Link};
+         let root = crate::work_items::test_support::scratch_repo();
+         std::fs::write(root.join("Bracket.sc"), design).unwrap();
+@@ -1120,11 +1116,7 @@ mod tests {
+ 
+     #[test]
+     fn an_envelope_that_fits_passes() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), true);
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::Pass);
+@@ -1145,63 +1137,35 @@ mod tests {
+                 blob: git.resolve(&format!("{tip}:{}", format::Item::path(ENVELOPE_REQUIREMENT))).unwrap(),
+             }]
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn an_envelope_miss_on_one_axis_misses() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 29.0, 40.0]), true);
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::Miss);
+         assert_eq!(check.measured, None);
+         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+         assert!(check.uncovered.is_empty());
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn axes_are_not_reordered() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), envelope_requirement([40.0, 30.0, 20.0]), true);
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::Miss, "sorting limits would let the 40 mm Z extent pass");
+         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn a_limit_exactly_equal_to_the_extent_passes() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 35.0, 45.0]), true);
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::Pass, "the X limit equals the X extent exactly");
+         assert_extents(check.extents_mm.unwrap(), [20.0, 30.0, 40.0]);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+@@ -1211,11 +1175,7 @@ mod tests {
+             "requirement",
+             "Manual requirement".into(),
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
+-=======
+-        let (root, git, tip) = envelope_project(&box_design(20, 30, 40), manual, true);
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::Manual);
+         assert_eq!(check.measured, None);
+@@ -1224,20 +1184,12 @@ mod tests {
+         assert!(check.inputs.paths.is_empty());
+         assert_eq!(check.inputs.method, "intcad.manual", "a manual check has its own neutral method");
+         assert!(check.inputs.units.is_empty(), "a manual check measures no unit");
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn a_sketch_design_is_not_checked() {
+         let sketch = sketch_design();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&sketch, envelope_requirement([20.0, 30.0, 40.0]), true);
+         let check = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         assert_eq!(check.result, CheckResult::NotChecked);
+@@ -1248,36 +1200,20 @@ mod tests {
+             vec!["the local envelope method only covers a design with one box feature".to_string()],
+             "the envelope path must name its own design limit"
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn a_goal_that_does_not_require_it_is_refused() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), envelope_requirement([20.0, 30.0, 40.0]), false);
+         let error = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap_err();
+         assert!(matches!(error, CheckError::Missing(_)), "{error:?}");
+         assert!(error.to_string().contains("not linked"), "{error}");
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+     fn the_volume_path_is_unchanged_through_measure_constraint() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (_root, git, tip) =
+-=======
+-        let (root, git, tip) =
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+             envelope_project(&box_design(20, 30, 40), volume_requirement(24_000.0), true);
+         let (direct, _) = recompute_volume(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+         let dispatched = measure_constraint(&git, &tip, ENVELOPE_GOAL, ENVELOPE_REQUIREMENT).unwrap();
+@@ -1286,10 +1222,6 @@ mod tests {
+         assert_eq!(dispatched.inputs.units, "mm3");
+         assert_eq!(dispatched.extents_mm, None);
+         assert!((dispatched.measured.unwrap() - 24_000.0).abs() < 1e-6);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/src/work_items/deliver.rs
+index 27a6da0c..d24945b0 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -1170,13 +1170,8 @@ mod delivery_tests {
+         Actor::human("alice").unwrap()
+     }
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     fn fixture() -> (PathBuf, Git, Confirm, Temp) {
+         let parent = Temp::new("deliver-checked-out");
+-=======
+-    fn fixture() -> (PathBuf, Git, Confirm, PathBuf) {
+-        let parent = Temp::new("deliver-checked-out").keep();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let created = crate::project::create(&parent, "project", "Box").unwrap();
+         let root = created.project.root().to_path_buf();
+         let run = |args: &[&str]| {
+@@ -1298,11 +1293,7 @@ mod delivery_tests {
+ 
+     #[test]
+     fn the_legacy_delivery_path_records_only_an_approved_decision() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let (root, _git, confirm, _parent) = fixture();
+-=======
+-        let (root, _git, confirm, parent) = fixture();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let error = deliver(&root, &confirm, &actor(), "evidence").unwrap_err();
+         assert_eq!(
+             error.to_string(),
+@@ -1310,10 +1301,6 @@ mod delivery_tests {
+         );
+         let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
+         assert!(!delivery.commit.is_empty());
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        let _ = std::fs::remove_dir_all(parent);
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     fn created_design(root: &Path) -> Vec<u8> {
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+remerge CONFLICT (add/add): Merge conflict in desktop/crates/project/src/work_items/gate.rs
+index 6893f465..2c204388 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -971,9 +971,5 @@ mod tests {
+             "more path history than the limit must not count"
+         );
+         assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap());
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        let _ = std::fs::remove_dir_all(root);
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/src/work_items/panel_definition.rs
+index 587676e4..d912c5fe 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -855,11 +855,7 @@ mod tests {
+         Actor::human("alice").unwrap()
+     }
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     fn requirement_project() -> (crate::work_items::test_support::Temp, Git, String) {
+-=======
+-    fn requirement_project() -> (std::path::PathBuf, Git, String) {
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let root = crate::work_items::test_support::scratch_repo();
+         let design = root.join("Bracket.sc");
+         let mut engine = solidcraft_engine::Session::default();
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 389f008f..cdc7770d 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1735,36 +1735,4 @@ mod tests {
+         assert!(same_check(&recorded, &same));
+         assert!(!same_check(&recorded, &check(None)));
+     }
+-
+-    /// The closure reader compares the recorded check with the local recomputation. Two
+-    /// checks that differ only in `extents_mm` are different evidence: an envelope result
+-    /// cannot be reused for a different measured box.
+-    #[test]
+-    fn read_closure_distinguishes_two_checks_that_differ_only_in_extents_mm() {
+-        let check = |extents: Option<[f64; 3]>| Check {
+-            inputs: check::Inputs {
+-                paths: Vec::new(),
+-                requirements: Vec::new(),
+-                selection: json!("whole_design"),
+-                method: "intcad.engine.single_box_envelope".into(),
+-                version: "1".into(),
+-                units: "mm".into(),
+-            },
+-            measured: None,
+-            extents_mm: extents,
+-            uncovered: Vec::new(),
+-            result: CheckResult::Pass,
+-        };
+-        let recorded = check(Some([20.0, 30.0, 40.0]));
+-        let mut other = recorded.clone();
+-        other.extents_mm = Some([20.0, 30.0, 41.0]);
+-        assert!(
+-            !same_check(&recorded, &other),
+-            "checks that differ only in extents_mm are not the same evidence"
+-        );
+-        let mut same = recorded.clone();
+-        same.extents_mm = Some([20.0, 30.0, 40.0]);
+-        assert!(same_check(&recorded, &same));
+-        assert!(!same_check(&recorded, &check(None)));
+-    }
+ }
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/src/work_items/store.rs
+index f81276c9..7b11e96e 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -2412,11 +2412,7 @@ mod tests {
+     use crate::work_items::test_support;
+     use serde_json::json;
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     fn project_fixture() -> (test_support::Temp, Git) {
+-=======
+-    fn project_fixture() -> (PathBuf, Git) {
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let root = test_support::scratch_repo();
+         crate::project::attach(&root.join("README.md")).expect("a project can be attached");
+         let git = Git::open(&root).expect("the repository opens");
+@@ -2483,10 +2479,6 @@ mod tests {
+             RequirementState::Confirmed,
+             "the confirmed requirement is unchanged"
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+@@ -2557,10 +2549,6 @@ mod tests {
+             kinds::decision(&bytes).unwrap().choice.is_none(),
+             "a moved ref leaves no choice"
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     fn pending_requirement(store: &WorkItems, agent: &Actor) -> Created {
+@@ -2634,10 +2622,6 @@ mod tests {
+                 .unwrap(),
+             confirmed_bytes
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+@@ -2686,10 +2670,6 @@ mod tests {
+             goal_tip,
+             "a malformed goal is left unchanged"
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+@@ -2730,10 +2710,6 @@ mod tests {
+             "{:?}",
+             confirmed.skipped
+         );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ 
+     #[test]
+@@ -2794,9 +2770,5 @@ mod tests {
+             "this requirement's latest definition was written by an agent; a person must confirm it"
+         );
+         assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal_tip);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-        std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     }
+ }
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+remerge CONFLICT (add/add): Merge conflict in desktop/crates/project/tests/work_items_closure.rs
+index 6af35653..6ccc8589 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -1,13 +1,9 @@
+ //! Real-Git fixtures for gated goal closure and delivery: the gate's verdict, the actor a
+ //! record names, and the delivery target a person chooses.
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ mod common;
+ 
+ use common::Temp;
+-=======
+-use std::path::PathBuf;
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ use std::process::Command;
+ 
+ use intcad_project::command;
+@@ -25,38 +21,16 @@ const ENVELOPE: &str = "requirement-2";
+ const TICKET: &str = "ticket-1";
+ 
+ struct Project {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     git: Git,
+     base: String,
+     store: WorkItems,
+     // Fields drop in declaration order; the folder outlives the Git handle and store.
+     root: Temp,
+-=======
+-    root: PathBuf,
+-    git: Git,
+-    base: String,
+-    store: WorkItems,
+-}
+-
+-impl Drop for Project {
+-    fn drop(&mut self) {
+-        let _ = std::fs::remove_dir_all(&self.root);
+-    }
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ impl Project {
+     fn new(label: &str) -> Self {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let root = Temp::new(&format!("closure-{label}"));
+-=======
+-        let root = std::env::temp_dir().join(format!(
+-            "intcad-wi-closure-{label}-{}-{}",
+-            std::process::id(),
+-            format::new_id()
+-        ));
+-        std::fs::create_dir_all(&root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let run = |args: &[&str]| {
+             let output = Command::new("git")
+                 .current_dir(&root)
+@@ -1379,10 +1353,7 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+     );
+ }
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+ #[cfg(feature = "test-support")]
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ #[test]
+ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+     let project = Project::new("moved-task-delivery");
+@@ -1405,11 +1376,7 @@ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+     .unwrap()
+     .unwrap();
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let root = project.root.to_path_buf();
+-=======
+-    let root = project.root.clone();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let requirement_ref = WorkItems::task_ref_for(ENVELOPE);
+     let moved_to = candidate.commit.clone();
+     intcad_project::work_items::set_test_before_delivery_publication(Box::new(move || {
+@@ -1496,11 +1463,7 @@ fn closure_revalidates_its_inputs_under_the_writer_lock() {
+     let requirement_reference = WorkItems::task_ref_for(VOLUME);
+     let requirement_tip = project.git.resolve(&requirement_reference).unwrap();
+     let requirement_path = Item::path(VOLUME);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let root = project.root.to_path_buf();
+-=======
+-    let root = project.root.clone();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     intcad_project::work_items::set_test_before_closure_commit(Box::new(move || {
+         let git = Git::open(&root).unwrap();
+         let bytes = git
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/project/tests/work_items_commands.rs
+index 20fed35a..06d87c7b 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -114,11 +114,7 @@ fn signed_out() -> Host {
+ 
+ /// A human requirement and a human ticket candidate, plus an empty session rooted in the
+ /// project. Used by the command-level provenance tests.
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ fn window_contract_fixture() -> (Temp, Session, Host, Host, String, String, String, String) {
+-=======
+-fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, String, String) {
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let (path, mut session) = project();
+     let human = signed_in("alice");
+     let agent = agent_host("alice", "claude");
+@@ -159,11 +155,7 @@ fn window_contract_fixture() -> (PathBuf, Session, Host, Host, String, String, S
+ 
+ #[test]
+ fn the_command_surface_creates_lists_comments_and_inspects() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let host = signed_in("fixture");
+     let created = command::execute(
+         &mut session,
+@@ -1013,78 +1005,6 @@ mod panel_definitions {
+             Some(Actor::human("native-account").unwrap())
+         );
+     }
+-
+-    #[test]
+-    fn an_agent_host_is_recorded_as_the_agent_in_every_definition_route() {
+-        let (root, _) = project();
+-        let git = Git::open(&root).unwrap();
+-        let mut panel = Panel::default();
+-        panel.observe(Some(&root));
+-        let context = panel.context();
+-        let agent = Host {
+-            enabled: true,
+-            account: Some(Person { account: "alice".into(), name: "Pat".into() }),
+-            agent: Some("claude".into()),
+-            ..Default::default()
+-        };
+-        let expected = Actor::agent("alice", "claude").unwrap();
+-        let recorded_actor = |commit: &str| {
+-            actor_of_commit(&git.text(&["show", "-s", "--format=%B", commit]).unwrap())
+-        };
+-
+-        panel.submit_create(&agent, &context, "agent-create", create(&panel));
+-        let receipt = view(&panel)["definitionReceipt"].clone();
+-        assert_eq!(receipt["status"], "recorded", "{receipt}");
+-        let ticket = receipt["item"].as_str().unwrap().to_string();
+-        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected.clone()));
+-
+-        panel.submit_edit(&agent, &context, "agent-edit", edit(&panel, &ticket));
+-        let receipt = view(&panel)["definitionReceipt"].clone();
+-        assert_eq!(receipt["status"], "recorded", "{receipt}");
+-        assert_eq!(recorded_actor(receipt["commit"].as_str().unwrap()), Some(expected.clone()));
+-
+-        let mut goal = create(&panel);
+-        goal.kind = DefinitionKind::Goal;
+-        goal.title = "Ship the bracket".into();
+-        goal.description = String::new();
+-        panel.submit_create(&agent, &context, "agent-goal", goal);
+-        let receipt = view(&panel)["definitionReceipt"].clone();
+-        assert_eq!(receipt["status"], "recorded", "{receipt}");
+-        let goal_id = receipt["item"].as_str().unwrap().to_string();
+-        assert!(panel.open(&context, &goal_id));
+-        assert!(panel.refresh(&context));
+-        let target: DefinitionPin = serde_json::from_value(view(&panel)["detail"]["editTarget"].clone()).unwrap();
+-        panel.submit_requirement(&agent, &context, "agent-volume", AddVolumeRequirement {
+-            item: goal_id.clone(),
+-            target: target.clone(),
+-            title: "Whole-design volume".into(),
+-            path: "Bracket.sc".into(),
+-            max_mm3: 24000.0,
+-        });
+-        let receipt = view(&panel)["requirementReceipt"].clone();
+-        assert_eq!(receipt["status"], "refused", "{receipt}");
+-        assert!(
+-            receipt["error"]
+-                .as_str()
+-                .unwrap()
+-                .contains("an agent can only propose a requirement"),
+-            "{receipt}"
+-        );
+-        panel.submit_requirement(&host(), &context, "person-volume", AddVolumeRequirement {
+-            item: goal_id,
+-            target,
+-            title: "Whole-design volume".into(),
+-            path: "Bracket.sc".into(),
+-            max_mm3: 24000.0,
+-        });
+-        let receipt = view(&panel)["requirementReceipt"].clone();
+-        assert_eq!(receipt["status"], "recorded", "{receipt}");
+-        assert_eq!(
+-            recorded_actor(receipt["commit"].as_str().unwrap()),
+-            Some(Actor::human("native-account").unwrap())
+-        );
+-        std::fs::remove_dir_all(root).unwrap();
+-    }
+ }
+ 
+ #[test]
+@@ -1231,10 +1151,7 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     use intcad_project::work_items::{Git, Item, format, panel::Panel};
+     let (root, mut session) = project();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let owner = Temp::new("linked");
+-=======
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let host = signed_in("fixture");
+     let created = command::execute(&mut session, &host, "work_item.create",
+         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
+@@ -4392,368 +4309,6 @@ fn an_agent_cannot_publish_a_review_a_person_froze() {
+     assert_eq!(published["commit"], review["commit"]);
+ }
+ 
+-#[test]
+-fn an_agent_integrates_publishes_and_guards_work_records_through_commands() {
+-    let (path, mut session) = project();
+-    let agent = agent_host("alice", "claude");
+-    let human = signed_in("alice");
+-    let call = |session: &mut Session, host: &Host, command: &str, params| {
+-        command::execute(session, host, command, &params).unwrap()
+-    };
+-    let created = call(
+-        &mut session,
+-        &agent,
+-        "work_item.create",
+-        json!({"kind": "ticket", "title": "Bracket"}),
+-    )
+-    .unwrap();
+-    let item = created["item"]["id"].as_str().unwrap().to_string();
+-    let git = intcad_project::work_items::Git::open(&path).unwrap();
+-    let task = format!("refs/heads/task/{item}");
+-    let base = git.resolve(&task).unwrap();
+-    let work = format!(
+-        "refs/heads/work/{item}/{}",
+-        intcad_project::work_items::format::new_id()
+-    );
+-    let tree = git
+-        .tree_from(
+-            Some(&base),
+-            &[("notes.txt".into(), Some(b"contribution\n".to_vec()))],
+-        )
+-        .unwrap();
+-    let source = git
+-        .commit_object(&tree, &[base.clone()], "contribution\n")
+-        .unwrap();
+-    git.text(&["update-ref", &work, &source]).unwrap();
+-    let review = call(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate",
+-        json!({"source": work, "target": task, "item": item}),
+-    )
+-    .unwrap();
+-    let published = call(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate_publish",
+-        json!({
+-            "item": item, "review": review["review"],
+-            "expectedTarget": review["expectedTarget"]
+-        }),
+-    )
+-    .unwrap();
+-    assert_eq!(published["commit"], review["commit"]);
+-    assert_eq!(git.resolve(&task).unwrap(), review["commit"]);
+-    assert_eq!(
+-        committed_actor(&git, review["commit"].as_str().unwrap()),
+-        Some(agent_actor("alice", "claude"))
+-    );
+-
+-    // A contribution cannot rewrite or add a Work Items record the owning branch does not hold.
+-    let current_tip = git.resolve(&task).unwrap();
+-    let mut forged_item = intcad_project::work_items::format::parse_item(
+-        &git.blob(
+-            &current_tip,
+-            &intcad_project::work_items::Item::path(&item),
+-        )
+-        .unwrap()
+-        .unwrap(),
+-    )
+-    .unwrap();
+-    forged_item.title = "Forged".into();
+-    let forged_bytes = intcad_project::work_items::format::item_bytes(&forged_item).unwrap();
+-    for (label, changes) in [
+-        (
+-            "rewrite the ticket",
+-            vec![(
+-                intcad_project::work_items::Item::path(&item),
+-                Some(forged_bytes),
+-            )],
+-        ),
+-        (
+-            "add another record",
+-            vec![(
+-                intcad_project::work_items::Item::path("forged-record"),
+-                Some(b"{\"v\":1,\"id\":\"forged-record\",\"kind\":\"ticket\",\"title\":\"Forged\"}\n".to_vec()),
+-            )],
+-        ),
+-    ] {
+-        let current = git.resolve(&task).unwrap();
+-        let forged_work = format!(
+-            "refs/heads/work/{item}/{}",
+-            intcad_project::work_items::format::new_id()
+-        );
+-        let forged_tree = git.tree_from(Some(&current), &changes).unwrap();
+-        let forged = git
+-            .commit_object(&forged_tree, &[current], "forged contribution\n")
+-            .unwrap();
+-        git.text(&["update-ref", &forged_work, &forged]).unwrap();
+-        let before = git.resolve(&task).unwrap();
+-        let refused = command::execute(
+-            &mut session,
+-            &agent,
+-            "work_item.integrate",
+-            &json!({"source": forged_work, "target": task, "item": item}),
+-        )
+-        .unwrap()
+-        .unwrap_err();
+-        let text = refused.to_string();
+-        assert!(
+-            text.contains("automatic integration cannot"),
+-            "{label}: {text}"
+-        );
+-        assert_eq!(git.resolve(&task).unwrap(), before, "{label}: nothing landed");
+-    }
+-
+-    // An agent cannot resolve a Work Items record through a conflict choice.
+-    let current = git.resolve(&task).unwrap();
+-    let mut edited = intcad_project::work_items::Item::new(item.clone(), "ticket", "Source side".into());
+-    edited.key = Some("T01".into());
+-    let source_bytes = intcad_project::work_items::format::item_bytes(&edited).unwrap();
+-    let conflict_work = format!(
+-        "refs/heads/work/{item}/{}",
+-        intcad_project::work_items::format::new_id()
+-    );
+-    let conflict_tree = git
+-        .tree_from(
+-            Some(&current),
+-            &[(intcad_project::work_items::Item::path(&item), Some(source_bytes))],
+-        )
+-        .unwrap();
+-    let conflict_source = git
+-        .commit_object(&conflict_tree, &[current.clone()], "source side\n")
+-        .unwrap();
+-    git.text(&["update-ref", &conflict_work, &conflict_source]).unwrap();
+-    let mut target_item = call(
+-        &mut session,
+-        &human,
+-        "work_item.inspect",
+-        json!({"id": item}),
+-    )
+-    .unwrap()["item"]
+-        .clone();
+-    target_item["title"] = json!("Target side");
+-    let target_bytes = serde_json::to_vec_pretty(&target_item).unwrap();
+-    let target_tree = git
+-        .tree_from(
+-            Some(&current),
+-            &[(
+-                intcad_project::work_items::Item::path(&item),
+-                Some(target_bytes),
+-            )],
+-        )
+-        .unwrap();
+-    let target_side = git
+-        .commit_object(&target_tree, &[current.clone()], "target side\n")
+-        .unwrap();
+-    git
+-        .text(&["update-ref", &task, &target_side, &current])
+-        .unwrap();
+-    let refused = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate",
+-        &json!({
+-            "source": conflict_work, "target": task, "item": item,
+-            "resolutions": [{
+-                "path": intcad_project::work_items::Item::path(&item),
+-                "choice": "incoming"
+-            }]
+-        }),
+-    )
+-    .unwrap()
+-    .unwrap_err();
+-    assert!(
+-        refused
+-            .to_string()
+-            .contains("an agent cannot resolve Work Items records in an integration"),
+-        "{refused}"
+-    );
+-    assert_eq!(git.resolve(&task).unwrap(), target_side, "nothing landed");
+-    std::fs::remove_dir_all(path).unwrap();
+-}
+-
+-#[test]
+-fn an_agent_integrates_a_child_ticket_into_its_parent_goal_through_commands() {
+-    let (path, mut session) = project();
+-    let agent = agent_host("alice", "claude");
+-    let goal = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.create",
+-        &json!({"kind": "goal", "title": "Ship the bracket"}),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    let goal_id = goal["item"]["id"].as_str().unwrap().to_string();
+-    let ticket = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.create",
+-        &json!({
+-            "kind": "ticket", "title": "Bracket work",
+-            "links": [{"rel": "parent", "id": goal_id}]
+-        }),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    let ticket_id = ticket["item"]["id"].as_str().unwrap().to_string();
+-    let git = intcad_project::work_items::Git::open(&path).unwrap();
+-    let ticket_task = format!("refs/heads/task/{ticket_id}");
+-    let goal_task = format!("refs/heads/task/{goal_id}");
+-    let ticket_tip = git.resolve(&ticket_task).unwrap();
+-    let ticket_tree = git
+-        .tree_from(
+-            Some(&ticket_tip),
+-            &[("notes.txt".into(), Some(b"ticket work\n".to_vec()))],
+-        )
+-        .unwrap();
+-    let ticket_work = git
+-        .commit_object(&ticket_tree, &[ticket_tip.clone()], "ticket work\n")
+-        .unwrap();
+-    git
+-        .text(&["update-ref", &ticket_task, &ticket_work, &ticket_tip])
+-        .unwrap();
+-
+-    let review = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate",
+-        &json!({"source": ticket_task, "target": goal_task, "item": goal_id}),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    let published = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate_publish",
+-        &json!({
+-            "item": goal_id, "review": review["review"],
+-            "expectedTarget": review["expectedTarget"]
+-        }),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    assert_eq!(published["commit"], review["commit"]);
+-    let goal_tip = git.resolve(&goal_task).unwrap();
+-    assert_eq!(goal_tip, review["commit"]);
+-    assert!(
+-        git.blob(&goal_tip, &intcad_project::work_items::Item::path(&ticket_id))
+-            .unwrap()
+-            .is_some(),
+-        "the child ticket record is integrated into the goal branch"
+-    );
+-    assert_eq!(
+-        git.blob(&goal_tip, "notes.txt").unwrap().unwrap(),
+-        b"ticket work\n"
+-    );
+-
+-    // Only a child ticket's task may integrate into its parent goal.
+-    let sibling = format!(
+-        "refs/heads/sibling/{}",
+-        intcad_project::work_items::format::new_id()
+-    );
+-    let sibling_base = git.resolve("refs/heads/main").unwrap();
+-    let sibling_tree = git
+-        .tree_from(Some(&sibling_base), &[("other.txt".into(), Some(b"other\n".to_vec()))])
+-        .unwrap();
+-    let sibling_tip = git
+-        .commit_object(&sibling_tree, &[sibling_base], "sibling\n")
+-        .unwrap();
+-    git.text(&["update-ref", &sibling, &sibling_tip]).unwrap();
+-    let refused = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate",
+-        &json!({"source": sibling, "target": goal_task, "item": goal_id}),
+-    )
+-    .unwrap()
+-    .unwrap_err();
+-    assert!(
+-        refused
+-            .to_string()
+-            .contains("an agent integrates only its item's contribution into its own task, or a child ticket into its parent goal"),
+-        "{refused}"
+-    );
+-    assert_eq!(git.resolve(&goal_task).unwrap(), goal_tip);
+-    std::fs::remove_dir_all(path).unwrap();
+-}
+-
+-#[test]
+-fn an_agent_cannot_publish_a_review_a_person_froze() {
+-    let (path, mut session) = project();
+-    let human = signed_in("alice");
+-    let agent = agent_host("alice", "claude");
+-    let created = command::execute(
+-        &mut session,
+-        &human,
+-        "work_item.create",
+-        &json!({"kind": "ticket", "title": "Bracket"}),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    let item = created["item"]["id"].as_str().unwrap().to_string();
+-    let git = intcad_project::work_items::Git::open(&path).unwrap();
+-    let task = format!("refs/heads/task/{item}");
+-    let base = git.resolve(&task).unwrap();
+-    let work = format!(
+-        "refs/heads/work/{item}/{}",
+-        intcad_project::work_items::format::new_id()
+-    );
+-    let tree = git
+-        .tree_from(Some(&base), &[("notes.txt".into(), Some(b"person\n".to_vec()))])
+-        .unwrap();
+-    let source = git
+-        .commit_object(&tree, &[base.clone()], "person contribution\n")
+-        .unwrap();
+-    git.text(&["update-ref", &work, &source]).unwrap();
+-    let review = command::execute(
+-        &mut session,
+-        &human,
+-        "work_item.integrate",
+-        &json!({"source": work, "target": task, "item": item}),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    assert_eq!(
+-        committed_actor(&git, review["commit"].as_str().unwrap()),
+-        Some(human_actor("alice")),
+-        "the frozen review belongs to the person"
+-    );
+-    let before = git.resolve(&task).unwrap();
+-    let refused = command::execute(
+-        &mut session,
+-        &agent,
+-        "work_item.integrate_publish",
+-        &json!({
+-            "item": item, "review": review["review"],
+-            "expectedTarget": review["expectedTarget"]
+-        }),
+-    )
+-    .unwrap()
+-    .unwrap_err();
+-    assert!(
+-        refused
+-            .to_string()
+-            .contains("an agent can only publish a review it froze"),
+-        "{refused}"
+-    );
+-    assert_eq!(git.resolve(&task).unwrap(), before, "nothing landed");
+-    let published = command::execute(
+-        &mut session,
+-        &human,
+-        "work_item.integrate_publish",
+-        &json!({
+-            "item": item, "review": review["review"],
+-            "expectedTarget": review["expectedTarget"]
+-        }),
+-    )
+-    .unwrap()
+-    .unwrap();
+-    assert_eq!(published["commit"], review["commit"]);
+-    std::fs::remove_dir_all(path).unwrap();
+-}
+-
+ #[test]
+ fn integration_command_resumes_only_the_named_checkpoint() {
+     let (path, mut session) = project();
+@@ -4852,11 +4407,7 @@ fn resume_checkpoint_in_child() {
+ 
+ #[test]
+ fn initialization_command_requires_the_confirmation_from_its_preview() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let host = signed_in("fixture");
+     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+     assert!(refused.is_err());
+@@ -4971,10 +4522,6 @@ fn the_actor_comes_from_the_host_not_the_parameters() {
+         .unwrap()
+         .unwrap();
+     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -4994,10 +4541,6 @@ fn create_rejects_a_raw_extra() {
+         git.text(&["for-each-ref", "refs/heads/task"]).unwrap().trim(),
+         ""
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5107,10 +4650,6 @@ fn an_agent_host_cannot_confirm_or_choose() {
+     .unwrap()
+     .unwrap();
+     assert_eq!(open["decisions"].as_array().unwrap().len(), 0);
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5205,10 +4744,6 @@ fn gate_is_a_read() {
+             .unwrap(),
+         refs
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5453,10 +4988,6 @@ fn window_contract_waiver_round_trip() {
+     );
+     assert!(records[0].blockers.is_empty(), "{records:?}");
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5575,10 +5106,6 @@ fn window_contract_provenance_rejects_incomplete_measurement_inputs() {
+         "no partial evidence is recorded"
+     );
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5627,10 +5154,6 @@ fn window_contract_provenance_refuses_duplicate_top_level_members() {
+             "{label}: {text}"
+         );
+     }
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5711,19 +5234,11 @@ fn window_contract_provenance_lists_malformed_decisions_like_the_gate() {
+             .contains("does not match"),
+         "{opened}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+ fn window_contract_provenance_preserves_event_actor_and_proposer() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let human = signed_in("alice");
+     let agent = agent_host("alice", "claude");
+     let call = |session: &mut Session, host: &Host, name: &str, params: serde_json::Value| {
+@@ -5804,10 +5319,6 @@ fn window_contract_provenance_preserves_event_actor_and_proposer() {
+         "the proposal names the agent, not only the account"
+     );
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -5831,15 +5342,8 @@ fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks()
+ 
+     // A contribution that changes protected project metadata and adds a
+     // non-regular `.intcad` entry must not land through automatic integration.
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let owner = Temp::new("provenance");
+     let scratch = owner.join("checkout");
+-=======
+-    let scratch = path.parent().unwrap().join(format!(
+-        "intcad-wi-provenance-{}",
+-        intcad_project::work_items::format::new_id()
+-    ));
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     git.worktree_add(&scratch, &goal_tip).unwrap();
+     std::fs::write(
+         scratch.join(".intcad/project.toml"),
+@@ -5931,10 +5435,6 @@ fn window_contract_provenance_protects_project_metadata_and_keeps_valid_tasks()
+         b"valid contribution\n"
+     );
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6053,10 +5553,6 @@ fn window_contract_waiver_requires_review_for_agent_proposals() {
+         "{inspected}"
+     );
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6288,10 +5784,6 @@ fn window_contract_waiver_tracks_alternative_authorship() {
+         }),
+     );
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6398,10 +5890,6 @@ fn window_contract_provenance_refuses_replaced_and_shallow_history() {
+     );
+     std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6498,10 +5986,6 @@ fn window_contract_provenance_refuses_a_replaced_decision_tip() {
+         "a mismatched choice records nothing"
+     );
+     git.text(&["update-ref", "-d", &replace_ref]).unwrap();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6582,10 +6066,6 @@ fn window_contract_provenance_refuses_a_displayed_candidate_the_exact_tip_lacks(
+         "a displayed candidate outside the exact tip records nothing"
+     );
+     git.text(&["update-ref", "-d", &replace_ref]).unwrap();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6655,10 +6135,6 @@ fn window_contract_provenance_refuses_unattributed_alternative_changes() {
+         refused.to_string().contains("reviewed alternative"),
+         "{refused}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6756,15 +6232,9 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
+             "waive": {"candidate_tree": tree_a, "requirements": [requirement_id]}
+         }),
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-}
+-
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[cfg(feature = "test-support")]
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ #[test]
+ fn window_contract_provenance_bounds_history_and_spawns() {
+     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
+@@ -6899,10 +6369,6 @@ fn window_contract_provenance_bounds_history_and_spawns() {
+         refused.to_string().contains("reviewed alternative"),
+         "{refused}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -6954,10 +6420,6 @@ fn window_contract_provenance_replay_refuses_unreadable_events() {
+             "{name}: {refused}"
+         );
+     }
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7020,19 +6482,11 @@ fn inspect_shows_the_typed_members_and_a_malformed_reason() {
+         inspected["malformed"].as_str().unwrap().contains("`state`"),
+         "{inspected}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+ fn an_agent_cannot_commit_work_item_records_directly() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let agent = agent_host("alice", "claude");
+     let human = signed_in("alice");
+     let refused = command::execute(
+@@ -7092,10 +6546,6 @@ fn an_agent_cannot_commit_work_item_records_directly() {
+     .unwrap()
+     .unwrap();
+     assert!(normal["commit"].is_string());
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ fn committed_actor(
+@@ -7198,10 +6648,6 @@ fn every_work_item_write_needs_a_signed_in_actor_except_init_recover_and_fetch()
+             );
+         }
+     }
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7303,10 +6749,6 @@ fn an_agent_host_is_refused_where_only_a_person_may_act() {
+         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+         "{refused}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7351,10 +6793,6 @@ fn an_agent_commits_outside_dot_intcad_with_trailers() {
+         committed_actor(&git, person["commit"].as_str().unwrap()),
+         Some(human_actor("alice"))
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7402,10 +6840,6 @@ fn comment_and_check_commits_end_with_their_actor() {
+             Some(actor)
+         );
+     }
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7468,10 +6902,6 @@ fn restore_and_revert_commits_end_with_their_actor() {
+         forged_commit.to_string().contains("a commit message cannot contain Work-Items trailers"),
+         "{forged_commit}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7567,10 +6997,6 @@ fn a_person_restore_of_a_requirement_is_seen_as_a_person() {
+     .unwrap()
+     .unwrap_err();
+     assert!(refused.to_string().contains("only a person"), "{refused}");
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7631,10 +7057,6 @@ fn legacy_delivery_commit_ends_with_its_actor_and_refuses_an_agent() {
+         refused.to_string().contains("an agent delivers a goal through deliver_goal"),
+         "{refused}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7656,11 +7078,7 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
+     let seen = git.resolve(&reference).unwrap();
+     let concurrent = id.clone();
+     let concurrent_reference = reference.clone();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let concurrent_root = path.to_path_buf();
+-=======
+-    let concurrent_root = path.clone();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     intcad_project::work_items::set_test_before_edit_load(Box::new(move || {
+         let store = intcad_project::work_items::WorkItems::open(&concurrent_root).unwrap();
+         let mut item = store.load(&concurrent).unwrap().item.unwrap();
+@@ -7702,19 +7120,11 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
+         item.title, "Edited by the other person",
+         "the concurrent person's edit is preserved"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+ fn an_agent_edit_needs_the_revision_it_read() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let human = signed_in("alice");
+     let agent = agent_host("alice", "claude");
+     let created = command::execute(
+@@ -7749,10 +7159,6 @@ fn an_agent_edit_needs_the_revision_it_read() {
+     .unwrap()
+     .unwrap();
+     assert_eq!(edited["item"]["title"], "Agent revision");
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7846,19 +7252,11 @@ fn titles_and_reasons_cannot_inject_work_item_trailers() {
+         .unwrap()
+         .load("legacy-trailer")
+         .unwrap();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+ fn edit_refuses_a_goal_delivery_target() {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_path, mut session) = project();
+-=======
+-    let (path, mut session) = project();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let human = signed_in("alice");
+     let goal = command::execute(
+         &mut session,
+@@ -7883,10 +7281,6 @@ fn edit_refuses_a_goal_delivery_target() {
+             .contains("`goal` is not a work_item.edit parameter"),
+         "{refused}"
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(path).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+@@ -7999,30 +7393,18 @@ fn an_agent_panel_comment_is_allowed_and_attributed() {
+         intcad_project::work_items::actor_of_commit(&message),
+         Some(human_actor("fixture"))
+     );
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ #[test]
+ fn an_agent_starts_a_contribution_only_under_its_own_name() {
+     use intcad_project::work_items::{contribution, panel::ContributionStartOutcome};
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let (_root, git, mut panel, item) = history_panel();
+-=======
+-    let (root, git, mut panel, item) = history_panel();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let task = format!("refs/heads/task/{item}");
+     let tip = git.resolve(&task).unwrap();
+     let context = panel.context();
+     let agent = agent_host("fixture", "claude");
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let folders = Temp::new("agent-contribution");
+     let refused_folder = folders.join("agent-refused");
+-=======
+-    let refused_folder = root.parent().unwrap().join(format!("agent-refused-{}", format::new_id()));
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let refused = panel
+         .begin_contribution_start(
+             &agent,
+@@ -8068,11 +7450,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
+         .unwrap()
+         .contains(&plan.reference));
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let agent_folder = folders.join("agent-own");
+-=======
+-    let agent_folder = root.parent().unwrap().join(format!("agent-own-{}", format::new_id()));
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let job = panel
+         .begin_contribution_start(
+             &agent,
+@@ -8102,11 +7480,7 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
+     );
+     git.worktree_remove(&agent_folder).unwrap();
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     let person_folder = folders.join("person-any");
+-=======
+-    let person_folder = root.parent().unwrap().join(format!("person-any-{}", format::new_id()));
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+     let person = signed_in("fixture");
+     let job = panel
+         .begin_contribution_start(
+@@ -8136,8 +7510,4 @@ fn an_agent_starts_a_contribution_only_under_its_own_name() {
+         Some(human_actor("fixture"))
+     );
+     git.worktree_remove(&person_folder).unwrap();
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+-=======
+-    std::fs::remove_dir_all(root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+diff --git a/desktop/crates/project/tests/work_items_gate.rs b/desktop/crates/project/tests/work_items_gate.rs
+remerge CONFLICT (add/add): Merge conflict in desktop/crates/project/tests/work_items_gate.rs
+index 775886aa..d8cd277a 100644
+--- a/desktop/crates/project/tests/work_items_gate.rs
++++ b/desktop/crates/project/tests/work_items_gate.rs
+@@ -1,12 +1,8 @@
+ //! Real-Git fixtures for the evidence gate.
+ 
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+ mod common;
+ 
+ use common::Temp;
+-=======
+-use std::path::PathBuf;
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ use std::process::Command;
+ 
+ use intcad_project::work_items::{
+@@ -22,36 +18,15 @@ const TICKET: &str = "ticket-1";
+ const DECISION: &str = "decision-1";
+ 
+ struct Project {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+     git: Git,
+     base: String,
+     // Fields drop in declaration order; the folder outlives the Git handle.
+     root: Temp,
+-=======
+-    root: PathBuf,
+-    git: Git,
+-    base: String,
+-}
+-
+-impl Drop for Project {
+-    fn drop(&mut self) {
+-        let _ = std::fs::remove_dir_all(&self.root);
+-    }
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+ }
+ 
+ impl Project {
+     fn new(label: &str) -> Self {
+-<<<<<<< ca0f2b19 (Local rehearsal only: merge D1 Tickets entry and Assistant sign-in (12eef8e, #176) into the joint snapshot)
+         let root = Temp::new(&format!("gate-{label}"));
+-=======
+-        let root = std::env::temp_dir().join(format!(
+-            "intcad-wi-gate-{label}-{}-{}",
+-            std::process::id(),
+-            format::new_id()
+-        ));
+-        std::fs::create_dir_all(&root).unwrap();
+->>>>>>> f35365db (Update stale indexed working hashes on the agent-first branch)
+         let run = |args: &[&str]| {
+             let output = Command::new("git")
+                 .current_dir(&root)
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 61ae6d65..3f8184e1 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -2216,1370 +2216,6 @@ fn a_stale_choice_is_refused() {
+     assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+ }
+ 
+-#[test]
+-fn confirming_carries_the_definition_to_the_linked_goal() {
+-    let (_repo, git) = project("confirm-carry");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-    let requirement_path = Item::path(&requirement.item.id);
+-
+-    let confirmed = store
+-        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+-        .unwrap();
+-
+-    assert!(confirmed.requirement.recorded);
+-    assert_eq!(confirmed.requirement.ref_name, requirement.branch);
+-    assert_eq!(
+-        git.parents(&confirmed.requirement.commit).unwrap(),
+-        vec![requirement.commit.clone()]
+-    );
+-    assert_eq!(
+-        message(&git, &confirmed.requirement.commit),
+-        format!("Work Items: confirm requirement\n\n{}", human().trailers().trim_end())
+-    );
+-    let bytes = git
+-        .blob(&confirmed.requirement.commit, &requirement_path)
+-        .unwrap()
+-        .unwrap();
+-    let spec = kinds::requirement(&bytes).unwrap();
+-    assert_eq!(spec.state, kinds::RequirementState::Confirmed);
+-    assert_eq!(spec.confirmed_by.as_deref(), Some("alice"));
+-    assert!(
+-        format::parse_item(&bytes).unwrap().extra.get("state").is_none(),
+-        "a confirmed requirement drops the pending state member"
+-    );
+-
+-    assert!(confirmed.skipped.is_empty(), "{:?}", confirmed.skipped);
+-    assert_eq!(confirmed.carried.len(), 1);
+-    let carried = &confirmed.carried[0];
+-    assert_eq!(carried.ref_name, goal.branch);
+-    assert!(carried.recorded);
+-    assert_eq!(
+-        git.parents(&carried.commit).unwrap(),
+-        vec![goal.commit.clone()],
+-        "one carry commit on top of the goal's reviewed tip"
+-    );
+-    assert_eq!(
+-        message(&git, &carried.commit),
+-        format!(
+-            "Work Items: carry confirmed requirement {}\n\n{}",
+-            requirement.item.id,
+-            human().trailers().trim_end()
+-        )
+-    );
+-    assert_eq!(
+-        git.blob(&carried.commit, &requirement_path).unwrap().unwrap(),
+-        bytes,
+-        "the carried bytes are exactly the confirmed definition bytes"
+-    );
+-    assert_eq!(
+-        git.ref_target(&goal.branch).unwrap().unwrap(),
+-        carried.commit
+-    );
+-    assert_eq!(
+-        git.blob(&carried.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+-        git.blob(&goal.commit, &Item::path(&goal.item.id)).unwrap().unwrap(),
+-        "carrying does not rewrite the goal's own definition"
+-    );
+-}
+-
+-#[test]
+-fn an_agent_cannot_confirm() {
+-    let (_repo, git) = project("agent-confirm");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-
+-    let error = store
+-        .confirm_requirement(&agent(), &requirement.item.id, &requirement.commit)
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "only a person can do this");
+-    assert_eq!(
+-        git.ref_target(&requirement.branch).unwrap().unwrap(),
+-        requirement.commit
+-    );
+-    let bytes = git
+-        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(
+-        kinds::requirement(&bytes).unwrap().state,
+-        kinds::RequirementState::Pending
+-    );
+-}
+-
+-#[test]
+-fn a_stale_seen_tip_is_refused() {
+-    let (_repo, git) = project("confirm-stale");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let seen = "0".repeat(40);
+-
+-    let error = store
+-        .confirm_requirement(&human(), &requirement.item.id, &seen)
+-        .unwrap_err();
+-
+-    let store::StoreError::Conflict {
+-        ref_name,
+-        expected,
+-        found,
+-    } = error
+-    else {
+-        panic!("expected a conflict, got {error}");
+-    };
+-    assert_eq!(ref_name, requirement.branch);
+-    assert_eq!(expected, seen);
+-    assert_eq!(found, requirement.commit);
+-    assert_eq!(
+-        git.ref_target(&requirement.branch).unwrap().unwrap(),
+-        requirement.commit,
+-        "a stale confirmation changes nothing"
+-    );
+-}
+-
+-#[test]
+-fn linking_a_confirmed_requirement_carries_it_at_once() {
+-    let (_repo, git) = project("link-confirmed");
+-    let store = open_store(&git);
+-    let requirement = store
+-        .create_as(&human(), item_draft("requirement", "Must fit"))
+-        .unwrap();
+-    let requirement_bytes = git
+-        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+-        .unwrap()
+-        .unwrap();
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-
+-    let link = store
+-        .link_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap();
+-
+-    assert!(link.recorded);
+-    assert_eq!(link.ref_name, goal.branch);
+-    assert_eq!(
+-        git.parents(&link.commit).unwrap(),
+-        vec![goal.commit.clone()],
+-        "the link and the definition are one commit"
+-    );
+-    assert_eq!(
+-        message(&git, &link.commit),
+-        format!("Work Items: link requirement\n\n{}", agent().trailers().trim_end())
+-    );
+-    let goal_bytes = git
+-        .blob(&link.commit, &Item::path(&goal.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert!(
+-        format::parse_item(&goal_bytes)
+-            .unwrap()
+-            .links
+-            .iter()
+-            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+-    );
+-    assert_eq!(
+-        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+-        requirement_bytes
+-    );
+-    assert_eq!(
+-        git.ref_target(&requirement.branch).unwrap().unwrap(),
+-        requirement.commit,
+-        "linking does not move the requirement branch"
+-    );
+-}
+-
+-#[test]
+-fn a_pending_requirement_is_linked_but_not_carried() {
+-    let (_repo, git) = project("link-pending");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-
+-    let link = store
+-        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap();
+-
+-    assert!(link.recorded);
+-    assert_eq!(git.parents(&link.commit).unwrap(), vec![goal.commit.clone()]);
+-    let goal_bytes = git
+-        .blob(&link.commit, &Item::path(&goal.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert!(
+-        format::parse_item(&goal_bytes)
+-            .unwrap()
+-            .links
+-            .iter()
+-            .any(|link| link.rel == "requires" && link.id == requirement.item.id)
+-    );
+-    assert_eq!(
+-        git.blob(&link.commit, &Item::path(&requirement.item.id)).unwrap(),
+-        None,
+-        "a pending requirement is not carried"
+-    );
+-    let bytes = git
+-        .blob(&requirement.commit, &Item::path(&requirement.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(
+-        kinds::requirement(&bytes).unwrap().state,
+-        kinds::RequirementState::Pending
+-    );
+-}
+-
+-#[test]
+-fn confirming_an_already_confirmed_requirement_is_refused() {
+-    let (_repo, git) = project("confirm-twice");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let confirmed = store
+-        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+-        .unwrap();
+-
+-    let error = store
+-        .confirm_requirement(&human(), &requirement.item.id, &confirmed.requirement.commit)
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "this requirement is already confirmed");
+-    assert_eq!(
+-        git.ref_target(&requirement.branch).unwrap().unwrap(),
+-        confirmed.requirement.commit
+-    );
+-}
+-
+-#[test]
+-fn carrying_identical_bytes_records_nothing() {
+-    let (_repo, git) = project("carry-identical");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-    let confirmed = store
+-        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+-        .unwrap();
+-    let carried = &confirmed.carried[0];
+-
+-    let again = store
+-        .carry_requirement(
+-            &human(),
+-            &goal.item.id,
+-            &requirement.item.id,
+-            &carried.commit,
+-        )
+-        .unwrap();
+-
+-    assert!(!again.recorded);
+-    assert_eq!(again.commit, carried.commit);
+-    assert_eq!(again.tree, git.commit_tree(&carried.commit).unwrap());
+-}
+-
+-#[test]
+-fn linking_the_same_requirement_twice_is_refused() {
+-    let (_repo, git) = project("link-twice");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let first = store
+-        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap();
+-
+-    let error = store
+-        .link_requirement(&human(), &goal.item.id, &requirement.item.id, &first.commit)
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "this goal already requires that requirement");
+-    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), first.commit);
+-}
+-
+-#[test]
+-fn carry_requirement_refuses_a_pending_requirement() {
+-    let (_repo, git) = project("carry-pending");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-
+-    let error = store
+-        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "this requirement is not confirmed");
+-    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+-}
+-
+-#[test]
+-fn carry_requirement_refuses_a_malformed_requirement() {
+-    let (_repo, git) = project("carry-malformed");
+-    let store = open_store(&git);
+-    let id = "requirement-malformed";
+-    let mut item = Item::new(id.into(), "requirement", "Broken".into());
+-    item.extra.insert("state".into(), json!(3));
+-    let bytes = format::item_bytes(&item).unwrap();
+-    let base = git.resolve("HEAD").unwrap();
+-    action::commit_on_ref(
+-        &git,
+-        &WorkItems::task_ref_for(id),
+-        Some(&base),
+-        &[(Item::path(id), Some(bytes))],
+-        "A malformed requirement\n",
+-        true,
+-    )
+-    .unwrap();
+-    let goal = goal_requiring(&store, "Ship the bracket", id);
+-
+-    let error = store
+-        .carry_requirement(&human(), &goal.item.id, id, &goal.commit)
+-        .unwrap_err();
+-
+-    assert!(error.to_string().contains("malformed"), "{error}");
+-    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+-}
+-
+-#[test]
+-fn an_agent_carry_is_attributed_to_the_agent() {
+-    let (_repo, git) = project("carry-agent-trailers");
+-    let store = open_store(&git);
+-    let requirement = store
+-        .create_as(&human(), item_draft("requirement", "Must fit"))
+-        .unwrap();
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-
+-    let carried = store
+-        .carry_requirement(&agent(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap();
+-
+-    assert!(carried.recorded);
+-    let carried_message = message(&git, &carried.commit);
+-    assert_eq!(actor_of_commit(&carried_message), Some(agent()));
+-    assert_eq!(
+-        carried_message,
+-        format!(
+-            "Work Items: carry confirmed requirement {}\n\n{}",
+-            requirement.item.id,
+-            agent().trailers().trim_end()
+-        )
+-    );
+-}
+-
+-#[test]
+-fn a_persons_edit_of_a_confirmed_requirement_is_the_definition_carried() {
+-    let (_repo, git) = project("carry-edited");
+-    let store = open_store(&git);
+-    let requirement = store
+-        .create_as(&human(), item_draft("requirement", "Must fit"))
+-        .unwrap();
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-    let goal_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+-    let mut edited = requirement.item.clone();
+-    edited.title = "Must fit after all".into();
+-    let edit = store
+-        .edit_as(&human(), &edited, Some(&requirement.commit), None)
+-        .unwrap();
+-    assert!(edit.commit.recorded);
+-    assert!(edit.skipped.is_empty(), "{:?}", edit.skipped);
+-    let edited_bytes = git
+-        .blob(&edit.commit.commit, &Item::path(&requirement.item.id))
+-        .unwrap()
+-        .unwrap();
+-
+-    let carried_tip = git.ref_target(&goal.branch).unwrap().unwrap();
+-    assert_ne!(carried_tip, goal_tip, "the edit carries the definition to the goal");
+-    assert_eq!(
+-        git.blob(&carried_tip, &Item::path(&requirement.item.id)).unwrap().unwrap(),
+-        edited_bytes,
+-        "the latest person-authored definition is carried, not the original confirmation"
+-    );
+-    let carried_message = message(&git, &carried_tip);
+-    assert!(
+-        carried_message.starts_with(&format!(
+-            "Work Items: carry confirmed requirement {}\n",
+-            requirement.item.id
+-        )),
+-        "{carried_message}"
+-    );
+-}
+-
+-#[test]
+-fn an_agent_authored_latest_definition_is_refused() {
+-    let (_repo, git) = project("carry-agent-definition");
+-    let store = open_store(&git);
+-    let requirement = store
+-        .create_as(&human(), item_draft("requirement", "Must fit"))
+-        .unwrap();
+-    let goal = goal_requiring(&store, "Ship the bracket", &requirement.item.id);
+-    let plain_goal = store
+-        .create_as(&human(), item_draft("goal", "Another goal"))
+-        .unwrap();
+-
+-    // A hostile or interrupted writer can land this directly; the store's policy prevents it
+-    // through the editing API.
+-    let mut rewritten = requirement.item.clone();
+-    rewritten.title = "Agent rewrite".into();
+-    let bytes = format::item_bytes(&rewritten).unwrap();
+-    let agent_message = format!(
+-        "Work Items: edit {}: {}\n\n{}",
+-        rewritten.id,
+-        rewritten.title,
+-        agent().trailers()
+-    );
+-    action::commit_on_ref(
+-        &git,
+-        &requirement.branch,
+-        None,
+-        &[(Item::path(&rewritten.id), Some(bytes))],
+-        &agent_message,
+-        false,
+-    )
+-    .unwrap();
+-
+-    let refusal =
+-        "this requirement's latest definition was written by an agent; a person must confirm it";
+-    let carry_error = store
+-        .carry_requirement(&human(), &goal.item.id, &requirement.item.id, &goal.commit)
+-        .unwrap_err();
+-    assert_eq!(carry_error.to_string(), refusal);
+-    assert_eq!(git.ref_target(&goal.branch).unwrap().unwrap(), goal.commit);
+-    let link_error = store
+-        .link_requirement(
+-            &human(),
+-            &plain_goal.item.id,
+-            &requirement.item.id,
+-            &plain_goal.commit,
+-        )
+-        .unwrap_err();
+-    assert_eq!(link_error.to_string(), refusal);
+-    assert_eq!(
+-        git.ref_target(&plain_goal.branch).unwrap().unwrap(),
+-        plain_goal.commit
+-    );
+-}
+-
+-#[test]
+-fn confirming_reports_unreadable_refs_that_mention_the_requirement() {
+-    let (_repo, git) = project("confirm-unreadable");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let base = git.resolve("HEAD").unwrap();
+-    for (id, bytes) in [
+-        (
+-            "broken-mentions",
+-            format!("{{ not json }}\n{}", requirement.item.id),
+-        ),
+-        ("broken-unrelated", "{ not json }".to_string()),
+-    ] {
+-        action::commit_on_ref(
+-            &git,
+-            &WorkItems::task_ref_for(id),
+-            Some(&base),
+-            &[(Item::path(id), Some(bytes.into_bytes()))],
+-            "A broken definition\n",
+-            true,
+-        )
+-        .unwrap();
+-    }
+-
+-    let confirmed = store
+-        .confirm_requirement(&human(), &requirement.item.id, &requirement.commit)
+-        .unwrap();
+-
+-    assert!(confirmed.carried.is_empty());
+-    assert_eq!(confirmed.skipped.len(), 1, "{:?}", confirmed.skipped);
+-    assert_eq!(confirmed.skipped[0].0, "broken-mentions");
+-    assert_eq!(confirmed.skipped[0].1, "its definition cannot be read");
+-}
+-
+-fn option(id: &str, candidate: Option<&str>) -> kinds::Alternative {
+-    kinds::Alternative {
+-        id: id.into(),
+-        title: format!("Option {id}"),
+-        candidate: candidate.map(str::to_owned),
+-        review: None,
+-        note: format!("note for {id}"),
+-    }
+-}
+-
+-#[test]
+-fn an_agent_opens_a_decision_with_two_alternatives() {
+-    let (_repo, git) = project("decision-open");
+-    let store = open_store(&git);
+-    let base = git.resolve("HEAD").unwrap();
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "Choose the lighter option or the stiffer one.",
+-            &[goal.item.id.clone(), requirement.item.id.clone()],
+-            vec![
+-                option("a1", Some(&goal.commit)),
+-                option("a2", Some(&requirement.commit)),
+-            ],
+-        )
+-        .unwrap();
+-
+-    assert_eq!(opened.item.kind, "decision");
+-    assert_eq!(opened.item.key.as_deref(), Some("D01"));
+-    assert_eq!(opened.item.title, "Which bracket");
+-    assert_eq!(
+-        opened.item.description,
+-        "Choose the lighter option or the stiffer one."
+-    );
+-    assert_eq!(
+-        opened.branch,
+-        format!("refs/heads/task/{}", opened.item.id)
+-    );
+-    assert_eq!(
+-        git.parents(&opened.commit).unwrap(),
+-        vec![base],
+-        "a decision starts from the default branch"
+-    );
+-    assert_eq!(
+-        opened
+-            .item
+-            .links
+-            .iter()
+-            .map(|link| (link.rel.as_str(), link.id.as_str()))
+-            .collect::<Vec<_>>(),
+-        vec![
+-            ("resolves", goal.item.id.as_str()),
+-            ("resolves", requirement.item.id.as_str())
+-        ]
+-    );
+-    let bytes = git
+-        .blob(&opened.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    let spec = kinds::decision(&bytes).unwrap();
+-    assert!(spec.choice.is_none());
+-    assert_eq!(spec.alternatives.len(), 2);
+-    assert_eq!(spec.alternatives[0].candidate.as_deref(), Some(goal.commit.as_str()));
+-    assert_eq!(
+-        spec.alternatives[1].candidate.as_deref(),
+-        Some(requirement.commit.as_str())
+-    );
+-    let text = message(&git, &opened.commit);
+-    assert_eq!(
+-        text,
+-        format!("Work Items: open decision\n\n{}", agent().trailers().trim_end())
+-    );
+-    assert_eq!(actor_of_commit(&text), Some(agent()));
+-}
+-
+-#[test]
+-fn a_person_chooses_and_the_decision_becomes_read_only() {
+-    let (_repo, git) = project("decision-choose");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", Some(&goal.commit)), option("a2", None)],
+-        )
+-        .unwrap();
+-
+-    let chosen = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "the goal only needs stiffness",
+-            None,
+-        )
+-        .unwrap();
+-
+-    assert!(chosen.recorded);
+-    assert_eq!(chosen.ref_name, opened.branch);
+-    assert_eq!(git.parents(&chosen.commit).unwrap(), vec![opened.commit.clone()]);
+-    let text = message(&git, &chosen.commit);
+-    assert_eq!(
+-        text,
+-        format!(
+-            "Work Items: choose in decision\n\n{}",
+-            human().trailers().trim_end()
+-        )
+-    );
+-    assert_eq!(actor_of_commit(&text), Some(human()));
+-    let bytes = git
+-        .blob(&chosen.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    let spec = kinds::decision(&bytes).unwrap();
+-    let choice = spec.choice.expect("the choice is recorded");
+-    assert_eq!(choice.alternative, "a1");
+-    assert_eq!(choice.by, "alice");
+-    assert_eq!(choice.reason, "the goal only needs stiffness");
+-    assert_eq!(choice.waiver, None);
+-
+-    let mut edited = format::parse_item(&bytes).unwrap();
+-    edited.title = "A later title".into();
+-    for actor in [human(), agent()] {
+-        let error = store
+-            .edit_as(&actor, &edited, Some(&chosen.commit), None)
+-            .unwrap_err();
+-        assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+-    }
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &chosen.commit,
+-            "a2",
+-            "choose again",
+-            None,
+-        )
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+-    assert_eq!(
+-        git.ref_target(&opened.branch).unwrap().unwrap(),
+-        chosen.commit,
+-        "a resolved decision never moves again"
+-    );
+-}
+-
+-#[test]
+-fn an_agent_cannot_choose() {
+-    let (_repo, git) = project("decision-agent-choose");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-
+-    let error = store
+-        .choose_decision(
+-            &agent(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "an agent must not choose",
+-            None,
+-        )
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "only a person can do this");
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-    let bytes = git
+-        .blob(&opened.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert!(kinds::decision(&bytes).unwrap().choice.is_none());
+-}
+-
+-#[test]
+-fn a_waiver_is_recorded_for_the_chosen_candidates_tree() {
+-    let (_repo, git) = project("decision-waiver");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &human(),
+-            "Accept the heavier bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", Some(&requirement.commit))],
+-        )
+-        .unwrap();
+-    let tree = git.commit_tree(&requirement.commit).unwrap();
+-
+-    let chosen = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "the extra mass is acceptable",
+-            Some(kinds::Waiver {
+-                candidate_tree: tree.clone(),
+-                requirements: vec![requirement.item.id.clone()],
+-            }),
+-        )
+-        .unwrap();
+-
+-    let bytes = git
+-        .blob(&chosen.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    let choice = kinds::decision(&bytes).unwrap().choice.unwrap();
+-    assert_eq!(choice.by, "alice");
+-    let waiver = choice.waiver.expect("the waiver is recorded");
+-    assert_eq!(waiver.candidate_tree, tree);
+-    assert_eq!(waiver.requirements, vec![requirement.item.id]);
+-}
+-
+-#[test]
+-fn a_waiver_must_name_the_chosen_candidates_tree() {
+-    let (_repo, git) = project("decision-waiver-tree");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &human(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", Some(&requirement.commit)), option("a2", None)],
+-        )
+-        .unwrap();
+-    let right_tree = git.commit_tree(&requirement.commit).unwrap();
+-    let wrong_tree = git.commit_tree(&git.resolve("HEAD").unwrap()).unwrap();
+-    assert_ne!(right_tree, wrong_tree);
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "the extra mass is acceptable",
+-            Some(kinds::Waiver {
+-                candidate_tree: wrong_tree,
+-                requirements: vec![requirement.item.id.clone()],
+-            }),
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "the waiver must name the chosen candidate's tree"
+-    );
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a2",
+-            "no candidate",
+-            Some(kinds::Waiver {
+-                candidate_tree: right_tree,
+-                requirements: vec![requirement.item.id.clone()],
+-            }),
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a waiver needs an alternative with a candidate"
+-    );
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-}
+-
+-#[test]
+-fn a_waiver_cannot_name_a_requirement_the_decision_does_not_resolve() {
+-    let (_repo, git) = project("decision-waiver-resolves");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let unresolved = pending_requirement(&store, "Stay under the enclosure");
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let opened = store
+-        .open_decision(
+-            &human(),
+-            "Which bracket",
+-            "",
+-            &[requirement.item.id.clone(), goal.item.id.clone()],
+-            vec![option("a1", Some(&requirement.commit))],
+-        )
+-        .unwrap();
+-    let tree = git.commit_tree(&requirement.commit).unwrap();
+-
+-    for waived in [unresolved.item.id.clone(), goal.item.id.clone()] {
+-        let error = store
+-            .choose_decision(
+-                &human(),
+-                &opened.item.id,
+-                &opened.commit,
+-                "a1",
+-                "waive it",
+-                Some(kinds::Waiver {
+-                    candidate_tree: tree.clone(),
+-                    requirements: vec![waived.clone()],
+-                }),
+-            )
+-            .unwrap_err();
+-        assert_eq!(
+-            error.to_string(),
+-            "a waiver can only name a requirement this decision resolves",
+-            "`{waived}` must be refused"
+-        );
+-    }
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-}
+-
+-#[test]
+-fn open_decisions_for_lists_only_unresolved() {
+-    let (_repo, git) = project("decisions-for");
+-    let store = open_store(&git);
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let ticket = store
+-        .create_as(&agent(), item_draft("ticket", "Revise the bracket"))
+-        .unwrap();
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-
+-    let open_goal = store
+-        .open_decision(
+-            &agent(),
+-            "Goal question",
+-            "",
+-            std::slice::from_ref(&goal.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-    let open_ticket = store
+-        .open_decision(
+-            &agent(),
+-            "Ticket question",
+-            "",
+-            std::slice::from_ref(&ticket.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-    let resolved = store
+-        .open_decision(
+-            &agent(),
+-            "Requirement question",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-    store
+-        .choose_decision(
+-            &human(),
+-            &resolved.item.id,
+-            &resolved.commit,
+-            "a1",
+-            "resolved",
+-            None,
+-        )
+-        .unwrap();
+-
+-    let malformed_id = "ddd-malformed-decision";
+-    let mut malformed = Item::new(malformed_id.into(), "decision", "A malformed decision".into());
+-    malformed.links.push(Link {
+-        rel: "resolves".into(),
+-        id: goal.item.id.clone(),
+-        extra: Default::default(),
+-    });
+-    malformed.extra.insert("choice".into(), json!({}));
+-    let base = git.resolve("HEAD").unwrap();
+-    action::commit_on_ref(
+-        &git,
+-        &WorkItems::task_ref_for(malformed_id),
+-        Some(&base),
+-        &[(
+-            Item::path(malformed_id),
+-            Some(format::item_bytes(&malformed).unwrap()),
+-        )],
+-        "A malformed decision\n",
+-        true,
+-    )
+-    .unwrap();
+-
+-    let remote_id = "ddd-remote-decision";
+-    let mut remote = Item::new(remote_id.into(), "decision", "A remote decision".into());
+-    remote.links.push(Link {
+-        rel: "resolves".into(),
+-        id: goal.item.id.clone(),
+-        extra: Default::default(),
+-    });
+-    action::commit_on_ref(
+-        &git,
+-        &format!("refs/remotes/origin/task/{remote_id}"),
+-        Some(&base),
+-        &[(
+-            Item::path(remote_id),
+-            Some(format::item_bytes(&remote).unwrap()),
+-        )],
+-        "A remote decision\n",
+-        true,
+-    )
+-    .unwrap();
+-
+-    let listed = store
+-        .open_decisions_for(std::slice::from_ref(&goal.item.id))
+-        .unwrap();
+-    let ids: BTreeSet<String> = listed
+-        .iter()
+-        .map(|found| found.item.as_ref().unwrap().id.clone())
+-        .collect();
+-    assert_eq!(
+-        ids,
+-        BTreeSet::from([open_goal.item.id.clone(), malformed_id.to_string()])
+-    );
+-    let malformed_found = listed
+-        .iter()
+-        .find(|found| found.item.as_ref().unwrap().id == malformed_id)
+-        .unwrap();
+-    assert!(
+-        malformed_found
+-            .error
+-            .as_deref()
+-            .is_some_and(|error| error.contains("`choice`")),
+-        "{:?}",
+-        malformed_found.error
+-    );
+-    assert!(
+-        listed
+-            .iter()
+-            .all(|found| found.item.as_ref().unwrap().id != remote_id),
+-        "only local task refs are read"
+-    );
+-
+-    let ticket_ids: Vec<String> = store
+-        .open_decisions_for(std::slice::from_ref(&ticket.item.id))
+-        .unwrap()
+-        .iter()
+-        .map(|found| found.item.as_ref().unwrap().id.clone())
+-        .collect();
+-    assert_eq!(ticket_ids, vec![open_ticket.item.id.clone()]);
+-    assert!(
+-        store
+-            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
+-            .unwrap()
+-            .is_empty(),
+-        "a resolved decision is not open"
+-    );
+-    assert!(store.open_decisions_for(&[]).unwrap().is_empty());
+-}
+-
+-#[test]
+-fn opening_a_decision_refuses_resolves_it_cannot_use() {
+-    let (_repo, git) = project("decision-resolves");
+-    let store = open_store(&git);
+-    let tasks = git.refs(&["refs/heads/task"]).unwrap();
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let alternatives = vec![option("a1", None)];
+-
+-    let error = store
+-        .open_decision(&agent(), "Which bracket", "", &[], alternatives.clone())
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "a decision must say what it resolves");
+-
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &["missing-work-item".into()],
+-            alternatives.clone(),
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision can only resolve an existing Work Item"
+-    );
+-
+-    let first = store
+-        .open_decision(
+-            &agent(),
+-            "First decision",
+-            "",
+-            std::slice::from_ref(&goal.item.id),
+-            alternatives.clone(),
+-        )
+-        .unwrap();
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Second decision",
+-            "",
+-            std::slice::from_ref(&first.item.id),
+-            alternatives.clone(),
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision cannot resolve another decision"
+-    );
+-
+-    let unknown_id = "epic-work-item";
+-    let unknown = Item::new(unknown_id.into(), "epic", "An unknown kind".into());
+-    action::commit_on_ref(
+-        &git,
+-        &WorkItems::task_ref_for(unknown_id),
+-        Some(&git.resolve("HEAD").unwrap()),
+-        &[(
+-            Item::path(unknown_id),
+-            Some(format::item_bytes(&unknown).unwrap()),
+-        )],
+-        "An unknown kind\n",
+-        true,
+-    )
+-    .unwrap();
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Third decision",
+-            "",
+-            &[unknown_id.into()],
+-            alternatives.clone(),
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision can only resolve a goal, a ticket or a requirement"
+-    );
+-
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Fourth decision",
+-            "",
+-            &["not a safe id!".into()],
+-            alternatives,
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision can only resolve an existing Work Item"
+-    );
+-
+-    let after = git.refs(&["refs/heads/task"]).unwrap();
+-    assert!(
+-        after
+-            .iter()
+-            .all(|(name, _)| name.ends_with(&goal.item.id) || name.ends_with(&first.item.id) || name.ends_with(unknown_id))
+-            && after.len() == tasks.len() + 3,
+-        "a refused open creates no decision branch"
+-    );
+-}
+-
+-#[test]
+-fn opening_a_decision_needs_one_to_sixteen_unique_alternatives() {
+-    let (_repo, git) = project("decision-alternatives");
+-    let store = open_store(&git);
+-    let goal = store
+-        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+-        .unwrap();
+-    let resolves = [goal.item.id.clone()];
+-
+-    let error = store
+-        .open_decision(&agent(), "Which bracket", "", &resolves, vec![])
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision needs at least one alternative"
+-    );
+-
+-    let many: Vec<_> = (0..17)
+-        .map(|index| option(&format!("a{index}"), None))
+-        .collect();
+-    let error = store
+-        .open_decision(&agent(), "Which bracket", "", &resolves, many)
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "a decision offers at most 16 alternatives"
+-    );
+-
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &resolves,
+-            vec![option("a1", None), option("a1", Some(&goal.commit))],
+-        )
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "each alternative needs its own id");
+-
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &resolves,
+-            vec![option("not a safe id!", None)],
+-        )
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "an alternative id must be a safe name");
+-}
+-
+-#[test]
+-fn a_candidate_must_be_a_commit_on_a_task_or_contribution_branch() {
+-    let (repo, git) = project("decision-candidate");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let resolves = [requirement.item.id.clone()];
+-
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &resolves,
+-            vec![option("a1", Some(&"f".repeat(40)))],
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "an alternative's candidate must be a commit on a task or contribution branch"
+-    );
+-
+-    repo.write("later.txt", b"later work\n");
+-    let unrelated = repo.commit_all("later work");
+-    let error = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &resolves,
+-            vec![option("a1", Some(&unrelated))],
+-        )
+-        .unwrap_err();
+-    assert_eq!(
+-        error.to_string(),
+-        "an alternative's candidate must be a commit on a task or contribution branch"
+-    );
+-
+-    repo.run(&[
+-        "branch",
+-        "work/t01/11111111-1111-4111-8111-111111111111",
+-        &unrelated,
+-    ]);
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            &resolves,
+-            vec![option("a1", Some(&unrelated))],
+-        )
+-        .unwrap();
+-    let bytes = git
+-        .blob(&opened.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(
+-        kinds::decision(&bytes).unwrap().alternatives[0]
+-            .candidate
+-            .as_deref(),
+-        Some(unrelated.as_str())
+-    );
+-}
+-
+-#[test]
+-fn choosing_refuses_an_unknown_alternative() {
+-    let (_repo, git) = project("decision-unknown-alternative");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a2",
+-            "another option",
+-            None,
+-        )
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "that alternative is not in this decision");
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-}
+-
+-#[test]
+-fn a_choice_reason_is_bounded_text_with_blank_lines() {
+-    let (_repo, git) = project("decision-reason");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-    let refusal =
+-        "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines";
+-
+-    for reason in [
+-        "",
+-        "   ",
+-        "  \n ",
+-        "one\ttwo",
+-        "one\rtwo",
+-        "one\u{0}two",
+-        &"a".repeat(2001),
+-    ] {
+-        let error = store
+-            .choose_decision(
+-                &human(),
+-                &opened.item.id,
+-                &opened.commit,
+-                "a1",
+-                reason,
+-                None,
+-            )
+-            .unwrap_err();
+-        assert_eq!(error.to_string(), refusal, "{reason:?} must be refused");
+-    }
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-
+-    let chosen = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "first line\n\nsecond paragraph",
+-            None,
+-        )
+-        .unwrap();
+-    let bytes = git
+-        .blob(&chosen.commit, &Item::path(&opened.item.id))
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(
+-        kinds::decision(&bytes).unwrap().choice.unwrap().reason,
+-        "first line\n\nsecond paragraph"
+-    );
+-}
+-
+-#[test]
+-fn a_waiver_needs_requirements_it_resolves_once() {
+-    let (_repo, git) = project("decision-waiver-list");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &human(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", Some(&requirement.commit))],
+-        )
+-        .unwrap();
+-    let tree = git.commit_tree(&requirement.commit).unwrap();
+-    let waiver = |requirements: Vec<String>| kinds::Waiver {
+-        candidate_tree: tree.clone(),
+-        requirements,
+-    };
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "waive",
+-            Some(waiver(vec![])),
+-        )
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "a waiver needs at least one requirement");
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &opened.item.id,
+-            &opened.commit,
+-            "a1",
+-            "waive",
+-            Some(waiver(vec![
+-                requirement.item.id.clone(),
+-                requirement.item.id.clone(),
+-            ])),
+-        )
+-        .unwrap_err();
+-    assert_eq!(error.to_string(), "a waiver names each requirement once");
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-}
+-
+-#[test]
+-fn choosing_outside_a_decision_is_refused() {
+-    let (_repo, git) = project("decision-not-a-decision");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-
+-    let error = store
+-        .choose_decision(
+-            &human(),
+-            &requirement.item.id,
+-            &requirement.commit,
+-            "a1",
+-            "not a decision",
+-            None,
+-        )
+-        .unwrap_err();
+-
+-    assert_eq!(error.to_string(), "this Work Item is not a decision");
+-    assert_eq!(
+-        git.ref_target(&requirement.branch).unwrap().unwrap(),
+-        requirement.commit
+-    );
+-}
+-
+-#[test]
+-fn a_stale_choice_is_refused() {
+-    let (_repo, git) = project("decision-stale");
+-    let store = open_store(&git);
+-    let requirement = pending_requirement(&store, "Keep the bracket light");
+-    let opened = store
+-        .open_decision(
+-            &agent(),
+-            "Which bracket",
+-            "",
+-            std::slice::from_ref(&requirement.item.id),
+-            vec![option("a1", None)],
+-        )
+-        .unwrap();
+-    let seen = "0".repeat(40);
+-
+-    let error = store
+-        .choose_decision(&human(), &opened.item.id, &seen, "a1", "stale", None)
+-        .unwrap_err();
+-
+-    let store::StoreError::Conflict {
+-        ref_name,
+-        expected,
+-        found,
+-    } = error
+-    else {
+-        panic!("expected a conflict, got {error}");
+-    };
+-    assert_eq!(ref_name, opened.branch);
+-    assert_eq!(expected, seen);
+-    assert_eq!(found, opened.commit);
+-    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+-}
+-
+ #[test]
+ fn legacy_import_preserves_uid_links_written_in_schema_three() {
+     let (repo, _) = project("import-uid-links");

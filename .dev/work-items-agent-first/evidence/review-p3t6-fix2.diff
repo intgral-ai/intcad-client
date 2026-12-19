@@ -1,0 +1,351 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 6841f35f..94a1ac8f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	ef801c37a0bad0f68762858cfabc7ceb9ab6ee70ef9a4ef1b8ff05b059c98fd0	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	be1cabadc7b2cd916d5c539288c57f0be167127f81171adee3f8bc9d990fdb7e	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	dd9ab7e9e1e940757009a1cf1151756ab195d7b4f8079541949b95c43db58337	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	a1105134b23d93c374cc86d69fe3e5bb6c73bd5f63aafafc3d71664d6d34b6d0	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	6c63814a4e8c8bc1630e6601a50f69dd0a2929ef17bb1369b7a44a33fdb0ef61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	9dd87caeb2975a82f16671f519c24351d908f0c9680b6c4f6070db6bd57e315c	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,7 +1241,7 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	fc416bb24b2f591a648562e7ef3753fee9a90e8718ad5e530b8d70e1f0077f6d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	6072e4a8ff9d7a3a7624e9a5f256e91e4b32133f2a9b562f5a11ac8f1f11d49c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	71eee0c5fc0547518a98e6e54b215018ef8f86e878ff9b7565c9fdef21050a71	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	c267a4988e2b30cd9a0d4306b355ca36531e80cc1e48ffb1ac5bf22b01d34800	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	e64e806abbd0aeff1592b13121f5dd4a1fe19781862aae9a3bc569a1a1fd64ed	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 022988fa..11f4999b 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -253,6 +253,8 @@ fn panel_decision_refuses_an_older_requirement_definition() {
+     let option = &review["options"][0];
+     assert_eq!(option["ready"], false, "panel_decision: an older requirement cannot be waived by this review");
+     assert_eq!(option["requirementChanged"], true, "the person needs to know why this review is stale");
++    assert!(option["checks"].as_array().unwrap().iter().any(|check| check["verdict"] == "requirement_changed"),
++        "panel_decision: the check row must explain the changed requirement");
+     let context = fixture.state()["workItemsContext"].clone();
+     assert!(fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+         "option":"reviewed","reason":"Accept it"})).is_err());
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index 040bdff5..5b388abf 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -7,6 +7,9 @@
+     "ui.work_items_decision_no_picture": "A picture is unavailable for this option.",
+     "ui.work_items_decision_unverified": "This option could not be verified. Review the options again before choosing.",
+     "ui.work_items_decision_requirement_changed": "A requirement changed. Check this option again.",
++    "ui.work_items_decision_check_changed": "The requirement changed after this check, so this result no longer counts.",
++    "ui.work_items_decision_recording": "Recording your choice.",
++    "ui.work_items_decision_uncertain": "Could not verify whether your choice was recorded. Check the request again before choosing.",
+     "ui.work_items_decision_waiver": "Choosing this option excuses the marked requirements for this exact design version.",
+     "ui.work_items_decision_preview": "Open this option in the window",
+     "ui.work_items_decision_back": "Back to the options",
+@@ -131,6 +134,9 @@
+     "ui.work_items_decision_no_picture": "此方案暂无预览图片。",
+     "ui.work_items_decision_unverified": "此方案无法核实。请重新查看方案后再选择。",
+     "ui.work_items_decision_requirement_changed": "要求已更改。请重新检查此方案。",
++    "ui.work_items_decision_check_changed": "要求在检查后已更改，此结果不再有效。",
++    "ui.work_items_decision_recording": "正在记录你的选择。",
++    "ui.work_items_decision_uncertain": "无法核实你的选择是否已记录。请先重新查看请求，再做选择。",
+     "ui.work_items_decision_waiver": "选择此方案会对当前设计版本豁免标出的要求。",
+     "ui.work_items_decision_preview": "在窗口中打开此方案",
+     "ui.work_items_decision_back": "返回方案",
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 2f13f549..a20106ae 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -4471,6 +4471,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsDecisionNoPicture", "ui.work_items_decision_no_picture"),
+         ("workItemsDecisionUnverified", "ui.work_items_decision_unverified"),
+         ("workItemsDecisionRequirementChanged", "ui.work_items_decision_requirement_changed"),
++        ("workItemsDecisionCheckChanged", "ui.work_items_decision_check_changed"),
++        ("workItemsDecisionRecording", "ui.work_items_decision_recording"),
+         ("workItemsDecisionWaiver", "ui.work_items_decision_waiver"),
+         ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
+         ("workItemsDecisionBack", "ui.work_items_decision_back"),
+diff --git a/desktop/crates/ui-egui/src/tickets/decision.rs b/desktop/crates/ui-egui/src/tickets/decision.rs
+index d93d97f8..2dee31eb 100644
+--- a/desktop/crates/ui-egui/src/tickets/decision.rs
++++ b/desktop/crates/ui-egui/src/tickets/decision.rs
+@@ -92,6 +92,7 @@ impl Review {
+                         RequirementVerdict::Uncovered(_) => "uncovered",
+                         RequirementVerdict::Waived { .. } => "waived",
+                         RequirementVerdict::Pending => "pending",
++                        RequirementVerdict::NeedsCarry | RequirementVerdict::NotInCandidate => "requirement_changed",
+                         _ => "unknown",
+                     };
+                     json!({ "title": title, "verdict": verdict, "waiver": waiver,
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 1d144023..6134c18f 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -197,7 +197,7 @@ impl HumanAction {
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+-pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
++pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused, Uncertain }
+ 
+ impl ResponseError {
+     pub fn message_key(self) -> &'static str {
+@@ -207,6 +207,7 @@ impl ResponseError {
+             Self::Busy => "ui.work_items_inbox_busy",
+             Self::Unavailable => "ui.work_items_inbox_unavailable",
+             Self::Refused => "ui.work_items_inbox_refused",
++            Self::Uncertain => "ui.work_items_decision_uncertain",
+         }
+     }
+ }
+@@ -387,6 +388,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
+         ("busy", "ui.work_items_inbox_busy"),
+         ("unavailable", "ui.work_items_inbox_unavailable"),
+         ("refused", "ui.work_items_inbox_refused"),
++        ("uncertain", "ui.work_items_decision_uncertain"),
+     ].into_iter().map(|(name, id)| (name, crate::i18n::tr_reading(id).to_owned())).collect()
+ }
+ 
+@@ -464,7 +466,8 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                         goal: abandoned_review.map_or_else(String::new, |review| review.goal.goal.clone()),
+                         operation: abandoned_review.map_or("", |_| "choose"),
+                         submission: abandoned_review.map(|review| review.id.clone()),
+-                        error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
++                        error: Some(if abandoned_review.is_some() { ResponseError::Uncertain } else { ResponseError::Unavailable }),
++                        skipped_goals: Vec::new(),
+                     });
+                     if let Some(review) = &mut state.decision
+                         && review.choosing && response.operation == "choose"
+@@ -1054,6 +1057,7 @@ pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_jso
+         .filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
+         .ok_or(ResponseError::Changed)?;
+     if kind == "ticket_work_items_decision_close" {
++        if review.choosing { return Err(ResponseError::Busy); }
+         close_decision(app);
+         return Ok(());
+     }
+@@ -1154,6 +1158,7 @@ fn write(
+     };
+     result.map_err(|error| match error {
+         StoreError::Conflict { .. } | StoreError::Missing(_) => ResponseError::Changed,
++        StoreError::Git(_) | StoreError::Action(_) if matches!(response.action, HumanAction::Choose { .. }) => ResponseError::Uncertain,
+         StoreError::Git(_) | StoreError::Action(_) => ResponseError::Unavailable,
+         _ => ResponseError::Refused,
+     })
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 1dd1180e..7063df9a 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1550,8 +1550,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2020577,
+-      "sha256": "ef801c37a0bad0f68762858cfabc7ceb9ab6ee70ef9a4ef1b8ff05b059c98fd0"
++      "bytes": 2020869,
++      "sha256": "be1cabadc7b2cd916d5c539288c57f0be167127f81171adee3f8bc9d990fdb7e"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index f95d60c4..98dcbf4a 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -702,7 +702,7 @@ export interface WorkItemsInbox {
+ export type WorkItemsRequestWords = Record<
+   'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+-  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' |
++  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
+   'workItemsAcceptMain' | 'workItemsAcceptRedirected', string>;
+ 
+ export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
+@@ -736,7 +736,7 @@ export interface WorkItemsDecision {
+     requirementChanged?: boolean;
+     canPreview: boolean;
+     picture?: string | null;
+-    checks: { title?: string | null; verdict: GoalVerdict; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
++    checks: { title?: string | null; verdict: GoalVerdict | 'requirement_changed'; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
+   }[];
+   preview?: { option: string; title: string; picture?: string | null } | null;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
+index 5a147601..7f2f53f5 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
+@@ -1,4 +1,5 @@
+ import { useId, useLayoutEffect, useRef, useState } from 'react';
++import type { PointerEvent } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { ask, post } from '../host';
+ import type { TicketsState, WorkItemsDecision } from '../host';
+@@ -41,7 +42,15 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+     if (!preview || (!dx && !dy)) return;
+     const target = { ...pin, option: preview.option };
+     if (mode === 'zoom') post({ type: 'ticket_work_items_preview_zoom', ...target, dy });
+-    else post({ type: mode === 'pan' ? 'ticket_work_items_preview_pan' : 'ticket_work_items_preview_orbit', ...target, dx, dy });
++    else {
++      // The native camera bounds each message. Subdivide a large coalesced gesture
++      // instead of letting it discard part of the distance.
++      const steps = Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 120);
++      for (let step = 0; step < steps; step++) {
++        post({ type: mode === 'pan' ? 'ticket_work_items_preview_pan' : 'ticket_work_items_preview_orbit', ...target,
++          dx: dx / steps, dy: dy / steps });
++      }
++    }
+   };
+   const flushMotion = () => {
+     const motion = pendingMotion.current;
+@@ -59,6 +68,19 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+     clearMotion();
+     if (preview) post({ type: 'ticket_work_items_preview_reset', ...pin, option: preview.option });
+   };
++  const trackDrag = (event: PointerEvent<HTMLDivElement>) => {
++    const start = drag.current;
++    if (!start || event.pointerId !== start.pointer) return;
++    const scale = start.mode === 'pan' ? 400 / Math.max(event.currentTarget.clientHeight, 1) : 1;
++    queueMotion(start.mode, (event.clientX - start.x) * scale, (event.clientY - start.y) * scale);
++    start.x = event.clientX;
++    start.y = event.clientY;
++  };
++  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
++    if (event.pointerId !== drag.current?.pointer) return;
++    drag.current = undefined;
++    flushMotion();
++  };
+   useLayoutEffect(() => {
+     const surface = orbitSurface.current;
+     if (preview && surface) {
+@@ -82,6 +104,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+   const verdicts = {
+     pending: words.workItemsGoalCheckPending, pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss,
+     waived: words.workItemsGoalCheckWaived, uncovered: words.workItemsGoalCheckUncovered, unknown: words.workItemsGoalCheckUnknown,
++    requirement_changed: words.workItemsDecisionCheckChanged,
+   };
+   return <WorkItemsReview title={preview?.title ?? decision.title}
+     back={preview ? { label: words.workItemsDecisionBack, run: closePreview }
+@@ -109,18 +132,11 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+         drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+           mode: event.button === 1 || event.shiftKey ? 'pan' : 'orbit' };
+       }}
+-      onPointerMove={event => {
+-        const start = drag.current;
+-        if (!start || event.pointerId !== start.pointer) return;
+-        const scale = start.mode === 'pan' ? 400 / Math.max(event.currentTarget.clientHeight, 1) : 1;
+-        queueMotion(start.mode, (event.clientX - start.x) * scale, (event.clientY - start.y) * scale);
+-        start.x = event.clientX;
+-        start.y = event.clientY;
+-      }}
+-      onLostPointerCapture={() => { drag.current = undefined; }}
+-      onPointerUp={event => {
+-        if (event.pointerId === drag.current?.pointer) drag.current = undefined;
+-      }}
++      onPointerMove={trackDrag}
++      onPointerUp={event => { trackDrag(event); finishDrag(event); }}
++      onPointerCancel={finishDrag}
++      onLostPointerCapture={finishDrag}
++      onPointerLeave={flushMotion}
+       onKeyDown={event => {
+         const direction = arrows[event.key];
+         const zoom = event.key === '+' || event.key === '=' ? -60 : event.key === '-' ? 60 : 0;
+@@ -139,6 +155,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+       <Button className="shrink-0" type="button" size="sm" variant="secondary" onClick={resetView}>{words.workItemsDecisionResetView}</Button>
+     </div>}
+     <div hidden={!!preview} className="space-y-4">
++      {decision.choosing && <p role="status">{words.workItemsDecisionRecording}</p>}
+       {decision.description && <p className="whitespace-pre-wrap break-words">{decision.description}</p>}
+       {decision.loading && <p role="status">{words.workItemsGoalHomeLoading}</p>}
+       {(decision.error || refused || decision.current === false || (!decision.loading && !decision.options.length)) &&
+@@ -160,7 +177,7 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+           {!row.ready && <p className="text-sm">{row.requirementChanged
+             ? words.workItemsDecisionRequirementChanged : words.workItemsDecisionUnverified}</p>}
+           <ul className="space-y-1 text-sm">{row.checks.map((check, index) => <li key={index} className="break-words">
+-            {check.title && <bdi>{check.title}: </bdi>}{verdicts[check.verdict]}
++            {check.title && <bdi>{check.title}: </bdi>}<span>{verdicts[check.verdict]}</span>
+             {check.measured != null && ` · ${check.measured} mm³`}
+             {check.extents?.length && ` · ${check.extents.join(' × ')} mm`}
+             {check.waiver && <strong className="block">{words.workItemsDecisionWaiver}</strong>}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-preview-review.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-preview-review.mjs
+new file mode 100644
+index 00000000..5dc628eb
+--- /dev/null
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-preview-review.mjs
+@@ -0,0 +1,55 @@
++import assert from 'node:assert/strict';
++import { fixture } from './fixture.mjs';
++
++await fixture(async function decisionReviewSettlesAndKeepsMotion(page, push, language, words) {
++  await page.setViewportSize({ width: 1024, height: 720 });
++  const zh = language === 'zh';
++  const stale = zh ? '要求在检查后已更改，此结果不再有效。' : 'The requirement changed after this check, so this result no longer counts.';
++  const pending = zh ? '正在记录你的选择。' : 'Recording your choice.';
++  const initial = {
++    workItems: { context: '1', items: [], detail: null },
++    workItemsDecision: { id: 'review', title: 'Review options', options: [
++      { id: 'updated', title: 'Earlier design', ready: false, requirementChanged: true,
++        checks: [{ title: 'Width', verdict: 'requirement_changed' }] },
++    ] },
++  };
++  const assertions = [];
++  await push(initial);
++  assertions.push([await page.getByText(stale, { exact: true }).count() === 1, 'the stale check explains why its evidence no longer counts']);
++  await push({ ...initial, workItemsDecision: { ...initial.workItemsDecision, choosing: true } });
++  const later = page.getByRole('button', { name: words.workItemsDecisionLater });
++  const none = page.getByRole('button', { name: words.workItemsDecisionNone });
++  assert.equal(await later.isDisabled(), true);
++  assert.equal(await none.isDisabled(), true);
++  assertions.push([await page.getByText(pending, { exact: true }).count() === 1, 'a pending choice explains why exits are disabled']);
++  await page.keyboard.press('Escape');
++  assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_decision_close')), false);
++  for (const error of ['Refused', 'Uncertain']) {
++    await push({ ...initial, workItemsDecision: { ...initial.workItemsDecision, choosing: false, error } });
++    assert.equal(await later.isDisabled(), false);
++    assert.equal(await none.isDisabled(), false);
++  }
++  await push({ ...initial, workItemsDecision: { ...initial.workItemsDecision, preview: { option: 'updated', title: 'Option' } } });
++  const surface = page.getByRole('region', { name: words.workItemsDecisionCamera });
++  const box = await surface.boundingBox();
++  const drag = async steps => {
++    await page.evaluate(() => { window.messages.length = 0; });
++    const start = box.x + 40;
++    const y = box.y + 75;
++    await page.mouse.move(start, y);
++    await page.mouse.down();
++    for (const dx of steps) await page.mouse.move(start + dx, y);
++    // The release event can arrive beyond the last reported movement.
++    await surface.evaluate((node, [x, y]) => node.dispatchEvent(new PointerEvent('pointerup',
++      { bubbles: true, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y })), [start + 345, y]);
++    const motion = await page.evaluate(() => window.messages
++      .filter(message => message.type === 'ticket_work_items_preview_orbit').map(message => message.dx));
++    await page.mouse.up();
++    return motion.reduce((sum, dx) => sum + Math.max(-120, Math.min(120, dx)), 0);
++  };
++  const fast = await drag([300]);
++  const slow = await drag([60, 120, 180, 240, 300]);
++  assertions.push([fast === slow && fast === 345, 'fast and slow drags apply the same complete camera movement by release']);
++  const failures = assertions.filter(([ok]) => !ok).map(([, text]) => text);
++  assert.deepEqual(failures, [], 'decisionReviewSettlesAndKeepsMotion');
++});

@@ -1,0 +1,743 @@
+536362c Keep pre-install reloads guarded and report a failed automatic reopen only after it fails
+48ad476 Test r16g held pre-install results and automatic reload retry status
+ desktop/SOURCES.tsv                                |   6 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 203 ++++++++++++++++++++-
+ .../assets/locales/pending/work-items-record.json  |   6 +-
+ desktop/crates/ui-egui/src/file_load.rs            |  14 ++
+ desktop/crates/ui-egui/src/tickets.rs              |  47 ++++-
+ 5 files changed, 266 insertions(+), 10 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 0a8e68f..9cc3e70 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -478,21 +478,21 @@ crates/ui-egui/src/display_lod.rs	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f
+ crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	5d14c571007275434581fdaed808e4a5ab2eaae50a7a98e6988a9adae4beaf80	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	a5be37bb999b05cd643f6e5e586faa15bb26c62ac3ff74bb8acc1ff322cb1a61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	1b2c59d4e4ada0c90fbbf017d8f1830c0d6ae04e7833b829e8855d4fa4c2b505	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
++crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	740e756eb5911612ad6e76fbc04e4c4e46e61ba6bf03af97c5514461b233c311	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/file_picker.rs	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	69bda47374fd657382850827107e900ef132f4befa3458d92207c71fa18e5471	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/file_tree_panel.rs	9a7e1ec5da2142b1fd686d8e613a180138ea3b8dc166e822b51692b98a6bb4a5	043079ebb7530b6d015e6796371459e2aeca04be289768ed2b7c7e9ab530090b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/fonts.rs	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame.rs	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_rate.rs	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_watch.rs	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gizmo.rs	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gpu.rs	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/help.rs	bf8605c5ea7f7ff3d49974009cf3642e75124141d2d1d88861f4fcc5063514d3	d2bae9436c03679df33b75d4fb641867cbec9627ce2d429131b9187a628eb580	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring; INT-1501 approved Client-authored attribution wording embeds the shared statement, prefixes the clipboard text, labels the preserved Engine text as historical upstream and keeps the separate GUI notices unchanged
+@@ -627,21 +627,21 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	36f2870a9ce03ee61f52c15ee638aff23f18c692e67843916ff82eb63e56b6fe	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	c5e4fee2fd63ed9dba35c92542c525a7e7895d2c7662667776a786a25ba5b387	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1233,21 +1233,21 @@ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8cea
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	81aa368dde35bc910cfab58584805deb4accf3fa203d05078a64d56c315c06af	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	bceaf281f5c28db60d1eeec7181b8ea9fcde67375dd52273ca1902e419d6ba47	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	4385ec9965c4929d791011bb38e433b63658368769c2f30a6ab0902bd32c0b6d	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	5c17857b3be5c16a5eae63cde635d5a70a9cc857df34aa8dc195514890056a37	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 5dcc97d..584a8f9 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -719,20 +719,52 @@ fn uiload(goal: &mut Goal, until: &Instant) {
+ 
+ fn write_changed_box(goal: &Goal, length: u32, width: u32, height: u32) -> Vec<u8> {
+     let mut session = Session::default();
+     session.execute("solid.box", &json!({"length": length, "width": width, "height": height})).unwrap();
+     std::sync::Arc::make_mut(&mut session.doc).name = "Box".into();
+     let bytes = solidcraft_engine::io::write_design(&session.doc);
+     std::fs::write(goal.root.join("Box.sc"), &bytes).unwrap();
+     bytes
+ }
+ 
++/// Whether the status line or the kept messages ask the person to reopen a design by hand.
++fn manual_reopen_instruction(app: &SolveApp) -> bool {
++    app.status.as_ref().is_some_and(|(text, _, _)| text.contains("Reopen the design"))
++        || app.messages.iter().any(|message| message.text.contains("Reopen the design"))
++}
++
++/// How many kept messages ask for that manual reopen.
++fn manual_reopen_history(app: &SolveApp) -> usize {
++    app.messages.iter().filter(|message| message.text.contains("Reopen the design")).count()
++}
++
++/// A second real project with its own Box.sc, written but not opened.
++fn second_project_box(length: u32, width: u32, height: u32) -> (PathBuf, Vec<u8>) {
++    let root = std::env::temp_dir().join(format!("intcad-goal-held-{}", format::new_id()));
++    std::fs::create_dir(&root).unwrap();
++    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
++    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
++    let git = Git::open(&root).unwrap();
++    git.text(&["config", "user.name", "Held Project"]).unwrap();
++    git.text(&["config", "user.email", "held@example.invalid"]).unwrap();
++    let path = root.join("Box.sc");
++    let mut session = Session::default();
++    session.execute("solid.box", &json!({"length": length, "width": width, "height": height})).unwrap();
++    std::sync::Arc::make_mut(&mut session.doc).name = "Box".into();
++    let bytes = solidcraft_engine::io::write_design(&session.doc);
++    std::fs::write(&path, &bytes).unwrap();
++    intcad_project::project::attach(&path).unwrap();
++    git.text(&["add", "-A"]).unwrap();
++    git.text(&["commit", "-qm", "held"]).unwrap();
++    (path, bytes)
++}
++
+ /// Open a clean design file in the goal's project as another tab.
+ fn open_project_tab(goal: &mut Goal, name: &str) -> (PathBuf, u64) {
+     let path = goal.root.join(name);
+     let mut session = Session::default();
+     session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
+     std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+     session.path = Some(path.to_string_lossy().into_owned());
+     session.mark_saved();
+     let uid = session.uid;
+     ui::documents::open_tab(&mut goal.app, session).unwrap();
+@@ -852,46 +884,108 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
+         goal.app.logic(&goal.ctx);
+         assert!(Instant::now() < until, "the failing load never ended");
+         std::thread::yield_now();
+     }
+     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+         "a failed load was treated as a successful reload because the tab was absent");
+     let installed = path.to_string_lossy().into_owned();
+     assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
+         json!({"path": installed, "overwrite": true})),
+         "Save As overwrote the installed bytes after the reload failed");
+-    // One automatic retry is allowed, then the guard stays until the person reopens it.
++    assert!(!manual_reopen_instruction(&goal.app),
++        "the first failed load asked for a manual reopen before its automatic retry");
++    // One automatic retry is allowed, with a neutral state rather than the reopen instruction.
+     ui::tickets::tick(&mut goal.app);
+-    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
+-        "the failed reload did not make its one automatic reopen attempt");
++    assert!(!goal.app.file_load.idle(), "the failed reload did not start its one automatic retry");
++    assert!(!manual_reopen_instruction(&goal.app),
++        "the automatic retry was announced as failed before it ran");
+     while !goal.app.file_load.idle() {
+         goal.app.logic(&goal.ctx);
+         assert!(Instant::now() < until, "the retrying load never ended");
+         std::thread::yield_now();
+     }
++    // Only the second failure may ask the person to reopen the design, and only once.
+     ui::tickets::tick(&mut goal.app);
++    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
++        "the second failed load did not publish the manual reopen instruction");
++    assert_eq!(manual_reopen_history(&goal.app), 1,
++        "the manual reopen instruction was kept more than once");
+     goal.app.logic(&goal.ctx);
++    ui::tickets::tick(&mut goal.app);
+     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
++    assert_eq!(manual_reopen_history(&goal.app), 1,
++        "the manual reopen instruction was asked again on a later frame");
+     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
+     std::fs::set_permissions(&path, original_mode).unwrap();
+     ui::tickets::test_open_design(&mut goal.app, &path);
+     while !goal.app.file_load.idle() {
+         goal.app.logic(&goal.ctx);
+         assert!(Instant::now() < until, "the reopened design did not load");
+         std::thread::yield_now();
+     }
+     goal.app.logic(&goal.ctx);
+     assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+         "a manually reopened design did not clear the failed reload guard");
+     assert_eq!(std::fs::read(&path).unwrap(), install);
+ }
+ 
++#[cfg(unix)]
++#[test]
++fn a_successful_automatic_reload_never_asks_for_a_manual_reopen() {
++    let mut goal = Goal::with_branches(&[]);
++    let path = goal.root.join("Box.sc");
++    let install = write_changed_box(&goal, 12, 7, 3);
++    ui::tickets::test_apply_recovery(&mut goal.app, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "retry-succeeds".into(), paths: vec!["Box.sc".into()] },
++    ]);
++    use std::os::unix::fs::PermissionsExt;
++    let original_mode = std::fs::metadata(&path).unwrap().permissions();
++    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
++    ui::tickets::tick(&mut goal.app);
++    let until = Instant::now() + Duration::from_secs(20);
++    while !goal.app.file_load.idle() {
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "the first failing load never ended");
++        std::thread::yield_now();
++    }
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "the first failure released the guard");
++    assert!(!manual_reopen_instruction(&goal.app),
++        "the first failed load asked for a manual reopen before its automatic retry");
++    // The retry can now read: the person repaired the file, so one automatic attempt must suffice.
++    std::fs::set_permissions(&path, original_mode).unwrap();
++    ui::tickets::tick(&mut goal.app);
++    assert!(!goal.app.file_load.idle(), "the automatic retry did not start");
++    assert!(!manual_reopen_instruction(&goal.app),
++        "the automatic retry was announced as failed before it ran");
++    while !goal.app.file_load.idle() {
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "the successful retry never ended");
++        std::thread::yield_now();
++    }
++    ui::tickets::tick(&mut goal.app);
++    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "the successful retry left the reload guard");
++    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(path.to_string_lossy().as_ref()))
++        .expect("the successful retry did not reopen the design");
++    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install);
++    assert!(!manual_reopen_instruction(&goal.app),
++        "a successful automatic reload left a manual reopen instruction in the status or messages");
++    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
++        &json!({"path": path.to_string_lossy(), "overwrite": true})),
++        "a successful automatic reload left the design guarded");
++    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
++        "a successfully reloaded design cannot be saved");
++    ui::save_job::tick(&mut goal.app, true);
++}
++
+ #[test]
+ fn a_direct_file_tree_copy_waits_for_a_pending_reload() {
+     let mut goal = Goal::with_branches(&[]);
+         goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+     write_changed_box(&goal, 12, 7, 3);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
+         .expect_err("the file tree copied a design over a pending installed reload");
+@@ -2385,20 +2479,123 @@ fn a_consecutive_install_with_a_mixed_root_load_reopens_the_install2_bytes() {
+         .find(|session| session.path.as_deref() == Some(a_path.as_str()))
+         .expect("A reopened with install 2");
+     assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
+         "A did not reopen with install 2's changed bytes");
+     assert!(ui::documents::open_sessions(&goal.app).iter()
+         .any(|session| session.path.as_deref() == Some(b_path.join("Box.sc").to_string_lossy().as_ref())),
+         "the unrelated B load was lost");
+     assert_eq!(std::fs::read(&a_path).unwrap(), install2);
+ }
+ 
++#[test]
++fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save() {
++    let mut goal = Goal::with_branches(&[]);
++    let a_path = goal.root.join("Box.sc");
++    let a_rel = a_path.to_string_lossy().into_owned();
++    // Install 1 changes A's bytes. Its real reload is the next load, and it computes install 1
++    // before the window receives the result; the production pump closes A's tab to start it.
++    let install1 = write_changed_box(&goal, 12, 7, 3);
++    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "install-1".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    ui::tickets::tick(&mut goal.app);
++    a_computed.recv_timeout(Duration::from_secs(10)).expect("A's real install-1 read did not compute");
++    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
++        "A's held read is not the actual busy path");
++    // B is queued through the real loader while A holds its computed result.
++    let (b_path, b_install) = second_project_box(5, 6, 7);
++    let b_rel = b_path.to_string_lossy().into_owned();
++    ui::tickets::test_open_design(&mut goal.app, &b_path);
++    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel));
++    assert!(goal.app.file_load.busy_paths().any(|path| path == b_rel),
++        "B's real read was not queued while A was held");
++    // Install 2 writes real changed bytes and admits relative installed paths (the recovery
++    // outcomes are injected; the file bytes and the reload is the production path).
++    let install2 = write_changed_box(&goal, 14, 8, 4);
++    assert_ne!(install1, install2);
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "install-2".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    // Pump the single pending root A with no current project, before A's old result lands.
++    ui::tickets::tick(&mut goal.app);
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "the pump did not keep install 2 guarded");
++    a_release.send(()).unwrap();
++    // The always-run logic path receives A's install-1 result with no Tickets frame.
++    let until = Instant::now() + Duration::from_secs(20);
++    while !ui::documents::open_sessions(&goal.app).iter()
++        .any(|session| session.path.as_deref() == Some(a_rel.as_str()))
++    {
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "A's held result did not reopen");
++        std::thread::yield_now();
++    }
++    let stale = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
++        .expect("A's held result did not reopen");
++    assert_eq!(solidcraft_engine::io::write_design(&stale.doc), install1,
++        "A did not hold the pre-install bytes");
++    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "install 2 was not written");
++    // A's stale session must stay guarded even while B is shown, on the always-run path too.
++    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save_as",
++        &json!({"path": a_rel, "overwrite": true})),
++        "A's pre-install model was unguarded on the always-run path after its held result");
++    assert_eq!(std::fs::read(&a_path).unwrap(), install2, "the refused save still wrote install 2");
++    uiload(&mut goal, &until);
++    let b_shown = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
++        .expect("B was lost when A's held result landed");
++    assert_eq!(solidcraft_engine::io::write_design(&b_shown.doc), b_install);
++    assert_eq!(goal.app.session.path.as_deref(), Some(b_rel.as_str()), "B is not shown");
++    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": a_rel, "overwrite": true})),
++        "A's installed file was savable while B was shown: {:?}", goal.app.status);
++    assert!(ui::tickets::test_edit_blocked_path(&goal.app, &a_path),
++        "A's direct edit was not guarded while B was shown");
++    // Pump A to completion: it reopens install 2 exactly and both files stay as installed.
++    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
++        .expect("A is open");
++    ui::documents::switch(&mut goal.app, a_index);
++    while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
++        || goal.app.file_load.busy()
++    {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "A's install-2 reload did not settle");
++        std::thread::yield_now();
++    }
++    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
++        .expect("A did not reopen with install 2");
++    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2,
++        "A did not reopen with install 2 exactly");
++    let b_session = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(b_rel.as_str()))
++        .expect("B was lost by A's install-2 reload");
++    assert_eq!(solidcraft_engine::io::write_design(&b_session.doc), b_install);
++    assert_eq!(std::fs::read(&a_path).unwrap(), install2);
++    assert_eq!(std::fs::read(&b_path).unwrap(), b_install);
++    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
++        &json!({"path": a_rel, "overwrite": true})),
++        "A stayed guarded after its install-2 reload settled");
++    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})));
++    ui::save_job::tick(&mut goal.app, true);
++    let _ = std::fs::remove_dir_all(b_path.parent().unwrap());
++}
++
+ #[test]
+ fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
+     let mut goal = Goal::with_branches(&[]);
+     let a_path = goal.root.join("Box.sc");
+     let a_rel = a_path.to_string_lossy().into_owned();
+     let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+         .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
+         .expect("A is open");
+     ui::documents::close(&mut goal.app, a_index, true);
+     ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_rel));
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index fc04845..9e00ce0 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -19,21 +19,22 @@
+     "ui.work_items_record_sign_in": "Sign in to record saved changes",
+     "ui.work_items_lock_notice": "Another Work Items write is running or was interrupted.",
+     "ui.work_items_lock_recover": "Recover",
+     "ui.work_items_record_sign_in_summary": "You are not signed in.",
+     "ui.work_items_record_sign_in_next": "Sign in to record this saved change.",
+     "ui.work_items_recovery_running": "Checking unfinished work…",
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
+-    "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file."
++    "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
++    "ui.work_items_reload_retrying": "The installed change did not load; trying again…"
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+     "ui.work_items_record_recorded": "已在本地记录 {commit}",
+     "ui.work_items_record_no_change": "没有需要记录的更改",
+     "ui.work_items_record_superseded": "已被较新的保存取代",
+     "ui.work_items_record_not_recorded": "已保存，但未记录：{reason}",
+     "ui.work_items_record_retry": "重试",
+     "ui.work_items_record_identity": "设置 Git 姓名和邮箱",
+     "ui.work_items_record_unrecorded_title": "已保存的更改尚未记录",
+@@ -48,13 +49,14 @@
+     "ui.work_items_record_sign_in": "登录后记录已保存的更改",
+     "ui.work_items_lock_notice": "另一个工作项写入正在进行或已中断。",
+     "ui.work_items_lock_recover": "恢复",
+     "ui.work_items_record_sign_in_summary": "当前未登录。",
+     "ui.work_items_record_sign_in_next": "请登录以记录此已保存的更改。",
+     "ui.work_items_recovery_running": "正在检查未完成的工作…",
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
+-    "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。"
++    "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
++    "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…"
+   }
+ }
+diff --git a/desktop/crates/ui-egui/src/file_load.rs b/desktop/crates/ui-egui/src/file_load.rs
+index 371c599..661763c 100644
+--- a/desktop/crates/ui-egui/src/file_load.rs
++++ b/desktop/crates/ui-egui/src/file_load.rs
+@@ -222,20 +222,23 @@ pub struct FileLoad {
+     running: Option<Running>,
+     /// A load the host tests keep under way without timing a real read.
+     #[cfg(feature = "test-support")]
+     pub test_busy_path: Option<String>,
+     /// Tests: the next load waits before this feature until cancelled.
+     #[cfg(any(test, feature = "test-support"))]
+     pub hold_at: Option<usize>,
+     /// Tests: report the worker thread, then wait for the window's explicit release.
+     #[cfg(any(test, feature = "test-support"))]
+     pub worker_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
++    /// Tests: report the computed result, then wait for the window's explicit release.
++    #[cfg(any(test, feature = "test-support"))]
++    pub result_gate: Option<(Sender<std::thread::ThreadId>, Receiver<()>)>,
+ }
+ 
+ impl FileLoad {
+     /// How many more requests can wait.
+     pub(crate) fn room(&self) -> usize {
+         crate::documents::MAX_OPEN.saturating_sub(self.queued.len())
+     }
+     /// A file operation is under way: the design waits for it.
+     pub fn busy(&self) -> bool {
+         self.running.as_ref().is_some_and(|r| !r.cancelled()) || !self.queued.is_empty()
+@@ -563,20 +566,22 @@ fn start(app: &mut SolveApp) {
+                 if let Some(picture) = picture.filter(|_| !stop()) {
+                     let _ = partial_tx.send((picture, partial.features));
+                 }
+             }
+         });
+         partial_rx
+     });
+     let worker_finished = finished;
+     #[cfg(any(test, feature = "test-support"))]
+     let worker_gate = app.file_load.worker_gate.take();
++    #[cfg(any(test, feature = "test-support"))]
++    let result_gate = app.file_load.result_gate.take();
+     let spawned = std::thread::Builder::new().name("file-load".into()).spawn(move || {
+         #[cfg(any(test, feature = "test-support"))]
+         if let Some((started, release)) = worker_gate {
+             let _ = started.send(std::thread::current().id());
+             if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
+                 worker_finished.store(true, Ordering::Relaxed);
+                 let _ = tx.send(Err("test file worker was not released".into()));
+                 return;
+             }
+         }
+@@ -596,20 +601,29 @@ fn start(app: &mut SolveApp) {
+                 }
+             }));
+         }
+         // Servers allowed once hold for this request only, on this worker thread.
+         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+             solidcraft_engine::io::vfs::allowing_hosts(&allow_hosts, || {
+                 compute(scratch, command, &params, scope, thumbnail, &worker_phase, &worker_progress)
+             })
+         }))
+         .unwrap_or_else(|_| Err("the file operation failed; the current design is unchanged".into()));
++        #[cfg(any(test, feature = "test-support"))]
++        if let Some((computed, release)) = result_gate {
++            let _ = computed.send(std::thread::current().id());
++            if release.recv_timeout(std::time::Duration::from_secs(60)).is_err() {
++                worker_finished.store(true, Ordering::Relaxed);
++                let _ = tx.send(Err("test file worker result was not released".into()));
++                return;
++            }
++        }
+         worker_finished.store(true, Ordering::Relaxed);
+         let _ = tx.send(result);
+     });
+     match spawned {
+         Ok(_) => {
+             app.file_load.running = Some(Running {
+                 request,
+                 base,
+                 base_revision,
+                 before,
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 55bdf57..8639267 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -520,43 +520,47 @@ fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+ /// A checkout's installed files and the session identities that must reload before a save may
+ /// trust those designs again.
+ #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+ #[derive(Clone)]
+ pub(crate) struct PendingReload {
+     pub(crate) paths: Vec<String>,
+     /// Path to the open session's uid when the write was admitted.
+     pub(crate) sessions: BTreeMap<String, u64>,
+     /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
+     pub(crate) attempted: std::collections::BTreeSet<String>,
++    /// Designs whose automatic reopen failed too and whose manual reopen was already asked for.
++    pub(crate) reported: std::collections::BTreeSet<String>,
+     /// Pre-install reads still running for this checkout; their completion is not install 2.
+     pub(crate) stale: std::collections::BTreeSet<String>,
+ }
+ 
+ impl State {
+     /// Queue a checkout's installed files for a reload, replacing the sessions that predate
+     /// this install and clearing an earlier Keep for the same checkout.
+     #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) fn queue_reload_paths(
+         &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
+         stale: std::collections::BTreeSet<String>,
+     ) {
+         let root = canonical_root(root);
+         let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
+             paths: Vec::new(),
+             sessions: BTreeMap::new(),
+             attempted: std::collections::BTreeSet::new(),
++            reported: std::collections::BTreeSet::new(),
+             stale: std::collections::BTreeSet::new(),
+         });
+         entry.sessions = sessions;
+         entry.stale.extend(stale);
+         for path in paths {
+             entry.attempted.remove(&path);
++            entry.reported.remove(&path);
+             if !entry.paths.contains(&path) {
+                 entry.paths.push(path);
+             }
+         }
+     }
+ }
+ 
+ /// Queue installed design paths for the checkout that admitted the write, remembering which
+ /// open sessions predate the install and which reads were already running before it.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -1850,20 +1854,28 @@ pub(crate) fn session_update_blocker_error(
+         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
+         if session.is_dirty() {
+             let path = relative.display().to_string();
+             let detail = trf("ui.work_items_session_dirty", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+             return Some(PageError::refused_file(RefusalReason::SaveOrDiscardChanges, &path, detail));
+         }
+     }
+     None
+ }
+ 
++/// Clear the neutral reload state once the automatic attempt brought the design back itself.
++#[cfg(not(target_arch = "wasm32"))]
++fn clear_reload_retry_status(app: &mut SolveApp) {
++    if app.status.as_ref().is_some_and(|(text, _, _)| text == &trf("ui.work_items_reload_retrying", &[])) {
++        app.status = None;
++    }
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
+     let edit_pending = edit_in_flight(app);
+     let editing = app.session.path.clone();
+     let open: Vec<(String, bool, u64)> = crate::documents::open_sessions(app)
+         .into_iter()
+         .filter_map(|session| session.path.clone().map(|path| {
+             let pending_edit = edit_pending && editing.as_deref()
+                 .is_some_and(|editing| crate::documents::same_path(editing, &path));
+             (path, session.is_dirty() || pending_edit, session.uid)
+@@ -1885,20 +1897,25 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
+         // finished, force exactly one reload even if its uid differs from the old admission.
+         let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &path));
+         if stale {
+             entry.stale.retain(|stale| !crate::documents::same_path(stale, &path));
+             entry.sessions.insert(path.clone(), uid);
+         }
+         if !stale {
+             // Only the session admitted with this install needs a reload. A clean sibling that
+             // already got its new uid must not be closed and reopened on every tick.
+             if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
++                // A failed automatic attempt that reopened the design is settled here; its
++                // neutral retrying state must not outlive the successful result.
++                if entry.attempted.remove(&path) {
++                    clear_reload_retry_status(app);
++                }
+                 continue;
+             }
+             if entry.sessions.get(&path).is_none() {
+                 // Opened after the install: it already read the installed bytes.
+                 continue;
+             }
+         }
+         if std::path::Path::new(&path).is_file() {
+             crate::file_tree::reload(app, &path, dirty);
+         } else if dirty {
+@@ -1908,20 +1925,25 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
+         }
+     }
+     // A tab the reload closed disappeared. If the person did not close it, try once to reopen
+     // the installed file; a second failure keeps the guard and asks for an explicit reopen.
+     for path in entry.paths.clone() {
+         let full = if std::path::Path::new(&path).is_absolute() {
+             path.clone()
+         } else {
+             root.join(&path).to_string_lossy().into_owned()
+         };
++        // A pre-install read is still producing the previous file: do not retire its stale mark
++        // yet, or its late result could pass for install 2. Wait for the read to finish.
++        if app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full)) {
++            continue;
++        }
+         // Recovery supplies paths relative to the admitted checkout, while sessions are keyed
+         // by their absolute open path.
+         let stale = entry.stale.iter().any(|stale| crate::documents::same_path(stale, &full));
+         if stale {
+             entry.stale.retain(|stale| !crate::documents::same_path(stale, &full));
+             if !std::path::Path::new(&full).is_file() {
+                 // The install removed this design; there is no stale model left to reopen.
+                 entry.sessions.remove(&full);
+                 continue;
+             }
+@@ -1940,44 +1962,50 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
+         if !admitted
+             || still_open.iter().any(|open| crate::documents::same_path(open, &full))
+             || crate::file_tree::reload_kept(app, &full)
+             || crate::file_tree::reload_queued(app, &full)
+             || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &full))
+             || !std::path::Path::new(&full).is_file()
+         {
+             continue;
+         }
+         if entry.attempted.contains(&path) {
++            // The one automatic reopen failed too: only now ask the person to reopen by hand,
++            // once, while the guard stays until they do.
++            if entry.reported.insert(path.clone()) {
++                app.set_status(trf("ui.work_items_reload_failed", &[]), true);
++            }
+             continue;
+         }
+         entry.attempted.insert(path.clone());
+-        app.set_status(trf("ui.work_items_reload_failed", &[]), true);
++        app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
+         crate::file_load::begin(app, &full, false);
+     }
+ }
+ 
+ /// Run the production pending-reload pump for the current checkout.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn pump_current_pending_reload(app: &mut SolveApp) {
+     let key = match root(app) {
+         Some(root) => canonical_root(&root),
+         // With no open design, a single pending checkout can still finish its one automatic
+         // reopen; several roots wait for an explicit choice to avoid opening another project.
+         None if app.tickets.pending_reloads.len() == 1 => {
+             app.tickets.pending_reloads.keys().next().cloned().expect("one pending root")
+         }
+         None => return,
+     };
+     if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+         reload_after_delivery_entry(app, &key, &mut entry);
+         if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+             current.attempted = entry.attempted;
++            current.reported = entry.reported;
+             current.sessions = entry.sessions;
+             current.stale = entry.stale;
+         }
+     }
+     settle_pending_reloads(app);
+ }
+ 
+ /// Whether every open design in `root` already reflects the installed bytes, or its person
+ /// explicitly kept their edits. A reload prompt, a load in flight or a differing file keeps it.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -2017,21 +2045,22 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
+     true
+ }
+ 
+ /// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
+ /// needs no reload, and a kept dirty design was a person's explicit decision.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn settle_pending_reloads(app: &mut SolveApp) {
+     let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
+         .map(|(root, entry)| (root.clone(), PendingReload {
+             paths: entry.paths.clone(), sessions: entry.sessions.clone(),
+-            attempted: entry.attempted.clone(), stale: entry.stale.clone(),
++            attempted: entry.attempted.clone(), reported: entry.reported.clone(),
++            stale: entry.stale.clone(),
+         }))
+         .collect();
+     for (root, entry) in roots {
+         if reload_settled_for_root(app, &root, &entry) {
+             app.tickets.pending_reloads.remove(&root);
+         }
+     }
+ }
+ 
+ /// Queue the same guarded reload for the host tests (for the active checkout).
+@@ -2100,20 +2129,34 @@ pub fn test_hold_next_file_load(
+ ) -> (
+     std::sync::mpsc::Receiver<std::thread::ThreadId>,
+     std::sync::mpsc::Sender<()>,
+ ) {
+     let (started_tx, started) = std::sync::mpsc::channel();
+     let (release, release_rx) = std::sync::mpsc::channel();
+     app.file_load.worker_gate = Some((started_tx, release_rx));
+     (started, release)
+ }
+ 
++/// Hold the next real file load after its worker computes the result, before the window gets it.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_hold_next_file_load_result(
++    app: &mut SolveApp,
++) -> (
++    std::sync::mpsc::Receiver<std::thread::ThreadId>,
++    std::sync::mpsc::Sender<()>,
++) {
++    let (computed_tx, computed) = std::sync::mpsc::channel();
++    let (release, release_rx) = std::sync::mpsc::channel();
++    app.file_load.result_gate = Some((computed_tx, release_rx));
++    (computed, release)
++}
++
+ /// Whether the save gate would refuse this command, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+     work_items_save_blocked(app, command, params)
+ }
+ 
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_reload_modal_open(app: &SolveApp) -> bool {
+     matches!(app.file_tree.modal, Some(crate::file_tree::Modal::DiscardReload))
+ }

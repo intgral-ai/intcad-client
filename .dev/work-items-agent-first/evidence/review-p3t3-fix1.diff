@@ -1,0 +1,801 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 7e96ea9d..913db20a 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	421051f9c9eced14661b0f85308c6e0146bf30b36210e8f15a8dfe72ff1237d6	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	ac9d459ce56d27d8d5dce58c80de9053eacd4bc7e459df6d76c5539922739ac6	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	e8df3b633834292fe4aac5ff7d5ab324fb6e346501fc235cd2ae6aa42677a102	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	f168e3fa2223ebf6d7e10bb3ead90662fce5e674035a31734e2acc5daac74f3b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d4afbbd90ab3e3973b097fc8b889b4eaf5c6f3b71aaacbaf06674875d854b0f4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,7 +1241,7 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafee5d175c3395fc4366909d6f8ed6b268cff6e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	7d7216f09048e288019367df56e1d9cc05648a9884908fbcba0ae5c040d7160b	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	209d120e90ee3cf85492ffa3ed60cb4d8af10fbfc2884d40b5d441c4977e20ef	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+@@ -1261,7 +1261,7 @@ crates/ui-egui/tests/locale_ids.rs	-	ae1b2493f8df0d47eb58b6c4ea74872eb3ff6c8cf16
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	dfafebd2373b1c74b204d6ba6bef52a7cc8b958afbe226d4ef47bbe96972c59f	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	5cb61ff4f5ecb56c42d9a73be135516ee6d9526f92b3a1a9ec59e5662b125261	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+-apps/solidcraft/src/tickets_signed_out_tests.rs	-	97a229b29ca56f92311748343d0fcf5bc00b03c52d71262a029f0d7892b9ff04	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
++apps/solidcraft/src/tickets_signed_out_tests.rs	-	c1d42ef62b8566d28b438a79ecac119509364ec064c35dcc69cdf854fabaed23	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	1060c47defdc2e256a8d31c7b6f48cd5be14c1ce164f7daadac9fee420ec247c	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	6e6b8020e5a00b93614f922f78c6879b3128020b97003d7e177e462a5b1ad1a2	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index b09dcc15..db6b17fa 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -706,6 +706,23 @@ fn panel_goal_projection_distinguishes_uncovered_from_unreadable() {
+     assert_eq!(manual["verdict"], "uncovered", "{inbox}");
+ }
+ 
++#[test]
++fn panel_goal_projection_reads_embedded_requirement_when_gate_fails() {
++    let mut fixture = Goal::new();
++    let mut item = format::parse_item(&fixture.git.blob(&fixture.tip, &Item::path("goal")).unwrap().unwrap()).unwrap();
++    item.extra.insert("delivery_target".into(), json!("refs/heads/main"));
++    let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
++    let tip = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Set destination").unwrap();
++    fixture.git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
++    ui::tickets::work_items_inbox::test_fail_next_inbox_git_read(&mut fixture.app, &format!("{tip}^{{tree}}"));
++    let inbox = fixture.inbox(|inbox| inbox["goals"][0]["seen"] == tip);
++    let goal = &inbox["goals"][0];
++    assert_eq!(goal["unknown"], true, "{goal}");
++    assert_eq!(goal["legacy"], true, "{goal}");
++    assert_eq!(goal["requirements"][0]["title"], "Volume limit", "{goal}");
++    assert!(inbox["requests"].as_array().unwrap().is_empty(), "{inbox}");
++}
++
+ #[test]
+ fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() {
+     let mut goal = Goal::bare();
+diff --git a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+index 45ab19ec..fdd71aab 100644
+--- a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
++++ b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+@@ -10,6 +10,7 @@ const WRITES: &[&str] = &[
+     "ticket_goal_restore", "ticket_restore", "ticket_create", "ticket_edit", "ticket_waits",
+     "ticket_assign_parts", "ticket_attach", "ticket_comment", "ticket_comment_attach",
+     "ticket_work_items_setup", "ticket_work_items_identity", "ticket_work_items_create_project",
++    "ticket_work_items_set_destination",
+     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
+     "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
+     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index 1f8fd979..c6f8eb6c 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -18,6 +18,10 @@
+     "ui.work_items_goal_delivered": "Delivered",
+     "ui.work_items_goal_undone": "Delivery undone",
+     "ui.work_items_goal_problem": "The latest progress could not be verified.",
++    "ui.work_items_goal_fetched": "This goal is not yet in this copy.",
++    "ui.work_items_goal_destination_missing": "The place this goal delivers to no longer exists. Choose where it should deliver.",
++    "ui.work_items_goal_choose_destination": "Choose where to deliver",
++    "ui.work_items_goal_destination_unverified": "Could not verify the new delivery destination.",
+     "ui.work_items_goal_review_ready": "Ready for your review",
+     "ui.work_items_goal_ready_to_close": "The assistant has the evidence it needs to close this goal.",
+     "ui.work_items_goal_requirements_step": "Requirements",
+@@ -107,6 +111,10 @@
+     "ui.work_items_goal_delivered": "已交付",
+     "ui.work_items_goal_undone": "已撤销交付",
+     "ui.work_items_goal_problem": "无法确认当前进度。",
++    "ui.work_items_goal_fetched": "此副本中还没有这个目标。",
++    "ui.work_items_goal_destination_missing": "此目标的交付去向已不存在，请选择新的交付去向。",
++    "ui.work_items_goal_choose_destination": "选择交付去向",
++    "ui.work_items_goal_destination_unverified": "无法确认新的交付去向。",
+     "ui.work_items_goal_review_ready": "等你验收",
+     "ui.work_items_goal_ready_to_close": "助手已获得完成目标所需的证据。",
+     "ui.work_items_goal_requirements_step": "要求",
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index d053fcfd..37abc6fd 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -3233,6 +3233,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
+         | "ticket_comment" | "ticket_comment_attach"
+         // These forms can write after confirmation; opening them is a write action.
+         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
++        | "ticket_work_items_set_destination"
+         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
+         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
+         | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
+@@ -3363,6 +3364,19 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         return result;
+     }
+     observe_work_items(app);
++    if kind == "ticket_work_items_set_destination" {
++        let result = if action["context"].as_str() == Some(app.tickets.work_items.context().as_str())
++            && work_items_record::verify_shown_checkout(app)
++        {
++            work_items_inbox::set_missing_destination(app, &action)
++                .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_string())
++        } else {
++            Err(STALE_PAGE.into())
++        };
++        answer(app, (n, ask, result.is_ok()));
++        ctx.request_repaint();
++        return result;
++    }
+     if kind == "ticket_work_items_return_to_main" {
+         // Read navigation may be refused by a live writer. Do not invalidate its review
+         // before the same checks used by ordinary window opens have run.
+@@ -4347,6 +4361,10 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsGoalDelivered", "ui.work_items_goal_delivered"),
+         ("workItemsGoalUndone", "ui.work_items_goal_undone"),
+         ("workItemsGoalProblem", "ui.work_items_goal_problem"),
++        ("workItemsGoalFetched", "ui.work_items_goal_fetched"),
++        ("workItemsGoalDestinationMissing", "ui.work_items_goal_destination_missing"),
++        ("workItemsGoalChooseDestination", "ui.work_items_goal_choose_destination"),
++        ("workItemsGoalDestinationUnverified", "ui.work_items_goal_destination_unverified"),
+         ("workItemsGoalReviewReady", "ui.work_items_goal_review_ready"),
+         ("workItemsGoalReadyToClose", "ui.work_items_goal_ready_to_close"),
+         ("workItemsGoalRequirementsStep", "ui.work_items_goal_requirements_step"),
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 130e5481..6cb4dd73 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -1,5 +1,4 @@
+-//! One window-owned projection. The two views get the same snapshot; neither wire
+-//! handler is a caller of the native response contract.
++//! One window-owned projection and response contract shared by the native panels.
+ 
+ use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+ 
+@@ -40,6 +39,10 @@ pub struct GoalProgress {
+     pub current_ticket: Option<String>,
+     pub editing_here: bool,
+     pub legacy: bool,
++    pub read_only: bool,
++    /// Layout only, while a routine scan is running. Never an available result.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub scan_layout: Option<ScanLayout>,
+     pub requirements: Vec<RequirementProgress>,
+     pub tasks: Vec<TaskProgress>,
+     pub open_tickets: Vec<String>,
+@@ -55,6 +58,13 @@ pub struct GoalProgress {
+     incomplete: bool,
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ScanLayout {
++    outcome: Option<OutcomeKind>,
++    all_tasks_integrated: bool,
++}
++
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+ pub struct TaskProgress {
+     pub item: String,
+@@ -124,7 +134,7 @@ pub struct HumanRequest {
+ #[serde(rename_all = "camelCase")]
+ pub enum RequestKind { Confirm, Choose, SetTarget }
+ 
+-/// Native only. There is no serde decoder or command registration for responses.
++/// Constructed by native panels after their own admission checks.
+ pub struct HumanResponse {
+     pub generation: u64,
+     pub item: String,
+@@ -257,6 +267,14 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+     if state.reading.is_some() {
+         snapshot.refreshing = true;
+         snapshot.loaded = false;
++        for goal in &mut snapshot.goals {
++            if !goal.unknown {
++                goal.scan_layout = Some(ScanLayout {
++                    outcome: goal.outcome.as_ref().map(|outcome| outcome.kind),
++                    all_tasks_integrated: goal.tasks.iter().all(|task| task.integrated),
++                });
++            }
++        }
+         suppress_success(&mut snapshot);
+     }
+     snapshot
+@@ -297,6 +315,7 @@ fn read_failed(state: &mut State, limited: bool) {
+     suppress_success(&mut state.snapshot);
+     for goal in &mut state.snapshot.goals {
+         goal.incomplete = true;
++        goal.read_only = true;
+     }
+     state.refs = None;
+ }
+@@ -343,7 +362,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                             if !data.goals.iter().any(|goal| goal.goal == previous.goal)
+                                 && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
+                             {
+-                                data.goals.push(GoalProgress { incomplete: true, ..previous.clone() });
++                                data.goals.push(GoalProgress { incomplete: true, read_only: true, ..previous.clone() });
+                                 data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
+                             }
+                         }
+@@ -456,6 +475,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+         let first_request = requests.len();
+         let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
+         let mut legacy = goal_spec.as_ref().is_some_and(|spec| spec.delivery_target.is_none());
++        let mut read_only = goal_spec.is_none();
+         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
+             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
+         let gate = if inventory_limited { None } else {
+@@ -488,10 +508,12 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                 Some((found, item, spec))
+             });
+             let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
+-            let embedded = if matches!(evidence, Some((_, gate::RequirementVerdict::MissingTaskBranch, _))) {
+-                legacy = true;
++            // The format is a property of the definition and carried records, even
++            // if a gate read failed. An unreadable link cannot authorize panel writes.
++            let embedded = if definition.is_none() {
+                 match git.blob(&found.tip, &Item::path(&link.id)) {
+-                    Ok(Some(bytes)) => format::parse_item(&bytes).ok().zip(kinds::requirement(&bytes).ok()),
++                    Ok(Some(bytes)) => format::parse_item(&bytes).ok().zip(kinds::requirement(&bytes).ok())
++                        .filter(|(item, _)| item.id == link.id && item.kind == "requirement"),
+                     Err(GitError::ReadLimited) => {
+                         limited = true;
+                         None
+@@ -499,6 +521,8 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                     _ => None,
+                 }
+             } else { None };
++            legacy |= embedded.is_some() && !items.contains_key(link.id.as_str());
++            read_only |= definition.is_none();
+             let (mut verdict, mut waiver) = match evidence.map(|(_, verdict, _)| verdict) {
+                 Some(gate::RequirementVerdict::Pass) => (Verdict::Pass, None),
+                 Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
+@@ -552,9 +576,11 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             incomplete_waivers.contains(id) || items.get(id.as_str()).is_some_and(|task| task.item.is_none())
+         });
+         if goal_spec.is_some() && target.is_none() && !destinations_limited {
+-            requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
++            let mut missing = request(item, found, item, RequestKind::SetTarget, Vec::new());
++            missing.answerable = !goal_incomplete && !targets.is_empty();
++            requests.push(missing);
+         }
+-        if legacy {
++        if legacy || read_only {
+             requests.truncate(first_request);
+         }
+         let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref(), &targets, &history) {
+@@ -591,7 +617,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+         incomplete |= goal_incomplete || unreadable_items;
+         goals.push(GoalProgress {
+             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
+-            session, current_ticket, editing_here, legacy, requirements, tasks: task_rows,
++            session, current_ticket, editing_here, legacy, read_only, scan_layout: None, requirements, tasks: task_rows,
+             open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
+             satisfied, assistant_closure_ready, unknown: goal_unknown, candidate_tree, reviewed_waivers,
+             target, target_choices: targets.clone(), outcome: outcome.filter(|_| !goal_unknown),
+@@ -678,7 +704,7 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
+     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+     if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
+-    if !open && goal.legacy { return Err(ResponseError::Refused) }
++    if !open && (goal.legacy || goal.read_only) { return Err(ResponseError::Refused) }
+     let request = state.snapshot.requests.iter().find(|request| {
+         request.item == response.item && request.seen == response.seen && request.goal == response.goal
+     }).cloned();
+@@ -721,6 +747,25 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     Ok(())
+ }
+ 
++/// Set a missing destination from the current Tickets page, using the exact inbox request.
++pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
++    let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
++    let item = action["goal"].as_str().ok_or(ResponseError::Changed)?;
++    let seen = action["seen"].as_str().ok_or(ResponseError::Changed)?;
++    let name = action["name"].as_str().ok_or(ResponseError::Changed)?;
++    observe(app);
++    let snapshot = &app.tickets.work_items_inbox.snapshot;
++    if snapshot.generation != generation || !snapshot.requests.iter().any(|request| {
++        request.kind == RequestKind::SetTarget && request.goal == item && request.item == item && request.seen == seen
++    }) {
++        return Err(ResponseError::Changed);
++    }
++    apply_human(app, HumanResponse {
++        generation, item: item.into(), goal: item.into(), seen: seen.into(),
++        action: HumanAction::SetTarget { name: name.into() },
++    })
++}
++
+ fn write(
+     root: &Path, checkout: &super::WorkItemsRootKey, writer: &RecordWriter, actor: &Actor,
+     response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>,
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 9bf83513..fd03a4ad 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1546,8 +1546,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1985842,
+-      "sha256": "421051f9c9eced14661b0f85308c6e0146bf30b36210e8f15a8dfe72ff1237d6"
++      "bytes": 1988605,
++      "sha256": "ac9d459ce56d27d8d5dce58c80de9053eacd4bc7e459df6d76c5539922739ac6"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 861aa81a..37d44edb 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -512,6 +512,7 @@ export type TicketStringKey =
+   | 'workItemsGoalContinue' | 'workItemsGoalWorking' | 'workItemsGoalProgress' | 'workItemsGoalConfirmRequirements'
+   | 'workItemsGoalDecide' | 'workItemsGoalReviewWork' | 'workItemsGoalViewResult' | 'workItemsGoalDelivered'
+   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
++  | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
+   | 'workItemsGoalRequirementsStep' | 'workItemsGoalTasksStep' | 'workItemsGoalChecksStep' | 'workItemsGoalDeliveryStep'
+   | 'workItemsGoalRequirementsLater' | 'workItemsGoalTasksLater' | 'workItemsGoalChecksLater' | 'workItemsGoalDeliveryLater'
+   | 'workItemsGoalRequirementsMet' | 'workItemsGoalTaskCount' | 'workItemsGoalWaiverCount'
+@@ -671,11 +672,13 @@ export interface WorkItemsUnrecorded {
+ }
+ 
+ export interface WorkItemsInbox {
++  generation?: number;
+   loaded: boolean;
+   refreshing?: boolean;
+   readNotice?: string | null;
+   goals: WorkItemsGoalProgress[];
+-  requests: { goal: string; item: string; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
++  requests: { goal: string; item: string; seen?: string; answerable?: boolean; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
++  lastResponse?: { item: string; error?: string | null } | null;
+ }
+ 
+ type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
+@@ -688,6 +691,8 @@ export interface WorkItemsGoalProgress {
+   currentTicket?: string | null;
+   editingHere?: boolean;
+   legacy?: boolean;
++  readOnly?: boolean;
++  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean };
+   unknown?: boolean;
+   satisfied: boolean;
+   assistantClosureReady: boolean;
+@@ -699,6 +704,7 @@ export interface WorkItemsGoalProgress {
+   }[];
+   tasks: { item: string; title: string; integrated: boolean }[];
+   target?: { name: string } | null;
++  targetChoices?: { name: string }[];
+   outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
+ }
+ 
+@@ -1018,8 +1024,10 @@ type WorkItemsNavigation =
+   | { type: 'ticket_work_items_create_project' }
+   | { type: 'ticket_work_items_return_to_main'; context: string };
+ 
++type WorkItemsSetDestination = { type: 'ticket_work_items_set_destination'; context: string; generation: number; goal: string; seen: string; name: string };
++
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation | WorkItemsSetDestination
+   | DeliveredSnapshotAction | DeliveredResultAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+@@ -1227,7 +1235,7 @@ let latest: TicketsState | null = null;
+ const ANSWER_WAIT_MS = 10_000;
+ 
+ /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
+-export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation
++export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsNavigation | WorkItemsSetDestination
+   | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+   // A reloaded WebView starts numbering again, but the native host retains
+   // previous answers. Only answers beyond the pre-send host sequence count.
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index 9c7c7bd4..aa9b4055 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -17,30 +17,46 @@ function counts(goal: Goal) {
+   };
+ }
+ 
+-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'continue' | 'review' | 'progress';
++type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'review' | 'progress';
++type Group = 'pending' | 'active' | 'completed';
++type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
+ 
+-export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): {
+-  kind: GoalAction; state: string; action: string; step: number; secondary?: boolean;
+-} {
+-  if (goal.legacy) return { kind: 'new', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
+-  if (goal.unknown || request?.kind === 'setTarget') return { kind: 'retry', state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2 };
+-  if (goal.outcome?.kind === 'delivered') return { kind: 'result', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
+-  if (request?.kind === 'confirm') return { kind: 'confirm', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
+-  if (request?.kind === 'choose') return { kind: 'choose', state: request.title, action: words.workItemsGoalDecide, step: 2 };
+-  if (goal.outcome?.kind === 'undone') return { kind: 'continue', state: words.workItemsGoalUndone, action: words.workItemsGoalContinue, step: 3 };
+-  if (goal.outcome?.kind === 'closed' || (!goal.session && goal.tasks.length > 0 && goal.tasks.every(task => task.integrated)
++export function goalNextStep(goal: Goal, request: Request | undefined, words: Words): NextStep {
++  const next = describeGoal(goal, request, words);
++  return goal.scanLayout ? { ...next, state: words.workItemsGoalProblem, verifying: true } : next;
++}
++
++function describeGoal(goal: Goal, request: Request | undefined, words: Words): NextStep {
++  if (goal.legacy) return { kind: 'new', group: 'active', state: words.workItemsGoalLegacy, action: words.workItemsGoalNew, step: 0 };
++  if (request?.kind === 'setTarget' && !goal.readOnly) {
++    return { kind: 'setTarget', group: 'pending', state: words.workItemsGoalDestinationMissing, action: words.workItemsGoalChooseDestination, step: 3 };
++  }
++  if (goal.unknown && !goal.scanLayout) return {
++    kind: 'retry', group: 'active',
++    state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2,
++  };
++  const outcome = goal.outcome?.kind ?? goal.scanLayout?.outcome;
++  const integrated = goal.scanLayout?.allTasksIntegrated ?? goal.tasks.every(task => task.integrated);
++  if (outcome === 'delivered') return { kind: 'result', group: 'completed', state: words.workItemsGoalDelivered, action: words.workItemsGoalViewResult, step: 3, secondary: true };
++  if (request?.kind === 'confirm') return { kind: 'confirm', group: 'pending', state: request.title, action: words.workItemsGoalConfirmRequirements, step: 0 };
++  if (request?.kind === 'choose') return { kind: 'choose', group: 'pending', state: request.title, action: words.workItemsGoalDecide, step: 2 };
++  // Task 11 switches the stopped/undone label and action together when continuation is enabled.
++  const stopped = { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
++  if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
++  if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
+     && !goal.requirements.some(row => row.confirmed && row.constraint && row.constraint.kind !== 'manual'))) {
+-    return { kind: 'review', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
++    return { kind: 'review', group: 'active', state: words.workItemsGoalReviewReady, action: words.workItemsGoalReviewWork, step: 3 };
+   }
+-  const step = goal.tasks.some(task => !task.integrated) ? 1 : goal.requirements.length ? 2 : 0;
++  const step = !integrated ? 1 : goal.requirements.length ? 2 : 0;
+   return goal.session
+-    ? { kind: 'progress', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
+-    : { kind: 'continue', state: words.workItemsGoalStopped, action: words.workItemsGoalContinue, step };
++    ? { kind: 'progress', group: 'active', state: words.workItemsGoalWorking, action: words.workItemsGoalProgress, step, secondary: true }
++    : { ...stopped, state: words.workItemsGoalStopped, step };
+ }
+ 
+ export function goalRequest(inbox: WorkItemsInbox, goal: Goal) {
+-  return inbox.requests.find(request => request.goal === goal.goal && request.kind === 'confirm')
+-    ?? inbox.requests.find(request => request.goal === goal.goal);
++  const requests = inbox.requests.filter(request => request.goal === goal.goal);
++  return requests.find(request => request.kind === 'setTarget')
++    ?? requests.find(request => request.kind === 'confirm') ?? requests[0];
+ }
+ 
+ function progressText(goal: Goal, words: Words) {
+@@ -52,16 +68,16 @@ function progressText(goal: Goal, words: Words) {
+   ];
+ }
+ 
+-export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult, create, retry }: {
++export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, create, retry }: {
+   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
++  otherGoals: { id: string; title: string | null; fetched: boolean }[];
+   open: (id: string) => void; openResult: (id: string) => void; create: (goal?: Goal) => void; retry: () => void;
+ }) {
+-  const complete = (goal: Goal) => !goal.legacy && goal.outcome?.kind === 'delivered' && !goal.unknown;
+-  const pending = (goal: Goal) => !goal.legacy && !goal.unknown && !!goalRequest(inbox, goal);
+-  const active = inbox.goals.filter(goal => !complete(goal)).sort((a, b) => Number(pending(b)) - Number(pending(a)));
+-  const finished = inbox.goals.filter(complete);
+-  const card = (goal: Goal) => {
+-    const next = goalNextStep(goal, goalRequest(inbox, goal), words);
++  const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
++  const active = cards.filter(({ next }) => next.group !== 'completed')
++    .sort((a, b) => Number(b.next.group === 'pending') - Number(a.next.group === 'pending'));
++  const finished = cards.filter(({ next }) => next.group === 'completed');
++  const card = ({ goal, next }: typeof cards[number]) => {
+     const task = goal.tasks.find(task => task.item === goal.currentTicket);
+     return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
+       <h2 className="break-words text-sm font-semibold">
+@@ -71,13 +87,14 @@ export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult,
+       <p className="break-words text-sm">{next.state}</p>
+       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
+       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
+-      {(next.kind !== 'new' || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
++      {(!['new', 'setTarget'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+         disabled={next.kind === 'new' && !canCreate}
++        aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
+         onClick={() => {
+           switch (next.kind) {
+             case 'new': return create(goal);
+             case 'retry': return retry();
+-            case 'result': return openResult(goal.goal);
++            case 'result': return next.verifying ? undefined : openResult(goal.goal);
+             default: return open(goal.goal);
+           }
+         }}>{next.action}</Button>}
+@@ -86,11 +103,17 @@ export function GoalHome({ inbox, words, canCreate, canWrite, open, openResult,
+   return <div className="space-y-3" aria-busy={!inbox.loaded}>
+     {inbox.readNotice && <p role="status" className="text-sm">{inbox.readNotice}</p>}
+     {active.map(card)}
++    {otherGoals.map(goal => <article key={goal.id} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
++      <h2 className="break-words text-sm font-semibold">
++        <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.id)}>{goal.title ?? words.workItemsRepair}</button>
++      </h2>
++      <p className="text-sm">{goal.fetched ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>
++    </article>)}
+     {finished.length > 0 && <details className="space-y-2">
+       <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalCompleted}</summary>
+       {finished.map(card)}
+     </details>}
+-    {!inbox.goals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
++    {!cards.length && !otherGoals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
+       {inbox.loaded ? words.workItemsGoalHomeEmpty : words.workItemsGoalHomeLoading}
+     </p>}
+     {canWrite && <Button size="sm" disabled={!canCreate} onClick={() => create()}>{words.workItemsGoalNew}</Button>}
+@@ -137,7 +160,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
+         </li>)}</ul></> },
+     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
+       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
+-        {!goal.target && <p>{words.workItemsGoalNoDestination}</p>}</> },
++        {!goal.target && next.kind !== 'setTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
+   ];
+   return <section data-goal-flow className="space-y-2">
+     <p className="break-words text-sm" role="status">{next.state}</p>
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+index 094e7cd1..9f462f0a 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+@@ -18,9 +18,9 @@ function requestId() {
+   return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+ }
+ 
+-export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
++export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, showEntry, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
+   page: string; context: string; item: string; pin?: WorkItemDefinitionPin; words: Words;
+-  signedIn: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
++  signedIn: boolean; showEntry: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
+   nativeUncertain: TicketsState['workItemsGoalUncertain']; setActive: (active: boolean) => void; focusDetail: () => void;
+ }) {
+   const [sheet, setSheet] = useState<Sheet | null>(null);
+@@ -62,7 +62,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
+     if (shown) heading.current?.focus();
+     else if (focusBack.current) {
+       const trigger = focusBack.current === 'review' ? reviewButton.current : historyButton.current;
+-      if (trigger && !trigger.disabled) trigger.focus();
++      if (trigger && trigger.getAttribute('aria-disabled') !== 'true') trigger.focus();
+       else focusDetail();
+       focusBack.current = null;
+     }
+@@ -104,11 +104,12 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
+     setActive(false);
+   };
+ 
++  if (!shown && !showEntry && !uncertain) return null;
+   if (!shown) return <div className="space-y-2">
+     <div className="flex flex-wrap gap-1">
+-      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" disabled={!pin || blocked || busy || !!uncertain}
++      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy || !!uncertain}
+         onClick={() => start('review')}>{words.workItemsGoalReview}</Button>}
+-      <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
++      <Button ref={historyButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy}
+         onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
+     </div>
+     {uncertain && <Uncertain value={uncertain} words={words} context={context} />}
+@@ -153,7 +154,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, b
+       </>}
+     </div>
+     <div className="flex flex-wrap gap-2">
+-      {review && <Button size="sm" variant="primary" disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
++      {review && <Button size="sm" variant="primary" aria-disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
+       <Button size="sm" variant="ghost" onClick={close}>{history ? words.workItemsGoalHistoryClose : words.workItemsGoalClose}</Button>
+     </div>
+   </section>;
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index d31b71d9..3490ecb3 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -188,7 +188,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   const flowGoal = inbox?.goals.find(goal => goal.goal === detailId);
+   const flowRequest = inbox && flowGoal ? goalRequest(inbox, flowGoal) : undefined;
+   const editingGoal = inbox?.goals.find(goal => goal.editingHere);
+-  const goalReadOnly = flowGoal?.legacy || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
++  const goalReadOnly = flowGoal?.legacy || flowGoal?.readOnly || (!!inbox && detail?.definition?.kind === 'goal' && !flowGoal);
+   const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
+   const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
+   // A Refresh may remove the selected goal or make it ambiguous. Keep the
+@@ -423,22 +423,30 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   const hasRequirement = links.some(link => link.rel === 'requires');
+   const Manual = inbox ? 'details' : 'div';
+   const manualRows = inbox ? items.filter(row => row.kind !== 'goal' && !inbox.goals.some(goal => goal.goal === row.id)) : items;
+-  const review = goalItem && goalPage && !goalReadOnly && <WorkItemsGoalView
++  const fetched = (row: { locations: { reference: string }[] }) => row.locations.length > 0
++    && row.locations.every(location => location.reference.startsWith('refs/remotes/'));
++  const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
++    .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
++  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
++  const review = goalItem && goalPage && <WorkItemsGoalView
+     key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
+-    words={words} signedIn={canComment} busy={goalBusy}
+-    blocked={owned || waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
++    words={words} signedIn={canComment && !goalReadOnly} busy={goalBusy}
++    showEntry={!goalReadOnly && (!inbox || next?.kind === 'review')}
++    blocked={owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
+     nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
+-  const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
+   const goalAction = () => {
+     if (!flowGoal || !next) return null;
+     switch (next.kind) {
+       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned}
+         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
+       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
+-      case 'result': return <Button size="sm" variant="ghost" onClick={() => setHistoryItem(flowGoal.goal)}>{next.action}</Button>;
++      case 'result': return <Button size="sm" variant="ghost" aria-disabled={next.verifying}
++        onClick={() => { if (!next.verifying) setHistoryItem(flowGoal.goal); }}>{next.action}</Button>;
+       case 'confirm':
+       case 'choose': return flowRequest && <Button size="sm" onClick={() => open(flowRequest.item)}>{next.action}</Button>;
+-      case 'review': return review;
++      case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
++        key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
++        blocked={owned || goalBlocks} words={words} />;
+       default: return null;
+     }
+   };
+@@ -610,7 +618,6 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+           </div>
+         )}
+         {reply?.status === 'uncertain' && <div className="space-y-1"><p className="text-xs">{words.workItemsCommentUncertain}</p><ErrorNotice error={reply.error} words={words} context={context} /></div>}
+-        {!flowGoal && review}
+         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
+           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
+             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
+@@ -621,7 +628,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+         ))}
+         {!detail ? (
+           <>
+-          {inbox && <GoalHome inbox={inbox} words={words} canCreate={!!view.createBase && canWrite && !owned}
++          {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned}
+             canWrite={canWrite} open={open} openResult={openNoticeHistory} create={createGoal} retry={refresh} />}
+           <Manual className="mt-3 space-y-2">
+           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+@@ -659,7 +666,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+           </>
+         ) : (
+           <article className="space-y-4" data-work-items-item-card>
+-            {(!canWrite || !detail.editTarget || !detail.definition) &&
++            {(!canWrite || goalReadOnly || !detail.editTarget || !detail.definition) &&
+               <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
+             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
+@@ -670,10 +677,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
+               nextAction={goalAction()} />}
+-            {goalReadOnly && !flowGoal && !detail.error && <p role="status">{words.workItemsGoalProblem}</p>}
++            {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
+             {!goalReadOnly && <Manual className="space-y-3">
+             {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+-            {flowGoal && next?.kind !== 'review' && review}
+             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
+               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
+             {canWrite && !editor && detail.editTarget && detail.definition && (
+@@ -865,8 +871,42 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+             </form>}
+           </article>
+         )}
++        {review}
+         </>}
+       </div>
+     </div>
+   );
+ }
++
++function MissingDestination({ goal, request, inbox, context, blocked, words }: {
++  goal: WorkItemsGoalProgress; request: WorkItemsInbox['requests'][number]; inbox: WorkItemsInbox;
++  context: string; blocked: boolean; words: TicketsState['strings'];
++}) {
++  const [name, setName] = useState('');
++  const [sending, setSending] = useState(false);
++  const [refused, setRefused] = useState(false);
++  const choices = goal.targetChoices ?? [];
++  const unavailable = blocked || sending || !inbox.loaded || request.answerable === false;
++  const generation = inbox.generation;
++  const seen = request.seen;
++  return <form className="space-y-2 pt-2" onSubmit={event => {
++    event.preventDefault();
++    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name)) return;
++    setSending(true);
++    setRefused(false);
++    ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name }, ok => {
++      setSending(false);
++      setRefused(!ok);
++    });
++  }}>
++    <label className="block text-sm" htmlFor="work-item-missing-destination">{words.workItemsGoalChooseDestination}</label>
++    <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
++      className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
++      <option value="">—</option>
++      {choices.map(choice => <option key={choice.name} value={choice.name}>{choice.name}</option>)}
++    </select>
++    <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
++    {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
++      <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}
++  </form>;
++}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index 70920c61..e37fd590 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -18,11 +18,16 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
+   });
+   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
+-  const goals = [legacy, stopped, done, waiting, working, undone];
++  const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main' }] });
++  const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };
++  const goals = [legacy, stopped, done, waiting, working, undone, missing];
+   const workItems = { context: '1', items: goals.map(goal => ({
+     id: goal.goal, title: goal.title, kind: 'goal', locations: [],
+-  })), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
+-  const inbox = { loaded: true, goals, requests: [{ goal: waiting.goal, item: 'req', kind: 'confirm', title: 'Review dimensions' }] };
++  })).concat(fetched), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
++  const inbox = { generation: 2, loaded: true, goals, requests: [
++    { goal: waiting.goal, item: 'req', kind: 'confirm', title: 'Review dimensions' },
++    { goal: missing.goal, item: missing.goal, seen: 'old', kind: 'setTarget', title: missing.title },
++  ] };
+   await push({ workItems, workItemsInbox: inbox });
+   const cards = page.locator('[data-goal-card]');
+   assert.equal(await cards.first().getByText(waiting.title, { exact: true }).count(), 1,
+@@ -30,11 +35,31 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+   const card = goal => cards.filter({ hasText: goal.title });
+   const action = (goal, name) => card(goal).getByRole('button', { name, exact: true });
+   assert.equal(await action(legacy, zh ? '新目标' : 'New goal').count(), 1);
+-  assert.equal(await action(stopped, zh ? '让助手继续' : 'Let the assistant continue').count(), 1);
+-  assert.equal(await action(undone, zh ? '让助手继续' : 'Let the assistant continue').count(), 1);
++  const progressAction = zh ? '查看进度' : 'View progress';
++  assert.equal(await action(stopped, progressAction).count(), 1, 'goalHomeAndFlow: stopped goals offer progress while dispatch is off');
++  assert.equal(await action(undone, progressAction).count(), 1);
++  assert.equal(await card(fetched).count(), 1, 'goalHomeAndFlow: fetched-only goal stays visible');
++  assert.equal(await card(fetched).getByText(zh ? '此副本中还没有这个目标。' : 'This goal is not yet in this copy.').count(), 1);
+   assert.equal(await action(done, zh ? '查看结果' : 'View result').isVisible(), false);
+   await page.getByText(zh ? '已完成' : 'Completed', { exact: true }).click();
+   assert.equal(await action(done, zh ? '查看结果' : 'View result').count(), 1);
++  const finishedTitle = card(done).getByRole('button', { name: done.title });
++  await finishedTitle.focus();
++  const scan = { ...inbox, loaded: false, refreshing: true, goals: goals.map(goal => ({
++    ...goal, outcome: null, unknown: true,
++    scanLayout: { outcome: goal.outcome?.kind, allTasksIntegrated: goal.tasks.every(task => task.integrated) },
++  })) };
++  await push({ workItems, workItemsInbox: scan });
++  assert.ok(await finishedTitle.isVisible(), 'goalHomeAndFlow: routine scans keep Completed open');
++  assert.equal(await finishedTitle.evaluate(button => button === document.activeElement), true);
++  await push({ workItems, workItemsInbox: inbox });
++  const destination = zh ? '选择交付去向' : 'Choose where to deliver';
++  await action(missing, destination).click();
++  await push({ workItems: { ...workItems, detail: { id: missing.goal, definition: { title: missing.title, kind: 'goal' }, locations: [], events: [] } }, workItemsInbox: inbox });
++  await page.getByLabel(destination, { exact: true }).selectOption('main');
++  await page.getByRole('button', { name: destination, exact: true }).click();
++  assert.ok(await page.evaluate(() => window.messages.some(message => message.type === 'ticket_work_items_set_destination' && message.name === 'main' && message.generation === 2)));
++  await push({ workItems, workItemsInbox: inbox });
+   assert.equal(await card(working).getByText('Make the bracket', { exact: true }).count(), 1);
+   assert.match(await card(working).innerText(), /1\s*\/\s*1/);
+   assert.equal(await cards.filter({ hasText: waiting.title }).count(), 1);
+@@ -48,6 +73,19 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+   assert.deepEqual(await flow.locator('[data-goal-step]').evaluateAll(nodes => nodes.map(node => node.dataset.goalStep)),
+     ['requirements', 'tasks', 'checks', 'delivery']);
+   assert.ok(!(await page.locator('body').innerText()).includes('waiting-internal-id'));
++  const reviewGoal = { ...working, outcome: { kind: 'closed' } };
++  const reviewInbox = { ...inbox, goals: [reviewGoal] };
++  const reviewView = { ...workItems, detail: { id: reviewGoal.goal, definition: { title: reviewGoal.title, kind: 'goal' },
++    locations: [{ reference: `refs/heads/task/${reviewGoal.goal}`, tip: 'goal-tip' }], events: [] } };
++  await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page' });
++  await page.getByRole('button', { name: zh ? '检查目标' : 'Review goal', exact: true }).click();
++  const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
++  await closeReview.focus();
++  await push({ workItems: reviewView, workItemsGoalPage: 'review-page',
++    workItemsInbox: { ...reviewInbox, loaded: false, refreshing: true, goals: [{ ...reviewGoal, outcome: null, unknown: true, scanLayout: { outcome: 'closed', allTasksIntegrated: false } }] } });
++  assert.equal(await closeReview.count(), 1, 'goalHomeAndFlow: routine scans never remount an open review');
++  assert.equal(await closeReview.evaluate(button => button === document.activeElement), true);
++  await closeReview.click();
+   await push({ workItems, workItemsInbox: inbox });
+   await action(legacy, zh ? '新目标' : 'New goal').click();
+   assert.equal(await page.locator('#work-item-kind').count(), 0);

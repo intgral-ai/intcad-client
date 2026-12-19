@@ -1,0 +1,968 @@
+aa5174f3 Use one portable literal path rule for recording and history changes
+da4b4f58 Pin portable recording names and truthful refusal for older paths
+fdb3c9f6 Allow Keep to resolve a publication archive whose target moved
+6f9caa00 Reproduce the archive hold after a later design save advances history
+3ae9dcbb Apply ordinary checkout admission to archive restore and discard
+34f40329 Pin the restore confirmation before presenting a newer journal
+fb4a89e6 Test archive decisions while a newer journal is unresolved
+586c3ebc Undo only setup staging after a proven failed ref write
+83f4d2c9 Test setup retry after a newer save follows a failed ref write
+f2a2cb1f Exercise recovery directly from the held delivery notice
+ff0bde8b Describe a held delivery target as needing verification
+365e7f4a Test refusal of a new delivery while its target needs checking
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 100 +++++++++-
+ desktop/crates/project/src/work_items/action.rs    | 216 +++++++++++++++++----
+ desktop/crates/project/src/work_items/deliver.rs   |  24 +++
+ desktop/crates/project/src/work_items/panel.rs     |   2 +-
+ .../project/src/work_items/panel_history_change.rs |  70 +++----
+ desktop/crates/project/src/work_items/store.rs     |  55 ++++--
+ 6 files changed, 375 insertions(+), 92 deletions(-)
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 0f4bc362..accce0b6 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -4322,17 +4322,34 @@ fn a_comparison_failure_after_the_journal_reports_an_unverified_result() {
+     assert!(notice["error"].is_object());
+     assert!(notice["primaryAction"].is_null(), "the save would refuse recovery");
+     ui::save_job::end_test_save(&mut fixture.app);
+     assert!(fixture.state()["workItemsNotice"].is_null(), "the recovered attempt kept an unresolved warning");
+ }
+ 
+ #[test]
+ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
+-    let mut fixture = Goal::new();
++    fn files_under(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
++        let mut files = std::collections::BTreeMap::new();
++        for entry in std::fs::read_dir(root).unwrap() {
++            let entry = entry.unwrap();
++            if entry.file_name() == ".git" { continue; }
++            let path = entry.path();
++            if entry.file_type().unwrap().is_dir() {
++                files.extend(files_under(&path));
++            } else {
++                files.insert(path.clone(), std::fs::read(path).unwrap());
++            }
++        }
++        files
++    }
++
++    const OTHER_TARGET: &str = "refs/heads/release";
++    let mut fixture = Goal::with_branches(&["release"]);
++    fixture.app.preferences.language = "en".into();
+     // The checkout already contains this item independently of the delivery. Undoing the
+     // delivery reverses its design change; it does not delete the item from the target.
+     let old = fixture.git.resolve("HEAD").unwrap();
+     let files = ["goal", "limit"].map(|id| {
+         let path = Item::path(id);
+         let bytes = fixture.git.blob(&fixture.tip, &path).unwrap().unwrap();
+         (path, Some(bytes))
+     });
+@@ -4368,36 +4385,105 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
+     assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+     ui::tickets::pass_host(&mut fixture.app);
+     // Retire the terminal history view and open the currently installed design again.
+     ui::tickets::tick(&mut fixture.app);
+     let disk = std::fs::read(fixture.root.join("Box.sc")).unwrap();
+     fixture.app.session.doc = std::sync::Arc::new(solidcraft_engine::io::read_design(&disk).unwrap());
+     fixture.app.session.mark_saved();
+-    let (recorded, _, _, _) = deliver_checked_out_change(&mut fixture);
+-    settle_delivery_reload(&mut fixture);
++    change_goal_design(&mut fixture);
++    open_goal_page(&mut fixture);
++
++    let snapshot = |fixture: &Goal| {
++        let git_dir = fixture.git.git_dir();
++        let journal = git_dir.join("intcad-work-items/journal");
++        (
++            fixture.git.text(&["show-ref"]).unwrap(),
++            fixture.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++            std::fs::read(git_dir.join("index")).unwrap(),
++            files_under(&fixture.root),
++            journal.is_dir().then(|| files_under(&journal)),
++        )
++    };
++    let before = snapshot(&fixture);
++    let tip = fixture.git.resolve(DELIVERY_REF).unwrap();
++    let open_delivery = |context: &Value| json!({
++        "type":"ticket_work_items_delivery_open", "context":context,
++        "target":DELIVERY_REF, "targetTip":tip,
++    });
++    for (language, summary, next, recover, check) in [
++        ("en", "The app could not check whether your change was recorded.",
++            "Use Recover to check before trying again.", "Recover", "Check and recover"),
++        ("zh", "应用无法确认你的更改是否已记录。", "请先使用“恢复”检查，再重试。", "恢复", "检查并恢复"),
++    ] {
++        fixture.app.preferences.language = language.into();
++        let previous = fixture.state();
++        let details = fixture.send(open_delivery(&previous["workItemsContext"])).unwrap_err();
++        let refused = fixture.state();
++        let error = &refused["workItems"]["comparisonError"];
++        assert!(refused["workItems"]["comparison"].is_null());
++        assert_eq!(error["situation"], "incomplete", "{language}: {error}");
++        assert_eq!(error["refusal"], "record_unverified", "{language}: {error}");
++        assert_eq!(error["summary"], summary);
++        assert_eq!(error["next"], next);
++        assert_eq!(error["action"], "recover");
++        assert_eq!(error["details"], details);
++        assert_eq!(refused["strings"]["workItemsRecordInspect"], recover);
++        assert_eq!(refused["strings"]["workItemsNoticeRecover"], check);
++        assert_eq!(refused["workItemsCanComment"], true);
++        assert_eq!(refused["workItemsOwned"], false, "Recover must be enabled");
++        assert_eq!(refused["workItemsNotice"], previous["workItemsNotice"]);
++        assert_eq!(refused["workItemsDeliveryHold"], previous["workItemsDeliveryHold"]);
++        assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
++        assert!(snapshot(&fixture) == before, "{language}: the refused review wrote to the project");
++    }
++
++    const ERROR_NOTICE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
++        "/../../packages/assistant-web/src/tickets/ErrorNotice.tsx"));
++    assert!(ERROR_NOTICE.contains("post({ type: 'ticket_work_items_recovery_run', context })"));
++    assert!(ERROR_NOTICE.contains("{open && (") && ERROR_NOTICE.contains("{error.details}</pre>"));
++
++    fixture.app.preferences.language = "en".into();
++    let other = prepare_notice_comparison(&mut fixture, OTHER_TARGET);
++    fixture.send(other.clone()).unwrap();
+     let state = fixture.state();
+-    assert_eq!(after_dismiss["commit"], warning["commit"], "an unverified notice accepted dismissal");
+-    assert_eq!(state["workItemsNotice"]["commit"], warning["commit"], "the later result hid the warning");
++    let recorded = fixture.git.resolve(OTHER_TARGET).unwrap();
++    assert_eq!(after_dismiss, warning, "an unverified notice accepted dismissal");
++    assert_eq!(state["workItemsNotice"], warning, "the later result hid the warning");
+     assert_eq!(state["workItemsNotice"]["primaryAction"], "recover");
+     assert_eq!(state["workItemsRecordedNotice"]["commit"], recorded);
+     assert!(state["workItemsRecordedNotice"]["primaryAction"].is_null());
+     assert!(ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
++    fixture.send(json!({"type":"ticket_work_items_compare_cancel", "context":other["context"],
++        "comparison":other["comparison"]})).unwrap();
+ 
+-    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":state["workItemsContext"]})).unwrap();
++    let context = fixture.state()["workItemsContext"].clone();
++    fixture.send(open_delivery(&context)).unwrap_err();
++    let refused = fixture.state();
++    assert_eq!(refused["workItems"]["comparisonError"]["action"], "recover");
++    fixture.send(json!({"type":"ticket_work_items_recovery_run","context":refused["workItemsContext"]})).unwrap();
+     let until = Instant::now() + Duration::from_secs(15);
+     while ui::tickets::work_items_recovery_busy(&fixture.app) {
+         fixture.app.logic(&fixture.ctx);
+         assert!(Instant::now() < until, "recovery did not finish");
+     }
+-    open_goal_history(&mut fixture, &recorded);
+     let recovered = fixture.state();
+     assert!(recovered["workItemsDeliveryHold"].is_null(), "history kept a resolved hold");
+     assert_eq!(recovered["workItemsNotice"]["commit"], recorded);
++    assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    let confirm = prepare_notice_comparison(&mut fixture, DELIVERY_REF);
++    fixture.send(confirm).unwrap();
++    settle_delivery_reload(&mut fixture);
++    let delivered = fixture.git.resolve(DELIVERY_REF).unwrap();
++    assert_ne!(delivered, tip, "the delivery did not proceed after recovery");
++    let notice = fixture.state()["workItemsNotice"].clone();
++    assert_eq!(notice["outcome"], "recorded");
++    assert_eq!(notice["commit"], delivered);
+ }
+ 
+ #[test]
+ fn unresolved_notices_show_the_latest_attempt_per_target_and_one_primary_action() {
+     let mut fixture = Goal::new();
+     open_goal_page(&mut fixture);
+     ui::tickets::test_write_notice_for_target(&mut fixture.app, "deliver", "uncertain", "refs/heads/main");
+     ui::tickets::test_write_notice_for_target(&mut fixture.app, "undo", "uncertain", "refs/heads/release");
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index ca6d698e..7f385334 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1250,44 +1250,35 @@ fn install(root: &Path, staged: &[Staged]) -> Result<(), ActionError> {
+ /// The safe form of a path this action may write.
+ pub fn safe_path(path: &str) -> Result<(), ActionError> {
+     // A repository-relative path is a sequence of ordinary components. Windows normalizes a
+     // surprising set of names (trailing dots/spaces, device names, drive prefixes) and a link
+     // could reinterpret a name on any platform, so refuse every spelling that could name
+     // something other than one literal file component.
+     let refuse = || ActionError::Path(path.into());
+     if path.is_empty()
+-        || path.ends_with('/')
+-        || path.contains('\\')
+-        || path.chars().any(char::is_control)
+-        || (cfg!(windows) && path.contains(':'))
++        || path.len() > 1024
++        || path.split('/').count() > 32
++        || path.chars().any(|c| c.is_control() || matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+     {
+         return Err(refuse());
+     }
+-    let mut any = false;
+     for component in path.split('/') {
+         if component.is_empty() || component == "." || component == ".." {
+             return Err(refuse());
+         }
+-        // A drive-like component (`X:`) is a prefix on Windows even when this build runs on
+-        // Unix. `a:b.sc` is a valid Unix file name and is not a drive prefix.
+-        if component.len() == 2
+-            && component.as_bytes()[0].is_ascii_alphabetic()
+-            && component.as_bytes()[1] == b':'
+-        {
+-            return Err(refuse());
+-        }
+         // Windows strips trailing dots and spaces when resolving a name, so compare the trimmed
+         // spelling with the names that would escape or address Git metadata.
+         let trimmed = trim_component_end(component);
+         if trimmed != component
+             || trimmed.is_empty()
+             || trimmed == "."
+             || trimmed == ".."
+             || trimmed.eq_ignore_ascii_case(".git")
++            || trimmed.eq_ignore_ascii_case("git~1")
+         {
+             return Err(refuse());
+         }
+         // Windows reserved device names are reserved with any extension. Trailing dots/spaces
+         // above are refused on Unix too: a project shared with Windows must not acquire a name
+         // Windows silently aliases or rejects.
+         let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+         let reserved = matches!(
+@@ -1295,20 +1286,16 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
+             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+                 | "COM¹" | "COM²" | "COM³" | "LPT¹" | "LPT²" | "LPT³"
+         ) || (stem.len() == 4
+             && (stem.starts_with("COM") || stem.starts_with("LPT"))
+             && stem.as_bytes()[3].is_ascii_digit());
+         if reserved {
+             return Err(refuse());
+         }
+-        any = true;
+-    }
+-    if !any {
+-        return Err(refuse());
+     }
+     Ok(())
+ }
+ 
+ fn trim_component_end(component: &str) -> &str {
+     component.trim_end_matches(['.', ' '])
+ }
+ 
+@@ -2514,25 +2501,19 @@ fn record_adoption(
+         if git.resolve(&branch_ref)? != base {
+             return Err(ActionError::Verification("the branch changed before publication".into()));
+         }
+         let update = RefUpdate {
+             name: branch_ref.clone(),
+             new: commit.clone(),
+             old: base.clone(),
+         };
+-        if let Err(error) = git.update_ref(&update) {
+-            match git.ref_target(&branch_ref) {
+-                Ok(Some(found)) if found == commit => {}
+-                Ok(Some(found)) if found == base => return Err(error.into()),
+-                _ => {
+-                    published = true;
+-                    return Err(error.into());
+-                }
+-            }
++        if let Err((error, unchanged)) = update_ref_checked(git, &update) {
++            published = !unchanged;
++            return Err(error.into());
+         }
+         published = true;
+         #[cfg(test)]
+         tests::interrupt_at("adoption-ref");
+         #[cfg(any(test, feature = "test-support"))]
+         if take_test_fail_after_ref() {
+             return Err(ActionError::Verification(
+                 "injected failure at `adoption-after-ref`".into(),
+@@ -2659,17 +2640,17 @@ fn remove_adoption_journal(path: &Path) -> std::io::Result<()> {
+     #[cfg(test)]
+     if tests::fail_journal_removal() {
+         return Err(std::io::Error::other("injected journal removal failure"));
+     }
+     std::fs::remove_file(path)
+ }
+ 
+ /// The mode, object and stage of the index entry for one literal path.
+-fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
++pub(super) fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
+     // Bounded Git commands add `--literal-pathspecs`; asking for the same explicit rule here
+     // makes the lookup identical on both handles and keeps magic characters literal.
+     let output = git.output(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])?;
+     if !output.status.success() {
+         return Err(ActionError::Git(GitError::Repository(
+             "`git ls-files` failed".into(),
+         )));
+     }
+@@ -2708,16 +2689,32 @@ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>,
+             stage.parse::<u32>().map_err(|_| {
+                 ActionError::Verification("could not decode the index stage".into())
+             })?,
+         ));
+     }
+     Ok(found)
+ }
+ 
++/// Read back a failed ref update. Only an exact old value permits index rollback.
++pub(super) fn update_ref_checked(git: &Git, update: &RefUpdate) -> Result<(), (GitError, bool)> {
++    let Err(error) = git.update_ref(update) else { return Ok(()) };
++    let unchanged = match git.ref_target(&update.name) {
++        Ok(Some(found)) if found == update.new => return Ok(()),
++        Ok(Some(found)) => found == update.old,
++        Ok(None) if update.old.bytes().all(|byte| byte == b'0') => {
++            // ref_target also gives None for other unsuccessful show-ref statuses.
++            git.output(&["show-ref", "--verify", "--quiet", &update.name])
++                .is_ok_and(|output| output.status.code() == Some(1))
++        }
++        _ => false,
++    };
++    Err((error, unchanged))
++}
++
+ /// Restore the selected index entries to the CURRENT HEAD tree after a clean pre-ref failure.
+ ///
+ /// The branch may have moved while the journal existed. Restoring to the journal's adoption base
+ /// would then overwrite the branch's newer bytes in the index. Before changing anything, prove
+ /// that (a) every selected index entry is still either the journal base or the staged saved blob
+ /// (never a concurrent user change), and (b) HEAD holds either the base or the saved blob at that
+ /// path. Otherwise leave the index untouched and report a state that needs explicit recovery.
+ ///
+@@ -3501,17 +3498,17 @@ pub fn restore_recovery_archive_tracked(
+     action: &str,
+     confirm: bool,
+     expected_current: Option<&std::collections::BTreeMap<String, Option<String>>>,
+     guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+     begin: impl FnOnce(),
+ ) -> Result<RestoreOutcome, ActionError> {
+     format::safe_id(action)?;
+     let _lock = Lock::acquire(git)?;
+-    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
++    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
+     let (directory, manifest) = load_recovery_archive(git, action)?;
+     let head = git.resolve("HEAD")?;
+     let limit = solidcraft_io::limits::Kind::Design.limit();
+     let mut plans = Vec::new();
+     let mut conflicts = Vec::new();
+     for file in &manifest.files {
+         if file.kind != "adoption" || file.label != "saved" {
+@@ -3569,26 +3566,37 @@ pub fn restore_recovery_archive_tracked(
+         resolve_recovery_archive(git, action)?;
+         return Ok(RestoreOutcome::Restored { paths: Vec::new() });
+     }
+     write_restored_files(git, &plans)?;
+     resolve_recovery_archive(git, action)?;
+     Ok(RestoreOutcome::Restored { paths: plans.into_iter().map(|(path, _)| path).collect() })
+ }
+ 
+-/// Keep the work-tree bytes and retire an adoption archive.
++/// Keep the checkout as it is and retain the archive under resolved recovery.
+ pub fn keep_recovery_archive(git: &Git, action: &str) -> Result<(), ActionError> {
+     keep_recovery_archive_tracked(git, action, || {})
+ }
+ 
+ pub fn keep_recovery_archive_tracked(git: &Git, action: &str, begin: impl FnOnce()) -> Result<(), ActionError> {
+     format::safe_id(action)?;
+     let _lock = Lock::acquire(git)?;
+-    load_recovery_archive(git, action)?;
+-    if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
++    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
++    let (_, manifest) = load_archive_manifest(git, action)?;
++    if matches!(manifest.journal.kind, JournalKind::Adoption) {
++        if recovery_archives(git)?.iter().any(|archive| archive.action == action && archive.manual_only) {
++            return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
++        }
++    } else if let Some(publication) = manifest.journal.publication.filter(|_| matches!(manifest.journal.kind, JournalKind::Install)) {
++        let target = git.ref_target(&publication.reference)?;
++        if matches!(target.as_deref(), Some(tip) if tip == publication.old || tip == publication.new) {
++            return Err(ActionError::refused(super::RefusalReason::InvalidInput,
++                "the publication target still matches the archive; use Recover or Discard instead"));
++        }
++    } else {
+         return Err(ActionError::refused(super::RefusalReason::RecoveryManual, "this recovery archive is manual only"));
+     }
+     begin();
+     resolve_recovery_archive(git, action)
+ }
+ 
+ /// Discard an unfinished delivery whose target ref never advanced. The first call returns the
+ /// paths it would reset; only a second, confirmed call writes. Every journal path must still hold
+@@ -3609,17 +3617,17 @@ pub fn discard_publication_archive_tracked(
+     git: &Git,
+     action: &str,
+     confirm: bool,
+     guard: impl FnOnce() -> Result<(), (super::RefusalReason, String)>,
+     begin: impl FnOnce(),
+ ) -> Result<DiscardOutcome, ActionError> {
+     format::safe_id(action)?;
+     let _lock = Lock::acquire(git)?;
+-    require_checkout_idle(git, CheckoutAdmission::Recovery)?;
++    require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+     let (_directory, manifest) = load_archive_manifest(git, action)?;
+     if !matches!(manifest.journal.kind, JournalKind::Install) {
+         return Err(ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"));
+     }
+     let publication = manifest.journal.publication.clone()
+         .ok_or_else(|| ActionError::refused(super::RefusalReason::RecoveryNotDelivery, "this recovery archive is not an unfinished delivery"))?;
+     guard().map_err(|(reason, message)| ActionError::refused(reason, message))?;
+     let journal = &manifest.journal;
+@@ -5337,24 +5345,30 @@ pub(super) mod tests {
+         // index install, not that temporary read.
+         super::super::git::set_test_fail_command_after("read-tree", usize::from(!first_baseline));
+         assert!(WorkItems::apply_init(&plan).is_err());
+         let retry = WorkItems::plan_init(&root).unwrap();
+         assert!(retry.create_baseline, "setup appeared ready after the index install failed");
+         assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
+ 
+         // The other interruption point is after the index is installed, before advancing HEAD.
++        let index_before = git.text(&["ls-files", "--stage"]).unwrap();
+         super::super::git::set_test_fail_command_after("update-ref", 0);
+         assert!(WorkItems::apply_init(&retry).is_err());
+         assert_eq!(git.ref_target("refs/heads/main").unwrap(), head);
++        let index_after = git.text(&["ls-files", "--stage"]).unwrap();
++        let newer = b"a newer save before retrying setup\n";
++        std::fs::write(&design, newer).unwrap();
+         let retry = WorkItems::plan_init(&root).unwrap();
+         assert!(retry.create_baseline);
+         WorkItems::apply_init(&retry).unwrap();
++        assert_eq!(index_after, index_before, "setup left its own staged entries behind");
+ 
+         let baseline = git.resolve("HEAD").unwrap();
++        assert_eq!(git.blob(&baseline, "Box.sc").unwrap().unwrap(), newer);
+         assert_eq!(git.parents(&baseline).unwrap(), head.into_iter().collect::<Vec<_>>());
+         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&baseline).unwrap());
+         assert!(!WorkItems::plan_init(&root).unwrap().create_baseline);
+         std::fs::write(&design, b"saved after completing setup\n").unwrap();
+         let snapshot = snapshot_saved(&design).unwrap().unwrap();
+         assert!(matches!(record_saved(&git, &snapshot, "Save"), RecordOutcome::Recorded { .. }));
+     }
+ 
+@@ -6445,16 +6459,117 @@ pub(super) mod tests {
+         let recovery = git.private(&format!("recovery/{action}")).unwrap();
+         archive_action(&git, &journal, &journal_path, &backups, &staging, &recovery).unwrap();
+         if move_ref {
+             git.text(&["update-ref", "refs/heads/main", &new, &old]).unwrap();
+         }
+         (owner, root, git, action, old_bytes, new_bytes)
+     }
+ 
++    #[test]
++    fn archive_discard_waits_for_the_newer_journal() {
++        let (_owner, root, git, archive, old, _) = archived_publication_fixture("discard-journal", false);
++        git.text_without_hooks(&["read-tree", "--reset", "-u", "HEAD"]).unwrap();
++        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
++        let journal_bytes = std::fs::read(&newer).unwrap();
++        let manifest = git.private_read_path("recovery").join(&archive).join("action.json");
++        let archive_bytes = std::fs::read(&manifest).unwrap();
++        without_checkout_writes(&git, || {
++            let result = discard_publication_archive(&git, &archive, true, || Ok(()));
++            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
++        });
++        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
++        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
++        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
++        assert!(!newer.exists());
++        assert!(matches!(discard_publication_archive(&git, &archive, true, || Ok(())).unwrap(), DiscardOutcome::Discarded { .. }));
++        assert_eq!(std::fs::read(root.join("Box.sc")).unwrap(), old);
++    }
++
++    #[test]
++    fn archive_restore_waits_for_the_newer_journal() {
++        let (_owner, root, design) = scratch_project("restore-journal");
++        let git = Git::open(&root).unwrap();
++        let original = std::fs::read(&design).unwrap();
++        let mut session = solidcraft_engine::Session::default();
++        session.execute("solid.box", &serde_json::json!({"length": 2, "width": 3, "height": 4})).unwrap();
++        let saved = solidcraft_engine::io::write_design(&session.doc);
++        assert_ne!(saved, original);
++        std::fs::write(&design, &saved).unwrap();
++        crashed_adoption(&git, &root, &design, "adoption-journal");
++        std::fs::write(&design, original).unwrap();
++        let outcomes = recover(&git).unwrap();
++        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
++        let manifest = directory.join("action.json");
++        let archive_bytes = std::fs::read(&manifest).unwrap();
++        let RestoreOutcome::ConfirmationRequired { files } = restore_recovery_archive(&git, archive, false, None, || Ok(())).unwrap()
++            else { panic!("the archive requires a reviewed replacement") };
++        let pins = files.into_iter().map(|file| (file.path, file.current_sha256)).collect();
++        let newer = write_adoption_fixture(&git, "newer", "Later.sc", b"later saved bytes");
++        let journal_bytes = std::fs::read(&newer).unwrap();
++        without_checkout_writes(&git, || {
++            let result = restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(()));
++            assert!(matches!(result, Err(ActionError::Git(GitError::InterruptedAction(_)))), "{result:?}");
++        });
++        assert_eq!(std::fs::read(&newer).unwrap(), journal_bytes);
++        assert_eq!(std::fs::read(&manifest).unwrap(), archive_bytes);
++        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Manual { action, .. }] if action == "newer"));
++        assert!(!newer.exists());
++        assert!(matches!(restore_recovery_archive(&git, archive, true, Some(&pins), || Ok(())).unwrap(), RestoreOutcome::Restored { .. }));
++        assert_eq!(std::fs::read(design).unwrap(), saved);
++    }
++
++    #[test]
++    fn keep_releases_a_publication_archive_after_a_later_save_moves_the_target() {
++        let (_owner, root, design) = scratch_project("keep-moved-archive");
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let payload = b"restored history payload\n";
++        let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(payload.to_vec()))]).unwrap();
++        let revision = git.commit_object(&tree, &[base.clone()], "restore source").unwrap();
++        let status = std::process::Command::new(std::env::current_exe().unwrap())
++            .args(["--ignored", "--exact", "work_items::action::tests::interrupt_publication_child"])
++            .env("INTCAD_TEST_ACTION_ROOT", &root)
++            .env("INTCAD_TEST_PUBLICATION_REVISION", &revision)
++            .env("INTCAD_TEST_ACTION_STOP", "publication-ref")
++            .status().unwrap();
++        assert_eq!(status.code(), Some(77));
++        let landed = git.resolve("HEAD").unwrap();
++        assert_ne!(landed, base);
++        let unrelated = root.join("unrelated.txt");
++        std::fs::write(&unrelated, b"blocks verification").unwrap();
++        let outcomes = recover(&git).unwrap();
++        let [Recovery::Manual { action: archive, directory }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
++        assert_eq!(std::fs::read(archived_label(directory, "new", payload)).unwrap(), payload);
++
++        std::fs::remove_file(unrelated).unwrap();
++        std::fs::write(&design, b"a later saved design\n").unwrap();
++        let snapshot = snapshot_saved(&design).unwrap().unwrap();
++        let RecordOutcome::Recorded { commit, .. } = record_saved(&git, &snapshot, "Later save")
++            else { panic!("the save must advance the target after the archive") };
++        assert_ne!(commit, landed);
++        assert!(recover(&git).unwrap().is_empty(), "recovery cannot verify the advanced target as the archived tip");
++        assert!(matches!(
++            discard_publication_archive(&git, archive, true, || Ok(())),
++            Err(ActionError::Refused { reason: crate::work_items::RefusalReason::DeliveryMoved, .. })
++        ));
++        let target = "refs/heads/main";
++        assert!(matches!(require_no_publication_archive(&git, target),
++            Err(ActionError::Git(GitError::InterruptedAction(_)))));
++
++        let manifest = std::fs::read(directory.join("action.json")).unwrap();
++        without_checkout_writes(&git, || keep_recovery_archive(&git, archive).unwrap());
++        assert!(!directory.exists());
++        let resolved = git.private_read_path("recovery").join("resolved").join(archive);
++        assert_eq!(std::fs::read(resolved.join("action.json")).unwrap(), manifest);
++        assert_eq!(std::fs::read(archived_label(&resolved, "new", payload)).unwrap(), payload);
++        assert_eq!(git.resolve(target).unwrap(), commit);
++        require_no_publication_archive(&git, target).unwrap();
++    }
++
+     #[test]
+     fn archived_publication_recovery_rolls_back_a_crlf_checkout_or_completes_a_moved_ref() {
+         for move_ref in [false, true] {
+             let (_owner, root, git, action, old_bytes, new_bytes) = archived_publication_fixture("archived-crlf", move_ref);
+             let item = ".intcad/work-items/abc/item.json";
+             let expected_item = b"{\n  \"v\": 1,\n  \"id\": \"abc\"\n}\n";
+             let outcomes = recover(&git).unwrap();
+             if move_ref {
+@@ -7150,17 +7265,17 @@ pub(super) mod tests {
+         std::fs::create_dir(&private).unwrap();
+         std::os::unix::fs::symlink(&outside, private.join("editor-state")).unwrap();
+         let error = super::super::panel_third::editor_storage(&git, "owner").unwrap_err();
+         assert!(error.contains("symlink") || error.contains("reparse"), "{error}");
+         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+     }
+ 
+     #[test]
+-    fn safe_path_refuses_platform_prefixes_control_and_git_components() {
++    fn windows_unsafe_names_and_other_unsafe_path_components_are_refused() {
+         for path in [
+             "",
+             "/absolute",
+             "C:/x",
+             "a/C:/x",
+             "\\\\server\\share",
+             "a\\b",
+             "a//b",
+@@ -7178,25 +7293,54 @@ pub(super) mod tests {
+             "lpt0",
+             "CONIN$",
+             "CONOUT$.txt",
+             "CLOCK$",
+             "COM¹.sc",
+             "LPT²",
+             "a/",
+             "a/\u{1}b",
++            "a:b.sc",
++            "a<b.sc",
++            "a>b.sc",
++            "a\"b.sc",
++            "a|b.sc",
++            "a?b.sc",
++            "a*b.sc",
++            "GIT~1/config",
+         ] {
+             assert!(safe_path(path).is_err(), "{path:?} must be refused");
+         }
+         for path in ["Box.sc", "designs/Part 1.sc", ".intcad/project.toml", "a/..b/c"] {
+             assert!(safe_path(path).is_ok(), "{path:?} must be accepted");
+         }
+-        // A colon is an ordinary character on Unix; only Windows reinterprets it.
+-        let colon = safe_path("a:b.sc").is_ok();
+-        assert_eq!(colon, !cfg!(windows), "a:b.sc follows the platform's colon rule");
++        assert!(safe_path(&format!("{}Box.sc", "x/".repeat(32))).is_err());
++        assert!(safe_path(&"x".repeat(1025)).is_err());
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn windows_unsafe_name_is_saved_but_cannot_enter_history() {
++        let (_owner, root, design) = scratch_project("nonportable-design-name");
++        let git = Git::open(&root).unwrap();
++        let saved = root.join("a:b.sc");
++        let bytes = std::fs::read(design).unwrap();
++        std::fs::write(&saved, &bytes).unwrap();
++        without_checkout_writes(&git, || {
++            assert!(matches!(snapshot_saved(&saved), Err(ActionError::Path(path)) if path == "a:b.sc"));
++        });
++        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
++
++        git.text(&["update-ref", "-d", "refs/heads/main"]).unwrap();
++        git.text_without_hooks(&["read-tree", "--empty"]).unwrap();
++        std::fs::write(root.join("a?b.sc"), bytes).unwrap();
++        assert!(matches!(
++            crate::work_items::WorkItems::plan_init_with_paths(&root, &["a?b.sc".into()]),
++            Err(crate::work_items::StoreError::Action(ActionError::Path(path))) if path == "a?b.sc"
++        ));
+     }
+ 
+     #[test]
+     fn record_saved_rechecks_that_the_path_is_a_design_file() {
+         let (_parent, root, _) = scratch_project("adopt-not-design");
+         let git = Git::open(&root).unwrap();
+         std::fs::write(root.join(".intcad/project.toml"), b"schema_version = 1\nid = \"x\"\nname = \"edited\"\n").unwrap();
+         let snapshot = SavedSnapshot {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index f942badc..785709ec 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -264,16 +264,19 @@ fn deliver_with_review_tracked(
+     if target_tip != confirm.target {
+         return Err(DeliveryError::Stale {
+             reference: target_ref.clone(),
+             expected: confirm.target.clone(),
+             found: target_tip,
+         });
+     }
+     let frozen = read_review(&git, confirm, &target_ref)?;
++    for path in super::action::checkout_write_set(&git, &target_tip, &frozen.tree)? {
++        safe_path(&path)?;
++    }
+     if let Some(shown) = shown {
+         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
+             return Err(DeliveryError::Invalid("the stored review does not match the delivery candidate shown in Tickets".into()));
+         }
+         for reference in [&target_ref, &frozen.source_ref, &format!("refs/intcad/candidates/{}", confirm.review)] {
+             if git.output(&["symbolic-ref", "--quiet", reference])?.status.code() != Some(1) {
+                 return Err(DeliveryError::Invalid(format!("`{reference}` is no longer a direct ref")));
+             }
+@@ -1160,16 +1163,37 @@ mod delivery_tests {
+         refuse_during_merge(&|| revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap_err());
+         let undone = revert(&root, &confirm.target_ref, &delivered.commit, Some(1)).unwrap();
+         assert_ne!(undone, delivered.commit);
+         let paths = ["Box.sc".into()];
+         refuse_during_merge(&|| restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap_err());
+         assert!(restore(&root, &confirm.target_ref, &delivered.commit, &paths, "Restore Box").unwrap().recorded);
+     }
+ 
++    #[test]
++    #[cfg(target_os = "linux")]
++    fn windows_unsafe_name_in_a_task_cannot_be_delivered_to_an_unchecked_target() {
++        let (_owner, root, git, mut confirm) = fixture();
++        let task = WorkItems::task_ref_for(&confirm.item);
++        let path = "a:b.sc";
++        let tree = git.tree_from(Some(&confirm.source), &[(path.into(), Some(b"legacy bytes".to_vec()))]).unwrap();
++        confirm.source = git.commit_object(&tree, &[confirm.source.clone()], "old task path").unwrap();
++        git.text(&["update-ref", &task, &confirm.source]).unwrap();
++        confirm.target_ref = "refs/heads/release".into();
++        git.text(&["update-ref", &confirm.target_ref, &confirm.target]).unwrap();
++        let candidate = integrate::Integration::start(&root, &task, "release").unwrap()
++            .finish_review(Some(&confirm.item), "legacy path review").unwrap();
++        confirm.candidate = candidate.tree;
++        confirm.review = candidate.review;
++        super::super::action::tests::without_checkout_writes(&git, || {
++            let result = deliver(&root, &confirm, "owner", "approved");
++            assert!(matches!(&result, Err(DeliveryError::Invalid(message)) if message.contains(path)), "{result:?}");
++        });
++    }
++
+     #[test]
+     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
+         let (_parent, root, git, confirm) = fixture();
+         let base = git.resolve("refs/heads/main").unwrap();
+         let mut changed = solidcraft_engine::Session::default();
+         changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
+         std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+ 
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 22009fd9..e70576d6 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1670,17 +1670,17 @@ impl Panel {
+             self.require_delivery_target_unheld(comparison.target_ref()).map_err(ComparisonFailure::from_page)?;
+         }
+         self.active_comparison(context, id).map_err(|message| ComparisonFailure::from_string(super::RefusalReason::ComparisonClosed, message))?
+             .confirm_delivery(&root, target_tip, tree, actor)
+     }
+ 
+     fn require_delivery_target_unheld(&self, target: &str) -> Result<(), PageError> {
+         if self.checkout_root().is_some_and(|root| self.uncertain_delivery_targets.contains(&(root, target.to_owned()))) {
+-            return Err(PageError::interrupted("a delivery change may have been recorded; recover it before starting a new delivery"));
++            return Err(PageError::unverified_record("a delivery change may have been recorded; recover it before starting a new delivery"));
+         }
+         Ok(())
+     }
+ 
+     /// The checkout owned by this panel's current comparison.
+     pub fn comparison_root(&self, context: &str, id: &str) -> Option<&Path> {
+         self.comparison_matches(context, Some(id)).then_some(self.root.as_deref()).flatten()
+     }
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index b4e13f52..050ff137 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -484,59 +484,28 @@ fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome
+         return Err(Stale);
+     }
+     // History can always be read while checked out; a write review may target this window's
+     // own checkout, but not another worktree's.
+     require_delivery_target(&read, &request.target)?;
+     Ok(Review { view })
+ }
+ 
+-fn safe_path(path: &str) -> Result<(), GitError> {
+-    let valid = path.len() <= 1024
+-        && path.split('/').count() <= 32
+-        && path.split('/').all(|component| {
+-            let leaf = component
+-                .split('.')
+-                .next()
+-                .unwrap_or_default()
+-                .to_ascii_uppercase();
+-            !component.is_empty()
+-                && !matches!(component, "." | "..")
+-                && !component.eq_ignore_ascii_case(".git")
+-                && !component.eq_ignore_ascii_case("git~1")
+-                && !component.ends_with(['.', ' '])
+-                && !matches!(leaf.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+-                && !["COM", "LPT"].iter().any(|prefix| {
+-                    leaf.strip_prefix(prefix).is_some_and(|tail| {
+-                        matches!(
+-                            tail,
+-                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+-                        )
+-                    })
+-                })
+-                && !component
+-                    .chars()
+-                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
+-        });
+-    if !valid {
+-        return Err(invalid(
+-            "the selected path is not a supported literal file path",
+-        ));
+-    }
+-    Ok(())
++fn safe_path(path: &str) -> Result<(), DeliveryChangeOutcome> {
++    action::safe_path(path).map_err(|error| refused(super::RefusalReason::InvalidInput, error.to_string()))
+ }
+ 
+ fn is_regular(file: &DeliveryFile) -> bool {
+     matches!(file.mode.as_str(), "100644" | "100755")
+ }
+ 
+-fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), GitError> {
++fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), DeliveryChangeOutcome> {
+     safe_path(&entry.path)?;
+     if !entry.before.iter().chain(&entry.after).all(is_regular) {
+-        return Err(invalid(format!("`{}` is not a regular file", entry.path)));
++        return Err(invalid(format!("`{}` is not a regular file", entry.path)).into());
+     }
+     Ok(())
+ }
+ 
+ fn regular_file(git: &Git, commit: &str, path: &str) -> Result<Option<DeliveryFile>, GitError> {
+     for (end, _) in path.match_indices('/') {
+         if git
+             .tree_entry(commit, &path[..end])?
+@@ -1327,9 +1296,40 @@ mod tests {
+         super::super::git::reset_test_spawn_count();
+         let outcome = publish(&git, prepared);
+         let publish_spawns = super::super::git::test_spawn_count();
+         eprintln!("undo prepare spawns: {prepare_spawns} publish spawns: {publish_spawns}");
+         assert!(matches!(outcome, DeliveryChangeOutcome::Recorded { .. }), "{outcome:?}");
+         assert!(prepare_spawns > 0 && prepare_spawns <= 48, "undo prepare spawn count grew: {prepare_spawns}");
+         assert!(publish_spawns > 0 && publish_spawns <= 51, "undo publish spawn count grew: {publish_spawns}");
+     }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn windows_unsafe_name_in_old_history_is_explicitly_refused_for_undo_and_restore() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let path = "a:b.sc";
++        let tree = git.tree_from(Some(&base), &[(path.into(), Some(b"legacy bytes".to_vec()))]).unwrap();
++        let delivery = git.commit_object(&tree, &[base.clone()], "legacy delivery").unwrap();
++        let target = "refs/heads/legacy";
++        git.text(&["update-ref", target, &delivery]).unwrap();
++        let request = Request {
++            id: "test".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: target.into(), tip: delivery.clone(), commit: delivery,
++            receipt_path: "path".into(), receipt_parent: base, receipt_undone: false,
++            actor: "actor".into(), operation: DeliveryChange::Undo,
++        };
++        action::tests::without_checkout_writes(&git, || {
++            for operation in [DeliveryChange::Undo,
++                DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: path.into() }]
++            {
++                let request = Request { operation, ..request.clone() };
++                let Err(DeliveryChangeOutcome::Refused { error, .. }) = preview(&git, &request)
++                    else { panic!("the legacy path must be refused before publication") };
++                assert_eq!(error.refusal(), Some(crate::work_items::RefusalReason::InvalidInput));
++                assert_eq!(error.action(), crate::work_items::Action::None);
++                assert!(error.details().contains(path) && error.details().contains("not a safe repository-relative path"), "{error}");
++            }
++        });
++    }
+ }
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 094eb2ac..7d96a0ee 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -516,17 +516,17 @@ impl WorkItems {
+                     return Err(StoreError::NotAProject(format!("`{path}` changed after the preview")));
+                 }
+                 selected.push((path.clone(), file.mode, git.write_blob(&bytes)?));
+             }
+             let branch = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
+             if plan.target_ref.as_deref() != Some(branch.as_str()) {
+                 return Err(StoreError::NotAProject("the target branch changed after the preview".into()));
+             }
+-            let (tree, message, old) = if let Some(parent) = head.as_deref() {
++            let (tree, message, old, staged_baseline) = if let Some(parent) = head.as_deref() {
+                 // Existing history: commit exactly the previewed project files on top of HEAD.
+                 // Anything else dirty in the repository refuses with the list; no other path is
+                 // ever part of this commit.
+                 let tree = git.tree_with_base(parent, &selected)?;
+                 let staged_baseline = init_index_matches(&git, &tree)?;
+                 let status = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+                 let unexpected: Vec<_> = status
+                     .into_iter()
+@@ -534,41 +534,49 @@ impl WorkItems {
+                         !plan.baseline_files.contains_key(&entry.path)
+                             || !(matches!(entry.code.as_str(), " M" | "??")
+                                 || staged_baseline && matches!(entry.code.as_str(), "M " | "A "))
+                     })
+                     .collect();
+                 if !unexpected.is_empty() {
+                     return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
+                 }
+-                (tree, "Commit the project files\n", Some(parent.to_string()))
++                (tree, "Commit the project files\n", Some(parent.to_string()), staged_baseline)
+             } else {
+                 let tree = git.baseline_tree(&selected)?;
+                 let staged_baseline = init_index_matches(&git, &tree)?;
+                 let status = git.status()?;
+                 if status.iter().any(|entry| !(entry.code == "??" || staged_baseline && entry.code == "A "))
+                     || !staged_baseline && !git.text(&["ls-files", "-z"])?.is_empty()
+                 {
+                     return Err(StoreError::NotAProject("the index already contains staged files; commit or review them before initializing Work Items".into()));
+                 }
+-                (tree, "Initialize the project baseline\n", None)
++                (tree, "Initialize the project baseline\n", None, staged_baseline)
+             };
+             let commit = git.commit_object(&tree, old.as_slice(), message)?;
+-            // Install and verify the index before advertising the baseline in history. If the
+-            // ref did not advance, the next preview still shows these project files. Its
+-            // confirmation accepts the already staged tree only if it exactly matches that plan.
+-            git.text_without_hooks(&["read-tree", &tree])?;
++            // Install and verify the index before advertising the baseline in history.
++            if !staged_baseline {
++                git.text_without_hooks(&["read-tree", &tree])?;
++            }
+             if !init_index_matches(&git, &tree)? {
+                 return Err(GitError::OtherChanges("the index does not match the reviewed project baseline".into()).into());
+             }
+-            git.update_ref(&super::git::RefUpdate {
++            let update = super::git::RefUpdate {
+                 name: branch,
+-                old: old.unwrap_or_else(|| "0".repeat(commit.len())),
++                old: old.clone().unwrap_or_else(|| "0".repeat(commit.len())),
+                 new: commit,
+-            })?;
++            };
++            if let Err((error, unchanged)) = action::update_ref_checked(&git, &update) {
++                if unchanged && !staged_baseline {
++                    rollback_setup_index(&git, old.as_deref(), &selected).map_err(|restore| {
++                        ActionError::Verification(format!("setup failed ({error}) and its index entries could not be restored ({restore})"))
++                    })?;
++                }
++                return Err(error.into());
++            }
+         } else if identity.is_none() {
+             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
+             // the identity-only form must be usable precisely when a write is refused for a
+             // missing name and email, so writing the identity does not demand a clean tree.
+             let dirty = git.blocking_status().map_err(|error| GitError::CheckoutRead(error.to_string()))?;
+             if !dirty.is_empty() {
+                 return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
+             }
+@@ -929,16 +937,39 @@ fn init_index_matches(git: &Git, tree: &str) -> Result<bool, GitError> {
+     let output = git.output(&["diff-index", "--cached", "--quiet", "--ignore-submodules=none", tree, "--"])?;
+     match output.status.code() {
+         Some(0) => Ok(true),
+         Some(1) => Ok(false),
+         _ => Err(GitError::CheckoutRead(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+     }
+ }
+ 
++fn rollback_setup_index(
++    git: &Git, old: Option<&str>, selected: &[(String, String, String)],
++) -> Result<(), ActionError> {
++    for (path, mode, object) in selected {
++        if !action::staged_entry(git, path)?.is_some_and(|(found_mode, found_object, stage)| {
++            stage == 0 && found_mode == *mode && found_object == *object
++        }) {
++            // An outside tool may have staged something else since setup installed its tree.
++            continue;
++        }
++        let before = match old {
++            Some(base) => git.tree_entry(base, path)?,
++            None => None,
++        };
++        if let Some((mode, object)) = before {
++            git.text_without_hooks(&["update-index", "--add", "--cacheinfo", &mode, &object, path])?;
++        } else {
++            git.text_without_hooks(&["update-index", "--force-remove", "--", path])?;
++        }
++    }
++    Ok(())
++}
++
+ fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[String]) -> Result<BTreeSet<String>, StoreError> {
+     let mut paths = BTreeSet::from([".intcad/project.toml".into(), ".intcad/ci.toml".into()]);
+     paths.extend(project.manifest().designs.iter().cloned());
+     if !project.ci().data.file.is_empty() {
+         paths.insert(project.ci().data.file.clone());
+     }
+     for path in [".intcad/.gitignore", ".intcad/critical.toml", ".intcad/tickets.toml", "requirements.md", "design-intent.md"] {
+         match std::fs::symlink_metadata(root.join(path)) {
+@@ -949,19 +980,17 @@ fn baseline_paths(root: &Path, project: &crate::project::Project, extra: &[Strin
+     }
+     paths.extend(extra.iter().cloned());
+     Ok(paths)
+ }
+ 
+ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreError> {
+     action::safe_path(path)?;
+     let normalized = path.to_ascii_lowercase();
+-    if path.contains(':')
+-        || normalized.split('/').any(|component| component.is_empty() || component == "." || component == ".." || component == ".git")
+-        || [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
++    if [".intcad/cache", "cache"].iter().any(|cache| normalized == *cache || normalized.strip_prefix(cache).is_some_and(|tail| tail.starts_with('/')))
+     {
+         return Err(StoreError::NotAProject(format!("`{path}` cannot be selected for the project baseline")));
+     }
+     let mut file = root.to_path_buf();
+     let mut parts = Path::new(path).components().peekable();
+     while let Some(part) = parts.next() {
+         let std::path::Component::Normal(name) = part else {
+             return Err(StoreError::NotAProject(format!("`{path}` is not a project-relative file")));

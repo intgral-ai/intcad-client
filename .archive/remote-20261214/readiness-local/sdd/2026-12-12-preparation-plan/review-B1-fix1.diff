@@ -1,0 +1,63 @@
+# Review package: f61dc1d..e468b85
+
+## Commits
+e468b85 Assert prepared definition lock results after Git exits (#165)
+
+## Files changed
+ desktop/crates/project/src/work_items/git.rs | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index b7c280c..1b4cda2 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -1234,32 +1234,44 @@ mod tests {
+ 
+     #[test]
+     fn prepared_definition_transaction_holds_the_head_and_base_locks() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let reference = "refs/heads/main";
+         let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
+         git.text(&["branch", "other"]).unwrap();
+         let update = RefUpdate { name: "refs/heads/task/new".into(), new: next.clone(), old: "0".repeat(base.len()) };
++        // Assert only after publish_definition_ref has waited for the Git child.
++        let mut attempts = None;
+         let external_result = git.publish_definition_ref(&update, &base, || {
+-            assert!(git.text(&["symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
+-            assert!(git.text(&["update-ref", reference, &next, &base]).is_err());
++            attempts = Some((
++                git.output(&["symbolic-ref", "HEAD", "refs/heads/other"]),
++                git.output(&["update-ref", reference, &next, &base]),
++            ));
+             // Refuse after prepare: closing without commit must discard the update.
+             Err(GitError::Repository("simulated refusal before commit".into()))
+         });
++        let (switch, advance) = attempts.expect("the transaction prepared");
++        assert!(!switch.unwrap().status.success(), "Git switched the locked HEAD");
++        assert!(!advance.unwrap().status.success(), "Git advanced the locked base");
+         assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
+         assert_eq!(git.ref_target(&update.name).unwrap(), None);
+         assert_eq!(git.resolve(reference).unwrap(), base);
+         git.text(&["update-ref", reference, &next, &base]).unwrap();
+-        assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
+-            Err(DefinitionRefError::BeforeCommit(_))));
++        let mut prepared = false;
++        let moved_result = git.publish_definition_ref(&update, &base, || {
++            prepared = true;
++            Err(GitError::Repository("unexpected prepare after base moved".into()))
++        });
++        assert!(!prepared, "a moved base must not prepare");
++        assert!(matches!(moved_result, Err(DefinitionRefError::BeforeCommit(_))));
+         assert_eq!(git.ref_target(&update.name).unwrap(), None);
+     }
+ 
+     #[test]
+     fn prepared_definition_edit_prevents_a_current_worktree_switch() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let name = "refs/heads/task/edit";
+         git.text(&["branch", "task/edit"]).unwrap();

@@ -1,0 +1,352 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 65da6c20..f515e151 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4647,6 +4647,33 @@ fn window_work_inbox_budget_retains_read_goals() {
+     assert_eq!(limited["readLimited"], true);
+ }
+ 
++#[test]
++fn window_work_inbox_budget_retries_timeout_without_ref_change() {
++    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human, test_final_probe_timeout};
++
++    let mut host = Host::new("inbox-retry-timeout");
++    let (goal, requirements, _) = inbox_records(&host);
++    let item = &requirements[0];
++    let before = host.git_text(&["for-each-ref"]);
++    inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    test_final_probe_timeout(&mut host.app, &host.ctx);
++    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    assert_eq!(limited["readLimited"], true);
++    let response = |inbox: &Value| {
++        let request = inbox["requests"].as_array().unwrap().iter().find(|row| row["item"] == *item).unwrap();
++        HumanResponse {
++            generation: inbox["generation"].as_u64().unwrap(), item: item.clone(), goal: goal.clone(),
++            seen: request["seen"].as_str().unwrap().to_owned(), action: HumanAction::Confirm,
++        }
++    };
++    assert_eq!(apply_human(&mut host.app, response(&limited)), Err(ResponseError::Unavailable));
++    let recovered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["readLimited"] == false);
++    assert_eq!(host.git_text(&["for-each-ref"]), before);
++    apply_human(&mut host.app, response(&recovered)).unwrap();
++    let confirmed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == *item);
++    assert!(confirmed["lastResponse"]["error"].is_null(), "{confirmed}");
++}
++
+ #[test]
+ fn window_work_inbox_budget_only_blocks_the_incomplete_goal() {
+     use std::{io::Write, process::{Command, Stdio}};
+@@ -4739,7 +4766,7 @@ fn window_work_inbox_records_outcome_after_redirect() {
+ 
+ #[test]
+ fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
+-    use intcad_project::work_items::{deliver, format::{self, Event, Item}};
++    use intcad_project::work_items::deliver;
+     let mut host = Host::new("inbox-outcome-order");
+     let goal = inbox_goal(&host, "Deliver twice");
+     let store = WorkItems::open(&host.root).unwrap();
+@@ -4747,31 +4774,10 @@ fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
+     let base = host.git_text(&["rev-parse", "main"]);
+     let base_tree = git.commit_tree(&base).unwrap();
+     let source = store.load(&goal).unwrap().tip;
+-    // A fixed clock makes all three verified events tie on their displayed time.
+-    let commit = |tree: &str, parents: &[&str], message: &str| {
+-        let mut command = std::process::Command::new("git");
+-        command.current_dir(&host.root).args(["commit-tree", tree, "-m", message])
+-            .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+-            .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
+-        for parent in parents { command.args(["-p", parent]); }
+-        let output = command.output().unwrap();
+-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+-    };
+-    let delivery = |parent: &str, source: &str, id: &str, actor: &str| {
+-        let tree = git.commit_tree(source).unwrap();
+-        let mut receipt = Event::new("delivery", actor.into(), None);
+-        receipt.extra = serde_json::from_value(json!({
+-            "target":parent,"target_ref":"refs/heads/main","item":goal,"source":source,"candidate":tree,
+-        })).unwrap();
+-        let path = Item::event_path(&goal, id);
+-        let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
+-        commit(&delivered_tree, &[parent, source], "Verified delivery fixture")
+-    };
+-    let first = delivery(&base, &source, "first", "alice");
+-    let undo = commit(&base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
+-    let revised_source = commit(&git.commit_tree(&source).unwrap(), &[&source], "New revision");
+-    let final_delivery = delivery(&undo, &revised_source, "second", "carol");
++    let first = timed_inbox_delivery(git, &goal, "main", &base, &source, "first", "alice");
++    let undo = timed_inbox_commit(git, &base_tree, &[&first], &format!("Undo first\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
++    let revised_source = timed_inbox_commit(git, &git.commit_tree(&source).unwrap(), &[&source], "New revision");
++    let final_delivery = timed_inbox_delivery(git, &goal, "main", &undo, &revised_source, "second", "carol");
+     host.git_text(&["update-ref", "refs/heads/main", &first, &base]);
+     let delivered = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+     assert_eq!(delivered["goals"][0]["outcome"]["actor"], "alice");
+@@ -4788,6 +4794,61 @@ fn window_work_inbox_orders_same_second_delivery_undo_and_delivery() {
+     assert_eq!(final_state["goals"][0]["outcome"]["actor"], "carol");
+ }
+ 
++fn timed_inbox_commit(git: &intcad_project::work_items::Git, tree: &str, parents: &[&str], message: &str) -> String {
++    let mut command = std::process::Command::new("git");
++    command.current_dir(git.root()).args(["commit-tree", tree, "-m", message])
++        .env("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
++        .env("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z");
++    for parent in parents { command.args(["-p", parent]); }
++    let output = command.output().unwrap();
++    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
++    String::from_utf8(output.stdout).unwrap().trim().to_owned()
++}
++
++fn timed_inbox_delivery(
++    git: &intcad_project::work_items::Git, goal: &str, branch: &str, parent: &str, source: &str, id: &str, actor: &str,
++) -> String {
++    use intcad_project::work_items::format::{self, Event, Item};
++    let tree = git.commit_tree(source).unwrap();
++    let mut receipt = Event::new("delivery", actor.into(), None);
++    receipt.extra = serde_json::from_value(json!({
++        "target":parent,"target_ref":format!("refs/heads/{branch}"),"item":goal,"source":source,"candidate":tree,
++    })).unwrap();
++    let path = Item::event_path(goal, id);
++    let delivered_tree = git.tree_from(Some(&tree), &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
++    timed_inbox_commit(git, &delivered_tree, &[parent, source], "Verified delivery fixture")
++}
++
++#[test]
++fn window_work_inbox_prefers_current_destination_in_same_second_redirect() {
++    for (old, current) in [("aaa", "zzz"), ("zzz", "aaa")] {
++        let mut host = Host::new("inbox-redirect-tie");
++        let goal = inbox_goal(&host, "Redirect");
++        let store = WorkItems::open(&host.root).unwrap();
++        let person = Actor::human("alice").unwrap();
++        let git = store.git();
++        let base = host.git_text(&["rev-parse", "main"]);
++        let tree = git.commit_tree(&base).unwrap();
++        host.git_text(&["branch", old]);
++        host.git_text(&["branch", current]);
++        let seen = store.load(&goal).unwrap().tip;
++        let source = store.set_delivery_target(&person, &goal, &seen, &format!("refs/heads/{old}")).unwrap().commit;
++        let first = timed_inbox_delivery(git, &goal, old, &base, &source, "first", "alice");
++        let undo = timed_inbox_commit(git, &tree, &[&first], &format!("Undo\n\nWork-Items-Reverts: {first}\nWork-Items-Actor: bob"));
++        host.git_text(&["update-ref", &format!("refs/heads/{old}"), &undo]);
++        let old_snapshot = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++        assert_eq!(old_snapshot["goals"][0]["outcome"]["kind"], "undone");
++
++        let redirected = store.set_delivery_target(&person, &goal, &source, &format!("refs/heads/{current}")).unwrap().commit;
++        let delivered = timed_inbox_delivery(git, &goal, current, &base, &redirected, "second", "carol");
++        host.git_text(&["update-ref", &format!("refs/heads/{current}"), &delivered]);
++        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["goals"][0]["target"]["name"] == current);
++        assert_eq!(inbox["goals"][0]["outcome"]["at"], old_snapshot["goals"][0]["outcome"]["at"]);
++        assert_eq!(inbox["goals"][0]["outcome"]["kind"], "delivered", "{old} → {current}: {inbox}");
++        assert_eq!(inbox["goals"][0]["outcome"]["destination"], current);
++    }
++}
++
+ #[test]
+ fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
+     use intcad_project::work_items::{integrate::Integration, kinds};
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 4f65f214..097218b1 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -162,14 +162,6 @@ pub struct Receipt {
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct History {
+     pub receipts: Vec<Receipt>,
+-    latest: Option<usize>,
+-}
+-
+-impl History {
+-    /// The receipt affected by the latest verified change on this destination's first parent.
+-    pub fn latest(&self) -> Option<&Receipt> {
+-        self.latest.and_then(|index| self.receipts.get(index))
+-    }
+ }
+ 
+ /// The earlier delivery of this exact source to a target, when history still holds it.
+@@ -671,8 +663,8 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
+     history_at(&git, item, target_ref, &tip)
+ }
+ 
+-/// Read delivery receipts at a captured target revision within the caller's evidence budget.
+-pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
++/// Read the receipt affected by the latest verified change on a captured target's first parent.
++pub fn latest_receipt_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Option<Receipt>, DeliveryError> {
+     format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     if !kinds::valid_delivery_target(target_ref)
+         || !matches!(tip.len(), 40 | 64) || !tip.bytes().all(|byte| byte.is_ascii_hexdigit())
+@@ -681,7 +673,8 @@ pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Re
+     }
+     let git = git.evidence_reads();
+     prepare_history_scan(&git, tip)?;
+-    history_at(&git, item, target_ref, tip)
++    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip)?;
++    Ok(latest.map(|index| receipts.swap_remove(index)))
+ }
+ 
+ /// Index event paths once per destination tip. The index only skips empty histories;
+@@ -782,6 +775,11 @@ fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
+ }
+ 
+ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
++    let (receipts, _) = receipts_at(git, item, target_ref, tip)?;
++    Ok(History { receipts })
++}
++
++fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
+     let dir = format::Item::event_dir(item);
+     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
+     let mut receipts = Vec::new();
+@@ -838,7 +836,7 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+         }
+     }
+     let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts)? };
+-    Ok(History { receipts, latest })
++    Ok((receipts, latest))
+ }
+ 
+ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<Option<usize>, DeliveryError> {
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 5bbef793..9d94d72b 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -9,6 +9,7 @@ use serde::Serialize;
+ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
+ 
+ const RECHECK: Duration = Duration::from_secs(2);
++const LIMITED_RECHECK: Duration = Duration::from_secs(10);
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -178,6 +179,26 @@ impl State {
+ 
+ type Refs = Vec<(String, String)>;
+ 
++/// Feed the owner the projection a worker would return if only its final ref probe timed out.
++#[cfg(feature = "test-support")]
++#[doc(hidden)]
++pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
++    let state = &mut app.tickets.work_items_inbox;
++    let (send, read) = mpsc::channel();
++    send.send(Ok(Some(Projection {
++        refs: state.refs.clone().expect("the fixture needs a completed projection"),
++        goals: state.snapshot.goals.iter().map(|goal| GoalProgress {
++            write_ready: false, ..goal.clone()
++        }).collect(),
++        requests: state.snapshot.requests.clone(),
++        unknown: state.snapshot.unknown,
++        limited: true,
++        spawn_count: state.snapshot.test_spawn_count,
++    }))).unwrap();
++    state.reading = Some((state.snapshot.generation, read));
++    poll(app, ctx);
++}
++
+ struct Projection {
+     refs: Refs,
+     goals: Vec<GoalProgress>,
+@@ -309,14 +330,16 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                     if data.limited {
+                         suppress_success(&mut state.snapshot);
+                     }
+-                    state.refs = Some(data.refs);
++                    // An unchanged ref list does not prove that a timed-out read is now complete.
++                    state.refs = (!data.limited).then_some(data.refs);
+                 }
+                 Ok(Ok(None)) => {}
+                 result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
+             }
+         }
+         state.reading = None;
+-        state.next = Some(Instant::now() + RECHECK);
++        let delay = if state.snapshot.read_limited { LIMITED_RECHECK } else { RECHECK };
++        state.next = Some(Instant::now() + delay);
+     }
+     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
+     let now = Instant::now();
+@@ -332,7 +355,12 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             read_failed(state, false);
+         }
+     }
+-    ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
++    let delay = if state.reading.is_some() {
++        Duration::from_millis(50)
++    } else {
++        state.next.map_or(RECHECK, |next| next.saturating_duration_since(now))
++    };
++    ctx.request_repaint_after(delay);
+ }
+ 
+ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
+@@ -466,7 +494,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+         if goal_spec.is_some() && target.is_none() && !destinations_limited {
+             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
+         }
+-        let outcome = match recorded_outcome(git, &item.id, &found.tip, &targets, &history) {
++        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref(), &targets, &history) {
+             Ok(outcome) => outcome,
+             Err(error) => {
+                 limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
+@@ -523,48 +551,41 @@ fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind,
+ }
+ 
+ fn recorded_outcome(
+-    git: &Git, goal: &str, tip: &str, targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
++    git: &Git, goal: &str, tip: &str, current: Option<&DeliveryTarget>,
++    targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
+ ) -> Result<Option<RecordedOutcome>, CheckError> {
+     let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter().rev().take(1)
+         .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
+     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
+-        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
++        let receipt = deliver::latest_receipt_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
+             deliver::DeliveryError::Git(error) => CheckError::Git(error),
+             _ => CheckError::Format(error.to_string()),
+         })?;
+-        if let Some(receipt) = history.latest() {
+-            if let Some(commit) = &receipt.undo_change {
+-                let message = git.text(&["log", "-1", "--format=%B", commit])?;
++        if let Some(receipt) = receipt {
++            if let Some(commit) = receipt.undo_change {
++                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
+                 let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
+                 let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
+-                records.push((commit.clone(), kind, actor, Some(target.name.clone())));
++                records.push((commit, kind, actor, Some(target.name.clone())));
+             } else {
+-                records.push((receipt.commit.clone(), OutcomeKind::Delivered, Some(receipt.event.actor.clone()), Some(target.name.clone())));
++                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
+             }
+         }
+     }
+-    let mut latest: Option<(String, i64, RecordedOutcome)> = None;
++    // Each destination supplies its latest verified first-parent event. Between
++    // destinations, prefer the current one only when the recorded seconds tie.
++    let mut latest = None;
+     for (commit, kind, actor, destination) in records {
+         let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
+         let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
+         let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
+-        if let Some((previous, time, _)) = &latest
+-            && !is_ancestor(git, previous, &commit)?
+-            && (epoch < *time || is_ancestor(git, &commit, previous)?)
+-        {
+-            continue;
++        let is_current = current.is_some_and(|target| destination.as_deref() == Some(target.name.as_str()));
++        let order = (epoch, is_current);
++        if latest.as_ref().is_none_or(|(previous, _)| order >= *previous) {
++            latest = Some((order, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
+         }
+-        latest = Some((commit, epoch, RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
+-    }
+-    Ok(latest.map(|(_, _, outcome)| outcome))
+-}
+-
+-fn is_ancestor(git: &Git, ancestor: &str, descendant: &str) -> Result<bool, CheckError> {
+-    match git.output(&["merge-base", "--is-ancestor", ancestor, descendant])?.status.code() {
+-        Some(0) => Ok(true),
+-        Some(1) => Ok(false),
+-        _ => Err(CheckError::Format("could not order recorded outcomes".into())),
+     }
++    Ok(latest.map(|(_, outcome)| outcome))
+ }
+ 
+ /// Accept a response from a trusted native panel. Success means the response was

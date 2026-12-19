@@ -1,0 +1,1893 @@
+8366c10c Update indexed working hashes
+410873dd Point the reading-order snapshot at the plain wording keys
+bf4a658d Say failure and record status words without Git terms
+e3e069b5 Test plain failure words and print deferred keys
+b2f36f14 Regenerate the Work Items page bundle
+69148c69 Choose record controls the host can accept and gate recovery
+2e2e3733 Test record-status controls against the route that can succeed
+bd8ffc09 Assert every injected marker stays in closed details
+ desktop/SOURCES.tsv                                |  24 ++--
+ .../src/assistant_web/work_items_record_tests.rs   |  37 ++++++
+ .../locales/pending/work-items-definition.json     |  12 +-
+ .../assets/locales/pending/work-items-goal.json    |  20 +--
+ .../assets/locales/pending/work-items-history.json |  56 ++++----
+ .../locales/pending/work-items-read-only.json      |  36 ++---
+ .../assets/locales/pending/work-items-record.json  |  18 +--
+ .../locales/pending/work-items-snapshot.json       |   8 +-
+ desktop/crates/project/src/work_items/situation.rs |  58 +++++++-
+ desktop/crates/project/tests/page_error_summary.rs |  87 +++++++++---
+ desktop/crates/ui-egui/src/save_job.rs             |  22 ++-
+ desktop/crates/ui-egui/src/tickets.rs              |  73 +++++-----
+ desktop/crates/ui-egui/tests/locale_ids.rs         |  78 +++++++++++
+ desktop/crates/ui-egui/tests/web_text_order.rs     |   4 +-
+ desktop/packages/assistant-web/dist/assistant.js   | 148 ++++++++++-----------
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   1 +
+ .../assistant-web/src/tickets/ErrorNotice.tsx      |  38 ++++--
+ .../packages/assistant-web/src/tickets/View.tsx    |   4 +-
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |   2 +-
+ 20 files changed, 488 insertions(+), 242 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 94b854b7..b77a11cc 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -317,17 +317,17 @@ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acb
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	1f514611a40c195fbfce5918742770b29364da2c523b9928ad8fb258c681b29e	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	5bb8102e12f9124fde63173cb69a5d36567a3dd4e104d53ee574a03616e068c7	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+@@ -594,17 +594,17 @@ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f5
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	6a4e362e66b8ff42344f4dedc13fbe870968b7208ce3ffcb19d2b66e664d8f19	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	a6b34802502f17b9e109d5d1ed605a0bedd72fb629e2e2c89de17ac4144ab416	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -631,17 +631,17 @@ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b7
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d908d9145578eafcb7af5c001095e1ec22922dfb1525c1697b0e14e57d0a97f9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	ab0a0455c07ee5f4d17021be562334478a7123d3979e39ddefb8d830017dca20	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	e6488c8543b1a9e13631223fca39745e39eda9151aec13939c82b32421fc6ef9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1232,34 +1232,34 @@ PRODUCT-ATTRIBUTION.txt	-	43a6743df767d6507b20a18ae5c6f67b24dfcf843ddeccf396475d
+ ATTRIBUTION.md	-	dc9fe3a0fb7d2df2a70848a311d5ad5d71ea1ab9b0cdad4cb43d5f20a91e0945	locally-authored	INT-1501 locally authored About-page summary; embedded navigation now points to the separate Assistant page notices and Web view notices sections; no terms change
+ assets/locales/pending/account-entry.json	-	51c5900bb7350892df8b64434c98c08b7f07ef3280d39f9ca99fa387ed0265d2	locally-authored	Client #139: pending locale overlay for the account button and panel in en, ar, he, ja, vi and zh; repo MIT OR Apache-2.0
+ assets/locales/pending/int1501-about-notice-headings.json	-	8e4caf79a6e2c3d6ad050d57262756cada304eed0c4a3f2dbb52d8ba3e163e22	locally-authored	INT-1501 Client-authored pending locale overlay; stable About section labels in en, ar, he, ja, vi and zh; no donor imports
+ assets/locales/pending/issue115-account-and-right-rail.json	-	35f2ebb96f5be7a6ef90f11daf277001fe569e5bfca6559dba6d65e84c151660	locally-authored	Client #115 Client-authored pending locale overlay; account, device sign-in and right-rail labels in en, ar, he, ja, vi and zh, written with an AI coding agent from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md are not restored; no donor imports
+ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04	locally-authored	Client #115 Client-authored pending locale overlay; Tickets view and host labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the page and host source and not yet reviewed by native speakers; the held part-tickets.json overlay in LOCALE-ATTRIBUTION.md is not restored; no donor imports
+ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8ceabbcb83aa82db377bfe5b2685628e1a7ec57300	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+-assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafee5d175c3395fc4366909d6f8ed6b268cff6e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	43af3c53b4db5bcc9d703a7299b2e0ff7284ce46d10ff07829c701e03b40365d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-history.json	-	72eb54c74211bd0419b4383022b753b3d0a572247ecba915af9bd2cd56455632	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	98cb6ec738ee8d046093ae87901a251aa69896bf2d350bbfc879c8f7321aca46	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	265cb3c76e8643920f85aa7a53971552b4bccdb5a132b52ddbf531af5195ea44	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	302db2f3038d13435fb11c21160321a35cffa1dfa766b645c47ca6fdc0967f32	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-read-only.json	-	c763e7c5089911dc0366597a8fd1b76c603442b9b8752642c6bca199a97eb1a0	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	3ca62b9dcf22dc3f1211f57a9c4aa45b8bb968ddc56e350889cb74aa3797004a	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-snapshot.json	-	27aa8089b1a19d321b66aeea1add37e968fb5cf2ffd8cd2085cdbdf799b68e93	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
++crates/ui-egui/tests/locale_ids.rs	-	9ca772bdf9404d091066f8a607f68cbb5587eaad6d14d439c72866556a9eae46	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+-crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
++crates/ui-egui/tests/web_text_order.rs	-	4358fbe486bbc48dc626c061cbacedfa8bb952554a3a80dc1302677891bdbbcd	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+ packaging/linux/postinst.sh	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 775e4df91a104cb98467aa14d8ce343538bc638c; desktop, MIME and icon cache integration
+ packaging/linux/AppRun	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 6c959850c8b439f4580257b41f75ac4e49714091; desktop and CLI launch from AppImage
+ assets/platforms/linux/ai.intgral.intcad.desktop	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	verbatim	INT-1501 approved private Linux source intake; frozen Git blob b15954e9e2b4af914f4e7594800fc7fc88945dbf; usr/share/applications metadata
+ assets/platforms/linux/ai.intgral.intcad.mime.xml	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	verbatim	INT-1501 approved private Linux source intake; frozen Git blob d7fb365e90ea771f14de69f7b25b6aa8b6162ca1; usr/share/mime/packages metadata
+ assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in	da5712c94ac23820160683f9bc8095115df7a07ba814c99276ba2e643ba384da	f658935b86ddcc087d70b3a3e53458a49ca410ef2a04a9153dffde972fa492ee	derived	INT-1501 approved private Linux source intake; frozen Git blob dd47c03e3c70d7d5cee1d2296176f1bba8655621; usr/share/metainfo release metadata; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and omits the product-level project_license while preserving metadata_license CC0-1.0
+@@ -1281,17 +1281,17 @@ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	a6bf2729df0b2ad0d8acf9bf7d90b6dfb358ac11db01f8ba4c21f9a00b59f0b6	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	8b12c146fdfa6a01af8a87a60bfd3d6e1101da76d021e893bc1db0ed06e8ddc8	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 5d159379..7c41df4a 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -493,16 +493,53 @@ fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
+     let error = &state["error"];
+     assert_eq!(error["summary"], "Your changes to \u{2068}evil.sc\u{2069} have not been saved.");
+     assert_eq!(error["next"], "Save or discard them, then try again.");
+     assert_eq!(error["action"], "none");
+     assert_eq!(error["file"], "evil.sc");
+     assert!(!error["summary"].as_str().unwrap().contains("forged"), "{error}");
+ }
+ 
++#[test]
++fn record_status_controls_match_the_route_that_can_succeed() {
++    let mut host = Host::new("record-controls");
++    let root = host.root.clone();
++    let saved = host.relative();
++    let failure = |retryable: bool, identity: bool| ui::save_job::RecordStateView::NotRecorded {
++        reason: "the injector refused the record".into(),
++        situation: intcad_project::work_items::Situation::NotRecorded,
++        retryable,
++        identity,
++    };
++
++    // A failed saved design may retry that same save.
++    ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(true, false));
++    let reason = host.state()["workItemsRecord"]["reason"].clone();
++    assert_eq!(reason["action"], "retry", "{reason}");
++
++    // A failed Record now is not a saved design: Retry would be refused natively.
++    ui::save_job::test_set_record_status(&mut host.app, root.clone(), None, failure(true, false));
++    let reason = host.state()["workItemsRecord"]["reason"].clone();
++    assert_eq!(reason["action"], "none", "{reason}");
++    let next = reason["next"].as_str().unwrap();
++    assert!(next.contains("Refresh") && !next.contains("Retry"), "{reason}");
++
++    // A non-retryable saved-design failure offers no retry and says what to do instead.
++    ui::save_job::test_set_record_status(&mut host.app, root.clone(), Some(saved.clone()), failure(false, false));
++    let reason = host.state()["workItemsRecord"]["reason"].clone();
++    assert_eq!(reason["action"], "none", "{reason}");
++    let next = reason["next"].as_str().unwrap();
++    assert!(next.contains("Save the design again") && !next.contains("Retry"), "{reason}");
++
++    // A missing identity keeps the one identity route even for Record now.
++    ui::save_job::test_set_record_status(&mut host.app, root, None, failure(true, true));
++    let reason = host.state()["workItemsRecord"]["reason"].clone();
++    assert_eq!(reason["action"], "identity", "{reason}");
++}
++
+ #[test]
+ fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
+     let mut host = Host::new("notice-actions");
+     let context = host.context();
+     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+     host.wait_recovery();
+     assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
+ }
+diff --git a/desktop/assets/locales/pending/work-items-definition.json b/desktop/assets/locales/pending/work-items-definition.json
+index 7ce704bd..8ec280a2 100644
+--- a/desktop/assets/locales/pending/work-items-definition.json
++++ b/desktop/assets/locales/pending/work-items-definition.json
+@@ -10,23 +10,23 @@
+     "ui.work_items_kind_requirement": "Requirement",
+     "ui.work_items_kind_decision": "Decision",
+     "ui.work_items_description": "Description",
+     "ui.work_items_base": "Draft base",
+     "ui.work_items_edit_target": "Draft target",
+     "ui.work_items_updated_pin": "Version from Refresh",
+     "ui.work_items_use_updated": "Use updated version",
+     "ui.work_items_def_stale": "The draft’s version is no longer current. Refresh locally, review the versions, then choose whether to use the updated version. Your draft is unchanged.",
+-    "ui.work_items_def_exclusive": "Only write with exclusive editing access to this repository. Stop other Git operations, including those in other worktrees, before submitting.",
++    "ui.work_items_def_exclusive_plain": "Only write when no other program is editing this project folder. Close other programs that use the folder, including copies opened elsewhere, before submitting.",
+     "ui.work_items_def_recording": "Recording definition…",
+     "ui.work_items_def_recorded": "Work Item definition recorded locally.",
+     "ui.work_items_def_admission": "Definition changes are unavailable. Resolve the issue below, then use Refresh to check again.",
+     "ui.work_items_def_refused": "The definition was not recorded. Resolve the issue, then submit again when ready. Your draft is unchanged.",
+-    "ui.work_items_def_uncertain": "Could not verify whether the definition was recorded. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.",
+-    "ui.work_items_def_missing_receipt": "No recording result was received. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.",
++    "ui.work_items_def_uncertain_plain": "Could not verify whether the definition was recorded. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
++    "ui.work_items_def_missing_receipt_plain": "No recording result was received. Use Refresh to check the project, or copy your draft for safekeeping. Do not submit again.",
+     "ui.work_items_def_native_detail": "Native detail",
+     "ui.work_items_def_retained_draft": "Retained draft"
+   },
+   "zh": {
+     "ui.work_items_new": "新建工作项",
+     "ui.work_items_edit": "编辑定义",
+     "ui.work_items_create": "创建工作项",
+     "ui.work_items_save": "保存定义",
+@@ -36,19 +36,19 @@
+     "ui.work_items_kind_requirement": "需求",
+     "ui.work_items_kind_decision": "决策",
+     "ui.work_items_description": "描述",
+     "ui.work_items_base": "草稿基准",
+     "ui.work_items_edit_target": "草稿目标",
+     "ui.work_items_updated_pin": "刷新后读取的版本",
+     "ui.work_items_use_updated": "使用更新后的版本",
+     "ui.work_items_def_stale": "草稿所用的版本已不是当前版本。请先刷新本地数据，对比版本，再决定是否使用更新后的版本。草稿内容未变。",
+-    "ui.work_items_def_exclusive": "请仅在独占此仓库的编辑权时写入。提交前请停止其他 Git 操作，包括其他工作树中的操作。",
++    "ui.work_items_def_exclusive_plain": "请仅在无其他程序编辑此项目文件夹时写入。提交前请关闭使用该文件夹的其他程序，包括在其他位置打开的副本。",
+     "ui.work_items_def_recording": "正在记录定义…",
+     "ui.work_items_def_recorded": "工作项定义已记录到本地。",
+     "ui.work_items_def_admission": "暂时无法修改定义。请解决下方问题，再点击“刷新”重新检查。",
+     "ui.work_items_def_refused": "定义未记录。请解决下方问题，准备好后再提交。草稿内容未变。",
+-    "ui.work_items_def_uncertain": "无法确认定义是否已记录。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。",
+-    "ui.work_items_def_missing_receipt": "未收到记录结果。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。",
++    "ui.work_items_def_uncertain_plain": "无法确认定义是否已记录。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
++    "ui.work_items_def_missing_receipt_plain": "未收到记录结果。请点击“刷新”检查项目，或复制草稿以便保留。不要再次提交。",
+     "ui.work_items_def_native_detail": "本机诊断详情",
+     "ui.work_items_def_retained_draft": "保留的草稿"
+   }
+ }
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index eee73df9..441e1e6c 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -4,29 +4,29 @@
+     "ui.work_items_goal_heading": "Goal review",
+     "ui.work_items_goal_close": "Close goal review",
+     "ui.work_items_goal_confirm": "Confirm and record goal closure",
+     "ui.work_items_goal_history": "Read goal closure history",
+     "ui.work_items_goal_history_heading": "Goal closure history",
+     "ui.work_items_goal_history_close": "Close goal closure history",
+     "ui.work_items_goal_reading": "Checking the pinned goal…",
+     "ui.work_items_goal_confirming": "Recording the confirmed goal closure…",
+-    "ui.work_items_goal_history_reading": "Reading closure history at the pinned goal tip…",
++    "ui.work_items_goal_history_reading_plain": "Reading closure history at the chosen goal version…",
+     "ui.work_items_goal_pass": "Measured pass — not a closure",
+     "ui.work_items_goal_miss": "Measured miss",
+     "ui.work_items_goal_uncovered": "Not checked — unsupported or uncovered",
+     "ui.work_items_goal_stale": "This review is stale. Refresh and start a new review before confirming.",
+     "ui.work_items_goal_refused": "The goal action was not completed. Close this review and resolve the issue before starting another.",
+     "ui.work_items_goal_recorded": "Goal closure recorded locally.",
+-    "ui.work_items_goal_uncertain": "The closure may have been recorded. Do not submit again. Use Refresh, then read goal closure history and compare the proposed commit. History is not a confirmation receipt.",
+-    "ui.work_items_goal_history_empty": "No locally verified goal closure records at this pinned tip.",
++    "ui.work_items_goal_uncertain_plain": "The closure may have been recorded. Do not submit again. Use Refresh, then read goal closure history and compare the version it would record. History is not a confirmation.",
++    "ui.work_items_goal_history_empty_plain": "No locally verified goal closure records at the chosen version.",
+     "ui.work_items_goal_history_failed": "Could not finish reading goal closure history.",
+-    "ui.work_items_goal_history_stale": "The displayed goal pin changed. Refresh and explicitly read the history of the new tip.",
++    "ui.work_items_goal_history_stale_plain": "The displayed goal version changed. Refresh and explicitly read the history of the new version.",
+     "ui.work_items_goal_scope": "Read-only history of this exact local goal tip. Historical evidence is not a fresh passing review or a formal delivery.",
+-    "ui.work_items_goal_procedure": "Review the pinned goal and measured evidence before confirming. Only the explicit confirmation records closure. It does not deliver the work. Do not open the goal branch in another Git client when recording, and ensure exclusive access to the local repository.",
++    "ui.work_items_goal_procedure_plain": "Review the chosen goal and measured evidence before confirming. Only the explicit confirmation records closure. It does not deliver the work. Do not open this project folder in another program when recording, and make sure nothing else is using it.",
+     "ui.work_items_goal_reference": "Local goal ref",
+     "ui.work_items_goal_tip": "Goal commit reviewed",
+     "ui.work_items_goal_tree": "Goal tree reviewed",
+     "ui.work_items_goal_actor": "Signed-in reviewer",
+     "ui.work_items_goal_actor_unverified": "Recorded actor (unverified)",
+     "ui.work_items_goal_model": "Model path",
+     "ui.work_items_goal_requirement": "Requirement ID",
+     "ui.work_items_goal_blob": "Exact blob",
+@@ -52,29 +52,29 @@
+     "ui.work_items_goal_heading": "目标检查",
+     "ui.work_items_goal_close": "关闭目标检查",
+     "ui.work_items_goal_confirm": "确认并记录目标达成",
+     "ui.work_items_goal_history": "读取目标达成历史",
+     "ui.work_items_goal_history_heading": "目标达成历史",
+     "ui.work_items_goal_history_close": "关闭目标达成历史",
+     "ui.work_items_goal_reading": "正在检查目标的固定版本…",
+     "ui.work_items_goal_confirming": "正在记录已确认的目标达成…",
+-    "ui.work_items_goal_history_reading": "正在读取目标固定版本的达成历史…",
++    "ui.work_items_goal_history_reading_plain": "正在读取所选目标版本的达成历史…",
+     "ui.work_items_goal_pass": "实测通过，尚未确认目标达成",
+     "ui.work_items_goal_miss": "实测未达到要求",
+     "ui.work_items_goal_uncovered": "未检查：不支持或未覆盖",
+     "ui.work_items_goal_stale": "此检查已过时。请刷新并重新检查，然后再确认。",
+     "ui.work_items_goal_refused": "未完成目标操作。请关闭此检查并解决问题，再重新检查。",
+     "ui.work_items_goal_recorded": "目标达成已记录在本地。",
+-    "ui.work_items_goal_uncertain": "目标达成可能已记录。请勿再次提交。请刷新后读取目标达成历史，并比对拟记录的提交。历史记录不是确认回执。",
+-    "ui.work_items_goal_history_empty": "此固定提交没有经过本地核验的目标达成记录。",
++    "ui.work_items_goal_uncertain_plain": "目标达成可能已记录。请勿再次提交。请刷新后读取目标达成历史，并比对将要记录的版本。历史记录不是确认回执。",
++    "ui.work_items_goal_history_empty_plain": "所选版本没有经过本地核验的目标达成记录。",
+     "ui.work_items_goal_history_failed": "无法完成目标达成历史的读取。",
+-    "ui.work_items_goal_history_stale": "显示的目标版本已变化。请刷新，再主动读取新版本的历史。",
++    "ui.work_items_goal_history_stale_plain": "显示的目标版本已变化。请刷新，再主动读取新版本的历史。",
+     "ui.work_items_goal_scope": "仅查看指定本地提交的历史。历史证据不代表当前检查已通过，也不是正式交付。",
+-    "ui.work_items_goal_procedure": "确认前，请查看目标的固定版本和实测证据。只有主动确认才会记录目标达成，不会交付工作。记录时不要在其他 Git 客户端打开目标分支，并确保独占本地仓库。",
++    "ui.work_items_goal_procedure_plain": "确认前，请查看所选目标和实测证据。只有主动确认才会记录目标达成，不会交付工作。记录时不要在其他程序中打开此项目文件夹，并确保没有其他程序正在使用它。",
+     "ui.work_items_goal_reference": "本地目标引用",
+     "ui.work_items_goal_tip": "检查的目标提交",
+     "ui.work_items_goal_tree": "检查的目标树",
+     "ui.work_items_goal_actor": "已登录的检查人",
+     "ui.work_items_goal_actor_unverified": "记录中的操作者（未验证）",
+     "ui.work_items_goal_model": "模型路径",
+     "ui.work_items_goal_requirement": "要求 ID",
+     "ui.work_items_goal_blob": "固定的 Git blob",
+diff --git a/desktop/assets/locales/pending/work-items-history.json b/desktop/assets/locales/pending/work-items-history.json
+index 7cacf7f1..0ffbfe00 100644
+--- a/desktop/assets/locales/pending/work-items-history.json
++++ b/desktop/assets/locales/pending/work-items-history.json
+@@ -2,25 +2,25 @@
+   "en": {
+     "ui.work_items_history_open": "Delivery history",
+     "ui.work_items_history_close": "Close history",
+     "ui.work_items_history_scope": "Read-only receipts for this Work Item at a chosen local branch tip. This does not switch branches or close any goals.",
+     "ui.work_items_history_branch": "Local branch",
+     "ui.work_items_history_choose": "Choose a local branch",
+     "ui.work_items_history_reload": "Reload local branches",
+     "ui.work_items_history_inspect": "Inspect pinned history",
+-    "ui.work_items_history_targets_pending": "Reading local branches…",
+-    "ui.work_items_history_targets_limited": "The branch read reached its limit. A complete list is unavailable.",
+-    "ui.work_items_history_targets_unavailable": "Could not read local branches.",
+-    "ui.work_items_history_targets_empty": "No local branches are available to inspect.",
++    "ui.work_items_history_targets_pending_plain": "Reading the project's saved versions…",
++    "ui.work_items_history_targets_limited_plain": "The version list reached its limit. A complete list is unavailable.",
++    "ui.work_items_history_targets_unavailable_plain": "Could not read the project's saved versions.",
++    "ui.work_items_history_targets_empty_plain": "No saved versions are available to inspect.",
+     "ui.work_items_history_pending": "Checking delivery receipts…",
+-    "ui.work_items_history_stale": "The selected branch moved or disappeared. Reload local branches and choose a pin again.",
++    "ui.work_items_history_stale_plain": "The selected version moved or disappeared. Reload the versions and choose one again.",
+     "ui.work_items_history_limited": "The history check reached its read limit. Results are not complete.",
+     "ui.work_items_history_incomplete": "The history check could not be completed.",
+-    "ui.work_items_history_empty": "No verified delivery receipts at this branch tip.",
++    "ui.work_items_history_empty_plain": "No verified delivery records at this version.",
+     "ui.work_items_history_commit": "Receipt commit",
+     "ui.work_items_history_path": "Receipt path",
+     "ui.work_items_history_actor": "Recorded actor (unverified)",
+     "ui.work_items_history_target": "Previous target commit",
+     "ui.work_items_history_source": "Source commit",
+     "ui.work_items_history_candidate": "Candidate tree",
+     "ui.work_items_history_decision": "Decision",
+     "ui.work_items_history_present": "Original receipt bytes match at this tip",
+@@ -28,68 +28,68 @@
+     "ui.work_items_history_undone": "Verified undo active",
+     "ui.work_items_history_not_undone": "No active verified undo",
+     "ui.work_items_change_undo": "Review delivery undo",
+     "ui.work_items_change_restore": "Review one-file restore",
+     "ui.work_items_change_close": "Close delivery review",
+     "ui.work_items_change_preview_restore": "Preview one-file restore",
+     "ui.work_items_change_confirm_undo": "Confirm delivery undo",
+     "ui.work_items_change_confirm_restore": "Confirm one-file restore",
+-    "ui.work_items_change_undo_scope": "Undo reverses the verified delivery, not the branch history. Only confirmation can record a commit on the selected local branch.",
+-    "ui.work_items_change_window_update": "This branch is open in this window. Confirming updates this window's files to the changed version.",
++    "ui.work_items_change_undo_scope_plain": "Undo reverses the verified delivery, not the project's history. Only confirmation records the change in the project.",
++    "ui.work_items_change_window_update_plain": "This version is open in this window. Confirming updates this window's files to the changed version.",
+     "ui.work_items_change_restore_scope": "Restore does not undo the delivery.",
+-    "ui.work_items_change_restore_write_scope": "Only confirmation can record the chosen file version on the selected local branch.",
++    "ui.work_items_change_restore_write_scope_plain": "Only confirmation records the chosen file version in the project.",
+     "ui.work_items_change_version": "Exact restore version",
+     "ui.work_items_change_choose_version": "Choose an exact version",
+     "ui.work_items_change_delivery_version": "Delivery commit",
+     "ui.work_items_change_parent_version": "Delivery target version",
+     "ui.work_items_change_path": "Literal regular-file path",
+     "ui.work_items_change_path_too_long": "The path must be at most 1,024 bytes in UTF-8.",
+     "ui.work_items_change_tip": "Pinned branch tip",
+     "ui.work_items_change_parents": "Delivery versions in order",
+     "ui.work_items_change_parent": "Version",
+     "ui.work_items_change_mainline": "Which version to keep",
+     "ui.work_items_change_choose_mainline": "Choose the first version to keep the current side",
+-    "ui.work_items_change_exclusive": "I have exclusive editing access to this local repository.",
++    "ui.work_items_change_exclusive_plain": "I have exclusive editing access to this local project.",
+     "ui.work_items_change_reading": "Reading a preview. Nothing is being recorded…",
+     "ui.work_items_change_ready": "Preview ready. Review the pinned evidence before confirming.",
+     "ui.work_items_change_preparing": "Recording the confirmed change…",
+-    "ui.work_items_change_recorded": "The change was recorded on the local branch. Reload local branches to inspect its new tip.",
++    "ui.work_items_change_recorded_plain": "The change was recorded in the project. Reload the versions to inspect the new one.",
+     "ui.work_items_change_commit": "Delivery change commit",
+     "ui.work_items_change_no_change": "No change was needed. Nothing was recorded.",
+     "ui.work_items_change_conflict": "The change conflicts with later edits. Nothing was recorded.",
+-    "ui.work_items_change_stale": "The pinned history or open project is no longer current. Nothing was recorded. Reload local branches and choose a pin again.",
++    "ui.work_items_change_stale_plain": "The chosen history or open project is no longer current. Nothing was recorded. Reload the versions and choose one again.",
+     "ui.work_items_change_limited": "The change check reached its limit. Nothing was recorded.",
+     "ui.work_items_change_refused": "The local change was refused. Nothing was recorded.",
+-    "ui.work_items_change_uncertain": "The change may have been recorded. Inspect the local branch. Do not retry.",
++    "ui.work_items_change_uncertain_plain": "The change may have been recorded. Inspect the project's history. Do not retry.",
+     "ui.work_items_change_checkout": "Open project",
+-    "ui.work_items_change_detached": "No branch open",
++    "ui.work_items_change_detached_plain": "No project version open",
+     "ui.work_items_change_checkout_tip": "Open project version",
+     "ui.work_items_change_paths": "File evidence (not a prediction of how later edits will combine)",
+     "ui.work_items_change_before": "Before",
+     "ui.work_items_change_after": "After",
+     "ui.work_items_change_actual_source": "Pinned restore source"
+   },
+   "zh": {
+     "ui.work_items_history_open": "交付历史",
+     "ui.work_items_history_close": "关闭历史",
+     "ui.work_items_history_scope": "只读检查此工作项在所选本地分支顶端提交处的交付回执。此操作不会切换分支或关闭目标。",
+     "ui.work_items_history_branch": "本地分支",
+     "ui.work_items_history_choose": "选择本地分支",
+     "ui.work_items_history_reload": "重新读取本地分支",
+     "ui.work_items_history_inspect": "检查指定提交的交付历史",
+-    "ui.work_items_history_targets_pending": "正在读取本地分支…",
+-    "ui.work_items_history_targets_limited": "分支读取已达到限制，无法列出完整的分支。",
+-    "ui.work_items_history_targets_unavailable": "无法读取本地分支。",
+-    "ui.work_items_history_targets_empty": "没有可供检查的本地分支。",
++    "ui.work_items_history_targets_pending_plain": "正在读取项目的已保存版本…",
++    "ui.work_items_history_targets_limited_plain": "版本列表读取已达到限制，无法列出完整列表。",
++    "ui.work_items_history_targets_unavailable_plain": "无法读取项目的已保存版本。",
++    "ui.work_items_history_targets_empty_plain": "没有可供检查的已保存版本。",
+     "ui.work_items_history_pending": "正在检查交付回执…",
+-    "ui.work_items_history_stale": "所选分支已更新或不存在。请重新读取本地分支并选择要检查的提交。",
++    "ui.work_items_history_stale_plain": "所选版本已变化或不存在。请重新读取版本并再次选择。",
+     "ui.work_items_history_limited": "历史检查已达到读取限制，结果不完整。",
+     "ui.work_items_history_incomplete": "无法完成历史检查。",
+-    "ui.work_items_history_empty": "此分支的顶端提交处没有已验证的交付回执。",
++    "ui.work_items_history_empty_plain": "此版本没有已验证的交付记录。",
+     "ui.work_items_history_commit": "回执提交",
+     "ui.work_items_history_path": "回执路径",
+     "ui.work_items_history_actor": "记录中的操作者（身份未验证）",
+     "ui.work_items_history_target": "交付前的目标提交",
+     "ui.work_items_history_source": "来源提交",
+     "ui.work_items_history_candidate": "候选树",
+     "ui.work_items_history_decision": "决策",
+     "ui.work_items_history_present": "此顶端提交中的回执内容与原始回执相同",
+@@ -97,44 +97,44 @@
+     "ui.work_items_history_undone": "已验证的撤销当前有效",
+     "ui.work_items_history_not_undone": "当前没有有效的已验证撤销",
+     "ui.work_items_change_undo": "审查撤销交付",
+     "ui.work_items_change_restore": "审查单文件恢复",
+     "ui.work_items_change_close": "关闭交付审查",
+     "ui.work_items_change_preview_restore": "预览单文件恢复",
+     "ui.work_items_change_confirm_undo": "确认撤销交付",
+     "ui.work_items_change_confirm_restore": "确认恢复单个文件",
+-    "ui.work_items_change_undo_scope": "撤销会反转已验证的交付，不会改写分支历史。只有确认后才会在所选本地分支记录提交。",
+-    "ui.work_items_change_window_update": "此分支已在当前窗口打开。确认后，当前窗口的文件将更新为更改后的版本。",
++    "ui.work_items_change_undo_scope_plain": "撤销会反转已验证的交付，不会改写项目历史。只有确认后才会在项目中记录更改。",
++    "ui.work_items_change_window_update_plain": "此版本已在当前窗口打开。确认后，当前窗口的文件将更新为更改后的版本。",
+     "ui.work_items_change_restore_scope": "恢复文件不会撤销交付。",
+-    "ui.work_items_change_restore_write_scope": "只有确认后才会将文件所选版本记录到选定的本地分支。",
++    "ui.work_items_change_restore_write_scope_plain": "只有确认后才会将文件所选版本记录到项目中。",
+     "ui.work_items_change_version": "要恢复的确切版本",
+     "ui.work_items_change_choose_version": "选择一个确切版本",
+     "ui.work_items_change_delivery_version": "交付提交",
+     "ui.work_items_change_parent_version": "交付目标版本",
+     "ui.work_items_change_path": "普通文件的字面路径",
+     "ui.work_items_change_path_too_long": "路径采用 UTF-8 编码时不得超过 1,024 字节。",
+     "ui.work_items_change_tip": "选定的分支顶端提交",
+     "ui.work_items_change_parents": "按顺序列出的交付版本",
+     "ui.work_items_change_parent": "版本",
+     "ui.work_items_change_mainline": "保留哪一侧",
+     "ui.work_items_change_choose_mainline": "请选择第一个版本以保留当前侧",
+-    "ui.work_items_change_exclusive": "我拥有此本地仓库的独占编辑权限。",
++    "ui.work_items_change_exclusive_plain": "我拥有此本地项目的独占编辑权限。",
+     "ui.work_items_change_reading": "正在读取预览，不会记录更改…",
+     "ui.work_items_change_ready": "预览已就绪。请核对选定的依据后再确认。",
+     "ui.work_items_change_preparing": "正在记录已确认的更改…",
+-    "ui.work_items_change_recorded": "更改已记录到本地分支。请重新读取本地分支以检查新的顶端提交。",
++    "ui.work_items_change_recorded_plain": "更改已记录到项目中。请重新读取版本以检查新版本。",
+     "ui.work_items_change_commit": "交付更改提交",
+     "ui.work_items_change_no_change": "无需更改，未记录任何内容。",
+     "ui.work_items_change_conflict": "此更改与后续编辑冲突，未记录任何内容。",
+-    "ui.work_items_change_stale": "选定的历史或当前项目已变化，未记录任何内容。请重新读取本地分支并选择提交。",
++    "ui.work_items_change_stale_plain": "所选历史或当前项目已变化，未记录任何内容。请重新读取版本并再次选择。",
+     "ui.work_items_change_limited": "更改检查达到读取限制，未记录任何内容。",
+     "ui.work_items_change_refused": "本地更改被拒绝，未记录任何内容。",
+-    "ui.work_items_change_uncertain": "此更改可能已记录。请检查本地分支，不要重试。",
++    "ui.work_items_change_uncertain_plain": "此更改可能已记录。请检查项目历史，不要重试。",
+     "ui.work_items_change_checkout": "当前项目",
+-    "ui.work_items_change_detached": "未打开分支",
++    "ui.work_items_change_detached_plain": "未打开项目版本",
+     "ui.work_items_change_checkout_tip": "当前项目的版本",
+     "ui.work_items_change_paths": "文件依据（不预测后续编辑的组合结果）",
+     "ui.work_items_change_before": "更改前",
+     "ui.work_items_change_after": "更改后",
+     "ui.work_items_change_actual_source": "选定的恢复来源"
+   }
+ }
+diff --git a/desktop/assets/locales/pending/work-items-read-only.json b/desktop/assets/locales/pending/work-items-read-only.json
+index 65c2bd00..1ba78ac4 100644
+--- a/desktop/assets/locales/pending/work-items-read-only.json
++++ b/desktop/assets/locales/pending/work-items-read-only.json
+@@ -8,51 +8,51 @@
+     "ui.work_items_divergent": "Versions differ",
+     "ui.work_items_locations": "Branches and revisions",
+     "ui.work_items_unverified": "Reported, not verified",
+     "ui.work_items_submit_comment": "Submit comment",
+     "ui.work_items_comment_stale": "The local work item changed. Refresh and submit again; your draft is still here.",
+     "ui.work_items_comment_recorded": "Recorded locally",
+     "ui.work_items_comment_recording": "Recording…",
+     "ui.work_items_comment_recovery": "The comment is saved. Recover the saved state before making another change.",
+-    "ui.work_items_comment_uncertain": "Could not verify whether the comment was saved. Keep the draft and check the local branch before retrying.",
++    "ui.work_items_comment_uncertain_plain": "Could not verify whether the comment was saved. Keep the draft and check the project's history before retrying.",
+     "ui.work_items_orphan_draft": "Unsubmitted comment — item not found",
+     "ui.work_items_copy_draft": "Copy draft",
+     "ui.work_items_compare": "Compare contribution",
+     "ui.work_items_ancestor": "Common ancestor",
+     "ui.work_items_current": "Current task",
+     "ui.work_items_incoming": "Incoming contribution",
+     "ui.work_items_keep_current": "Keep current file",
+     "ui.work_items_take_incoming": "Take incoming file",
+     "ui.work_items_unresolved": "Unresolved files",
+     "ui.work_items_file_absent": "No file in this version",
+     "ui.work_items_prepare": "Prepare result",
+-    "ui.work_items_candidate": "Private result prepared. The task branch has not changed.",
++    "ui.work_items_candidate_plain": "Private result prepared. The task has not changed.",
+     "ui.work_items_publish_task": "Publish to local task",
+-    "ui.work_items_task_published": "Published to local task. No delivery or push.",
+-    "ui.work_items_publish_scope": "Only the local task branch will change. Do not open the task in another Git client while publishing.",
++    "ui.work_items_task_published_plain": "Published to the local task. No delivery or push.",
++    "ui.work_items_publish_scope_plain": "Only the local task will change. Do not open the task in another program while publishing.",
+     "ui.work_items_close_comparison": "Close comparison",
+     "ui.work_items_delivery_target": "Local delivery branch",
+     "ui.work_items_delivery_open_in_window": "open in this window",
+-    "ui.work_items_delivery_window_update": "This branch is open in this window. Confirming updates this window's files to the delivered version.",
+-    "ui.work_items_delivery_source": "Source task",
++    "ui.work_items_delivery_window_update_plain": "This version is open in this window. Confirming updates this window's files to the delivered version.",
++    "ui.work_items_delivery_source_plain": "Source task",
+     "ui.work_items_delivery_open": "Review delivery",
+     "ui.work_items_delivery_heading": "Formal delivery review",
+     "ui.work_items_delivery_prepare": "Freeze delivery candidate",
+     "ui.work_items_delivery_frozen": "Frozen delivery candidate · read-only",
+-    "ui.work_items_delivery_scope": "Confirm only the tree and destination shown here. This records a local receipt, not a measurement or a push. Do not open the destination in another Git client during delivery.",
++    "ui.work_items_delivery_scope_plain": "Confirm only the result and destination shown here. This records a local delivery, not a measurement or a push. Do not open the destination in another program during delivery.",
+     "ui.work_items_delivery_confirm": "Confirm local delivery",
+-    "ui.work_items_delivery_recorded": "Delivery recorded on the local target. Not pushed.",
++    "ui.work_items_delivery_recorded_plain": "Delivery recorded in the local project. Not pushed.",
+     "ui.work_items_delivery_blocked": "Close this review and refresh before confirming a new candidate.",
+     "ui.work_items_delivery_no_changes": "The frozen tree matches the reviewed target tree.",
+     "ui.work_items_delivery_models": "Models in the frozen tree",
+     "ui.work_items_delivery_validated": "Model and Work Item validation passed for this tree. This is not a measurement.",
+     "ui.work_items_no_conflicts": "No conflicting files",
+     "ui.work_items_preview_geometry": "Preview geometry",
+-    "ui.work_items_preview_unavailable": "This stage cannot be matched to a file at the same path in its pinned commit.",
++    "ui.work_items_preview_unavailable_plain": "This version cannot be matched to a file at the same path in the chosen version.",
+     "ui.work_items_preview_pending": "Preparing geometry preview…",
+     "ui.work_items_third_open": "Edit third result",
+     "ui.work_items_third_import": "Import saved result",
+     "ui.work_items_third_cancel": "Discard scratch",
+     "ui.work_items_third_running": "Save in the separate editor and close it before importing or discarding.",
+     "ui.work_items_third_ready": "Editor closed. Import the saved model or discard the scratch.",
+     "ui.work_items_third_failed": "Editor exited unsuccessfully. No result was imported.",
+     "ui.work_items_third_retained": "The previous comparison's scratch was kept at:",
+@@ -67,51 +67,51 @@
+     "ui.work_items_divergent": "版本有分歧",
+     "ui.work_items_locations": "分支和版本",
+     "ui.work_items_unverified": "已报告，未验证",
+     "ui.work_items_submit_comment": "提交评论",
+     "ui.work_items_comment_stale": "本地工作项已更新。草稿仍在，请刷新后重新提交。",
+     "ui.work_items_comment_recorded": "已记录到本地",
+     "ui.work_items_comment_recording": "正在记录…",
+     "ui.work_items_comment_recovery": "评论已保存。请先恢复已保存的状态，再进行下一次修改。",
+-    "ui.work_items_comment_uncertain": "无法确认评论是否已保存。请保留草稿，先检查本地分支再重试。",
++    "ui.work_items_comment_uncertain_plain": "无法确认评论是否已保存。请保留草稿，先检查项目历史再重试。",
+     "ui.work_items_orphan_draft": "评论未提交：找不到工单",
+     "ui.work_items_copy_draft": "复制草稿",
+     "ui.work_items_compare": "对比贡献",
+     "ui.work_items_ancestor": "共同祖先",
+     "ui.work_items_current": "当前工单",
+     "ui.work_items_incoming": "传入贡献",
+     "ui.work_items_keep_current": "保留当前文件",
+     "ui.work_items_take_incoming": "采用传入文件",
+     "ui.work_items_unresolved": "未解决的文件",
+     "ui.work_items_file_absent": "此版本没有该文件",
+     "ui.work_items_prepare": "生成对比结果",
+-    "ui.work_items_candidate": "已生成本地候选。工单分支未改变。",
++    "ui.work_items_candidate_plain": "已生成私有候选结果。工单未改变。",
+     "ui.work_items_publish_task": "发布到本地工单分支",
+-    "ui.work_items_task_published": "已发布到本地工单分支，未交付或推送。",
+-    "ui.work_items_publish_scope": "此操作只更新本地工单分支。发布期间，请勿在其他 Git 客户端打开该工单分支。",
++    "ui.work_items_task_published_plain": "已发布到本地工单，未交付或推送。",
++    "ui.work_items_publish_scope_plain": "此操作只更新本地工单。发布期间，请勿在其他程序中打开该工单。",
+     "ui.work_items_close_comparison": "关闭对比",
+     "ui.work_items_delivery_target": "本地交付分支",
+     "ui.work_items_delivery_open_in_window": "已在当前窗口打开",
+-    "ui.work_items_delivery_window_update": "此分支已在当前窗口打开。确认交付后，当前窗口的文件将更新为交付的版本。",
+-    "ui.work_items_delivery_source": "来源工单分支",
++    "ui.work_items_delivery_window_update_plain": "此版本已在当前窗口打开。确认交付后，当前窗口的文件将更新为交付的版本。",
++    "ui.work_items_delivery_source_plain": "来源工单",
+     "ui.work_items_delivery_open": "审阅交付",
+     "ui.work_items_delivery_heading": "正式交付审阅",
+     "ui.work_items_delivery_prepare": "冻结交付候选",
+     "ui.work_items_delivery_frozen": "固定交付候选 · 只读",
+-    "ui.work_items_delivery_scope": "只确认此处显示的候选树和目标版本。此操作记录本地交付回执，不表示测量通过，也不会推送。交付期间，请勿在其他 Git 客户端打开目标分支。",
++    "ui.work_items_delivery_scope_plain": "只确认此处显示的结果和目标版本。此操作记录本地交付，不表示测量通过，也不会推送。交付期间，请勿在其他程序中打开目标版本。",
+     "ui.work_items_delivery_confirm": "确认本地交付",
+-    "ui.work_items_delivery_recorded": "已在本地目标分支记录交付，未推送。",
++    "ui.work_items_delivery_recorded_plain": "已在本地项目中记录交付，未推送。",
+     "ui.work_items_delivery_blocked": "请关闭本次审阅并刷新，再确认新的候选。",
+     "ui.work_items_delivery_no_changes": "固定候选树与审阅时的目标树相同。",
+     "ui.work_items_delivery_models": "固定候选中的模型",
+     "ui.work_items_delivery_validated": "此候选树已通过模型和工单校验。这不代表测量通过。",
+     "ui.work_items_no_conflicts": "没有冲突文件",
+     "ui.work_items_preview_geometry": "预览几何",
+-    "ui.work_items_preview_unavailable": "无法在此版本的固定提交中找到同一路径的匹配文件。",
++    "ui.work_items_preview_unavailable_plain": "无法在所选版本中找到同一路径的匹配文件。",
+     "ui.work_items_preview_pending": "正在生成几何预览…",
+     "ui.work_items_third_open": "编辑第三结果",
+     "ui.work_items_third_import": "导入保存的结果",
+     "ui.work_items_third_cancel": "丢弃编辑副本",
+     "ui.work_items_third_running": "请在独立编辑器中保存并关闭它，然后再导入或丢弃副本。",
+     "ui.work_items_third_ready": "编辑器已关闭。可以导入保存的模型或丢弃副本。",
+     "ui.work_items_third_failed": "编辑器异常退出，未导入结果。",
+     "ui.work_items_third_retained": "上一次对比的编辑副本保留在：",
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index 75190412..cfb6c7ec 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -1,19 +1,18 @@
+ {
+   "en": {
+     "ui.work_items_record_recording": "Recording locally…",
+-    "ui.work_items_record_recorded": "Recorded locally {commit}",
++    "ui.work_items_record_recorded_plain": "Recorded locally.",
+     "ui.work_items_record_no_change": "No change to record",
+     "ui.work_items_record_superseded": "Superseded by a newer save",
+-    "ui.work_items_record_not_recorded": "Saved, but not recorded: {reason}",
+     "ui.work_items_record_retry": "Retry",
+     "ui.work_items_record_identity": "Set Git name and email",
+     "ui.work_items_record_unrecorded_title": "Saved changes not recorded",
+-    "ui.work_items_record_unrecorded_hint": "These saved project files are modified in the open project but not committed.",
++    "ui.work_items_record_unrecorded_hint_plain": "These saved project files are modified in the open project but not recorded in version history.",
+     "ui.work_items_record_now": "Record now",
+     "ui.work_items_record_inspect": "Recover",
+     "ui.work_items_record_inspect_close": "Close recovery",
+     "ui.work_items_record_base": "Committed blob",
+     "ui.work_items_record_current": "Current blob",
+     "ui.work_items_record_manual": "Recovery needs attention; the saved bytes are kept here:",
+     "ui.work_items_record_recovery_error": "Saved changes could not be checked: {reason}",
+     "ui.work_items_record_sign_in": "Sign in to record saved changes",
+@@ -23,28 +22,29 @@
+     "ui.work_items_record_sign_in_next": "Sign in to record this saved change.",
+     "ui.work_items_recovery_running": "Checking unfinished work…",
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
+     "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
+     "ui.work_items_reload_retrying": "The installed change did not load; trying again…",
+-    "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account."
++    "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account.",
++    "ui.work_items_record_superseded_save_again": "This design changed again before it could be recorded. Save it again.",
++    "ui.work_items_record_not_recorded_plain": "Saved, but not recorded."
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+-    "ui.work_items_record_recorded": "已在本地记录 {commit}",
++    "ui.work_items_record_recorded_plain": "已在本地记录。",
+     "ui.work_items_record_no_change": "没有需要记录的更改",
+     "ui.work_items_record_superseded": "已被较新的保存取代",
+-    "ui.work_items_record_not_recorded": "已保存，但未记录：{reason}",
+     "ui.work_items_record_retry": "重试",
+     "ui.work_items_record_identity": "设置 Git 姓名和邮箱",
+     "ui.work_items_record_unrecorded_title": "已保存的更改尚未记录",
+-    "ui.work_items_record_unrecorded_hint": "这些已保存的项目文件在当前项目中已修改，但尚未提交。",
++    "ui.work_items_record_unrecorded_hint_plain": "这些已保存的项目文件在当前项目中已修改，但尚未记录到版本历史。",
+     "ui.work_items_record_now": "立即记录",
+     "ui.work_items_record_inspect": "恢复",
+     "ui.work_items_record_inspect_close": "关闭恢复",
+     "ui.work_items_record_base": "已提交的数据对象",
+     "ui.work_items_record_current": "当前数据对象",
+     "ui.work_items_record_manual": "恢复需要处理；保存的字节保留在：",
+     "ui.work_items_record_recovery_error": "无法检查已保存的更改：{reason}",
+     "ui.work_items_record_sign_in": "登录后记录已保存的更改",
+@@ -54,11 +54,13 @@
+     "ui.work_items_record_sign_in_next": "请登录以记录此已保存的更改。",
+     "ui.work_items_recovery_running": "正在检查未完成的工作…",
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
+     "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
+     "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…",
+-    "ui.work_items_sign_in_unavailable": "此应用无法登录。请让安装此应用的人启用账户。"
++    "ui.work_items_sign_in_unavailable": "此应用无法登录。请让安装此应用的人启用账户。",
++    "ui.work_items_record_superseded_save_again": "此设计在记录前再次更改。请重新保存。",
++    "ui.work_items_record_not_recorded_plain": "已保存，但未记录。"
+   }
+ }
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+index 1ee1c596..f2b60bd2 100644
+--- a/desktop/assets/locales/pending/work-items-snapshot.json
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -42,18 +42,18 @@
+     "ui.work_items_result_version_parent": "Delivery target version",
+     "ui.work_items_result_parent": "Version",
+     "ui.work_items_result_commit": "Result commit",
+     "ui.work_items_result_changed_paths": "Changed paths",
+     "ui.work_items_result_evidence": "Recorded evidence applicability",
+     "ui.work_items_result_no_evidence": "No recorded volume check or goal closure evidence applies to this result.",
+     "ui.work_items_result_evidence_overflow": "Additional evidence rows were omitted; the most applicable rows are shown.",
+     "ui.work_items_result_actor_note": "Each actor is the one recorded in the claim; it is reported, not verified.",
+-    "ui.work_items_result_definition_absent": "No Work Item definition exists at this result commit. This undo removed the item's first delivery.",
+-    "ui.work_items_result_definition_absent_restore": "No Work Item definition exists at this result commit. The restore changed only the selected file.",
++    "ui.work_items_result_definition_absent_plain": "No Work Item definition exists in this resulting version. This undo removed the item's first delivery.",
++    "ui.work_items_result_definition_absent_restore_plain": "No Work Item definition exists in this resulting version. The restore changed only the selected file.",
+     "ui.work_items_result_definition": "Work Item definition at the result commit",
+     "ui.work_items_result_activity": "Work Item activity at the result commit",
+     "ui.work_items_result_no_activity": "No Work Item activity exists at the result commit.",
+     "ui.work_items_result_check_claim": "Portable volume check claim",
+     "ui.work_items_result_closure_claim": "Goal closure claim",
+     "ui.work_items_result_recomputed_pass": "Locally recomputed: pass",
+     "ui.work_items_result_recomputed_miss": "Locally recomputed: miss",
+     "ui.work_items_result_recomputed_unmeasured": "Locally recomputed: not measurable (not checked)",
+@@ -118,18 +118,18 @@
+     "ui.work_items_result_version_parent": "交付目标版本",
+     "ui.work_items_result_parent": "版本",
+     "ui.work_items_result_commit": "结果提交",
+     "ui.work_items_result_changed_paths": "更改的路径",
+     "ui.work_items_result_evidence": "记录的证据适用性",
+     "ui.work_items_result_no_evidence": "此结果没有适用的已记录体积检查或目标达成证据。",
+     "ui.work_items_result_evidence_overflow": "已省略其他证据行；仅显示最适用的证据。",
+     "ui.work_items_result_actor_note": "每个操作者均为记录中的声明者；该信息仅为报告，未经核验。",
+-    "ui.work_items_result_definition_absent": "此结果提交中没有工作项定义。此次撤销移除了该工作项的首次交付。",
+-    "ui.work_items_result_definition_absent_restore": "此结果提交中没有工作项定义。此次恢复仅更改了选定的文件。",
++    "ui.work_items_result_definition_absent_plain": "此结果版本中没有工作项定义。此次撤销移除了该工作项的首次交付。",
++    "ui.work_items_result_definition_absent_restore_plain": "此结果版本中没有工作项定义。此次恢复仅更改了选定的文件。",
+     "ui.work_items_result_definition": "结果提交时的工作项定义",
+     "ui.work_items_result_activity": "结果提交时的工作项活动",
+     "ui.work_items_result_no_activity": "结果提交时没有此工作项的活动记录。",
+     "ui.work_items_result_check_claim": "便携体积检查声明",
+     "ui.work_items_result_closure_claim": "目标达成声明",
+     "ui.work_items_result_recomputed_pass": "已在本地重新计算：通过",
+     "ui.work_items_result_recomputed_miss": "已在本地重新计算：未通过",
+     "ui.work_items_result_recomputed_unmeasured": "已在本地重新计算：无法测量（未检查）",
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index d88f9ac4..8c6dcb10 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -295,16 +295,21 @@ pub enum RefusalReason {
+     /// The checkout is not at the unfinished delivery's starting commit.
+     CheckoutMoved,
+     /// A saved file was not recorded; Retry attempts it again.
+     SavedNotRecorded,
+     /// Other project changes blocked recording the saved file.
+     SavedNotRecordedForeignChanges,
+     /// A saved file was not recorded because another program held the repository.
+     SavedNotRecordedBusy,
++    /// A saved file was not recorded and retrying it cannot succeed.
++    SavedNotRecordedNoRetry,
++    /// An explicit Record now did not record the project changes and cannot be retried as a
++    /// saved design.
++    RecordNowNoRetry,
+     /// The contribution name is empty, too long, or contains forbidden characters.
+     ContributionLabel,
+     /// The requested name is already used.
+     NameTaken,
+     /// A conflicting file has no choice yet.
+     ChooseEachFile,
+     /// There is nothing to record.
+     NothingToRecord,
+@@ -353,16 +358,18 @@ impl RefusalReason {
+             Self::ItemUnavailable => "item_unavailable",
+             Self::RecoveryManual => "recovery_manual",
+             Self::RecoveryNotDelivery => "recovery_not_delivery",
+             Self::DeliveryMoved => "delivery_moved",
+             Self::CheckoutMoved => "checkout_moved",
+             Self::SavedNotRecorded => "saved_not_recorded",
+             Self::SavedNotRecordedForeignChanges => "saved_not_recorded_foreign_changes",
+             Self::SavedNotRecordedBusy => "saved_not_recorded_busy",
++            Self::SavedNotRecordedNoRetry => "saved_not_recorded_no_retry",
++            Self::RecordNowNoRetry => "record_now_no_retry",
+             Self::ContributionLabel => "contribution_label",
+             Self::NameTaken => "name_taken",
+             Self::ChooseEachFile => "choose_each_file",
+             Self::NothingToRecord => "nothing_to_record",
+             Self::NothingToRecover => "nothing_to_recover",
+             Self::ItemNoLongerListed => "item_no_longer_listed",
+             Self::ComparisonClosed => "comparison_closed",
+             Self::SelectVersion => "select_version",
+@@ -395,16 +402,18 @@ impl RefusalReason {
+             "item_unavailable" => Self::ItemUnavailable,
+             "recovery_manual" => Self::RecoveryManual,
+             "recovery_not_delivery" => Self::RecoveryNotDelivery,
+             "delivery_moved" => Self::DeliveryMoved,
+             "checkout_moved" => Self::CheckoutMoved,
+             "saved_not_recorded" => Self::SavedNotRecorded,
+             "saved_not_recorded_foreign_changes" => Self::SavedNotRecordedForeignChanges,
+             "saved_not_recorded_busy" => Self::SavedNotRecordedBusy,
++            "saved_not_recorded_no_retry" => Self::SavedNotRecordedNoRetry,
++            "record_now_no_retry" => Self::RecordNowNoRetry,
+             "contribution_label" => Self::ContributionLabel,
+             "name_taken" => Self::NameTaken,
+             "choose_each_file" => Self::ChooseEachFile,
+             "nothing_to_record" => Self::NothingToRecord,
+             "nothing_to_recover" => Self::NothingToRecover,
+             "item_no_longer_listed" => Self::ItemNoLongerListed,
+             "comparison_closed" => Self::ComparisonClosed,
+             "select_version" => Self::SelectVersion,
+@@ -505,16 +514,24 @@ impl RefusalReason {
+             Self::SavedNotRecordedForeignChanges => (
+                 "Your file is saved. Other project changes blocked recording it.",
+                 "文件已保存。项目中的其他更改阻止了记录。",
+             ),
+             Self::SavedNotRecordedBusy => (
+                 "Your file is saved. Another program was using the project, so it has not been recorded as a version yet.",
+                 "文件已保存。另一个程序当时正在使用此项目，因此尚未记录为版本。",
+             ),
++            Self::SavedNotRecordedNoRetry => (
++                "Your change was saved but could not be recorded.",
++                "更改已保存，但无法记录。",
++            ),
++            Self::RecordNowNoRetry => (
++                "Record now did not record the project changes.",
++                "“立即记录”未能记录项目更改。",
++            ),
+             Self::ContributionLabel => (
+                 "The name is not allowed.",
+                 "此名称不可用。",
+             ),
+             Self::NameTaken => (
+                 "That name is already used.",
+                 "该名称已被使用。",
+             ),
+@@ -654,16 +671,24 @@ impl RefusalReason {
+             Self::SavedNotRecordedForeignChanges => (
+                 "Review or put back those changes, then use Retry.",
+                 "请检查或放回这些更改，然后使用“重试”。",
+             ),
+             Self::SavedNotRecordedBusy => (
+                 "Wait a moment, then use Retry to record it.",
+                 "请稍等片刻，然后重试记录。",
+             ),
++            Self::SavedNotRecordedNoRetry => (
++                "Save the design again, then try recording it.",
++                "请重新保存设计，然后再次尝试记录。",
++            ),
++            Self::RecordNowNoRetry => (
++                "Refresh to check the project, then try again.",
++                "请刷新以检查项目，然后重试。",
++            ),
+             Self::ContributionLabel => (
+                 "Use 1–64 characters without line breaks or control characters.",
+                 "请使用 1–64 个字符，且不要包含换行或控制字符。",
+             ),
+             Self::NameTaken => (
+                 "Choose another name.",
+                 "请选择另一个名称。",
+             ),
+@@ -746,37 +771,38 @@ impl Situation {
+             Self::Incomplete => Action::Recover,
+             Self::Refused => Action::Refresh,
+             Self::Unknown => Action::RetryRead,
+         }
+     }
+ }
+ 
+ impl RefusalReason {
+-    pub const ALL: [Self; 37] = [
++    pub const ALL: [Self; 39] = [
+         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
+         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
+         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
+         Self::WaitForOperation, Self::ItemUnavailable, Self::RecoveryManual, Self::RecoveryNotDelivery,
+         Self::DeliveryMoved, Self::CheckoutMoved, Self::SavedNotRecorded, Self::SavedNotRecordedForeignChanges,
+-        Self::SavedNotRecordedBusy, Self::ContributionLabel,
++        Self::SavedNotRecordedBusy, Self::SavedNotRecordedNoRetry, Self::RecordNowNoRetry, Self::ContributionLabel,
+         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
+         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
+         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
+         Self::InvalidInput, Self::Unspecified,
+     ];
+ 
+     pub fn action(self) -> Action {
+         match self {
+             Self::SaveOrDiscardChanges | Self::FinishEditing | Self::Folder
+             | Self::LineEndings | Self::PersonOnly | Self::CloseComparison | Self::SelectItem
+             | Self::ProjectUnavailable | Self::RecoveryManual | Self::RecoveryNotDelivery
+             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
+             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
+-            | Self::ContributionLabel | Self::NameTaken => Action::None,
++            | Self::ContributionLabel | Self::NameTaken
++            | Self::SavedNotRecordedNoRetry | Self::RecordNowNoRetry => Action::None,
+             Self::WaitForSave | Self::WaitForOperation | Self::NotReady | Self::TryAgain => Action::RetryRead,
+             Self::SavedNotRecorded | Self::SavedNotRecordedForeignChanges | Self::SavedNotRecordedBusy => Action::Retry,
+             Self::SignIn => Action::SignIn,
+             Self::AlreadyDone | Self::FileChanged | Self::CheckoutChanged | Self::ItemUnavailable
+             | Self::DeliveryMoved | Self::CheckoutMoved | Self::NothingToRecord
+             | Self::NothingToRecover | Self::ItemNoLongerListed | Self::ComparisonClosed
+             | Self::Unspecified => Action::Refresh,
+         }
+@@ -1016,33 +1042,59 @@ impl PageError {
+     /// The status of a record attempt: Retry only the saved design whose record failed,
+     /// Identity for a missing Git identity, and no retry action when the failure is not
+     /// retryable.
+     pub fn of_record_status(
+         situation: Situation,
+         retryable: bool,
+         identity: bool,
+         details: impl Into<String>,
++    ) -> Self {
++        Self::of_record_status_for(true, situation, retryable, identity, details)
++    }
++
++    /// The status of a record attempt, with the one native fact the page needs to choose a
++    /// control that can succeed: whether the failed attempt was a saved design (Retry) or an
++    /// explicit Record now (`saved_design == false`, never a saved-design retry).
++    pub fn of_record_status_for(
++        saved_design: bool,
++        situation: Situation,
++        retryable: bool,
++        identity: bool,
++        details: impl Into<String>,
+     ) -> Self {
+         if identity {
+             let mut error = Self::new(Situation::Identity, details);
+             error.action = Action::Identity;
+             return error;
+         }
++        if !saved_design {
++            let mut error = match situation {
++                Situation::NotRecorded => {
++                    Self::new(situation, details).with_refusal(RefusalReason::RecordNowNoRetry)
++                }
++                _ => Self::new(situation, details),
++            };
++            error.action = Action::None;
++            return error;
++        }
+         if retryable {
+             let mut error = match situation {
+                 Situation::NotRecorded => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecorded),
+                 Situation::ForeignChanges => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedForeignChanges),
+                 Situation::Busy => Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedBusy),
+                 _ => Self::new(situation, details),
+             };
+             error.action = Action::Retry;
+             return error;
+         }
+         match situation {
++            Situation::NotRecorded => {
++                Self::new(situation, details).with_refusal(RefusalReason::SavedNotRecordedNoRetry)
++            }
+             Situation::Incomplete | Situation::Interrupted => Self::new(situation, details),
+             _ => {
+                 let mut error = Self::new(situation, details);
+                 error.action = Action::None;
+                 error
+             }
+         }
+     }
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index 69c6658c..6a8b8026 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -31,31 +31,42 @@ fn output(stderr: &str) -> Output {
+         use std::os::unix::process::ExitStatusExt;
+         ExitStatus::from_raw(1 << 8)
+     };
+     #[cfg(not(unix))]
+     let status = ExitStatus::from_raw(1);
+     Output { status, stdout: Vec::new(), stderr: stderr.as_bytes().to_vec() }
+ }
+ 
+-fn assert_closed(error: &PageError, label: &str) {
++fn assert_words_closed(error: &PageError, label: &str) {
+     let dynamic = dynamic();
+     for zh in [false, true] {
+         let (summary, next) = error.localized(zh);
+         for marker in markers() {
+             assert!(!summary.contains(marker), "{label}: summary leaked {marker:?}: {summary}");
+             assert!(!next.contains(marker), "{label}: next leaked {marker:?}: {next}");
+         }
+         assert!(!summary.contains(&dynamic), "{label}: summary leaked the error value: {summary}");
+     }
+-    if error.details().contains("git -c") {
+-        assert!(error.details().contains("fatal:"), "{label}: details lost stderr: {}", error.details());
++}
++
++/// A case constructed with the injected text keeps every marker in details.
++fn assert_closed(error: &PageError, label: &str) {
++    assert_words_closed(error, label);
++    let details = error.details();
++    for marker in markers() {
++        assert!(details.contains(marker), "{label}: details lost {marker:?}: {details}");
+     }
+ }
+ 
++/// A case that has no original text (a typed read limit or an empty snapshot refusal).
++fn assert_closed_empty(error: &PageError, label: &str) {
++    assert_words_closed(error, label);
++}
++
+ #[test]
+ fn every_public_constructor_and_mapping_keeps_dynamic_text_out_of_summary_and_next() {
+     let text = dynamic();
+     let raw = output(&text);
+     let git = GitError::Failed {
+         command: "add -- Box.sc".to_owned(),
+         status: Some(128),
+         stderr: text.clone(),
+@@ -162,16 +173,46 @@ fn visible_words_do_not_name_git_internals() {
+         assert!(!summary.to_lowercase().contains("checkout") && !next.to_lowercase().contains("checkout"));
+         assert!(!summary.contains("检出") && !next.contains("检出"), "{summary} / {next}");
+         let (summary, next) = PageError::refused(RefusalReason::SavedNotRecordedForeignChanges, "details").localized(zh);
+         assert!(!summary.to_lowercase().contains("commit") && !next.to_lowercase().contains("commit"), "{summary} / {next}");
+         assert!(!summary.contains("提交") && !next.contains("提交"), "{summary} / {next}");
+     }
+ }
+ 
++#[test]
++fn every_situation_and_refusal_speaks_without_git_words() {
++    let plain = |text: &str, label: &str| {
++        let lower = text.to_ascii_lowercase();
++        for word in ["branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "blob"] {
++            assert!(
++                !lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word),
++                "{label} names Git as {word:?}: {text}"
++            );
++        }
++        for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "对象"] {
++            assert!(!text.contains(word), "{label} names Git as {word:?}: {text}");
++        }
++    };
++    for situation in Situation::ALL {
++        for zh in [false, true] {
++            let (summary, next) = PageError::new(situation, "details").localized(zh);
++            plain(&summary, situation.code());
++            plain(&next, situation.code());
++        }
++    }
++    for reason in RefusalReason::ALL {
++        for zh in [false, true] {
++            let (summary, next) = PageError::refused(reason, "details").localized(zh);
++            plain(&summary, reason.code());
++            plain(&next, reason.code());
++        }
++    }
++}
++
+ #[test]
+ fn a_record_status_offers_retry_only_for_a_retryable_save() {
+     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
+     assert_eq!(retry.action(), Action::Retry);
+     let (summary, next) = retry.localized(false);
+     assert_eq!(summary, "Your file is saved. It has not been recorded as a version yet.");
+     assert_eq!(next, "Use Retry to record it.");
+     let blocked = PageError::of_record_status(Situation::NotRecorded, false, false, "the record cannot be retried");
+@@ -267,19 +308,20 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+     use intcad_project::work_items::lock::LockError;
+ 
+     let text = dynamic();
+     let git_all = vec![
+         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
+         GitError::OtherChanges(text.clone()), GitError::UnfinishedChanges(text.clone()),
+-        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
++        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()),
+     ];
+     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
++    assert_closed_empty(&PageError::of_git(&GitError::ReadLimited), "git-read-limited");
+     fn git_exhaustive(error: &GitError) {
+         match error {
+             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
+             | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::OtherChanges(_)
+             | GitError::UnfinishedChanges(_) | GitError::Repository(_)
+             | GitError::OutsideRepository(_) | GitError::ReadLimited => {}
+         }
+     }
+@@ -295,32 +337,39 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+             LockError::Io { path, message } => LockError::Io { path: path.clone(), message: message.clone() },
+         })), "lock");
+     }
+     fn lock_exhaustive(error: &LockError) {
+         match error { LockError::Busy { .. } | LockError::Io { .. } => {} }
+     }
+     for error in &lock_all { lock_exhaustive(error); }
+ 
+-    let format_all = vec![
+-        FormatError::Json(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
++    let format_text = vec![
+         FormatError::Missing("item", text.clone()),
+-        FormatError::NewerVersion { found: 2, supported: 1 },
+         FormatError::UnsafeId(text.clone()),
+     ];
+-    for error in &format_all { assert_closed(&PageError::of_store(&StoreError::Format(match error {
+-        FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
++    for error in &format_text { assert_closed(&PageError::of_store(&StoreError::Format(match error {
+         FormatError::Missing(a, b) => FormatError::Missing(a, b.clone()),
+-        FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
+         FormatError::UnsafeId(id) => FormatError::UnsafeId(id.clone()),
++        _ => unreachable!(),
+     })), "format"); }
++    let format_empty = vec![
++        FormatError::Json(serde_json::from_str::<serde_json::Value>("{").unwrap_err()),
++        FormatError::NewerVersion { found: 2, supported: 1 },
++    ];
++    for error in &format_empty { assert_closed_empty(&PageError::of_store(&StoreError::Format(match error {
++        FormatError::Json(e) => FormatError::Json(serde_json::from_str::<serde_json::Value>(&e.to_string()).unwrap_err()),
++        FormatError::NewerVersion { found, supported } => FormatError::NewerVersion { found: *found, supported: *supported },
++        _ => unreachable!(),
++    })), "format-empty"); }
+     fn format_exhaustive(error: &FormatError) {
+         match error { FormatError::Json(_) | FormatError::Missing(_, _) | FormatError::NewerVersion { .. } | FormatError::UnsafeId(_) => {} }
+     }
+-    for error in &format_all { format_exhaustive(error); }
++    for error in &format_text { format_exhaustive(error); }
++    for error in &format_empty { format_exhaustive(error); }
+ 
+     let store_all = vec![
+         StoreError::NotAProject(text.clone()), StoreError::Git(GitError::Repository(text.clone())),
+         StoreError::Format(FormatError::UnsafeId(text.clone())), StoreError::Ambiguous { id: text.clone(), tips: vec![text.clone()] },
+         StoreError::Missing(text.clone()), StoreError::Conflict { ref_name: text.clone(), expected: text.clone(), found: text.clone() },
+         StoreError::Action(ActionError::Io(text.clone())), StoreError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+         StoreError::Io(text.clone()), StoreError::GitMissing(text.clone()),
+     ];
+@@ -329,28 +378,33 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         match error {
+             StoreError::NotAProject(_) | StoreError::Git(_) | StoreError::Format(_) | StoreError::Ambiguous { .. }
+             | StoreError::Missing(_) | StoreError::Conflict { .. } | StoreError::Action(_) | StoreError::Lock(_)
+             | StoreError::Io(_) | StoreError::GitMissing(_) => {}
+         }
+     }
+     for error in &store_all { store_exhaustive(error); }
+ 
+-    let action_all = vec![
++    let action_text = vec![
+         ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         ActionError::Lock(LockError::Busy { pid: None, path: text.clone().into() }),
+-        ActionError::UnsafeConfiguration(vec![text.clone()]), ActionError::Dirty(Vec::new()),
+-        ActionError::OtherChanges(Vec::new()), ActionError::UnfinishedChanges(Vec::new()),
++        ActionError::UnsafeConfiguration(vec![text.clone()]),
+         ActionError::Identity(text.clone()), ActionError::Path(text.clone()), ActionError::UnsafeFile(text.clone()),
+         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
+         ActionError::Verification(text.clone()),
+         ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+         ActionError::Format(FormatError::UnsafeId(text.clone())),
+     ];
+-    for error in &action_all { assert_closed(&PageError::of_action(error), "action"); }
++    for error in &action_text { assert_closed(&PageError::of_action(error), "action"); }
++    let action_empty = vec![
++        ActionError::Dirty(Vec::new()), ActionError::OtherChanges(Vec::new()),
++        ActionError::UnfinishedChanges(Vec::new()),
++    ];
++    for error in &action_empty { assert_closed_empty(&PageError::of_action(error), "action-empty"); }
++    let action_all: Vec<ActionError> = action_text.into_iter().chain(action_empty).collect();
+     fn action_exhaustive(error: &ActionError) {
+         match error {
+             ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
+             | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_)
+             | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
+             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
+             | ActionError::Refused { .. } | ActionError::Format(_) => {}
+         }
+@@ -409,18 +463,19 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         CheckError::Action(ActionError::Io(text.clone())), CheckError::Format(text.clone()), CheckError::Missing(text.clone()),
+     ];
+     for error in &check_all { assert_closed(&PageError::of_check(error), "check"); }
+     fn check_exhaustive(error: &CheckError) {
+         match error { CheckError::Git(_) | CheckError::Action(_) | CheckError::Format(_) | CheckError::Missing(_) => {} }
+     }
+     for error in &check_all { check_exhaustive(error); }
+ 
++    assert_closed_empty(&PageError::of_delivery_snapshot(&DeliverySnapshotError::Stale), "snapshot-stale");
++    assert_closed_empty(&PageError::of_delivery_snapshot(&DeliverySnapshotError::Busy), "snapshot-busy");
+     let snapshot_all = vec![
+-        DeliverySnapshotError::Stale, DeliverySnapshotError::Busy,
+         DeliverySnapshotError::Limited { error: PageError::new(Situation::Slow, text.clone()) },
+         DeliverySnapshotError::Incomplete { error: PageError::incomplete(text.clone()) },
+         DeliverySnapshotError::Unsupported { error: PageError::new(Situation::ProjectUnusable, text.clone()) },
+         DeliverySnapshotError::Refused { error: PageError::new(Situation::Changed, text.clone()) },
+     ];
+     for error in &snapshot_all { assert_closed(&PageError::of_delivery_snapshot(error), "snapshot"); }
+     fn snapshot_exhaustive(error: &DeliverySnapshotError) {
+         match error {
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 5a03add3..c4f67347 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -613,30 +613,30 @@ fn report(app: &mut SolveApp, status: RecordStatus) {
+     app.save_record.last = Some(status);
+     match view {
+         RecordStateView::Recording => {}
+         RecordStateView::Recorded { commit, warning } => {
+             let short = commit.chars().take(7).collect::<String>();
+             if let Some(warning) = warning {
+                 app.set_status(format!(
+                     "{}; {warning}",
+-                    crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)])
++                    crate::i18n::format("ui.work_items_record_recorded_plain", &[("commit", &short)])
+                 ), true);
+             } else {
+-                app.set_status(crate::i18n::format("ui.work_items_record_recorded", &[("commit", &short)]), false);
++                app.set_status(crate::i18n::format("ui.work_items_record_recorded_plain", &[("commit", &short)]), false);
+             }
+         }
+         RecordStateView::NoChange => {
+             app.set_status(crate::i18n::tr("ui.work_items_record_no_change").to_string(), false);
+         }
+         RecordStateView::Superseded => {
+             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
+         }
+-        RecordStateView::NotRecorded { reason, .. } => {
+-            app.set_status(crate::i18n::format("ui.work_items_record_not_recorded", &[("reason", &reason)]), false);
++        RecordStateView::NotRecorded { .. } => {
++            app.set_status(crate::i18n::tr("ui.work_items_record_not_recorded_plain").to_string(), false);
+         }
+     }
+ }
+ 
+ /// Retry only the saved design whose own record failed. A page click is accepted only while
+ /// the last record status is still the retryable failure of this open design in this checkout:
+ /// a stale status, another design, a changed checkout or a nonretryable refusal is rejected and
+ /// never starts a record of whatever happens to be open. Only a signed-in native host may ask.
+@@ -758,33 +758,41 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
+             "status": "recorded", "path": status.path, "commit": commit, "shortCommit": short(commit),
+             "warning": warning.as_ref().map(|warning| intcad_project::work_items::PageError::new(
+                 intcad_project::work_items::Situation::Interrupted, warning,
+             )),
+         }),
+         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
+         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
+         RecordStateView::NotRecorded { reason, situation, retryable, identity } => {
+-            let error = serde_json::to_value(intcad_project::work_items::PageError::of_record_status(
+-                *situation, *retryable, *identity, reason,
+-            ))
++            let error = serde_json::to_value(
++                intcad_project::work_items::PageError::of_record_status_for(
++                    status.path.is_some(), *situation, *retryable, *identity, reason,
++                ),
++            )
+             .expect("serializable record error");
+             serde_json::json!({
+                 "status": "notRecorded", "path": status.path, "reason": error,
+                 "retryable": retryable, "identity": identity,
+             })
+         },
+     })
+ }
+ 
+ /// The last status, for host tests and diagnostics.
+ pub fn record_status(app: &SolveApp) -> Option<&RecordStatus> {
+     app.save_record.last.as_ref()
+ }
+ 
++/// Replace the last record status, for host tests of the page's control choices.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_set_record_status(app: &mut SolveApp, root: PathBuf, path: Option<String>, view: RecordStateView) {
++    app.save_record.last = Some(RecordStatus { root, path, view });
++}
++
+ /// Whether a record job is running or queued, for host tests and diagnostics.
+ pub fn record_busy(app: &SolveApp) -> bool {
+     app.save_record.busy()
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use serde_json::json;
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 5103fe0a..67eaa630 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -3708,24 +3708,25 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsContributionStarted", "ui.work_items_contribution_started"),
+         ("workItemsContributionOpen", "ui.work_items_contribution_open"),
+         ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
+         ("workItemsContributionStale", "ui.work_items_contribution_stale"),
+         ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+         ("workItemsSetupAction", "ui.work_items_setup_action"),
+         ("workItemsSetupHint", "ui.work_items_setup_hint"),
+         ("workItemsRecordRecording", "ui.work_items_record_recording"),
+-        ("workItemsRecordRecorded", "ui.work_items_record_recorded"),
++        ("workItemsRecordRecorded", "ui.work_items_record_recorded_plain"),
+         ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
+         ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
+-        ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded"),
++        ("workItemsRecordSupersededSaveAgain", "ui.work_items_record_superseded_save_again"),
++        ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded_plain"),
+         ("workItemsRecordRetry", "ui.work_items_record_retry"),
+         ("workItemsRecordIdentity", "ui.work_items_record_identity"),
+         ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+-        ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint"),
++        ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint_plain"),
+         ("workItemsRecordNow", "ui.work_items_record_now"),
+         ("workItemsRecordInspect", "ui.work_items_record_inspect"),
+         ("workItemsRecordInspectClose", "ui.work_items_record_inspect_close"),
+         ("workItemsRecordBase", "ui.work_items_record_base"),
+         ("workItemsRecordCurrent", "ui.work_items_record_current"),
+         ("workItemsRecordManual", "ui.work_items_record_manual"),
+         ("workItemsRecordRecoveryError", "ui.work_items_record_recovery_error"),
+         ("workItemsRecoveryCompleted", "ui.work_items_recovery_completed"),
+@@ -3767,23 +3768,23 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsKindRequirement", "ui.work_items_kind_requirement"),
+         ("workItemsKindDecision", "ui.work_items_kind_decision"),
+         ("workItemsDescription", "ui.work_items_description"),
+         ("workItemsBase", "ui.work_items_base"),
+         ("workItemsEditTarget", "ui.work_items_edit_target"),
+         ("workItemsUpdatedPin", "ui.work_items_updated_pin"),
+         ("workItemsUseUpdated", "ui.work_items_use_updated"),
+         ("workItemsDefStale", "ui.work_items_def_stale"),
+-        ("workItemsDefExclusive", "ui.work_items_def_exclusive"),
++        ("workItemsDefExclusive", "ui.work_items_def_exclusive_plain"),
+         ("workItemsDefRecording", "ui.work_items_def_recording"),
+         ("workItemsDefRecorded", "ui.work_items_def_recorded"),
+         ("workItemsDefAdmission", "ui.work_items_def_admission"),
+         ("workItemsDefRefused", "ui.work_items_def_refused"),
+-        ("workItemsDefUncertain", "ui.work_items_def_uncertain"),
+-        ("workItemsDefMissingReceipt", "ui.work_items_def_missing_receipt"),
++        ("workItemsDefUncertain", "ui.work_items_def_uncertain_plain"),
++        ("workItemsDefMissingReceipt", "ui.work_items_def_missing_receipt_plain"),
+         ("workItemsDefNativeDetail", "ui.work_items_def_native_detail"),
+         ("workItemsDefRetainedDraft", "ui.work_items_def_retained_draft"),
+         ("workItemsRefresh", "ui.work_items_refresh"),
+         ("workItemsReadOnly", "ui.work_items_read_only"),
+         ("workItemsEmpty", "ui.work_items_empty"),
+         ("workItemsNoProject", "ui.work_items_no_project"),
+         ("workItemsFieldTitle", "ui.work_items_field_title"),
+         ("workItemsActivity", "ui.work_items_activity"),
+@@ -3793,64 +3794,64 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsDivergent", "ui.work_items_divergent"),
+         ("workItemsLocations", "ui.work_items_locations"),
+         ("workItemsUnverified", "ui.work_items_unverified"),
+         ("workItemsSubmitComment", "ui.work_items_submit_comment"),
+         ("workItemsCommentStale", "ui.work_items_comment_stale"),
+         ("workItemsCommentRecorded", "ui.work_items_comment_recorded"),
+         ("workItemsCommentRecording", "ui.work_items_comment_recording"),
+         ("workItemsCommentRecovery", "ui.work_items_comment_recovery"),
+-        ("workItemsCommentUncertain", "ui.work_items_comment_uncertain"),
++        ("workItemsCommentUncertain", "ui.work_items_comment_uncertain_plain"),
+         ("workItemsOrphanDraft", "ui.work_items_orphan_draft"),
+         ("workItemsCopyDraft", "ui.work_items_copy_draft"),
+         ("workItemsCompare", "ui.work_items_compare"),
+         ("workItemsAncestor", "ui.work_items_ancestor"),
+         ("workItemsCurrent", "ui.work_items_current"),
+         ("workItemsIncoming", "ui.work_items_incoming"),
+         ("workItemsKeepCurrent", "ui.work_items_keep_current"),
+         ("workItemsTakeIncoming", "ui.work_items_take_incoming"),
+         ("workItemsUnresolved", "ui.work_items_unresolved"),
+         ("workItemsFileAbsent", "ui.work_items_file_absent"),
+         ("workItemsPrepare", "ui.work_items_prepare"),
+-        ("workItemsCandidate", "ui.work_items_candidate"),
++        ("workItemsCandidate", "ui.work_items_candidate_plain"),
+         ("workItemsPublishTask", "ui.work_items_publish_task"),
+-        ("workItemsTaskPublished", "ui.work_items_task_published"),
+-        ("workItemsPublishScope", "ui.work_items_publish_scope"),
++        ("workItemsTaskPublished", "ui.work_items_task_published_plain"),
++        ("workItemsPublishScope", "ui.work_items_publish_scope_plain"),
+         ("workItemsCloseComparison", "ui.work_items_close_comparison"),
+         ("workItemsDeliveryTarget", "ui.work_items_delivery_target"),
+         ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+-        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
+-        ("workItemsDeliverySource", "ui.work_items_delivery_source"),
++        ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update_plain"),
++        ("workItemsDeliverySource", "ui.work_items_delivery_source_plain"),
+         ("workItemsDeliveryOpen", "ui.work_items_delivery_open"),
+         ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
+         ("workItemsDeliveryPrepare", "ui.work_items_delivery_prepare"),
+         ("workItemsDeliveryFrozen", "ui.work_items_delivery_frozen"),
+-        ("workItemsDeliveryScope", "ui.work_items_delivery_scope"),
++        ("workItemsDeliveryScope", "ui.work_items_delivery_scope_plain"),
+         ("workItemsDeliveryConfirm", "ui.work_items_delivery_confirm"),
+-        ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded"),
++        ("workItemsDeliveryRecorded", "ui.work_items_delivery_recorded_plain"),
+         ("workItemsDeliveryBlocked", "ui.work_items_delivery_blocked"),
+         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
+         ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
+         ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
+         ("workItemsHistoryOpen", "ui.work_items_history_open"),
+         ("workItemsHistoryClose", "ui.work_items_history_close"),
+         ("workItemsHistoryScope", "ui.work_items_history_scope"),
+         ("workItemsHistoryBranch", "ui.work_items_history_branch"),
+         ("workItemsHistoryChoose", "ui.work_items_history_choose"),
+         ("workItemsHistoryReload", "ui.work_items_history_reload"),
+         ("workItemsHistoryInspect", "ui.work_items_history_inspect"),
+-        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending"),
+-        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited"),
+-        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable"),
+-        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty"),
++        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending_plain"),
++        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited_plain"),
++        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable_plain"),
++        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty_plain"),
+         ("workItemsHistoryPending", "ui.work_items_history_pending"),
+-        ("workItemsHistoryStale", "ui.work_items_history_stale"),
++        ("workItemsHistoryStale", "ui.work_items_history_stale_plain"),
+         ("workItemsHistoryLimited", "ui.work_items_history_limited"),
+         ("workItemsHistoryIncomplete", "ui.work_items_history_incomplete"),
+-        ("workItemsHistoryEmpty", "ui.work_items_history_empty"),
++        ("workItemsHistoryEmpty", "ui.work_items_history_empty_plain"),
+         ("workItemsHistoryCommit", "ui.work_items_history_commit"),
+         ("workItemsHistoryPath", "ui.work_items_history_path"),
+         ("workItemsHistoryActor", "ui.work_items_history_actor"),
+         ("workItemsHistoryTarget", "ui.work_items_history_target"),
+         ("workItemsHistorySource", "ui.work_items_history_source"),
+         ("workItemsHistoryCandidate", "ui.work_items_history_candidate"),
+         ("workItemsHistoryDecision", "ui.work_items_history_decision"),
+         ("workItemsHistoryPresent", "ui.work_items_history_present"),
+@@ -3899,18 +3900,18 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsResultVersionParent", "ui.work_items_result_version_parent"),
+         ("workItemsResultParent", "ui.work_items_result_parent"),
+         ("workItemsResultCommit", "ui.work_items_result_commit"),
+         ("workItemsResultChangedPaths", "ui.work_items_result_changed_paths"),
+         ("workItemsResultEvidence", "ui.work_items_result_evidence"),
+         ("workItemsResultEvidenceOverflow", "ui.work_items_result_evidence_overflow"),
+         ("workItemsResultNoEvidence", "ui.work_items_result_no_evidence"),
+         ("workItemsResultActorNote", "ui.work_items_result_actor_note"),
+-        ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent"),
+-        ("workItemsResultDefinitionAbsentRestore", "ui.work_items_result_definition_absent_restore"),
++        ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent_plain"),
++        ("workItemsResultDefinitionAbsentRestore", "ui.work_items_result_definition_absent_restore_plain"),
+         ("workItemsResultDefinition", "ui.work_items_result_definition"),
+         ("workItemsResultActivity", "ui.work_items_result_activity"),
+         ("workItemsResultNoActivity", "ui.work_items_result_no_activity"),
+         ("workItemsResultCheckClaim", "ui.work_items_result_check_claim"),
+         ("workItemsResultClosureClaim", "ui.work_items_result_closure_claim"),
+         ("workItemsResultRecomputedPass", "ui.work_items_result_recomputed_pass"),
+         ("workItemsResultRecomputedMiss", "ui.work_items_result_recomputed_miss"),
+         ("workItemsResultRecomputedUnmeasured", "ui.work_items_result_recomputed_unmeasured"),
+@@ -3932,72 +3933,72 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsResultChoose", "ui.work_items_result_choose"),
+         ("workItemsResultPath", "ui.work_items_result_path"),
+         ("workItemsChangeUndo", "ui.work_items_change_undo"),
+         ("workItemsChangeRestore", "ui.work_items_change_restore"),
+         ("workItemsChangeClose", "ui.work_items_change_close"),
+         ("workItemsChangePreviewRestore", "ui.work_items_change_preview_restore"),
+         ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
+         ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
+-        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
+-        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
++        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope_plain"),
++        ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update_plain"),
+         ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
+-        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
++        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope_plain"),
+         ("workItemsChangeVersion", "ui.work_items_change_version"),
+         ("workItemsChangeChooseVersion", "ui.work_items_change_choose_version"),
+         ("workItemsChangeDeliveryVersion", "ui.work_items_change_delivery_version"),
+         ("workItemsChangeParentVersion", "ui.work_items_change_parent_version"),
+         ("workItemsChangePath", "ui.work_items_change_path"),
+         ("workItemsChangePathTooLong", "ui.work_items_change_path_too_long"),
+         ("workItemsChangeTip", "ui.work_items_change_tip"),
+         ("workItemsChangeParents", "ui.work_items_change_parents"),
+         ("workItemsChangeParent", "ui.work_items_change_parent"),
+         ("workItemsChangeMainline", "ui.work_items_change_mainline"),
+         ("workItemsChangeChooseMainline", "ui.work_items_change_choose_mainline"),
+-        ("workItemsChangeExclusive", "ui.work_items_change_exclusive"),
++        ("workItemsChangeExclusive", "ui.work_items_change_exclusive_plain"),
+         ("workItemsChangeReading", "ui.work_items_change_reading"),
+         ("workItemsChangeReady", "ui.work_items_change_ready"),
+         ("workItemsChangePreparing", "ui.work_items_change_preparing"),
+-        ("workItemsChangeRecorded", "ui.work_items_change_recorded"),
++        ("workItemsChangeRecorded", "ui.work_items_change_recorded_plain"),
+         ("workItemsChangeCommit", "ui.work_items_change_commit"),
+         ("workItemsChangeNoChange", "ui.work_items_change_no_change"),
+         ("workItemsChangeConflict", "ui.work_items_change_conflict"),
+-        ("workItemsChangeStale", "ui.work_items_change_stale"),
++        ("workItemsChangeStale", "ui.work_items_change_stale_plain"),
+         ("workItemsChangeLimited", "ui.work_items_change_limited"),
+         ("workItemsChangeRefused", "ui.work_items_change_refused"),
+-        ("workItemsChangeUncertain", "ui.work_items_change_uncertain"),
++        ("workItemsChangeUncertain", "ui.work_items_change_uncertain_plain"),
+         ("workItemsChangeCheckout", "ui.work_items_change_checkout"),
+-        ("workItemsChangeDetached", "ui.work_items_change_detached"),
++        ("workItemsChangeDetached", "ui.work_items_change_detached_plain"),
+         ("workItemsChangeCheckoutTip", "ui.work_items_change_checkout_tip"),
+         ("workItemsChangePaths", "ui.work_items_change_paths"),
+         ("workItemsChangeBefore", "ui.work_items_change_before"),
+         ("workItemsChangeAfter", "ui.work_items_change_after"),
+         ("workItemsChangeActualSource", "ui.work_items_change_actual_source"),
+         ("workItemsGoalReview", "ui.work_items_goal_review"),
+         ("workItemsGoalHeading", "ui.work_items_goal_heading"),
+         ("workItemsGoalClose", "ui.work_items_goal_close"),
+         ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
+         ("workItemsGoalHistory", "ui.work_items_goal_history"),
+         ("workItemsGoalHistoryHeading", "ui.work_items_goal_history_heading"),
+         ("workItemsGoalHistoryClose", "ui.work_items_goal_history_close"),
+         ("workItemsGoalReading", "ui.work_items_goal_reading"),
+         ("workItemsGoalConfirming", "ui.work_items_goal_confirming"),
+-        ("workItemsGoalHistoryReading", "ui.work_items_goal_history_reading"),
++        ("workItemsGoalHistoryReading", "ui.work_items_goal_history_reading_plain"),
+         ("workItemsGoalPass", "ui.work_items_goal_pass"),
+         ("workItemsGoalMiss", "ui.work_items_goal_miss"),
+         ("workItemsGoalUncovered", "ui.work_items_goal_uncovered"),
+         ("workItemsGoalStale", "ui.work_items_goal_stale"),
+         ("workItemsGoalRefused", "ui.work_items_goal_refused"),
+         ("workItemsGoalRecorded", "ui.work_items_goal_recorded"),
+-        ("workItemsGoalUncertain", "ui.work_items_goal_uncertain"),
+-        ("workItemsGoalHistoryEmpty", "ui.work_items_goal_history_empty"),
++        ("workItemsGoalUncertain", "ui.work_items_goal_uncertain_plain"),
++        ("workItemsGoalHistoryEmpty", "ui.work_items_goal_history_empty_plain"),
+         ("workItemsGoalHistoryFailed", "ui.work_items_goal_history_failed"),
+-        ("workItemsGoalHistoryStale", "ui.work_items_goal_history_stale"),
++        ("workItemsGoalHistoryStale", "ui.work_items_goal_history_stale_plain"),
+         ("workItemsGoalScope", "ui.work_items_goal_scope"),
+-        ("workItemsGoalProcedure", "ui.work_items_goal_procedure"),
++        ("workItemsGoalProcedure", "ui.work_items_goal_procedure_plain"),
+         ("workItemsGoalReference", "ui.work_items_goal_reference"),
+         ("workItemsGoalTip", "ui.work_items_goal_tip"),
+         ("workItemsGoalTree", "ui.work_items_goal_tree"),
+         ("workItemsGoalActor", "ui.work_items_goal_actor"),
+         ("workItemsGoalActorUnverified", "ui.work_items_goal_actor_unverified"),
+         ("workItemsGoalModel", "ui.work_items_goal_model"),
+         ("workItemsGoalRequirement", "ui.work_items_goal_requirement"),
+         ("workItemsGoalBlob", "ui.work_items_goal_blob"),
+@@ -4030,17 +4031,17 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsRequirementRecorded", "ui.work_items_requirement_recorded"),
+         ("workItemsRequirementStale", "ui.work_items_requirement_stale"),
+         ("workItemsRequirementRefused", "ui.work_items_requirement_refused"),
+         ("workItemsRequirementUncertain", "ui.work_items_requirement_uncertain"),
+         ("workItemsRequirementUnavailable", "ui.work_items_requirement_unavailable"),
+         ("workItemsRequirementRequires", "ui.work_items_requirement_requires"),
+         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+-        ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
++        ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable_plain"),
+         ("workItemsPreviewPending", "ui.work_items_preview_pending"),
+         ("workItemsThirdOpen", "ui.work_items_third_open"),
+         ("workItemsThirdImport", "ui.work_items_third_import"),
+         ("workItemsThirdCancel", "ui.work_items_third_cancel"),
+         ("workItemsThirdRunning", "ui.work_items_third_running"),
+         ("workItemsThirdReady", "ui.work_items_third_ready"),
+         ("workItemsThirdFailed", "ui.work_items_third_failed"),
+         ("workItemsThirdRetained", "ui.work_items_third_retained"),
+diff --git a/desktop/crates/ui-egui/tests/locale_ids.rs b/desktop/crates/ui-egui/tests/locale_ids.rs
+index 1912dfaa..229bb42b 100644
+--- a/desktop/crates/ui-egui/tests/locale_ids.rs
++++ b/desktop/crates/ui-egui/tests/locale_ids.rs
+@@ -117,16 +117,94 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
+ ];
+ 
+ /// The catalogs every id must be defined in: English and the catalogs `i18n.rs` lists as
+ /// delivered complete (`COMPLETE`), whose gaps no other guard can report here.
+ const REQUIRED: &[&str] = &["en", "ar", "he", "ja", "vi", "zh"];
+ 
+ type Catalog = BTreeMap<String, String>;
+ 
++/// Failure, waiting and next-step words that must stay plain. Static labels and evidence rows
++/// of the normal views are listed separately as deferred to the new panel.
++const PLAIN_FAILURE_KEYS: &[&str] = &[
++    "ui.work_items_def_exclusive_plain", "ui.work_items_def_uncertain_plain", "ui.work_items_def_missing_receipt_plain",
++    "ui.work_items_goal_uncertain_plain", "ui.work_items_goal_history_reading_plain", "ui.work_items_goal_history_empty_plain",
++    "ui.work_items_goal_history_stale_plain", "ui.work_items_goal_procedure_plain",
++    "ui.work_items_history_targets_pending_plain", "ui.work_items_history_targets_limited_plain",
++    "ui.work_items_history_targets_unavailable_plain", "ui.work_items_history_targets_empty_plain",
++    "ui.work_items_history_stale_plain", "ui.work_items_history_empty_plain",
++    "ui.work_items_change_stale_plain", "ui.work_items_change_uncertain_plain", "ui.work_items_change_recorded_plain",
++    "ui.work_items_change_undo_scope_plain", "ui.work_items_change_window_update_plain",
++    "ui.work_items_change_restore_write_scope_plain", "ui.work_items_change_exclusive_plain", "ui.work_items_change_detached_plain",
++    "ui.work_items_comment_uncertain_plain", "ui.work_items_candidate_plain", "ui.work_items_publish_scope_plain",
++    "ui.work_items_task_published_plain", "ui.work_items_delivery_source_plain", "ui.work_items_delivery_window_update_plain",
++    "ui.work_items_delivery_scope_plain", "ui.work_items_delivery_recorded_plain",
++    "ui.work_items_record_recorded_plain", "ui.work_items_record_unrecorded_hint_plain",
++    "ui.work_items_preview_unavailable_plain", "ui.work_items_result_definition_absent_plain",
++    "ui.work_items_result_definition_absent_restore_plain",
++];
++
++/// Static labels and evidence fields of the normal views, deferred to the new panel. They are
++/// not failure, refusal, waiting or next-step messages.
++const DEFERRED_KEYS: &[&str] = &[
++    "ui.work_items_copy_editing_branch", "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
++    "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
++    "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
++    "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",
++    "ui.work_items_goal_scope", "ui.work_items_history_scope", "ui.work_items_history_branch",
++    "ui.work_items_history_choose", "ui.work_items_history_reload", "ui.work_items_history_inspect",
++    "ui.work_items_history_commit", "ui.work_items_history_target", "ui.work_items_history_source",
++    "ui.work_items_history_present", "ui.work_items_history_absent", "ui.work_items_history_path",
++    "ui.work_items_history_actor", "ui.work_items_history_candidate", "ui.work_items_history_decision",
++    "ui.work_items_change_delivery_version", "ui.work_items_change_tip", "ui.work_items_change_commit",
++    "ui.work_items_change_before", "ui.work_items_change_after", "ui.work_items_change_parent",
++    "ui.work_items_change_parents", "ui.work_items_change_paths", "ui.work_items_change_actual_source",
++    "ui.work_items_change_checkout", "ui.work_items_change_checkout_tip", "ui.work_items_record_base",
++    "ui.work_items_record_current", "ui.work_items_locations", "ui.work_items_delivery_target",
++    "ui.work_items_snapshot_scope", "ui.work_items_snapshot_commit", "ui.work_items_result_scope",
++    "ui.work_items_result_commit", "ui.work_items_result_definition", "ui.work_items_result_activity",
++    "ui.work_items_result_no_activity", "ui.work_items_result_model", "ui.work_items_result_path",
++];
++
++/// Words that name Git or its data outside the folded Technical details.
++fn git_word(text: &str) -> Option<&'static str> {
++    let lower = text.to_ascii_lowercase();
++    for word in ["branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob"] {
++        if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
++            return Some(word);
++        }
++    }
++    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象"] {
++        if text.contains(word) {
++            return Some(word);
++        }
++    }
++    if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "ref" || part == "tip" || part == "pin" || part == "head") {
++        return Some("ref/tip/pin/head");
++    }
++    None
++}
++
++#[test]
++fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
++    let catalogs = [("en", merged("en")), ("zh", merged("zh"))];
++    for key in PLAIN_FAILURE_KEYS {
++        for (language, catalog) in &catalogs {
++            let value = catalog.get(*key).unwrap_or_else(|| panic!("{language}: missing {key}"));
++            if let Some(word) = git_word(value) {
++                panic!("{language}: {key} names Git as {word:?}: {value}");
++            }
++        }
++    }
++    for key in DEFERRED_KEYS {
++        assert!(!PLAIN_FAILURE_KEYS.contains(key), "{key} is both in scope and deferred");
++        eprintln!("deferred to the new panel: {key}");
++    }
++}
++
+ /// The catalogs as the build merged them: each `assets/locales/<id>.json` plus every
+ /// `assets/locales/pending/*.json` overlay. These are the bytes the application embeds.
+ fn merged(locale: &str) -> Catalog {
+     let text = match locale {
+         "en" => include_str!(concat!(env!("OUT_DIR"), "/locales/en.json")),
+         "ar" => include_str!(concat!(env!("OUT_DIR"), "/locales/ar.json")),
+         "he" => include_str!(concat!(env!("OUT_DIR"), "/locales/he.json")),
+         "ja" => include_str!(concat!(env!("OUT_DIR"), "/locales/ja.json")),
+diff --git a/desktop/crates/ui-egui/tests/web_text_order.rs b/desktop/crates/ui-egui/tests/web_text_order.rs
+index 13143f47..cfce829a 100644
+--- a/desktop/crates/ui-egui/tests/web_text_order.rs
++++ b/desktop/crates/ui-egui/tests/web_text_order.rs
+@@ -54,18 +54,18 @@ fn the_tickets_page_gets_its_words_in_reading_order() {
+ /// read the English fallback; the translated Tickets words in the same state still show that the
+ /// two orders differ, so this cannot pass with egui's display order.
+ const WORK_ITEMS_WORDS: &[(&str, &str)] = &[
+     ("workItemsTitle", "ui.work_items_title"),
+     ("workItemsNoProject", "ui.work_items_no_project"),
+     ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
+     ("workItemsDeliveryHeading", "ui.work_items_delivery_heading"),
+     ("workItemsDeliveryOpenInWindow", "ui.work_items_delivery_open_in_window"),
+-    ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update"),
+-    ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update"),
++    ("workItemsDeliveryWindowUpdate", "ui.work_items_delivery_window_update_plain"),
++    ("workItemsChangeWindowUpdate", "ui.work_items_change_window_update_plain"),
+     ("workItemsGoalReading", "ui.work_items_goal_reading"),
+     ("workItemsChangeReading", "ui.work_items_change_reading"),
+     ("workItemsResultReading", "ui.work_items_result_reading"),
+     // The desktop actions (#101): the saved-changes banner and lock recovery, the copy region,
+     // the contribution and requirement forms, and the project setup action. Each is defined in
+     // one of this branch's pending overlays, so the page reads it through the same lookup.
+     ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+     ("workItemsRecordNow", "ui.work_items_record_now"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 5ed22950..06697367 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1539,18 +1539,18 @@
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1969325,
+-      "sha256": "1f514611a40c195fbfce5918742770b29364da2c523b9928ad8fb258c681b29e"
++      "bytes": 1969694,
++      "sha256": "5bb8102e12f9124fde63173cb69a5d36567a3dd4e104d53ee574a03616e068c7"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367809,
+       "sha256": "a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd"
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 28cac35b..680a1cf3 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -488,16 +488,17 @@ export type TicketStringKey =
+   | 'assignee' | 'creator' | 'goal' | 'inDesign' | 'doneBy' | 'request' | 'requestOf' | 'changeTickets'
+   | 'voidIt' | 'voidTitle' | 'voidWhy' | 'voided' | 'deleteForever' | 'purgeTitle' | 'purgeWithSubs' | 'purgeBody'
+   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
+   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
+   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
+   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+   | 'workItemsSetupAction' | 'workItemsSetupHint'
+   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
++  | 'workItemsRecordSupersededSaveAgain'
+   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
+   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
+   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
+   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
+   | 'workItemsSignInUnavailable'
+   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
+   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
+   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+diff --git a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+index 061ce8b1..5491d066 100644
+--- a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
++++ b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+@@ -4,32 +4,38 @@ import type { TicketsState, WorkItemsError } from '../host';
+ 
+ /** Whether this build has the title-bar account entry a page Sign in action can open. */
+ export const AccountEntry = createContext(true);
+ 
+ /** Whether the signed-in native host may record a saved change right now; the banner uses
+  * the same `workItemsCanComment` gate. */
+ export const WorkItemsCanWrite = createContext(true);
+ 
++/** Whether a recovery worker already owns the native slot; Recover must not be submitted twice. */
++export const RecoveryRunning = createContext(false);
++
+ /** A view's own read retry, for a notice whose read can be repeated exactly. */
+ export type ErrorRetry = { label?: string; run: () => void };
+ 
+ /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
+  * its read. The record Retry route is never reachable from a read-only notice. */
+-const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
++const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined,
++  retry: ErrorRetry | null | undefined, recoveryRunning: boolean) => {
+   switch (action) {
+-    case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+-    case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
++    case 'recover': return { label: words.workItemsRecordInspect, disabled: recoveryRunning,
++      run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
++    case 'retry': return { label: words.workItemsRecordRetry, disabled: false,
++      run: () => post({ type: 'ticket_work_items_record_retry', context }) };
+     case 'retry_read': return retry === null ? null
+-      : retry ? { label: retry.label ?? words.workItemsRetryRead, run: retry.run }
+-      : { label: words.workItemsRetryRead, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+-    case 'refresh': return { label: words.workItemsRefresh, run: () => post({ type: 'ticket_work_items_refresh', context }) };
+-    case 'record_now': return { label: words.workItemsRecordNow, run: () => post({ type: 'ticket_work_items_record_now', context }) };
+-    case 'sign_in': return { label: words.workItemsRecordSignIn, run: () => post({ type: 'ticket_work_items_sign_in' }) };
+-    case 'identity': return { label: words.workItemsRecordIdentity, run: () => post({ type: 'ticket_work_items_identity', context }) };
++      : retry ? { label: retry.label ?? words.workItemsRetryRead, disabled: false, run: retry.run }
++      : { label: words.workItemsRetryRead, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
++    case 'refresh': return { label: words.workItemsRefresh, disabled: false, run: () => post({ type: 'ticket_work_items_refresh', context }) };
++    case 'record_now': return { label: words.workItemsRecordNow, disabled: false, run: () => post({ type: 'ticket_work_items_record_now', context }) };
++    case 'sign_in': return { label: words.workItemsRecordSignIn, disabled: false, run: () => post({ type: 'ticket_work_items_sign_in' }) };
++    case 'identity': return { label: words.workItemsRecordIdentity, disabled: false, run: () => post({ type: 'ticket_work_items_identity', context }) };
+     case 'none': return null;
+   }
+ };
+ 
+ /** One Work Items failure, as a person reads it: the plain sentence, one action that matches its
+  * next step, and the original technical text behind a collapsed disclosure. */
+ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
+   error: WorkItemsError;
+@@ -37,34 +43,38 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
+   role?: 'alert' | 'status';
+   context?: string;
+   retry?: ErrorRetry | null;
+ }) {
+   const [open, setOpen] = useState(false);
+   const details = useId();
+   const accountEntry = useContext(AccountEntry);
+   const canWrite = useContext(WorkItemsCanWrite);
+-  // Signed out, the banner already replaces Record now with the sign-in route; the notice
+-  // uses the same gate and never offers a record button the host would refuse.
+-  const visible = error.action === 'record_now' && !canWrite
++  const recoveryRunning = useContext(RecoveryRunning);
++  // Signed out, the banner replaces every write route with the sign-in route; the notice uses
++  // the same gate, so it never offers a write control the host would refuse.
++  const writeAction = error.action === 'record_now' || error.action === 'retry' || error.action === 'recover';
++  const visible = writeAction && !canWrite
+     ? { ...error, action: 'sign_in' as const,
+         summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
+     : error;
+-  const action = visible.action === 'sign_in' && !accountEntry ? null : actionButton(visible.action, words, context, retry);
++  const action = visible.action === 'sign_in' && !accountEntry
++    ? null : actionButton(visible.action, words, context, retry, recoveryRunning);
+   return (
+     <div className="w-full break-words text-xs">
+       <div role={role}>
+         <p>{visible.summary}</p>
+         {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
+         {visible.action === 'sign_in' && !accountEntry
+           ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
+           : action && <button
+             type="button"
+             onClick={action.run}
+-            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
++            disabled={action.disabled}
++            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start disabled:opacity-60"
+           >
+             {action.label}
+           </button>}
+       </div>
+       <button
+         type="button"
+         aria-expanded={open}
+         aria-controls={details}
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index da6c25a2..86b8d227 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -7,17 +7,17 @@ import { useLayoutEffect, useState } from 'react';
+ import type { TicketsState } from '../host';
+ import { ask, hear, pictureUrl } from '../host';
+ import { Board } from './Board';
+ import { GoalView } from './GoalView';
+ import { StateMark } from './icons';
+ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
+ import type { Full } from './shared';
+ import { TicketView } from './TicketView';
+-import { AccountEntry, LegacyErrorNotice, WorkItemsCanWrite } from './ErrorNotice';
++import { AccountEntry, LegacyErrorNotice, RecoveryRunning, WorkItemsCanWrite } from './ErrorNotice';
+ import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+ import { Button } from '@/ds/components/Button';
+ import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+ import { Field, FieldLabel } from '@/ds/components/Field';
+ import { Input } from '@/ds/components/Input';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { Toaster } from '@/ds/components/Toaster';
+ 
+@@ -108,30 +108,32 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
+   );
+ }
+ 
+ export function Tickets({ state }: { state: TicketsState }) {
+   // Record the host's answer sequence before child effects can send requests.
+   useLayoutEffect(() => hear(state), [state]);
+   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
++    <RecoveryRunning.Provider value={state.workItemsUnrecorded?.recoveryRunning === true}>
+     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+       setupError={state.workItemsSetupError}
+       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+       goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+       contributionPage={state.workItemsContributionPage}
+       contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+       contributionOpenError={state.workItemsContributionOpenError}
+       deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+       snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+       snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+       record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
+       notice={state.workItemsNotice} language={state.language}
+       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
++    </RecoveryRunning.Provider>
+     </WorkItemsCanWrite.Provider>
+   </AccountEntry.Provider>;
+   // The legacy board remains for records it alone can show; otherwise the Work
+   // Items surface keeps its own words even before a project or snapshot exists.
+   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
+   if (!legacy) return <WorkItemsUnavailable state={state} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 59384498..672d88f5 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -106,17 +106,17 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
+     if (!unrecorded?.inspect?.length) setInspectOpen(false);
+   }, [unrecorded?.inspect]);
+   const recordText = (() => {
+     if (!record) return null;
+     switch (record.status) {
+       case 'recording': return words.workItemsRecordRecording;
+       case 'recorded': return fill(words.workItemsRecordRecorded, { commit: record.shortCommit || record.commit.slice(0, 7) });
+       case 'noChange': return words.workItemsRecordNoChange;
+-      case 'superseded': return words.workItemsRecordSuperseded;
++      case 'superseded': return record.path == null ? words.workItemsRecordSupersededSaveAgain : words.workItemsRecordSuperseded;
+       case 'notRecorded': return null;
+     }
+   })();
+   const recordFailure = record?.status === 'notRecorded' ? record.reason : null;
+   const recordRetryable = record?.status === 'notRecorded' && record.retryable;
+   // A record Retry is offered only for a retryable failed save. Signed out, a retryable failure
+   // says so in its own words and asks the person to sign in; a nonretryable failure keeps no
+   // action, because signing in would not make it retryable.

@@ -1,0 +1,456 @@
+diff --git a/.github/release-drafts/agent_tree.py b/.github/release-drafts/agent_tree.py
+index bc53e0a3..5167fd7c 100644
+--- a/.github/release-drafts/agent_tree.py
++++ b/.github/release-drafts/agent_tree.py
+@@ -90,6 +90,7 @@ Refused = intake.Refused
+ 
+ ARCHIVE_NAME = "agent-tree.zip"
+ RECORD_NAME = "agent-record.json"
++ARTIFACT_TOKEN_ENV = "INTCAD_AGENT_ARTIFACT_TOKEN"
+ SMOKE_RECORD_NAME = "agent-smoke.json"
+ RECORD_KIND = "intcad-client-agent-tree"
+ SMOKE_KIND = "intcad-client-agent-smoke"
+@@ -913,6 +914,17 @@ def _job_paths(environ):
+     return Path(temp), Path(workspace) / "candidate", revision, lock
+ 
+ 
++def _take_token(environ):
++    """Remove the artifact read token from both environments before any child."""
++    token = environ.get(ARTIFACT_TOKEN_ENV)
++    if token is None:
++        token = os.environ.get(ARTIFACT_TOKEN_ENV)
++    if environ is not os.environ:
++        environ.pop(ARTIFACT_TOKEN_ENV, None)
++    os.environ.pop(ARTIFACT_TOKEN_ENV, None)
++    return token
++
++
+ def _write_outputs(environ, values):
+     path = environ.get("GITHUB_OUTPUT")
+     intake._require(type(path) is str and os.path.isabs(path), "missing step output path")
+@@ -941,12 +953,13 @@ def _build(platform, environ):
+ 
+ def _fetch(platform, environ):
+     """Control code only: no candidate code has run in the job before this."""
++    token = _take_token(environ)
+     temp, _, _, _ = _job_paths(environ)
+     context = intake._current_context(environ)
+     identifier = environ.get("INTCAD_AGENT_ARTIFACT_ID", "")
+     intake._require(intake._matches(intake.POSITIVE, identifier),
+                     "invalid INTCAD_AGENT_ARTIFACT_ID")
+-    reader = native_workflow.Reader(environ.get("INTCAD_AGENT_ARTIFACT_TOKEN"))
++    reader = native_workflow.Reader(token)
+     archive, record = fetch_handoff(
+         reader, int(identifier), environ.get("INTCAD_AGENT_ARTIFACT_SHA256"), platform,
+         temp / "intcad-agent-handoff", context)
+@@ -1027,6 +1040,8 @@ def main(argv=None, environ=None):
+     parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
+     args = parser.parse_args(argv)
+     environ = os.environ if environ is None else environ
++    if args.phase != "fetch":
++        _take_token(environ)
+     code, text, console = 0, io.StringIO(), sys.stdout
+     # Nothing is written to the job log until every command has returned.
+     with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+diff --git a/.github/release-drafts/test_agent_tree.py b/.github/release-drafts/test_agent_tree.py
+index 3a3d93bc..100b4839 100644
+--- a/.github/release-drafts/test_agent_tree.py
++++ b/.github/release-drafts/test_agent_tree.py
+@@ -1284,6 +1284,54 @@ class CommandTests(Case):
+             self.assertEqual(self.main(["build", "--platform", "linux-x64"], environ), 1)
+         self.assertEqual(output.read_bytes(), b"")
+ 
++    def test_fetch_removes_token_before_git_and_hands_it_only_to_reader(self):
++        (self.root / "candidate").mkdir(exist_ok=True)
++        token = "virtual-agent-artifact-token"
++        seen_tokens = []
++        git_envs = []
++        real_run = subprocess.run
++
++        class Reader:
++            def __init__(self, value):
++                seen_tokens.append(value)
++
++        def fake_fetch(reader, artifact_id, digest, platform, work, context):
++            self.assertEqual(artifact_id, 5)
++            self.assertEqual(platform, self.platform)
++            return Path(agent_tree.ARCHIVE_NAME), Path(agent_tree.RECORD_NAME)
++
++        def spy(argv, *args, **kwargs):
++            if isinstance(argv, (list, tuple)) and argv and argv[0] == "git":
++                git_envs.append(dict(kwargs.get("env") or {}))
++            return real_run(argv, *args, **kwargs)
++
++        for platform in ("windows-x64", "macos-arm64"):
++            with self.subTest(platform=platform):
++                self.platform = platform
++                seen_tokens.clear()
++                git_envs.clear()
++                environ, _ = self.environment(
++                    INTCAD_AGENT_ARTIFACT_ID="5",
++                    INTCAD_AGENT_ARTIFACT_SHA256=sha(b"artifact"),
++                    INTCAD_AGENT_ARTIFACT_TOKEN=token,
++                    GITHUB_REPOSITORY="intgral-ai/intcad-client",
++                    GITHUB_REPOSITORY_ID="1472230509")
++                with patch.object(agent_tree.native_workflow, "Reader", Reader), \
++                        patch.object(agent_tree, "fetch_handoff",
++                                     side_effect=fake_fetch), \
++                        patch.object(subprocess, "run", side_effect=spy), \
++                        patch.dict(os.environ,
++                                   {"INTCAD_AGENT_ARTIFACT_TOKEN": token}):
++                    self.assertEqual(
++                        self.main(["fetch", "--platform", platform], environ), 0)
++                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", os.environ)
++                self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", environ)
++                self.assertEqual(seen_tokens, [token])
++                self.assertTrue(git_envs)
++                for git_env in git_envs:
++                    self.assertNotIn("INTCAD_AGENT_ARTIFACT_TOKEN", git_env)
++                    self.assertNotIn(token, git_env.values())
++
+     def test_smoke_verifies_the_digests_before_anything_runs(self):
+         (self.root / "candidate").mkdir()
+         _, handoff = self.pack(self.agent(MACOS, "cmd"), "runner-temp/intcad-agent-handoff")
+diff --git a/.github/scripts/control_git.py b/.github/scripts/control_git.py
+index e110091d..a37e1f41 100644
+--- a/.github/scripts/control_git.py
++++ b/.github/scripts/control_git.py
+@@ -22,6 +22,17 @@ MAX_CONTROL_BYTES = 8 * 1024 * 1024
+ GIT_TIMEOUT = 30
+ _COMMIT = re.compile(r"[0-9a-f]{40}")
+ _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
++# The Git child gets only the variables it needs to start on each OS. It must
++# not inherit credentials, proxies, hooks or other caller state.
++_GIT_ENVIRONMENT_KEYS = (
++    "PATH",
++    # Git for Windows needs its system directory, command shell and temp dirs.
++    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
++    "TEMP", "TMP", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
++    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
++    # POSIX tools and locale.
++    "TMPDIR", "LANG", "LC_ALL",
++)
+ 
+ 
+ class ControlFileError(ValueError):
+@@ -34,7 +45,8 @@ def _require(condition, message):
+ 
+ 
+ def _git_environment(home):
+-    environment = dict(os.environ)
++    environment = {key: os.environ[key] for key in _GIT_ENVIRONMENT_KEYS
++                   if key in os.environ}
+     environment.update({
+         "GIT_NO_REPLACE_OBJECTS": "1",
+         "GIT_TERMINAL_PROMPT": "0",
+diff --git a/.github/scripts/release_workflow_rules.py b/.github/scripts/release_workflow_rules.py
+index ee7b4372..3801154c 100644
+--- a/.github/scripts/release_workflow_rules.py
++++ b/.github/scripts/release_workflow_rules.py
+@@ -470,21 +470,46 @@ def retired_approval_mentions(texts):
+             if RETIRED_APPROVAL.search(text) is not None}
+ 
+ 
++def _validate_expression_fragment(text, *, name, line):
++    """Validate the string parts of a bare (implicit-if) expression body."""
++    index, length = 0, len(text)
++    while index < length:
++        char = text[index]
++        if char == '"':
++            raise Refused(
++                f"{name}:{line}: double quotes are not valid in GitHub expressions")
++        if char == "'":
++            index += 1
++            while True:
++                if index >= length:
++                    raise Refused(
++                        f"{name}:{line}: unterminated GitHub expression string")
++                if text[index] == '"':
++                    raise Refused(
++                        f"{name}:{line}: double quotes are not valid in GitHub expressions")
++                if text[index] == "'":
++                    if index + 1 < length and text[index + 1] == "'":
++                        index += 2
++                        continue
++                    index += 1
++                    break
++                index += 1
++            continue
++        index += 1
++
++
+ def _scan_expressions(text, *, name, line):
+-    """Return each complete ${{ ... }} body, refusing malformed fragments.
++    """Return each complete ${{ ... }} body, refusing malformed expressions.
+ 
+-    String literals (GitHub single quotes with '' escapes, and double quotes
+-    for the forms this repository writes) are skipped, so ``}}`` or ``${{``
+-    inside a string never closes or nests an expression. An unterminated
+-    expression or string, a nested open, or an unmatched ``}}`` is refused.
++    GitHub expressions use single-quoted strings ('' escapes); double quotes
++    are refused. ``}}`` and ``${{`` inside a string never close or nest an
++    expression. An unterminated expression or string and a nested ``${{`` are
++    refused. A stray ``}}`` outside ``${{`` is ordinary text and is allowed.
+     """
+     bodies = []
+     index, length = 0, len(text)
+     while index < length:
+         start = text.find("${{", index)
+-        stray = text.find("}}", index)
+-        if stray != -1 and (start == -1 or stray < start):
+-            raise Refused(f"{name}:{line}: unmatched }} outside a GitHub expression")
+         if start == -1:
+             break
+         index = start + 3
+@@ -492,12 +517,18 @@ def _scan_expressions(text, *, name, line):
+         closed = False
+         while index < length:
+             char = text[index]
++            if char == '"':
++                raise Refused(
++                    f"{name}:{line}: double quotes are not valid in GitHub expressions")
+             if char == "'":
+                 index += 1
+                 while True:
+                     if index >= length:
+                         raise Refused(
+                             f"{name}:{line}: unterminated GitHub expression string")
++                    if text[index] == '"':
++                        raise Refused(
++                            f"{name}:{line}: double quotes are not valid in GitHub expressions")
+                     if text[index] == "'":
+                         if index + 1 < length and text[index + 1] == "'":
+                             index += 2
+@@ -506,23 +537,6 @@ def _scan_expressions(text, *, name, line):
+                         break
+                     index += 1
+                 continue
+-            if char == '"':
+-                index += 1
+-                while True:
+-                    if index >= length:
+-                        raise Refused(
+-                            f"{name}:{line}: unterminated GitHub expression string")
+-                    if text[index] == "\\":
+-                        if index + 1 >= length:
+-                            raise Refused(
+-                                f"{name}:{line}: unterminated GitHub expression string")
+-                        index += 2
+-                        continue
+-                    if text[index] == '"':
+-                        index += 1
+-                        break
+-                    index += 1
+-                continue
+             if text.startswith("${{", index):
+                 raise Refused(f"{name}:{line}: nested ${{{{ inside GitHub expression")
+             if char == "}" and index + 1 < length and text[index + 1] == "}":
+@@ -545,6 +559,7 @@ def _expressions(name, node):
+     if bodies:
+         yield from bodies
+     elif node.path and node.path[-1] == "if":
++        _validate_expression_fragment(text, name=name, line=node.line)
+         yield text
+ 
+ 
+diff --git a/.github/scripts/test_control_git.py b/.github/scripts/test_control_git.py
+new file mode 100644
+index 00000000..431c15ff
+--- /dev/null
++++ b/.github/scripts/test_control_git.py
+@@ -0,0 +1,95 @@
++"""Offline contract for the hardened control Git environment."""
++
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import control_git
++
++
++class ControlGitEnvironmentTests(unittest.TestCase):
++    def setUp(self):
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        self.root = Path(temporary.name)
++        self.control = self.root / "control"
++        self.control.mkdir()
++        git = ["git", "-C", str(self.control)]
++        subprocess.run([*git, "init", "-q"], check=True)
++        subprocess.run([*git, "config", "user.name", "Test"], check=True)
++        subprocess.run([*git, "config", "user.email", "test@example.com"], check=True)
++        self.relative = "desktop/Cargo.lock"
++        path = self.control / self.relative
++        path.parent.mkdir(parents=True)
++        path.write_bytes(b"fixture lock\n")
++        subprocess.run([*git, "add", "-A"], check=True)
++        subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
++        self.sha = subprocess.check_output(
++            [*git, "rev-parse", "HEAD"], text=True).strip()
++
++    def test_git_environment_is_a_minimal_whitelist_without_tokens(self):
++        home = self.root / "home"
++        with patch.dict(os.environ, {
++            "PATH": os.environ.get("PATH", "/usr/bin"),
++            "SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows",
++            "COMSPEC": r"C:\Windows\System32\cmd.exe",
++            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
++            "TEMP": r"C:\Temp", "TMP": r"C:\Temp",
++            "TMPDIR": "/tmp", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
++            "INTCAD_AGENT_ARTIFACT_TOKEN": "virtual-token",
++            "GH_TOKEN": "gh-token", "GITHUB_TOKEN": "github-token",
++            "MY_API_TOKEN": "other-token", "AWS_SECRET_ACCESS_KEY": "secret",
++            "LD_PRELOAD": "/tmp/injected.so",
++        }, clear=True):
++            environment = control_git._git_environment(home)
++        self.assertEqual(environment, {
++            "PATH": os.environ.get("PATH", "/usr/bin"),
++            "SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows",
++            "COMSPEC": r"C:\Windows\System32\cmd.exe",
++            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
++            "TEMP": r"C:\Temp", "TMP": r"C:\Temp",
++            "TMPDIR": "/tmp", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
++            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0",
++            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
++            "GIT_ATTR_NOSYSTEM": "1", "HOME": str(home),
++            "XDG_CONFIG_HOME": str(home),
++        })
++
++    def test_control_blob_git_child_never_receives_host_tokens(self):
++        captured = []
++        real_run = control_git.subprocess.run
++
++        def spy(argv, *args, **kwargs):
++            captured.append(dict(kwargs.get("env") or {}))
++            return real_run(argv, *args, **kwargs)
++
++        path_value = os.environ.get("PATH", "/usr/bin:/bin")
++        secrets = {
++            "PATH": path_value,
++            "INTCAD_AGENT_ARTIFACT_TOKEN": "virtual-token",
++            "GH_TOKEN": "gh-token", "GITHUB_TOKEN": "github-token",
++            "MY_API_TOKEN": "other-token", "AWS_SECRET_ACCESS_KEY": "secret",
++            "LD_PRELOAD": "/tmp/injected.so",
++        }
++        with patch.dict(os.environ, secrets, clear=True), \
++                patch.object(control_git.subprocess, "run", side_effect=spy):
++            raw = control_git.control_blob(self.control, self.sha, self.relative)
++        self.assertEqual(raw, b"fixture lock\n")
++        self.assertTrue(captured)
++        for environment in captured:
++            self.assertEqual(environment.get("PATH"), path_value)
++            self.assertEqual(environment["GIT_NO_REPLACE_OBJECTS"], "1")
++            self.assertNotIn("LD_PRELOAD", environment)
++            for key, value in environment.items():
++                self.assertFalse(key.endswith("_TOKEN"), key)
++                self.assertFalse(key.startswith("GH_"), key)
++                self.assertFalse(key.startswith("GITHUB_"), key)
++                self.assertNotIn(value, {"virtual-token", "gh-token",
++                                         "github-token", "other-token", "secret"})
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/scripts/test_release_control_workflows.py b/.github/scripts/test_release_control_workflows.py
+index f32b2d09..0f20878f 100644
+--- a/.github/scripts/test_release_control_workflows.py
++++ b/.github/scripts/test_release_control_workflows.py
+@@ -273,7 +273,6 @@ class SecretRuleTests(unittest.TestCase):
+             "mixed case": "${{ SeCrEtS.OTHER_TOKEN }}",
+             "spaced dot": "${{ SECRETS . OTHER_TOKEN }}",
+             "spaced brackets": "${{ secrets [ 'PLATFORM_EVIDENCE_TOKEN' ] }}",
+-            "double quoted brackets": '${{ secrets [ "OTHER" ] }}',
+             "whole context": "${{ toJSON(secrets) }}",
+             "function argument": "${{ format('{0}', secrets) }}",
+             "bare context": "${{ secrets }}",
+@@ -312,7 +311,6 @@ class SecretRuleTests(unittest.TestCase):
+             "unclosed expression": "${{ secrets.OTHER",
+             "unclosed single string": "${{ 'unclosed }}",
+             "unclosed double string": '${{ "unclosed }}',
+-            "unmatched close": "prefix }} ${{ secrets.OTHER }}",
+             "nested open": "${{ format(${{ secrets.OTHER) }}",
+         }.items():
+             with self.subTest(form=label):
+@@ -359,13 +357,78 @@ class SecretRuleTests(unittest.TestCase):
+         self.assertIn("secrets.JOB", messages[0])
+         self.assertIn("<workflow>", messages[0])
+ 
++    def test_double_quotes_inside_expressions_are_refused(self):
++        for label, value in {
++            "double quoted literal": '${{ "OTHER" }}',
++            "double quoted bracket index": '${{ secrets["OTHER"] }}',
++            "double quote in function": '${{ format("x") }}',
++            "double quote inside single string": "${{ 'a\"b' }}",
++        }.items():
++            with self.subTest(form=label):
++                text = workflow(job(
++                    "runs-on: x\nenv:\n  TOKEN: " + value))
++                for rule in (rules.secret_reads, rules.check_secret_reads):
++                    with self.assertRaises(Refused):
++                        rule(rules.load({self.BUILD: text}))
++        for label, condition in {
++            "implicit if bracket": 'secrets["OTHER"]',
++            "implicit if literal": '"OTHER" == github.ref',
++        }.items():
++            with self.subTest(form=label):
++                text = workflow(job("runs-on: x\nif: " + condition))
++                with self.assertRaises(Refused):
++                    rules.secret_reads(rules.load({self.BUILD: text}))
++
++    def test_yaml_outer_double_quotes_are_not_expression_double_quotes(self):
++        text = workflow(job(
++            "runs-on: x\n"
++            "if: \"${{ github.event_name == 'push' }}\"\n"
++            "env:\n"
++            '  SAFE: "${{ github.sha }}"\n'
++            "steps:\n"
++            "  - run: true"))
++        docs = rules.load({self.BUILD: text})
++        self.assertEqual(rules.secret_reads(docs), {})
++        rules.check_secret_reads(docs)
++        allowed = workflow(job(
++            "runs-on: x\nenv:\n"
++            '  TOKEN: "${{ secrets.PLATFORM_EVIDENCE_TOKEN }}"',
++            name="release_admission"))
++        docs = rules.load({self.BUILD: allowed})
++        rules.check_secret_reads(docs)
++        self.assertEqual(
++            rules.secret_reads(docs),
++            {(self.BUILD, "release_admission"):
++                {"secrets.PLATFORM_EVIDENCE_TOKEN"}})
++
++    def test_stray_closing_braces_outside_expressions_are_allowed(self):
++        text = workflow(job(
++            "runs-on: x\n"
++            "steps:\n"
++            "  - run: echo '}}' && printf '{{}}'\n"
++            "    name: plain }} text\n"))
++        docs = rules.load({self.BUILD: text})
++        self.assertEqual(rules.secret_reads(docs), {})
++        rules.check_secret_reads(docs)
++
++    def test_expression_single_quote_boundaries_are_valid_and_closed(self):
++        for expression in (
++                "${{ '}}' }}",
++                "${{ '${{' }}",
++                "${{ 'it''s }}' }}"):
++            with self.subTest(expression=expression):
++                text = workflow(job(
++                    "runs-on: x\nenv:\n  TOKEN: " + expression))
++                docs = rules.load({self.BUILD: text})
++                self.assertEqual(rules.secret_reads(docs), {})
++                rules.check_secret_reads(docs)
++
+     def expected_ref(self, label):
+         return {
+             "uppercase": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+             "mixed case": {"secrets.OTHER_TOKEN"},
+             "spaced dot": {"secrets.OTHER_TOKEN"},
+             "spaced brackets": {"secrets.PLATFORM_EVIDENCE_TOKEN"},
+-            "double quoted brackets": {"secrets.OTHER"},
+             "whole context": {"secrets"},
+             "function argument": {"secrets"},
+             "bare context": {"secrets"},

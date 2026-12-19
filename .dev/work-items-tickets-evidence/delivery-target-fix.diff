@@ -1,0 +1,466 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 70acfe4..1719513 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -49,6 +49,10 @@ impl Drop for Goal {
+ 
+ impl Goal {
+     fn new() -> Self {
++        Self::with_branches(&[])
++    }
++
++    fn with_branches(branches: &[&str]) -> Self {
+         let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
+         std::fs::create_dir(&root).unwrap();
+         let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
+@@ -64,6 +68,9 @@ impl Goal {
+         git.text(&["add", "-A"]).unwrap();
+         git.text(&["commit", "-qm", "checkout"]).unwrap();
+         let head = git.resolve("HEAD").unwrap();
++        for branch in branches {
++            git.text(&["update-ref", &format!("refs/heads/{branch}"), &head]).unwrap();
++        }
+         let mut goal = Item::new("goal".into(), "goal", "Bounded volume".into());
+         goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
+         let mut requirement = Item::new("limit".into(), "requirement", "Volume limit".into());
+@@ -1126,6 +1133,47 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
+     }
+ }
+ 
++#[test]
++fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one() {
++    let mut goal = Goal::with_branches(&["release"]);
++    let main = goal.git.resolve("refs/heads/main").unwrap();
++    let release = goal.git.resolve("refs/heads/release").unwrap();
++    assert_eq!(main, release, "both local destinations name the same checked-in design");
++    let state = goal.state();
++    assert_eq!(state["workItems"]["detail"]["deliveryTargets"], json!([
++        {"reference": "refs/heads/main", "tip": main},
++        {"reference": "refs/heads/release", "tip": release},
++    ]));
++    goal.post(json!({
++        "type": "ticket_work_items_delivery_open",
++        "context": state["workItemsContext"],
++        "target": "refs/heads/release",
++        "targetTip": release,
++    }));
++    let state = goal.state();
++    assert!(state["workItems"]["error"].is_null(), "{}", state["workItems"]);
++    let comparison = &state["workItems"]["comparison"];
++    assert_eq!(comparison["sourceRef"], "refs/heads/task/goal", "{}", state["workItems"]);
++    assert_eq!(comparison["targetRef"], "refs/heads/release");
++    assert_eq!(comparison["targetTip"], release);
++    assert_eq!(comparison["formalDelivery"], true);
++}
++
++#[test]
++fn tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_beside_the_design() {
++    let mut goal = Goal::new();
++    std::fs::write(goal.root.join(".~Box.sc.lock"), b"desktop editor lock").unwrap();
++    std::fs::write(goal.root.join("Box.sc.bak"), b"desktop editor backup").unwrap();
++    goal.frame(vec![], false, |_| {});
++    goal.prepare_confirmation();
++    goal.frame(vec![], false, |_| {});
++    let tip = goal.git.resolve(GOAL_REF).unwrap();
++    assert_ne!(tip, goal.tip, "the editor's own local files must not block a goal closure");
++    let publication = goal.state()["workItemsGoal"]["publication"].clone();
++    assert_eq!(publication["status"], "recorded", "{publication}");
++    assert_eq!(publication["receipt"]["commit"], tip);
++}
++
+ #[test]
+ fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
+     let mut release = None;
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 0d8ed92..10286d2 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -156,11 +156,7 @@ impl<'a> Writer<'a> {
+         if !unsafe_configuration.is_empty() {
+             return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+         }
+-        let dirty: Vec<StatusEntry> = git
+-            .status()?
+-            .into_iter()
+-            .filter(|entry| !git.runtime_only(&entry.path))
+-            .collect();
++        let dirty: Vec<StatusEntry> = git.blocking_status()?;
+         if !dirty.is_empty() {
+             return Err(ActionError::Dirty(dirty));
+         }
+@@ -271,12 +267,7 @@ impl<'a> Writer<'a> {
+         write_json(&journal_path, &journal)?;
+ 
+         let outcome = (|| -> Result<ActionResult, ActionError> {
+-            let dirty: Vec<_> = self
+-                .git
+-                .status()?
+-                .into_iter()
+-                .filter(|entry| !self.git.runtime_only(&entry.path))
+-                .collect();
++            let dirty: Vec<_> = self.git.blocking_status()?;
+             if !dirty.is_empty() {
+                 return Err(ActionError::Dirty(dirty));
+             }
+@@ -730,9 +721,7 @@ fn publish_checkout(
+     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != update.name
+         || !checkout_status_is_safe(git)?
+         || git.text_without_hooks(&["write-tree"])? != tree
+-        || git.status()?.iter().any(|entry| {
+-            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
+-        })
++        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+         || !checkout_matches_payload(git, &journal, &update.new)?
+     {
+         return Err(ActionError::Verification("the checkout changed during publication; recover the pending action".into()));
+@@ -760,7 +749,7 @@ pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str)
+     if !checkout_status_is_safe(git)? {
+         return Err(ActionError::Verification("the checkout cannot be inspected safely with its current Git configuration or index flags".into()));
+     }
+-    let dirty: Vec<_> = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path)).collect();
++    let dirty: Vec<_> = git.blocking_status()?;
+     if !dirty.is_empty() {
+         return Err(ActionError::Dirty(dirty));
+     }
+@@ -983,9 +972,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) ->
+         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
+         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
+         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != journal.tree.as_deref()
+-        || git.status()?.iter().any(|entry| {
+-            !git.runtime_only(&entry.path) && entry.code.as_bytes().get(1) != Some(&b' ')
+-        })
++        || git.blocking_status()?.iter().any(|entry| entry.code.as_bytes().get(1) != Some(&b' '))
+         || !checkout_matches_payload(git, journal, commit)?
+         || !checkout_write_set(git, commit, &journal.base)?.iter().map(String::as_str)
+             .eq(journal.paths.iter().map(|entry| entry.path.as_str()))
+@@ -1017,7 +1004,7 @@ fn published_checkout_matches(git: &Git, journal: &Journal) -> Result<bool, Acti
+     if journal.tree.as_deref() != Some(tree.as_str())
+         || !checkout_status_is_safe(git)?
+         || git.text_without_hooks(&["write-tree"]).ok().as_deref() != Some(tree.as_str())
+-        || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path))
++        || !git.blocking_status()?.is_empty()
+     {
+         return Ok(false);
+     }
+@@ -1837,4 +1824,39 @@ mod tests {
+         drop(writer);
+         std::fs::remove_dir_all(root).unwrap();
+     }
++
++    #[test]
++    fn checked_out_publication_admission_ignores_the_desktop_editors_own_local_artifacts() {
++        let root = crate::work_items::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++
++        std::fs::write(root.join(".~Bracket.sc.lock"), b"desktop editor lock").unwrap();
++        std::fs::write(root.join("Bracket.sc.bak"), b"desktop editor backup").unwrap();
++        require_publication_base(&git, "refs/heads/main", &head).unwrap();
++
++        std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
++        assert!(matches!(
++            require_publication_base(&git, "refs/heads/main", &head),
++            Err(ActionError::Dirty(_))
++        ));
++        std::fs::remove_file(root.join("unrelated.txt")).unwrap();
++
++        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
++        assert!(matches!(
++            require_publication_base(&git, "refs/heads/main", &head),
++            Err(ActionError::Dirty(_))
++        ), "a tracked design change must still block");
++        git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
++
++        std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
++        assert!(matches!(
++            require_publication_base(&git, "refs/heads/main", &head),
++            Err(ActionError::Dirty(_))
++        ), "a lock without a sibling design must still block");
++        std::fs::remove_dir_all(root).unwrap();
++    }
+ }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 8ef21f2..01b1420 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -383,6 +383,40 @@ impl Git {
+             || path == "cache"
+     }
+ 
++    /// The status entries that block a Work Items write. The desktop editor's
++    /// own lock and backup files beside a design are local artifacts, not
++    /// checkout changes (`docs/future/work-items.md`, "Where the work lives"):
++    /// every gate that asks for a clean checkout uses this one filter.
++    pub fn blocking_status(&self) -> Result<Vec<StatusEntry>, GitError> {
++        Ok(self.status()?.into_iter()
++            .filter(|entry| !self.runtime_only(&entry.path) && !self.editor_local(entry))
++            .collect())
++    }
++
++    /// Only an untracked `.~<design>.lock` or `<design>.bak` whose design file
++    /// still sits beside it is the editor's own artifact. Anything else, and
++    /// every tracked change, still blocks.
++    fn editor_local(&self, entry: &StatusEntry) -> bool {
++        if entry.code != "??" {
++            return false;
++        }
++        let path = self.root.join(&entry.path);
++        let Some(name) = path.file_name().and_then(OsStr::to_str) else { return false };
++        let design = if let Some(design) = name.strip_prefix(".~").and_then(|name| name.strip_suffix(".lock")) {
++            path.with_file_name(design)
++        } else if let Some(design) = name.strip_suffix(".bak") {
++            path.with_file_name(design)
++        } else {
++            return false;
++        };
++        // Reuse the Engine's exact naming: `solidcraft_io::design_lock::lock_path`
++        // and `solidcraft_io::safe_write::backup_path` write these beside a design.
++        (solidcraft_io::design_lock::lock_path(&design) == path
++            || solidcraft_io::safe_write::backup_path(&design) == path)
++            && design.is_file()
++            && design.to_str().is_some_and(solidcraft_io::is_design_path)
++    }
++
+     /// Local configuration that would silently rewrite files or merge content. Work Items
+     /// refuses mutation while any is configured; inspection stays available.
+     pub fn unsafe_configuration(&self) -> Result<Vec<String>, GitError> {
+@@ -1228,6 +1262,29 @@ mod tests {
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn blocking_status_ignores_only_the_editors_own_lock_and_backup_beside_a_design() {
++        let root = crate::work_items::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++
++        std::fs::write(root.join(".~Bracket.sc.lock"), b"lock").unwrap();
++        std::fs::write(root.join("Bracket.sc.bak"), b"backup").unwrap();
++        assert_eq!(git.status().unwrap().len(), 2, "raw status still reports the editor's files");
++        assert!(git.blocking_status().unwrap().is_empty());
++
++        for path in [".~other.lock", "missing.sc.bak", "notes.txt"] {
++            std::fs::write(root.join(path), b"blocking").unwrap();
++            assert!(!git.blocking_status().unwrap().is_empty(), "`{path}` must still block");
++            std::fs::remove_file(root.join(path)).unwrap();
++        }
++        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
++        assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn status_entries_parse_renames_and_spaces() {
+         let root = crate::work_items::test_support::scratch_repo();
+diff --git a/desktop/crates/project/src/work_items/migrate.rs b/desktop/crates/project/src/work_items/migrate.rs
+index 0fada83..c2bcb84 100644
+--- a/desktop/crates/project/src/work_items/migrate.rs
++++ b/desktop/crates/project/src/work_items/migrate.rs
+@@ -659,7 +659,7 @@ fn run(root: &Path, mode: Mode<'_>) -> Result<Outcome, ImportError> {
+ }
+ 
+ fn require_clean_import_base(git: &Git, base: &str) -> Result<(), ImportError> {
+-    if git.resolve("HEAD")? != base || git.status()?.iter().any(|entry| !git.runtime_only(&entry.path)) {
++    if git.resolve("HEAD")? != base || !git.blocking_status()?.is_empty() {
+         return Err(ImportError::Changed("the project is not clean at the import baseline; save or set aside changes before importing".into()));
+     }
+     Ok(())
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 7f043cf..6157678 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -257,6 +257,7 @@ struct Detail {
+     events: Vec<Event>,
+     locations: Vec<Location>,
+     contributions: Vec<Branch>,
++    #[serde(rename = "deliveryTargets")]
+     delivery_targets: Vec<Branch>,
+     #[serde(rename = "historyTargets")]
+     history_targets: HistoryTargets,
+@@ -1456,6 +1457,83 @@ mod tests {
+     use super::*;
+     use crate::work_items::{Git, test_support::scratch_repo};
+ 
++    /// The keys the page declares for one interface (optionally one nested
++    /// field object), parsed from the same host.ts the Tickets page ships.
++    fn host_declared_keys(interface: &str, field: Option<&str>) -> Vec<String> {
++        let host = std::fs::read_to_string(concat!(
++            env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/host.ts"
++        )).unwrap();
++        let start = host.find(&format!("export interface {interface} {{")).unwrap();
++        let mut open = host[start..].find('{').unwrap() + start;
++        if let Some(field) = field {
++            open = host[open..].find(&format!("{field}: {{")).unwrap() + open + field.len() + 2;
++        }
++        let bytes = host.as_bytes();
++        let mut depth = 0usize;
++        let mut keys = Vec::new();
++        let mut index = open;
++        while index < bytes.len() {
++            match bytes[index] {
++                b'{' => depth += 1,
++                b'}' => {
++                    depth -= 1;
++                    if depth == 0 {
++                        break;
++                    }
++                }
++                b'\n' if depth == 1 => {
++                    let line = host[index + 1..].lines().next().unwrap_or("");
++                    if let Some((name, _)) = line.trim_start().split_once(':') {
++                        let name = name.trim().trim_end_matches('?');
++                        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
++                            keys.push(name.to_string());
++                        }
++                    }
++                }
++                _ => {}
++            }
++            index += 1;
++        }
++        keys.sort();
++        keys
++    }
++
++    #[test]
++    fn work_items_detail_serializes_exactly_the_keys_the_host_page_declares() {
++        let branch = |reference: &str, tip: &str| Branch { reference: reference.into(), tip: tip.into() };
++        let detail = Detail {
++            id: "t01".into(),
++            definition: Some(Item::new("t01".into(), "ticket", "Deliver the bracket".into())),
++            edit_target: Some(DefinitionPin { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40) }),
++            events: vec![Event::new("comment".into(), "alice".into(), Some("Ready".into()))],
++            locations: vec![Location { reference: "refs/heads/task/t01".into(), tip: "a".repeat(40), error: None }],
++            contributions: vec![branch("refs/heads/work/t01/one", &"c".repeat(40))],
++            delivery_targets: vec![branch("refs/heads/release", &"b".repeat(40))],
++            history_targets: HistoryTargets::Ready {
++                branches: vec![branch("refs/heads/release", &"b".repeat(40))],
++            },
++            error: None,
++        };
++        let value = serde_json::to_value(&detail).unwrap();
++        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
++        assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
++        assert_eq!(value["deliveryTargets"], serde_json::json!([
++            {"reference": "refs/heads/release", "tip": "b".repeat(40)},
++        ]));
++    }
++
++    #[test]
++    fn work_items_snapshot_serializes_exactly_the_keys_the_host_page_declares() {
++        let snapshot = Snapshot {
++            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
++            definition_admission_error: None, definition_receipt: None, comment: None,
++            comparison: None, comparison_error: None, history: None,
++        };
++        let value = serde_json::to_value(&snapshot).unwrap();
++        let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
++        assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", None));
++    }
++
+     #[test]
+     fn panel_delivery_result_edge_successful_open_clears_pins() {
+         let root = scratch_repo();
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index d007694..2dfea07 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -796,7 +796,7 @@ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
+     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
+     action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
+     require_unchecked(git, reference)?;
+-    if !git.status()?.is_empty() {
++    if !git.blocking_status()?.is_empty() {
+         return Err(invalid(
+             "save or recover checkout changes before confirming goal closure",
+         ));
+@@ -1030,6 +1030,41 @@ mod tests {
+     use super::*;
+     use serde_json::json;
+ 
++    #[test]
++    fn goal_closure_admission_ignores_the_desktop_editors_own_local_artifacts() {
++        let root = super::super::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let goal = "refs/heads/task/goal";
++        git.text(&["update-ref", goal, &head]).unwrap();
++
++        // The Engine writes `.~Box.sc.lock` beside an open design and `Box.sc.bak`
++        // on a save. Both are local editor artifacts, not checkout changes.
++        std::fs::write(root.join(".~Bracket.sc.lock"), b"desktop editor lock").unwrap();
++        std::fs::write(root.join("Bracket.sc.bak"), b"desktop editor backup").unwrap();
++        write_admission(&git, goal).unwrap();
++
++        std::fs::write(root.join("notes.txt"), b"unrelated").unwrap();
++        let refusal = write_admission(&git, goal).unwrap_err().to_string();
++        assert!(refusal.contains("save or recover checkout changes"), "{refusal}");
++        std::fs::remove_file(root.join("notes.txt")).unwrap();
++
++        std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
++        assert!(write_admission(&git, goal).is_err(), "a tracked design change must still block");
++        git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
++
++        std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
++        assert!(write_admission(&git, goal).is_err(), "a lock without a sibling design must still block");
++        std::fs::remove_file(root.join(".~other.lock")).unwrap();
++
++        std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
++        assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn panel_delivery_result_goal_closure_recomputes_then_stales() {
+         let root = super::super::test_support::scratch_repo();
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 1ced92b..053c026 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -631,7 +631,9 @@ impl PrivateGit {
+             _ => return Err(invalid("unsupported Git object format")),
+         };
+         let path = temp.join(format!("intcad-delivery-{}", format::new_id()));
+-        let mut builder = std::fs::DirBuilder::new();
++        let builder = std::fs::DirBuilder::new();
++        #[cfg(unix)]
++        let mut builder = builder;
+         #[cfg(unix)]
+         {
+             use std::os::unix::fs::DirBuilderExt;
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 03d79a6..9f4f945 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -291,8 +291,8 @@ impl WorkItems {
+                 Err(error) => return Err(error.into()),
+             };
+             let tracked = git.text(&["ls-files", "-z"])?.split_terminator('\0').count();
+-            let pending = git.status()?.into_iter().filter(|entry| !git.runtime_only(&entry.path))
+-                .map(|entry| format!("{} {}", entry.code, entry.path)).collect();
++            let pending = git.blocking_status()?
++                .into_iter().map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+             (head, target_ref, tracked, pending)
+         };
+         let create_baseline = observed_head.is_none();
+@@ -390,11 +390,7 @@ impl WorkItems {
+             })?;
+             git.text(&["read-tree", &tree])?;
+         } else {
+-            let dirty: Vec<_> = git
+-                .status()?
+-                .into_iter()
+-                .filter(|entry| !git.runtime_only(&entry.path))
+-                .collect();
++            let dirty: Vec<_> = git.blocking_status()?;
+             if !dirty.is_empty() {
+                 return Err(StoreError::Action(ActionError::Dirty(dirty)));
+             }

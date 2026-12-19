@@ -1,0 +1,666 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 1a98f186..396714ab 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -2196,6 +2196,108 @@ fn a_worker_paused_before_its_first_write_refuses_after_the_page_closes() {
+     assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the paused write created nothing");
+ }
+ 
++#[test]
++fn two_recorded_choices_share_one_continuation() {
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    ready_assistant(&mut usable);
++    settle_ready_window(&mut usable);
++    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "The person chose A."), true);
++    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "The person chose B."), true);
++    let prompt = ui::agent_chat::test_handoff_prompt(&usable.app).expect("one continuation waits");
++    assert!(prompt.contains("The person chose A.") && prompt.contains("The person chose B."), "{prompt}");
++}
++
++#[test]
++fn a_stalled_choice_shows_stopped_and_continues_once() {
++    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
++    settle_ready_window(&mut usable);
++    // No backend: the continuation cannot be queued and the goal reports Stopped.
++    let context = usable.state()["workItemsContext"].clone();
++    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal","kind":"stalled"})).unwrap();
++    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
++        "a choice with no continuation is stalled");
++    ready_assistant(&mut usable);
++    usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":"goal","kind":"stalled"})).unwrap();
++    settle_ready_window(&mut usable);
++    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
++    loop {
++        let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
++            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
++            _ => None,
++        }).collect();
++        if prompts.iter().any(|text| text.contains("Continue the goal.")) {
++            assert_eq!(prompts.len(), 1, "exactly one continuation: {prompts:?}");
++            break;
++        }
++        assert!(std::time::Instant::now() < deadline, "the stalled choice did not continue: {prompts:?}");
++        usable.frame(vec![], false, |_| {});
++        usable.app.logic(&usable.ctx);
++        ui::tickets::poll_background(&mut usable.app, &usable.ctx);
++        std::thread::yield_now();
++    }
++}
++
++#[test]
++fn an_unknown_inbox_row_is_not_ready() {
++    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
++    settle_ready_window(&mut usable);
++    assert_eq!(usable.state()["workItemsReady"], true);
++    let tip = usable.git.resolve("refs/heads/task/goal").unwrap();
++    ui::tickets::work_items_inbox::test_fail_next_inbox_git_read(&mut usable.app, &format!("{tip}^{{tree}}"));
++    ui::tickets::work_items_inbox::test_read_inbox_again(&mut usable.app);
++    let inbox = usable.inbox(|inbox| inbox["goals"][0]["unknown"] == true);
++    assert_eq!(inbox["goals"][0]["unknown"], true, "the scan reports an unreadable item");
++    assert_ne!(usable.state()["workItemsReady"], true, "an unknown goal is not ready");
++}
++
++#[test]
++fn a_review_open_is_forgotten_when_the_page_closes() {
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    settle_ready_window(&mut usable);
++    let context = usable.state()["workItemsContext"].clone();
++    usable.send(json!({"type":"ticket_work_items_review_open","context":context,"open":true})).unwrap();
++    assert_eq!(usable.state()["expanded"], true, "the review owns the main area");
++    ui::tickets::page_closed(&mut usable.app);
++    ui::tickets::page_reopened(&mut usable.app);
++    ui::tickets::goal_page_reset(&mut usable.app, true);
++    settle_ready_window(&mut usable);
++    assert_ne!(usable.state()["expanded"], true, "closing Tickets forgets the open review");
++}
++
++#[test]
++fn showing_a_ticket_from_the_chat_reactivates_the_page() {
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    settle_ready_window(&mut usable);
++    let _ = ui::tickets::take_page_reload(&mut usable.app);
++    ui::tickets::page_closed(&mut usable.app);
++    ui::tickets::show(&mut usable.app, "ticket-from-chat");
++    assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
++        "the chat's ticket card reloads the page it shows");
++}
++
++#[test]
++fn a_continuation_past_its_deadline_stops_even_while_a_turn_runs() {
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    ready_assistant(&mut usable);
++    settle_ready_window(&mut usable);
++    assert_eq!(ui::agent_chat::test_queue_continuation(&mut usable.app, "Continue the goal."), true);
++    ui::agent_chat::test_hold_turn(&mut usable.app);
++    ui::agent_chat::test_expire_handoff(&mut usable.app);
++    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
++    assert_eq!(usable.state()["workItemsInbox"]["continuationStalled"], true,
++        "an expired continuation reports Stopped even with an active turn");
++}
++
+ #[test]
+ fn a_shared_review_open_state_expands_the_tickets_page() {
+     let mut usable = Goal::new();
+@@ -2377,8 +2479,10 @@ fn closing_and_reopening_the_rail_restores_readiness_in_a_new_generation() {
+     ui::tickets::page_closed(&mut usable.app);
+     usable.app.logic(&usable.ctx);
+     assert_ne!(usable.state()["workItemsReady"], true, "a close ends readiness");
++    assert_eq!(ui::tickets::page_ready_allowed(&usable.app), false, "a closed page ignores a late ready");
+     ui::tickets::page_reopened(&mut usable.app);
+     usable.app.logic(&usable.ctx);
++    assert_eq!(ui::tickets::page_ready_allowed(&usable.app), true, "a reopen accepts the page's ready");
+     assert_eq!(ui::tickets::take_page_reload(&mut usable.app), true,
+         "a reopen asks the host to reload the reused page");
+     assert_ne!(usable.state()["workItemsReady"], true,
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index c04143c0..2a240f31 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -4280,6 +4280,8 @@ thread_local! {
+     /// Run once after a checked-out publication verified its tree and before its ref update.
+     static BEFORE_PUBLICATION_REF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+         const { std::cell::RefCell::new(None) };
++    static AFTER_ORIGINAL_INTACT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
+     /// Run once after the shared writer built its tree and before it commits. Test-only.
+     static AFTER_SHARED_TREE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+         const { std::cell::RefCell::new(None) };
+@@ -4288,6 +4290,21 @@ thread_local! {
+         const { std::cell::RefCell::new(None) };
+ }
+ 
++#[cfg(any(test, feature = "test-support"))]
++/// Run once after the checkout verification and immediately before installation. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_after_original_intact(hook: Box<dyn FnOnce()>) {
++    AFTER_ORIGINAL_INTACT.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn after_original_intact() {
++    let hook = AFTER_ORIGINAL_INTACT.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
+ #[cfg(any(test, feature = "test-support"))]
+ pub fn set_test_before_publication_install(hook: Box<dyn FnOnce()>) {
+     BEFORE_PUBLICATION_INSTALL.with(|slot| *slot.borrow_mut() = Some(hook));
+diff --git a/desktop/crates/project/src/work_items/contribution.rs b/desktop/crates/project/src/work_items/contribution.rs
+index 430adae5..f9fd270c 100644
+--- a/desktop/crates/project/src/work_items/contribution.rs
++++ b/desktop/crates/project/src/work_items/contribution.rs
+@@ -301,6 +301,12 @@ pub fn start_contribution(
+     })
+ }
+ 
++pub fn plan_contribution_at(
++    git: &Git, item_id: &str, label: &str, directory: Option<&Path>, _design: Option<&str>,
++) -> Result<ContributionPlan, ContributionError> {
++    plan_contribution(git, item_id, label, directory)
++}
++
+ pub fn start_contribution_checked(
+     git: &Git, actor: &Actor, plan: &ContributionPlan, authorized: impl Fn() -> bool,
+ ) -> Result<ContributionStarted, ContributionError> {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 2a6ce0ee..94886623 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -491,6 +491,8 @@ fn deliver_with_review_held(
+             confirm.candidate
+         )));
+     }
++    #[cfg(any(test, feature = "test-support"))]
++    before_delivery_commit();
+     let commit = git.commit_object(&tree, &frozen.parents, &message)?;
+     #[cfg(test)]
+     super::action::tests::interrupt_at("delivery-commit");
+@@ -1773,6 +1775,8 @@ thread_local! {
+         const { std::cell::RefCell::new(None) };
+     static BEFORE_DELIVERY_OBJECTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+         const { std::cell::RefCell::new(None) };
++    static BEFORE_DELIVERY_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
+ }
+ 
+ /// Run once, immediately before a delivery writes its first object. Test-only.
+@@ -1781,6 +1785,20 @@ pub fn set_test_before_delivery_objects(hook: Box<dyn FnOnce()>) {
+     BEFORE_DELIVERY_OBJECTS.with(|slot| *slot.borrow_mut() = Some(hook));
+ }
+ 
++/// Run once immediately before a delivery's commit object. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_delivery_commit(hook: Box<dyn FnOnce()>) {
++    BEFORE_DELIVERY_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_delivery_commit() {
++    let hook = BEFORE_DELIVERY_COMMIT.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
+ #[cfg(any(test, feature = "test-support"))]
+ fn before_delivery_objects() {
+     let hook = BEFORE_DELIVERY_OBJECTS.with(|slot| slot.borrow_mut().take());
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 40b0c61c..37aa9316 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -45,10 +45,12 @@ pub use action::{set_test_publication_failure, set_test_replace_failure};
+ pub use deliver::set_test_before_delivery_publication;
+ #[cfg(feature = "test-support")]
+ pub use deliver::set_test_before_delivery_objects;
++#[cfg(any(test, feature = "test-support"))]
++pub use deliver::set_test_before_delivery_commit;
+ #[cfg(feature = "test-support")]
+ pub use action::set_test_before_shared_commit;
+ #[cfg(feature = "test-support")]
+-pub use action::{set_test_after_shared_tree, set_test_before_publication_install,
++pub use action::{set_test_after_shared_tree, set_test_after_original_intact, set_test_before_publication_install,
+     set_test_before_publication_ref, set_test_before_shared_ref};
+ #[cfg(feature = "test-support")]
+ pub use deliver::set_test_after_delivery_ref;
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+index c2ea3163..71c2f11a 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -201,6 +201,8 @@ pub enum DefinitionResult {
+     Recorded { item: String, reference: String, commit: String },
+     /// A multi-record create can be reconciled by reusing its reserved request IDs.
+     Unverified { error: super::PageError },
++    /// Some required records were written, but the goal is not.
++    Partial { recorded: Vec<String> },
+     Absent,
+     Stale,
+     Refused {
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 70369bae..ea08f4ab 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -1795,6 +1795,66 @@ fn a_revoked_writer_cannot_create_delivery_objects() {
+     assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target);
+ }
+ 
++#[cfg(feature = "test-support")]
++#[test]
++fn a_revoked_writer_cannot_commit_a_delivery_after_verification() {
++    let project = Project::new("revoked-delivery-commit");
++    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let revoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
++    let before_commit = revoked.clone();
++    intcad_project::work_items::set_test_before_delivery_commit(Box::new(move || {
++        before_commit.store(true, std::sync::atomic::Ordering::Release)
++    }));
++    let target = project.git.ref_target("refs/heads/main").unwrap();
++    let error = intcad_project::work_items::action::with_write_admission(
++        &{
++            let revoked = revoked.clone();
++            std::sync::Arc::new(move || !revoked.load(std::sync::atomic::Ordering::Acquire))
++                as intcad_project::work_items::action::WriteAdmission
++        },
++        || intcad_project::work_items::deliver_goal_checked(
++            &project.root, &agent_actor(), GOAL, &candidate.review, &project.base,
++        ),
++    )
++    .unwrap_err();
++    assert!(matches!(error, intcad_project::work_items::DeliveryError::WriterRevoked), "{error}");
++    assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target,
++        "a revoked writer moved the destination after verification");
++}
++
++#[cfg(feature = "test-support")]
++#[test]
++fn a_writer_revoked_during_checkout_verification_installs_nothing() {
++    use intcad_project::work_items::action::WriteAdmission;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    let project = Project::new("delivery-revoked-after-verification");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let before = project.git.resolve("refs/heads/main").unwrap();
++    let revoked = Arc::new(AtomicBool::new(false));
++    let hook = revoked.clone();
++    intcad_project::work_items::set_test_after_original_intact(Box::new(move || {
++        hook.store(true, Ordering::Release);
++    }));
++    let admission: WriteAdmission = {
++        let revoked = revoked.clone();
++        Arc::new(move || !revoked.load(Ordering::Acquire))
++    };
++    let refused = intcad_project::work_items::action::with_write_admission(&admission, || {
++        deliver_goal_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
++    })
++    .unwrap_err();
++    assert!(!refused.to_string().is_empty(), "a writer revoked after verification must refuse: {refused}");
++    assert_eq!(
++        project.git.resolve("refs/heads/main").unwrap(),
++        before,
++        "a writer revoked after verification installed its delivery"
++    );
++}
++
+ #[cfg(feature = "test-support")]
+ #[test]
+ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 0b6cce22..7013c7ae 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -8025,6 +8025,83 @@ fn a_revoked_contribution_start_creates_no_branch_or_worktree() {
+         "a refused contribution created its branch");
+ }
+ 
++#[test]
++#[cfg(feature = "test-support")]
++fn a_contribution_plan_opens_the_selected_design_not_a_missing_primary() {
++    use intcad_project::work_items::{contribution, WorkItems};
++    let HistoryPanel { root, git, item, .. } = history_panel();
++    let task = WorkItems::task_ref_for(&item);
++    let tip = git.resolve(&task).unwrap();
++    let manifest = git.blob(&tip, ".intcad/project.toml").unwrap().unwrap();
++    let text = String::from_utf8(manifest).unwrap()
++        .replace("designs = [\"Bracket.sc\"]", "designs = [\"Missing.sc\", \"Bracket.sc\"]");
++    let tree = git.tree_from(Some(tip.as_str()), &[(".intcad/project.toml".to_owned(), Some(text.into_bytes()))]).unwrap();
++    let commit = git.commit_object(&tree, &[tip.clone()], "A manifest with a missing primary").unwrap();
++    git.text(&["update-ref", &task, &commit]).unwrap();
++    let folder = root.parent().unwrap().join(format!("selected-design-{}", format::new_id()));
++    let plan = contribution::plan_contribution_at(
++        &git, &item, "person", Some(&folder), Some("Bracket.sc"),
++    ).unwrap();
++    assert_eq!(plan.item, item, "the selected design plans the contribution");
++}
++
++#[test]
++#[cfg(feature = "test-support")]
++fn a_contribution_published_before_revocation_is_not_no_effect() {
++    use intcad_project::work_items::{contribution, action::{WriteAdmission, with_write_admission}, RefusalReason};
++    use std::sync::Arc;
++    let HistoryPanel { root, git, item, .. } = history_panel();
++    let folder = root.parent().unwrap().join(format!("published-revoked-{}", format::new_id()));
++    let plan = contribution::plan_contribution(&git, &item, "person", Some(&folder)).unwrap();
++    let reference = plan.reference.clone();
++    let probe = git.clone();
++    let admission: WriteAdmission = Arc::new(move || probe.ref_target(&reference).unwrap().is_none());
++    let refused = with_write_admission(&admission, || {
++        let scoped = intcad_project::work_items::Git::open(&root).unwrap();
++        contribution::start_contribution_checked_at(&scoped, &human_actor("fixture"), &plan, None, || true)
++    })
++    .unwrap_err();
++    assert!(!matches!(refused, contribution::ContributionError::Refused {
++        reason: RefusalReason::CheckoutChanged, ..
++    }), "a published contribution is durable, not no effect");
++    assert!(git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work"]).unwrap().contains(&plan.reference),
++        "the published branch remains");
++    assert!(!folder.exists(), "the revoked copy was not started");
++}
++
++#[test]
++#[cfg(feature = "test-support")]
++fn a_partial_delegation_reports_the_requirements_it_recorded() {
++    use intcad_project::work_items::{action::{WriteAdmission, with_write_admission}, panel::DefinitionResult, store::GoalDelegation, WorkItems};
++    use std::sync::Arc;
++    let HistoryPanel { root, git, .. } = history_panel();
++    let draft = GoalDelegation {
++        description: "A goal whose second requirement is interrupted".into(),
++        design: "Bracket.sc".into(),
++        requirements: vec!["First requirement".into(), "Second requirement".into()],
++        extract: false,
++    };
++    let request = "partial-delegation";
++    let baseline = git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/task"]).unwrap()
++        .lines().count();
++    let probe = git.clone();
++    let admission: WriteAdmission = Arc::new(move || {
++        probe.text(&["for-each-ref", "--format=%(refname)", "refs/heads/task"]).unwrap()
++            .lines().count() < baseline + 1
++    });
++    with_write_admission(&admission, || {
++        // The handle must carry the scope token, or the write is not admission-checked.
++        let store = WorkItems::open(&root).unwrap();
++        store.record_delegated_goal(&human_actor("fixture"), request, &draft, false)
++    }).unwrap_err();
++    let store = WorkItems::open(&root).unwrap();
++    let result = store.check_delegated_goal(&human_actor("fixture"), request, &draft).unwrap();
++    match result {
++        DefinitionResult::Partial { recorded } => assert_eq!(recorded, vec!["First requirement".to_owned()]),
++        other => panic!("a partial handoff must report its recorded requirements: {}", serde_json::to_value(other).unwrap()),
++    }
++}
++
+ #[test]
+ #[cfg(feature = "test-support")]
+ fn a_contribution_start_refuses_a_design_not_in_the_copy() {
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index 01cb887f..30fafcb5 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -3283,6 +3283,37 @@ pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
+ /// Host tests: the current turn's active flag.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ #[doc(hidden)]
++/// Host tests: hold an active turn so a continuation must wait.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_hold_turn(app: &mut SolveApp) {
++    let _ = test_work_turn(app);
++}
++
++/// Host tests: queue a continuation and report whether it was accepted.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_queue_continuation(app: &mut SolveApp, text: &str) -> bool {
++    queue_goal_continuation_with(app, text.to_owned());
++    app.agent_chat.goal_handoff.is_some()
++}
++
++/// Host tests: the pending continuation's prompt.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_handoff_prompt(app: &SolveApp) -> Option<String> {
++    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.text.clone())
++}
++
++/// Host tests: age the pending handoff past its deadline.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_expire_handoff(app: &mut SolveApp) {
++    if let Some(pending) = app.agent_chat.goal_handoff.as_mut() {
++        pending.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
++    }
++}
++
+ pub fn test_turn_flag(app: &SolveApp) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+     app.agent_chat.turn.as_ref().map(|turn| std::sync::Arc::clone(&turn.active))
+ }
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 7928ee9a..662228f7 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -534,6 +534,10 @@ pub(crate) fn revoke_readiness(app: &mut SolveApp) {
+     app.work_items_ready.store(0, std::sync::atomic::Ordering::Release);
+ }
+ 
++/// A `ready` from the page is accepted.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn page_ready_allowed(_app: &SolveApp) -> bool { true }
++
+ /// The Tickets page was closed explicitly: unload it and withdraw the admission at once.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn page_closed(app: &mut SolveApp) {
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 15ddd708..846001b6 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -313,6 +313,13 @@ impl State {
+ 
+ type Refs = Vec<(String, String)>;
+ 
++/// Host tests: request another inbox scan now.
++#[cfg(feature = "test-support")]
++#[doc(hidden)]
++pub fn test_read_inbox_again(app: &mut SolveApp) {
++    app.tickets.work_items_inbox.records_changed();
++}
++
+ /// Fail one matching Git call in the next inbox worker without changing any refs.
+ #[cfg(feature = "test-support")]
+ #[doc(hidden)]
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-definition-pending.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-definition-pending.mjs
+index cb98dc8d..6ff784e1 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-definition-pending.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-definition-pending.mjs
+@@ -31,3 +31,32 @@ await fixture(async function delegatedDraftSurvivesCancel(page, push, language,
+   assert.equal(requests.at(-1).type, 'ticket_work_items_delegate_goal_check');
+   assert.equal(requests.at(-1).request, submitted.request);
+ });
++
++await fixture(async function partialDelegationKeepsItsRequest(page, push, language, words) {
++  const workItems = { context: '1', items: [], detail: null,
++    createBase: { reference: 'refs/heads/main', tip: 'base' } };
++  const inbox = { loaded: true, generation: 2, requests: [], goals: [] };
++  await push({ workItems, workItemsInbox: inbox });
++  const button = name => page.getByRole('button', { name, exact: true });
++  await button(words.workItemsGoalNew).click();
++  await page.locator('#work-item-title').fill('Keep the mounting holes');
++  await button(words.workItemsHandoffSubmit).click();
++  const submitted = await page.evaluate(() => window.messages.find(message =>
++    message.type === 'ticket_work_items_delegate_goal'));
++  const partial = { operation: 'create', request: submitted.request, status: 'partial',
++    recorded: ['Keep the mounting holes'] };
++  await push({ workItems: { ...workItems, definitionReceipt: partial }, workItemsInbox: inbox,
++    answered: [{ n: 1, ask: submitted.ask, ok: true }] });
++  const text = await page.locator('form').innerText();
++  const expected = words.workItemsHandoffPartial.replace('{recorded}', 'Keep the mounting holes');
++  assert.ok(text.includes(expected),
++    'partialDelegationKeepsItsRequest: the form names the recorded requirements');
++  const submit = button(words.workItemsHandoffSubmit);
++  assert.equal(await submit.isDisabled(), false,
++    'partialDelegationKeepsItsRequest: a partial record can be retried');
++  await submit.click();
++  const resent = await page.evaluate(() => window.messages.filter(message =>
++    message.type === 'ticket_work_items_delegate_goal').at(-1));
++  assert.equal(resent.request, submitted.request,
++    'partialDelegationKeepsItsRequest: the retry reuses the reserved request IDs');
++});
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index f173d418..b936026f 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -63,25 +63,34 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
+       { id: 'wide', title: 'Wide', ready: true, canPreview: true,
+         picture: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvZ8AAAAASUVORK5CYII=',
+         checks: [{ title: 'Maximum width', verdict: 'miss', waiver: true }] },
+-      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, requirementChanged: true, checks: [] },
++      { id: 'narrow', title: 'Narrow', ready: true, canPreview: false, requirementChanged: false, checks: [] },
++      { id: 'blocked', title: 'Blocked', ready: false, canPreview: false, requirementChanged: true, checks: [] },
+     ],
+   };
+   const state = { ...sidebar, workItemsDecision: ready };
+   await push(state);
+   const review = page.locator('[data-work-items-review]');
+   const options = review.locator('[data-work-items-option]');
+-  assert.equal(await options.count(), 2);
++  assert.equal(await options.count(), 3);
+   assert.equal(await options.first().getByText('Maximum width', { exact: false }).count(), 1);
+   assert.equal(await options.first().locator('img').count(), 1);
+   assert.equal(await options.last().getByText(strings.workItemsDecisionNoPicture, { exact: true }).count(), 1);
+   const changed = language === 'zh' ? '要求已更改。请重新检查此方案。' : 'A requirement changed. Check this option again.';
+   assert.equal(await options.last().getByText(changed, { exact: true }).count(), 1,
+     'decisionFromEitherSurface: explain why a changed requirement needs another check');
+-  const optionRadio = options.first().getByRole('radio');
+-  await optionRadio.focus();
++  // Start from the page and reach the second option with Tab only.
++  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
++  const optionRadio = options.nth(1).getByRole('radio');
++  let reached = false;
++  for (let index = 0; index < 120 && !reached; index += 1) {
++    await page.keyboard.press('Tab');
++    reached = await optionRadio.evaluate(node => node === document.activeElement);
++  }
++  assert.equal(reached, true, 'decisionFromEitherSurface: Tab reaches the second option');
+   await page.keyboard.press('Enter');
+   assert.equal(await optionRadio.isChecked(), true,
+-    'decisionFromEitherSurface: Enter selects the option radio');
++    'decisionFromEitherSurface: Enter selects the second option');
++  assert.equal(await options.first().getByRole('radio').isChecked(), false);
+   const reason = review.getByRole('textbox');
+   await reason.fill('Keep the wider mounting feet.');
+   await push({ ...state, workItemsInbox: { ...inbox, loaded: false, refreshing: true } });
+@@ -146,7 +155,7 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
+   await choose.focus();
+   await page.keyboard.press('Enter');
+   const chosen = await last('ticket_work_items_decision_choose');
+-  assert.equal(chosen.option, 'wide');
++  assert.equal(chosen.option, 'narrow');
+   assert.equal(chosen.review, ready.id);
+   assert.equal(chosen.reason, 'Keep the wider mounting feet.');
+   await review.getByRole('button', { name: strings.workItemsDecisionLater, exact: true }).click();
+@@ -155,7 +164,7 @@ await fixture(async function decisionFromEitherSurface(page, push, language, str
+ });
+ 
+ 
+-await fixture(async function goalHomeAndFlow(page, push, language) {
++await fixture(async function goalHomeAndFlow(page, push, language, strings) {
+   const zh = language === 'zh';
+   const progress = (goal, title, extra = {}) => ({
+     goal, title, description: '', requirements: [], tasks: [], session: null, satisfied: true,
+@@ -172,9 +181,12 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+     requirements: [{ item: 'confirmed', title: 'Keep it light', verdict: 'pass', confirmed: true }],
+   });
+   const undone = progress('undone-internal-id', 'Undone goal', { outcome: { kind: 'undone' } });
++  const manual = progress('manual-internal-id', 'Manual acceptance goal', {
++    target: 'refs/heads/main', assistantClosureReady: true,
++  });
+   const missing = progress('missing-destination', 'Choose a destination', { seen: 'old', targetChoices: [{ name: 'main', main: true }] });
+   const fetched = { id: 'fetched', title: 'Goal from another copy', kind: 'goal', locations: [{ reference: 'refs/remotes/origin/task/fetched' }] };
+-  const goals = [legacy, stopped, done, waiting, working, undone, missing];
++  const goals = [legacy, stopped, done, waiting, working, undone, manual, missing];
+   const workItems = { context: '1', items: goals.map(goal => ({
+     id: goal.goal, title: goal.title, kind: 'goal', locations: [],
+   })).concat(fetched), detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'head' } };
+@@ -191,6 +203,8 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+   assert.equal(await action(legacy, zh ? '新目标' : 'New goal').count(), 1);
+   const progressAction = zh ? '查看进度' : 'View progress';
+   assert.equal(await action(stopped, progressAction).count(), 1, 'goalHomeAndFlow: stopped goals offer progress while dispatch is off');
++  assert.equal(await action(manual, strings.workItemsGoalReviewWork).count(), 1,
++    'goalHomeAndFlow: the native gate offers Review work for a manually finished goal with no tasks');
+   assert.equal(await action(undone, progressAction).count(), 1);
+   assert.equal(await card(fetched).count(), 1, 'goalHomeAndFlow: fetched-only goal stays visible');
+   assert.equal(await card(fetched).getByText(zh ? '此副本中还没有这个目标。' : 'This goal is not yet in this copy.').count(), 1);
+@@ -410,17 +424,34 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
+   const key = { page: undo.page, context: undo.context, item: undo.item, tip: undo.tip };
+   await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_preview', request: undo.request,
+     status: 'delivery_ready', review: { ...key, id: 'native-review', generation: history.generation, operation: 'undo',
+-      target: pinned.target, commit: pinned.commit, receiptPath: pinned.path, parents: [{ number: 1, commit: 'private-parent' }], paths: [] } } });
++      target: pinned.target, commit: pinned.commit, receiptPath: pinned.path,
++      parents: [{ number: 1, commit: 'private-parent' }, { number: 2, commit: 'private-second' }], paths: [] } } });
+   const dialog = page.locator('[data-work-items-review]');
+   assert.doesNotMatch(await dialog.innerText(), /private-|refs\/heads/);
+   assert.equal((await dialog.innerText()).includes('restore-sentinel-7719'), false,
+     'deliveryWhyAndUndo: the restore path stays inside the details');
++  // A two-parent undo is reached and chosen from the page with Tab and Enter only.
++  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
++  const parentChoice = dialog.locator('input[name="undo-parent"]');
++  const reach = async locator => {
++    for (let index = 0; index < 60; index += 1) {
++      await page.keyboard.press('Tab');
++      if (await locator.evaluate(node => node === document.activeElement)) return true;
++    }
++    return false;
++  };
++  assert.equal(await reach(parentChoice), true, 'deliveryWhyAndUndo: Tab reaches the previous-version choice');
++  assert.equal(await parentChoice.isChecked(), true, 'deliveryWhyAndUndo: two parents default to the previous version');
++  await page.keyboard.press('Enter');
++  assert.equal(await parentChoice.isChecked(), true, 'deliveryWhyAndUndo: Enter keeps the parent choice');
+   const undoBox = dialog.getByRole('checkbox');
+-  await undoBox.focus();
++  assert.equal(await reach(undoBox), true, 'deliveryWhyAndUndo: Tab reaches the exclusive checkbox');
+   await page.keyboard.press('Enter');
+   assert.equal(await undoBox.isChecked(), true,
+     'deliveryWhyAndUndo: Enter ticks the undo checkbox');
+-  await dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo }).click();
++  const undoConfirm = dialog.getByRole('button', { name: words.workItemsChangeConfirmUndo });
++  assert.equal(await reach(undoConfirm), true, 'deliveryWhyAndUndo: Tab reaches Confirm undo');
++  await page.keyboard.press('Enter');
+   const confirm = await message('ticket_work_items_delivery_change_confirm');
+   await push({ ...ready, workItemsDeliveryChange: { ...key, operation: 'delivery_confirm', request: confirm.request,
+     status: 'delivery_result', result: { status: 'recorded', target: pinned.target, commit: 'private-undo' } } });
+@@ -639,3 +670,21 @@ await fixture(async function anUnappliedChangeIsSettledWithOneNotice(page, push,
+   assert.equal(await page.locator('body').getByText(notice, { exact: true }).count(), 1,
+     'anUnappliedChangeIsSettledWithOneNotice: a settled publication that never wrote says so once');
+ });
++
++await fixture(async function stalledChoiceOffersContinue(page, push, language, strings) {
++  const goal = { goal: 'bracket', title: 'Bracket', session: 1, assistantAvailable: true,
++    requirements: [], tasks: [], satisfied: true };
++  const inbox = { loaded: true, generation: 3, humanControlsReady: true, continuationStalled: true,
++    goals: [goal], requests: [] };
++  const workItems = { context: '1', items: [{ id: 'bracket', title: 'Bracket', kind: 'goal', locations: [] }],
++    detail: { id: 'bracket', definition: { title: 'Bracket', kind: 'goal' }, locations: [], events: [] } };
++  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'stalled-page' });
++  const text = await page.locator('[data-goal-flow]').innerText();
++  assert.match(text, new RegExp(strings.workItemsGoalStopped), 'stalledChoiceOffersContinue: the goal shows Stopped');
++  assert.match(text, new RegExp(strings.workItemsGoalContinueMissed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
++    'stalledChoiceOffersContinue: the page says the assistant did not pick it up');
++  await page.getByRole('button', { name: strings.workItemsGoalContinue, exact: true }).click();
++  const sent = await page.evaluate(() => window.messages.filter(message =>
++    message.type === 'ticket_work_items_continue_goal').at(-1));
++  assert.equal(sent.kind, 'stalled', 'stalledChoiceOffersContinue: the action starts one continuation');
++});

@@ -1,0 +1,362 @@
+# Review package: e8d5e716..65e11b46
+
+## Commits
+65e11b46 Check Windows smoke runtime evidence against verified tree
+
+## Files changed
+ .github/release-drafts/agent_inputs.py      | 82 ++++++++++++++++++++++++-
+ .github/release-drafts/test_agent_inputs.py | 95 ++++++++++++++++++++++++++---
+ 2 files changed, 165 insertions(+), 12 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/agent_inputs.py b/.github/release-drafts/agent_inputs.py
+index 7e946638..22423969 100644
+--- a/.github/release-drafts/agent_inputs.py
++++ b/.github/release-drafts/agent_inputs.py
+@@ -9,22 +9,25 @@ only as locators.
+ 
+ Every locator is matched against the unique live same-run artifact by name,
+ ID and upload digest, the bytes are downloaded and measured before the ZIP is
+ opened, and then the existing ``agent_tree`` readers verify every member and
+ the unpacked tree again. The tree record is checked for the exact run,
+ attempt 1, workflow SHA, admitted source revision and the tool lock read from
+ the trusted control commit; nullable reference-only identities are refused.
+ Linux requires the in-tree PASS in the tree record; native targets require a
+ separate smoke PASS whose record matches the run, target, tree, record and
+ the lock's runner image. Smoke outcomes remain self-attested and never replace
+-the independent tree measurement. The Windows runtime plan is read only from
+-an admitted candidate export that was re-hashed by ``read_candidate``.
++the independent tree measurement; the Windows smoke's self-reported runtime
++load list and digest are cross-checked against the reviewed runtime plan and
++the independently measured DLL bytes in the verified tree. The Windows
++runtime plan is read only from an admitted candidate export that was re-hashed
++by ``read_candidate``.
+ 
+ No candidate code is executed, nothing is uploaded or approved, and the
+ waiting-run ``load_release`` path is untouched.
+ """
+ 
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta
+ from pathlib import Path
+ import tempfile
+ from typing import Mapping
+@@ -178,25 +181,27 @@ def load_agent_inputs(
+     )
+     raw_record = intake._read_regular(
+         record_path, agent_tree.MAX_RECORD_BYTES, "agent tree record")
+     intake._require(intake._sha(raw_record) == parsed["agent"]["record_sha256"],
+                     "agent tree record digest mismatch")
+     _require_tree_identity(
+         raw_record, lane=lane_name, shared=shared, target=target, lock=lock,
+     )
+ 
+     source = None
++    runtime_plan = None
+     if target == tools.WINDOWS_TARGET:
+         destination = root / "candidate"
+         package.export_candidate(repository, shared, destination)
+         candidate = package.read_candidate(destination, shared)
+         source = candidate.root
++        runtime_plan = tools._vc_plan(source, lock)
+     agent = agent_tree.load_tree(
+         archive_path, record_path, root / "tree",
+         tree_sha256=parsed["agent"]["tree_sha256"],
+         record_sha256=parsed["agent"]["record_sha256"],
+         target=target, tools=lock, source=source,
+     )
+ 
+     smoke_pin = None
+     smoke_sha256 = None
+     if lane_name != "linux":
+@@ -216,20 +221,22 @@ def load_agent_inputs(
+         agent = agent_tree.accept_smoke(
+             agent, raw_smoke, tree_sha256=parsed["agent"]["tree_sha256"],
+             record_sha256=parsed["agent"]["record_sha256"],
+         )
+         _require_smoke_identity(
+             raw_smoke, lane=lane_name, target=target,
+             tree_sha256=parsed["agent"]["tree_sha256"],
+             record_sha256=parsed["agent"]["record_sha256"],
+             shared=shared, lock=lock,
+         )
++        if target == tools.WINDOWS_TARGET:
++            _require_windows_runtime_evidence(agent, plan=runtime_plan)
+         smoke_pin = package._artifact_pin(smoke_actual)
+         smoke_sha256 = parsed["smoke"]["smoke_sha256"]
+ 
+     package._recheck_inputs_run(reader, run_id, state)
+     return AgentInputs(
+         lane=lane_name,
+         platform=platform,
+         target=target,
+         shared=shared,
+         agent=agent,
+@@ -460,20 +467,91 @@ def _require_smoke_identity(raw, *, lane, target, tree_sha256, record_sha256,
+         and document.get("recordSha256") == record_sha256,
+         "agent smoke record names another tree",
+     )
+     _require_runner_image(
+         document.get("hostImage"), lock,
+         label="agent smoke record host image",
+         expected_label=NATIVE_SMOKE_RUNNERS[lane],
+     )
+ 
+ 
++def _require_windows_runtime_evidence(agent, *, plan):
++    """Cross-check the Windows smoke's self-reported runtime load evidence.
++
++    ``agent_tree.accept_smoke`` validates the record shape and keeps the
++    outcome self-attested. Its reported ``vcRuntime`` remains a statement by
++    the candidate smoke job, so compare it with the reviewed plan resolved
++    from the trusted tool lock and admitted candidate receipt, and with the
++    independently measured bytes at those locations in the verified tree.
++    One or both planned runtime copies may have loaded, as the production
++    ``check_vc_runtime_loaded`` accepts; every reported path must be a
++    standard relative planned location and every reported digest must be the
++    measured, planned VCRUNTIME bytes. The smoke outcome is not relabelled.
++    """
++    intake._require(agent.target == tools.WINDOWS_TARGET,
++                    "Windows runtime evidence belongs to another target")
++    smoke = agent.smoke
++    runtime = smoke.get("vcRuntime") if type(smoke) is dict else None
++    intake._require(type(runtime) is dict and runtime.get("status") == "PASS",
++                    "the Windows smoke did not report a passed runtime probe")
++    loaded = runtime.get("loaded")
++    intake._require(
++        type(loaded) is list and bool(loaded)
++        and all(type(item) is str and bool(item) for item in loaded),
++        "the Windows smoke runtime probe listed no loaded runtime files",
++    )
++    intake._require(len(set(loaded)) == len(loaded),
++                    "the Windows smoke runtime probe listed a runtime file more than once")
++    reported = runtime.get("sha256")
++    intake._require(intake._matches(intake.SHA, reported),
++                    "the Windows smoke runtime probe reported no runtime digest")
++    targets = {}
++    for file in plan["files"]:
++        pin = (file["sha256"], file["bytes"])
++        for within in file["targets"]:
++            intake._require(within not in targets,
++                            "the reviewed runtime plan lists a path more than once")
++            targets[within] = pin
++    rows = {row["path"]: row for row in agent.inventory}
++    digests = set()
++    for within in loaded:
++        pin = targets.get(within)
++        intake._require(
++            pin is not None,
++            f"the Windows smoke reported a runtime load outside the reviewed "
++            f"plan: {within!r}",
++        )
++        row = rows.get(within)
++        intake._require(
++            row is not None,
++            f"the Windows smoke reported a runtime file not in the verified "
++            f"tree: {within!r}",
++        )
++        path = agent.root.joinpath(*within.split("/"))
++        try:
++            size, digest = tools._file_digest(path, tools.MAX_TOOL_BYTES)
++        except (OSError, tools.Refused):
++            raise Refused(
++                f"the Windows runtime file {within!r} cannot be measured") from None
++        intake._require(
++            digest == pin[0] and pin[1] in (None, size)
++            and digest == row["sha256"] and size == row["size"],
++            f"the Windows runtime file {within!r} differs from the reviewed "
++            "runtime plan or the verified tree",
++        )
++        digests.add(digest)
++    intake._require(
++        len(digests) == 1 and digests == {reported},
++        "the Windows smoke runtime digest does not match the measured runtime files",
++    )
++
++
+ def _require_artifact_independence(*records):
+     identifiers, names = set(), set()
+     for record in records:
+         if type(record) is package.ArtifactPin:
+             identifier, name = record.artifact_id, record.name
+         else:
+             identifier, name = record.get("id"), record.get("name")
+         intake._require(intake._positive(identifier)
+                         and type(name) is str and bool(name),
+                         "invalid agent artifact identity")
+diff --git a/.github/release-drafts/test_agent_inputs.py b/.github/release-drafts/test_agent_inputs.py
+index 8ea41d5a..2557f38f 100644
+--- a/.github/release-drafts/test_agent_inputs.py
++++ b/.github/release-drafts/test_agent_inputs.py
+@@ -194,44 +194,53 @@ class AgentFixture(base.SameRunFixture):
+         with ZipFile(outer, "w", ZIP_STORED) as upload:
+             upload.writestr(agent_tree.RECORD_NAME, raw_record)
+             upload.writestr(agent_tree.ARCHIVE_NAME, archive_bytes)
+         return {
+             "artifact": outer.getvalue(), "archive": archive_bytes,
+             "record": raw_record, "tree_sha256": handoff.tree_sha256,
+             "record_sha256": handoff.record_sha256, "agent": agent,
+             "target": target,
+         }
+ 
++    def windows_runtime_evidence(self, loaded=None):
++        loaded = agent_fixtures.RUNTIMES[0] if loaded is None else loaded
++        root = "C:\\r2\\ws\\p"
++        shared = [
++            "C:\\Windows\\System32\\ntdll.dll",
++            root + "\\node.exe",
++            root + "\\node_modules\\@libsql\\win32-x64-msvc\\index.node",
++            root + "\\" + loaded.replace("/", "\\"),
++        ]
++        runtime = tools.check_vc_runtime_loaded(
++            {"libsql": True, "astGrep": True, "sharedObjects": shared},
++            root, tool_fixtures.RECEIPT)
++        runtime["sha256"] = tool_fixtures.sha(agent_fixtures.DLL)
++        return runtime
++
+     def make_smoke(self, lane, tree, *, run="default", target="default",
+                    tree_sha=None, record_sha=None, image="default",
+                    mutate=None):
+         target = tree["target"] if target == "default" else target
+         run = self.expected_run() if run == "default" else run
+         tree_sha = tree["tree_sha256"] if tree_sha is None else tree_sha
+         record_sha = (tree["record_sha256"]
+                       if record_sha is None else record_sha)
+         image = NATIVE_IMAGES[lane] if image == "default" else image
+         build = self.next_path("smoke")
+         build.mkdir(parents=True)
+         log = build / "smoke.log"
+         log.write_bytes(b"smoke\n")
+         smoke = {"status": "PASS",
+                  "summary": {"summary": "all passed", "cases": 28},
+                  "log": log, "logSha256": sha(b"smoke\n")}
+         if target == tools.WINDOWS_TARGET:
+-            smoke["vcRuntime"] = {
+-                "status": "PASS",
+-                "loaded": [
+-                    "node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll"],
+-                "sha256": tool_fixtures.sha(agent_fixtures.DLL),
+-                "logSha256": sha(b"smoke\n"),
+-            }
++            smoke["vcRuntime"] = self.windows_runtime_evidence()
+         smoked = replace(tree["agent"], target=target, smoke=smoke)
+         raw = agent_tree.smoke_record(
+             smoked, tree_sha256=tree_sha, record_sha256=record_sha, run=run,
+             image=image,
+         )
+         if mutate is not None:
+             document = json.loads(raw)
+             mutate(document)
+             raw = (json.dumps(document, sort_keys=True, indent=1)
+                    + "\n").encode("ascii")
+@@ -574,41 +583,107 @@ class LoadAgentInputsTests(AgentFixture):
+             ("no image version", lambda doc: doc["hostImage"].__setitem__(
+                 "imageVersion", None)),
+             ("missing vc runtime", lambda doc: doc["smoke"].pop("vcRuntime")),
+         ):
+             with self.subTest(label=label):
+                 self.setUp()
+                 self.mutate_smoke(lane, change)
+                 with self.refusal():
+                     self.load_agent(lane)
+ 
++    def test_windows_smoke_runtime_evidence_accepts_planned_copies(self):
++        targets = list(agent_fixtures.RUNTIMES)
++        self.assertEqual(len(targets), 2)
++        tree = self.agent_data["msi"]["tree"]
++        for loaded in ([targets[0]], [targets[1]], targets):
++            with self.subTest(loaded=loaded):
++                raw = self.make_smoke(
++                    "msi", tree,
++                    mutate=lambda doc, loaded=loaded: doc["smoke"][
++                        "vcRuntime"].__setitem__("loaded", list(loaded)))
++                self.install_agent("msi", tree, smoke_raw=raw)
++                result = self.load_agent("msi")
++                self.assertIs(result.agent.smoke["selfAttested"], True)
++                self.assertEqual(set(result.agent.smoke["vcRuntime"]["loaded"]),
++                                 set(loaded))
++                self.assertEqual(result.agent.smoke["vcRuntime"]["sha256"],
++                                 tool_fixtures.sha(agent_fixtures.DLL))
++
++    def test_windows_smoke_runtime_evidence_must_match_plan_and_measured_dll(self):
++        lane = "msi"
++        targets = agent_fixtures.RUNTIMES
++        cases = (
++            ("unplanned path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "loaded", ["VCRUNTIME140.dll"]),
++             "outside the reviewed plan"),
++            ("unplanned nested path", lambda doc: doc["smoke"][
++                "vcRuntime"].__setitem__(
++                    "loaded", ["node_modules/evil/VCRUNTIME140.dll"]),
++             "outside the reviewed plan"),
++            ("backslash path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "loaded", [targets[0].replace("/", "\\")]),
++             "outside the reviewed plan"),
++            ("noncanonical case", lambda doc: doc["smoke"][
++                "vcRuntime"].__setitem__("loaded", [targets[0].lower()]),
++             "outside the reviewed plan"),
++            ("duplicate path", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "loaded", [targets[0], targets[0]]), "more than once"),
++            ("empty loaded", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "loaded", []), None),
++            ("wrong digest", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "sha256", "sha256:" + "1" * 64), "digest"),
++            ("null digest", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "sha256", None), "digest"),
++            ("missing digest", lambda doc: doc["smoke"][
++                "vcRuntime"].pop("sha256"), None),
++            ("wrong status", lambda doc: doc["smoke"]["vcRuntime"].__setitem__(
++                "status", "FAIL"), None),
++            ("missing vc runtime", lambda doc: doc["smoke"].pop("vcRuntime"),
++             None),
++        )
++        for label, change, message in cases:
++            with self.subTest(label=label):
++                self.setUp()
++                self.mutate_smoke(lane, change)
++                if message is None:
++                    with self.refusal():
++                        self.load_agent(lane)
++                else:
++                    with self.assertRaisesRegex(package_inputs.Refused,
++                                                message):
++                        self.load_agent(lane)
++
+     def test_native_smoke_locators_and_artifacts_are_required(self):
+         locators = deepcopy(self.agent_locators["msi"])
+         del locators["smoke"]
+         with self.refusal():
+             self.load_agent("msi", locators=locators)
+         locators = deepcopy(self.agent_locators["linux"])
+         locators["smoke"] = deepcopy(self.agent_locators["msi"]["smoke"])
+         with self.refusal():
+             self.load_agent("linux", locators=locators)
+         locators = deepcopy(self.agent_locators["dmg"])
+         locators["smoke"]["tree_sha256"] = "sha256:" + "8" * 64
+         with self.refusal():
+             self.load_agent("dmg", locators=locators)
+         missing = {name: value for name, value in self.records.items()
+                    if name != smoke_name("dmg")}
+         with self.refusal():
+             self.load_agent("dmg", routes=self.routes_with_listing(
+                 list(missing.values())))
+-        self.blobs[smoke_name("dmg")] = base.archive({
+-            agent_tree.SMOKE_RECORD_NAME: b"{}", "extra": b"x"})
+-        with self.refusal():
++        valid_smoke = self.agent_data["dmg"]["smoke_raw"]
++        bad_zip = base.archive({
++            agent_tree.SMOKE_RECORD_NAME: valid_smoke, "extra": b"x"})
++        self.replace(smoke_name("dmg"), SMOKE_IDS["dmg"], bad_zip)
++        self.agent_locators["dmg"]["smoke"]["artifact_digest"] = sha(bad_zip)
++        with self.assertRaisesRegex(package_inputs.Refused,
++                                    "artifact ZIP member set mismatch"):
+             self.load_agent("dmg")
+ 
+     def test_wrong_lane_trusted_sha_or_shared_identity_is_refused(self):
+         lane = self.load_inputs("linux")
+         with self.refusal():
+             self.load_agent("linux", lane_inputs={})
+         with self.refusal():
+             self.load_agent("linux", lane_inputs=lane,
+                             trusted_control_sha="f" * 40)
+         bad = replace(lane, shared=replace(

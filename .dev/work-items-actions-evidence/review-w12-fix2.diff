@@ -1,0 +1,338 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 97756fb9..3160017c 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -637,7 +637,7 @@ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daa
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	e390b80f5134a08f5f105c0d3e58ef43002a9395b5f1ed7286eaae70681957c1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-crates/ui-egui/src/tickets/goal.rs	-	78ebd57e78b74266694ed25e00d68dff01cea513122bae43cbdf94ada3f52d50	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
++crates/ui-egui/src/tickets/goal.rs	-	a2c4ba28b3a4ce9064db971b56393413dead83e80cd29302c0a06eae71c78d79	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 3412ab1c..6e4ce48c 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -417,18 +417,23 @@ fn tickets_goal_host_ready_worker_cannot_publish_on_the_rail_close_frame() {
+ }
+ 
+ #[test]
+-fn tickets_goal_host_ready_worker_cannot_publish_on_os_close_with_unsaved_prompt() {
++fn tickets_goal_host_finishes_confirmed_closure_before_the_os_close_unsaved_prompt() {
+     let mut goal = Goal::new();
++    assert_ne!(Git::checkout_symbolic_ref(&goal.root).unwrap().as_deref(), Some(GOAL_REF));
+     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+     assert!(goal.app.session.is_dirty());
+     goal.prepare_confirmation();
+     goal.frame(vec![], true, |_| {});
+-    assert!(!goal.app.quit_requested, "OS close asked about the unsaved design");
++    assert!(!goal.app.quit_requested, "OS close is waiting for the confirmed closure");
+     assert!(ui::documents::any_dirty(&goal.app));
+-    goal.assert_not_published();
+-    assert_eq!(goal.state()["workItemsGoalBusy"], false);
++    goal.settle_publication();
++    let recorded = goal.git.resolve(GOAL_REF).unwrap();
++    assert_ne!(recorded, goal.tip);
++    goal.app.logic(&goal.ctx);
++    assert!(goal.app.docs.closing.is_some(), "Quit still asks about the unrelated dirty design");
+     goal.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
+-    goal.assert_not_published();
++    assert!(!goal.app.quit_requested && ui::documents::any_dirty(&goal.app));
++    assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), recorded);
+ }
+ 
+ #[test]
+@@ -4866,6 +4871,105 @@ fn an_old_account_warning_for_the_same_target_still_shows_overflow() {
+     assert!(!ui::tickets::test_delivery_change_held(&fixture.app, &fixture.root, DELIVERY_REF));
+ }
+ 
++#[test]
++fn tickets_goal_closure_preparation_blocks_ctrl_s_until_the_result() {
++    let mut goal = Goal::new();
++    let preparation = park_goal_closure(&mut goal);
++    goal.frame(vec![], false, |_| {});
++    let modifiers = egui::Modifiers { command: true, ctrl: true, ..Default::default() };
++    let key = |pressed| egui::Event::Key {
++        key: egui::Key::S, physical_key: None, pressed, repeat: false, modifiers,
++    };
++    goal.app.status = None;
++    let mut output = goal.ctx.run_ui(egui::RawInput {
++        events: vec![key(true), key(false)],
++        ..Default::default()
++    }, |panel| goal.app.logic(panel.ctx()));
++    output.textures_delta.clear();
++    assert!(!goal.app.file_picker_busy(), "Ctrl+S started a save during goal preparation");
++    assert_eq!(goal.app.status.as_ref().map(|(text, _, error)| (text.as_str(), *error)),
++        Some(("Wait for the recording to finish before saving this design.", true)));
++    preparation.send(()).unwrap();
++    goal.settle();
++    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
++    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})));
++}
++
++#[test]
++fn tickets_goal_closure_preparation_keeps_quit_pending_until_publication() {
++    let mut goal = Goal::new();
++    let preparation = park_goal_closure(&mut goal);
++    let ctx = goal.ctx.clone();
++    goal.frame(vec![], false, |app| ui::titlebar::window_action(app, &ctx, "close").unwrap());
++    assert!(!goal.app.quit_requested, "Quit discarded the confirmed goal closure");
++    goal.assert_not_published();
++    preparation.send(()).unwrap();
++    let until = Instant::now() + Duration::from_secs(20);
++    while !goal.app.quit_requested {
++        goal.app.logic(&goal.ctx);
++        goal.frame(vec![], false, |_| {});
++        assert!(Instant::now() < until, "Quit did not resume after goal closure");
++        std::thread::yield_now();
++    }
++    assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip);
++}
++
++#[test]
++fn tickets_goal_closure_hold_releases_on_refusal_tab_switch_and_account_change() {
++    for interrupt in ["refusal", "tab switch", "account change"] {
++        let mut goal = Goal::new();
++        let path = goal.root.join("Box.sc");
++        let (_root_b, uid_b, _owner_b) = open_second_project(&mut goal.app);
++        close_and_reopen_by_dialog(&mut goal, &path);
++        open_goal_page(&mut goal);
++        let preparation = park_goal_closure(&mut goal);
++        let held = |goal: &Goal| ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({"path": path}));
++        assert!(held(&goal), "no confirmed hold before {interrupt}");
++        match interrupt {
++            "refusal" => {
++                let uid = goal.app.session.uid;
++                ui::save_job::begin_test_save(&mut goal.app, uid);
++                preparation.send(()).unwrap();
++                goal.settle();
++                assert_eq!(goal.state()["workItemsGoal"]["status"], "failed");
++                ui::save_job::end_test_save(&mut goal.app);
++            }
++            "tab switch" => {
++                let b = ui::documents::open_sessions(&goal.app).iter()
++                    .position(|session| session.uid == uid_b).unwrap();
++                ui::documents::switch(&mut goal.app, b);
++                goal.web.logic(&mut goal.app, &goal.ctx);
++                assert!(!held(&goal), "the abandoned checkout retained the hold");
++                preparation.send(()).unwrap();
++                goal.settle();
++            }
++            "account change" => {
++                goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
++                    "bob", ui::account::LifecycleEvent::AccountSwitched,
++                )));
++                goal.app.drain_account_lifecycle();
++                assert!(!held(&goal), "the old account retained the hold");
++                preparation.send(()).unwrap();
++                goal.settle();
++            }
++            _ => unreachable!(),
++        }
++        assert!(!held(&goal), "{interrupt} left the write hold active");
++        goal.assert_not_published();
++    }
++}
++
++fn park_goal_closure(goal: &mut Goal) -> std::sync::mpsc::Sender<()> {
++    let review = goal.request("review", "closure-review");
++    goal.post(review);
++    goal.settle();
++    let preparation = ui::tickets::test_stall_next_tickets_worker(&mut goal.app);
++    goal.submit_confirmation("closure-confirm");
++    assert_eq!(goal.state()["workItemsGoal"]["status"], "pending");
++    assert!(!ui::tickets::goal_publishing(&goal.app));
++    preparation
++}
++
+ #[test]
+ fn tickets_confirmed_undo_preparation_blocks_ctrl_s() {
+     check_shortcut_during_undo_preparation(false);
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index f19d63a9..ddccf029 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -112,7 +112,7 @@ impl State {
+ 
+     /// A publication owns its checkout from admission through settlement.
+     pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = (&RootKey, super::work_items_record::OwnerOperation)> {
+-        self.worker.as_ref().filter(|worker| worker.protected)
++        self.worker.as_ref().filter(|worker| worker.phase == WorkerPhase::Publication)
+             .and_then(|worker| worker.root.as_ref().map(|root| (root, worker.request.owner_operation())))
+             .into_iter()
+             .chain(self.deferred_publications.iter().map(|result| (&result.checkout, result.request.owner_operation())))
+@@ -156,15 +156,20 @@ impl State {
+         self.deferred_publications.retain(|result| &result.checkout != checkout);
+     }
+ 
+-    /// A confirmed undo or restore owns its checkout during preparation as well as publication.
+-    /// An already-admitted goal publication also keeps its existing ownership until reaped.
++    /// A live confirmation owns its checkout during preparation. Once admitted, a publication
++    /// keeps that checkout until reaped even if the original page goes away.
+     pub(super) fn confirmed_change_checkout(&self) -> Option<&RootKey> {
+         let worker = self.worker.as_ref()?;
+-        (worker.protected || (worker.request.operation == Operation::DeliveryConfirm
+-            && worker.epoch == self.epoch
+-            && self.reply.as_ref().is_some_and(|reply|
+-                reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))))
+-            .then_some(worker.root.as_ref()).flatten()
++        match worker.phase {
++            WorkerPhase::Publication => worker.root.as_ref(),
++            WorkerPhase::Confirmation if worker.epoch == self.epoch
++                && self.reply.as_ref().is_some_and(|reply|
++                    reply.request == worker.request && matches!(reply.outcome, Outcome::Pending)) =>
++            {
++                worker.root.as_ref()
++            }
++            _ => None,
++        }
+     }
+ 
+     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
+@@ -237,6 +242,13 @@ struct CompletedPublication {
+     stamp: CompletionStamp,
+ }
+ 
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum WorkerPhase {
++    Read,
++    Confirmation,
++    Publication,
++}
++
+ struct Worker {
+     thread: thread::JoinHandle<()>,
+     result: mpsc::Receiver<Completion>,
+@@ -245,7 +257,7 @@ struct Worker {
+     account: super::work_items_record::AccountEpoch,
+     request: Request,
+     /// An admitted publication runs to completion and is reconciled even if the view is gone.
+-    protected: bool,
++    phase: WorkerPhase,
+     /// The checkout admitted with a protected publication; later observation cannot change it.
+     root: Option<RootKey>,
+     unavailable: Option<Completion>,
+@@ -273,7 +285,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+     // The page may go away between confirmation and admission. Revoke the
+     // decision as before, but keep the result with the design that was shown.
+     if let Some(root) = goal.confirmed_change_checkout().cloned()
+-        && goal.worker.as_ref().is_some_and(|worker| !worker.protected)
++        && goal.worker.as_ref().is_some_and(|worker| worker.phase == WorkerPhase::Confirmation)
+         && let Some(live) = goal.live.as_ref()
+         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
+     {
+@@ -453,7 +465,7 @@ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
+             Identity::Different(_) => {}
+         }
+     }
+-    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
++    let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.phase == WorkerPhase::Publication) else {
+         return;
+     };
+     if !worker.thread.is_finished() {
+@@ -497,8 +509,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
+         ctx.request_repaint_after(Duration::from_millis(50));
+         return;
+     }
+-    let protected = goal.worker.as_ref().is_some_and(|worker| worker.protected);
+-    if protected {
++    if goal.worker.as_ref().is_some_and(|worker| worker.phase == WorkerPhase::Publication) {
+         // Once admitted, the publication cannot be cancelled by navigation, a page generation
+         // or an account change. The owner takes its result now and reconciles it even hidden.
+         poll_protected(app, ctx);
+@@ -805,7 +816,7 @@ fn record_delivery_publication(state: &mut super::State, result: &DeliveryChange
+ }
+ 
+ fn spawn(
+-    state: &mut super::State, request: Request, ctx: &egui::Context,
++    state: &mut super::State, request: Request, phase: WorkerPhase, ctx: &egui::Context,
+     run: impl FnOnce() -> Completion + Send + 'static,
+ ) {
+     let (send, result) = mpsc::channel();
+@@ -818,12 +829,18 @@ fn spawn(
+         let _ = send.send(run());
+         repaint.request_repaint();
+     });
+-    let epoch = state.work_items_goal.epoch;
+-    state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
++    let goal = &mut state.work_items_goal;
++    if phase == WorkerPhase::Confirmation
++        && let (Some(checkout), Some(design)) = (goal.checkout.clone(), goal.live.as_ref().and_then(|live| live.design.clone()))
++    {
++        goal.cancelled_delivery.remove(&(checkout, design));
++    }
++    let epoch = goal.epoch;
++    goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+     match thread {
+-        Ok(thread) => state.work_items_goal.worker = Some(Worker {
+-            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, protected: false,
+-            root: state.work_items_goal.checkout.clone(), unavailable: None, notice: None,
++        Ok(thread) => goal.worker = Some(Worker {
++            thread, result, epoch, account: super::work_items_record::AccountEpoch::default(), request, phase,
++            root: goal.checkout.clone(), unavailable: None, notice: None,
+         }),
+         Err(_) => {
+             dismiss(state);
+@@ -881,7 +898,7 @@ fn spawn_publication(
+     let account = super::work_items_record::account_epoch(app);
+     match thread {
+         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
+-            thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable), notice,
++            thread, result, epoch, account, request, phase: WorkerPhase::Publication, root: Some(root), unavailable: Some(unavailable), notice,
+         }),
+         Err(_) => publication_did_not_start(app, request),
+     }
+@@ -1000,7 +1017,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+                 &host, &request.context, field("generation"), field("commit"), field("receiptPath"), change,
+             ) {
+                 Ok(job) => {
+-                    spawn(state, request, ctx, || Completion::DeliveryPreview(job.run()));
++                    spawn(state, request, WorkerPhase::Read, ctx, || Completion::DeliveryPreview(job.run()));
+                     return Ok(());
+                 }
+                 Err(result) => Outcome::DeliveryResult { result },
+@@ -1018,14 +1035,11 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
+                 _ => return Err("invalid delivery mainline".into()),
+             };
+-            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
+-                state.work_items_goal.cancelled_delivery.remove(&(root, design));
+-            }
+             match state.work_items.begin_delivery_change_confirmation(
+                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
+             ) {
+                 Ok(job) => {
+-                    spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
++                    spawn(state, request, WorkerPhase::Confirmation, ctx, || checked_write(writer, || {}, |check| Completion::DeliveryConfirm(job.run_checked(check))));
+                     return Ok(());
+                 }
+                 Err(result) => {
+@@ -1038,7 +1052,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+             dismiss(state);
+             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+                 Ok(job) => {
+-                    spawn(state, request, ctx, || Completion::Review(job.run()));
++                    spawn(state, request, WorkerPhase::Read, ctx, || Completion::Review(job.run()));
+                     return Ok(());
+                 }
+                 Err(error) => Outcome::Failed { error },
+@@ -1061,7 +1075,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+             } else {
+                 match state.work_items.begin_goal_confirmation(&host, &request.context, field("review"), &request.item, &request.tip, field("tree")) {
+                     Ok(job) => {
+-                        spawn(state, request, ctx, || checked_write(writer, || {}, |check| Completion::Confirm(job.run_checked(check))));
++                        spawn(state, request, WorkerPhase::Confirmation, ctx, || checked_write(writer, || {}, |check| Completion::Confirm(job.run_checked(check))));
+                         return Ok(());
+                     }
+                     Err(publication) => Outcome::Publication { publication },
+@@ -1072,7 +1086,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+             let root = state.root.clone().ok_or("the local project is unavailable")?;
+             dismiss(state);
+             let (item, tip) = (request.item.clone(), request.tip.clone());
+-            spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
++            spawn(state, request, WorkerPhase::Read, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
+             return Ok(());
+         }
+         History => Outcome::Stale,

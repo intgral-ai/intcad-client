@@ -1,0 +1,5 @@
+--- a/check-checkout.mjs
++++ b/check-checkout.mjs
+@@ -246 +246 @@
+-    assert.equal(strings.workItemsContributionInWindow, 'Open in this window');
++    assert.equal(strings.workItemsContributionInWindow, 'Already open in this window');

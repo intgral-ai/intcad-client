@@ -1,0 +1,22 @@
+--- a/check-panel.mjs
++++ b/check-panel.mjs
+@@ -362,7 +362,7 @@
+     const obsolete = { ...state, context: '1', detail, definitionAdmissionError: null };
+     await push({ workItemsContext: '1', workItems: obsolete });
+     await page.getByText('test admission error', { exact: true }).waitFor();
+-    state = { context: '3', items: [], detail: null, createBase: pin, error: null };
++    state = { context: '3', items: [], detail: null, createBase: pin, error: null, readVersion: 1 };
+     const explicitChinese = { language: 'zh-CN', strings: { ...strings,
+       workItemsDefMissingReceipt: chinese.workItemsDefMissingReceipt ?? '未收到记录结果。',
+     } };
+@@ -392,6 +392,10 @@
+     await push({ ...explicitChinese, answered: [{ ask: refreshMissing.ask, ok: true }] });
+     assert.equal(await button('Create Work Item').isDisabled(), true);
+     assert.equal(await button('Cancel').isDisabled(), true);
++    state = { ...state, readVersion: 2 };
++    await push(explicitChinese);
++    assert.equal(await button('Create Work Item').isEnabled(), true, 'a verified reread allows an explicit retry');
++    assert.equal(await button('Cancel').isEnabled(), true, 'a verified reread lets the person leave the form');
+     assert.equal(await title.inputValue(), exactTitle);
+     assert.equal(await description.inputValue(), exactDescription);
+     assert.equal((await sent('ticket_work_items_create')).length, 3);

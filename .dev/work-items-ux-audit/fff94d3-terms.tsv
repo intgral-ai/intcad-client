@@ -1,0 +1,107 @@
+overlay	key	en	zh
+work-items-copy.json	ui.work_items_copy_editing_branch	Editing branch {branch} (not a Work Item)	正在编辑分支 {branch}（不是工作项）
+work-items-copy.json	ui.work_items_copy_detached	Detached at {commit} — read-only	分离头指针于 {commit} — 只读
+work-items-definition.json	ui.work_items_def_exclusive	Only write with exclusive editing access to this repository. Stop other Git operations, including those in other worktrees, before submitting.	请仅在独占此仓库的编辑权时写入。提交前请停止其他 Git 操作，包括其他工作树中的操作。
+work-items-definition.json	ui.work_items_def_refused	The definition was not recorded. Resolve the issue, then submit again when ready. Your draft is unchanged.	定义未记录。请解决下方问题，准备好后再提交。草稿内容未变。
+work-items-definition.json	ui.work_items_def_uncertain	Could not verify whether the definition was recorded. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.	无法确认定义是否已记录。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。
+work-items-definition.json	ui.work_items_def_missing_receipt	No recording result was received. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.	未收到记录结果。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。
+work-items-goal.json	ui.work_items_goal_reading	Checking the pinned goal…	正在检查目标的固定版本…
+work-items-goal.json	ui.work_items_goal_history_reading	Reading closure history at the pinned goal tip…	正在读取目标固定版本的达成历史…
+work-items-goal.json	ui.work_items_goal_uncertain	The closure may have been recorded. Do not submit again. Use Refresh, then read goal closure history and compare the proposed commit. History is not a confirmation receipt.	目标达成可能已记录。请勿再次提交。请刷新后读取目标达成历史，并比对拟记录的提交。历史记录不是确认回执。
+work-items-goal.json	ui.work_items_goal_history_empty	No locally verified goal closure records at this pinned tip.	此固定提交没有经过本地核验的目标达成记录。
+work-items-goal.json	ui.work_items_goal_history_stale	The displayed goal pin changed. Refresh and explicitly read the history of the new tip.	显示的目标版本已变化。请刷新，再主动读取新版本的历史。
+work-items-goal.json	ui.work_items_goal_scope	Read-only history of this exact local goal tip. Historical evidence is not a fresh passing review or a formal delivery.	仅查看指定本地提交的历史。历史证据不代表当前检查已通过，也不是正式交付。
+work-items-goal.json	ui.work_items_goal_procedure	Review the pinned goal and measured evidence before confirming. Only the explicit confirmation records closure. It does not deliver the work. Do not open the goal branch in another Git client when recording, and ensure exclusive access to the local repository.	确认前，请查看目标的固定版本和实测证据。只有主动确认才会记录目标达成，不会交付工作。记录时不要在其他 Git 客户端打开目标分支，并确保独占本地仓库。
+work-items-goal.json	ui.work_items_goal_reference	Local goal ref	本地目标引用
+work-items-goal.json	ui.work_items_goal_tip	Goal commit reviewed	检查的目标提交
+work-items-goal.json	ui.work_items_goal_tree	Goal tree reviewed	检查的目标树
+work-items-goal.json	ui.work_items_goal_blob	Exact blob	固定的 Git blob
+work-items-goal.json	ui.work_items_goal_commit	Closure commit	达成记录的提交
+work-items-goal.json	ui.work_items_goal_present	Original records match at the selected tip	原始记录在所选提交中一致
+work-items-goal.json	ui.work_items_goal_absent	Original records are missing or changed at the selected tip	原始记录在所选提交中缺失或已更改
+work-items-goal.json	ui.work_items_goal_current_tip	Now displayed goal commit	当前显示的目标提交
+work-items-history.json	ui.work_items_history_scope	Read-only receipts for this Work Item at a chosen local branch tip. This does not switch branches or close any goals.	只读检查此工作项在所选本地分支顶端提交处的交付回执。此操作不会切换分支或关闭目标。
+work-items-history.json	ui.work_items_history_branch	Local branch	本地分支
+work-items-history.json	ui.work_items_history_choose	Choose a local branch	选择本地分支
+work-items-history.json	ui.work_items_history_reload	Reload local branches	重新读取本地分支
+work-items-history.json	ui.work_items_history_inspect	Inspect pinned history	检查指定提交的交付历史
+work-items-history.json	ui.work_items_history_targets_pending	Reading local branches…	正在读取本地分支…
+work-items-history.json	ui.work_items_history_targets_limited	The branch read reached its limit. A complete list is unavailable.	分支读取已达到限制，无法列出完整的分支。
+work-items-history.json	ui.work_items_history_targets_unavailable	Could not read local branches.	无法读取本地分支。
+work-items-history.json	ui.work_items_history_targets_empty	No local branches are available to inspect.	没有可供检查的本地分支。
+work-items-history.json	ui.work_items_history_pending	Checking delivery receipts…	正在检查交付回执…
+work-items-history.json	ui.work_items_history_stale	The selected branch moved or disappeared. Reload local branches and choose a pin again.	所选分支已更新或不存在。请重新读取本地分支并选择要检查的提交。
+work-items-history.json	ui.work_items_history_empty	No verified delivery receipts at this branch tip.	此分支的顶端提交处没有已验证的交付回执。
+work-items-history.json	ui.work_items_history_commit	Receipt commit	回执提交
+work-items-history.json	ui.work_items_history_path	Receipt path	回执路径
+work-items-history.json	ui.work_items_history_target	Previous target commit	交付前的目标提交
+work-items-history.json	ui.work_items_history_source	Source commit	来源提交
+work-items-history.json	ui.work_items_history_candidate	Candidate tree	候选树
+work-items-history.json	ui.work_items_history_present	Original receipt bytes match at this tip	此顶端提交中的回执内容与原始回执相同
+work-items-history.json	ui.work_items_history_absent	Original receipt bytes are missing or changed at this tip	此顶端提交中的原始回执缺失或内容已改变
+work-items-history.json	ui.work_items_change_undo_scope	Undo reverses the verified delivery, not the branch history. Only confirmation can record a commit on the selected local branch.	撤销会反转已验证的交付，不会改写分支历史。只有确认后才会在所选本地分支记录提交。
+work-items-history.json	ui.work_items_change_window_update	This branch is open in this window. Confirming updates this window's files to the changed version.	此分支已在当前窗口打开。确认后，当前窗口的文件将更新为更改后的版本。
+work-items-history.json	ui.work_items_change_restore_write_scope	Only confirmation can record the chosen file version on the selected local branch.	只有确认后才会将文件所选版本记录到选定的本地分支。
+work-items-history.json	ui.work_items_change_delivery_version	Delivery commit	交付提交
+work-items-history.json	ui.work_items_change_tip	Pinned branch tip	选定的分支顶端提交
+work-items-history.json	ui.work_items_change_exclusive	I have exclusive editing access to this local repository.	我拥有此本地仓库的独占编辑权限。
+work-items-history.json	ui.work_items_change_ready	Preview ready. Review the pinned evidence before confirming.	预览已就绪。请核对选定的依据后再确认。
+work-items-history.json	ui.work_items_change_recorded	The change was recorded on the local branch. Reload local branches to inspect its new tip.	更改已记录到本地分支。请重新读取本地分支以检查新的顶端提交。
+work-items-history.json	ui.work_items_change_commit	Delivery change commit	交付更改提交
+work-items-history.json	ui.work_items_change_stale	The pinned history or open project is no longer current. Nothing was recorded. Reload local branches and choose a pin again.	选定的历史或当前项目已变化，未记录任何内容。请重新读取本地分支并选择提交。
+work-items-history.json	ui.work_items_change_uncertain	The change may have been recorded. Inspect the local branch. Do not retry.	此更改可能已记录。请检查本地分支，不要重试。
+work-items-history.json	ui.work_items_change_detached	No branch open	未打开分支
+work-items-history.json	ui.work_items_change_actual_source	Pinned restore source	选定的恢复来源
+work-items-project.json	ui.work_items_baseline_repository	Repository	仓库
+work-items-project.json	ui.work_items_baseline_repository_create	Create a new repository at {root}	在 {root} 创建新仓库
+work-items-project.json	ui.work_items_baseline_repository_existing	This project is already a Git repository	此项目已经是 Git 仓库
+work-items-project.json	ui.work_items_baseline_create	Create one root commit with the files below	用下列文件创建一个根提交
+work-items-project.json	ui.work_items_baseline_commit_project	Commit the project files below on top of the current branch	在当前分支上提交下列项目文件
+work-items-project.json	ui.work_items_baseline_existing	The project already has a baseline commit	项目已有基线提交
+work-items-project.json	ui.work_items_baseline_identity_intro	Set the name and email this repository uses for commits. This action never creates a repository or commits project files.	设置此仓库用于创建提交的姓名和邮箱。此操作不会创建仓库，也不会提交项目文件。
+work-items-project.json	ui.work_items_baseline_identity_needs_history	This project has no Git repository yet. Set up version history first.	此项目还没有 Git 仓库。请先设置版本历史。
+work-items-project.json	ui.work_items_baseline_checkout_branch	Open a branch before committing the project files; without a branch there is none to advance.	提交项目文件前请先打开一个分支；没有分支时无法推进。
+work-items-project.json	ui.work_items_baseline_target	Branch	分支
+work-items-project.json	ui.work_items_baseline_identity	Git needs a name and email to author commits. They are written to this repository only, never to your global Git configuration.	Git 需要姓名和邮箱来创建提交。它们只会写入此仓库，不会修改全局 Git 配置。
+work-items-project.json	ui.work_items_baseline_confirm	Create repository and baseline	创建仓库和基线
+work-items-project.json	ui.work_items_baseline_branch	Branch	分支
+work-items-project.json	ui.work_items_baseline_commit	Commit	提交
+work-items-read-only.json	ui.work_items_locations	Branches and revisions	分支和版本
+work-items-read-only.json	ui.work_items_submit_comment	Submit comment	提交评论
+work-items-read-only.json	ui.work_items_comment_stale	The local work item changed. Refresh and submit again; your draft is still here.	本地工作项已更新。草稿仍在，请刷新后重新提交。
+work-items-read-only.json	ui.work_items_comment_uncertain	Could not verify whether the comment was saved. Keep the draft and check the local branch before retrying.	无法确认评论是否已保存。请保留草稿，先检查本地分支再重试。
+work-items-read-only.json	ui.work_items_orphan_draft	Unsubmitted comment — item not found	评论未提交：找不到工单
+work-items-read-only.json	ui.work_items_candidate	Private result prepared. The task branch has not changed.	已生成本地候选。工单分支未改变。
+work-items-read-only.json	ui.work_items_publish_task	Publish to local task	发布到本地工单分支
+work-items-read-only.json	ui.work_items_task_published	Published to local task. No delivery or push.	已发布到本地工单分支，未交付或推送。
+work-items-read-only.json	ui.work_items_publish_scope	Only the local task branch will change. Do not open the task in another Git client while publishing.	此操作只更新本地工单分支。发布期间，请勿在其他 Git 客户端打开该工单分支。
+work-items-read-only.json	ui.work_items_delivery_target	Local delivery branch	本地交付分支
+work-items-read-only.json	ui.work_items_delivery_window_update	This branch is open in this window. Confirming updates this window's files to the delivered version.	此分支已在当前窗口打开。确认交付后，当前窗口的文件将更新为交付的版本。
+work-items-read-only.json	ui.work_items_delivery_source	Source task	来源工单分支
+work-items-read-only.json	ui.work_items_delivery_prepare	Freeze delivery candidate	冻结交付候选
+work-items-read-only.json	ui.work_items_delivery_frozen	Frozen delivery candidate · read-only	固定交付候选 · 只读
+work-items-read-only.json	ui.work_items_delivery_scope	Confirm only the tree and destination shown here. This records a local receipt, not a measurement or a push. Do not open the destination in another Git client during delivery.	只确认此处显示的候选树和目标版本。此操作记录本地交付回执，不表示测量通过，也不会推送。交付期间，请勿在其他 Git 客户端打开目标分支。
+work-items-read-only.json	ui.work_items_delivery_recorded	Delivery recorded on the local target. Not pushed.	已在本地目标分支记录交付，未推送。
+work-items-read-only.json	ui.work_items_delivery_blocked	Close this review and refresh before confirming a new candidate.	请关闭本次审阅并刷新，再确认新的候选。
+work-items-read-only.json	ui.work_items_delivery_no_changes	The frozen tree matches the reviewed target tree.	固定候选树与审阅时的目标树相同。
+work-items-read-only.json	ui.work_items_delivery_models	Models in the frozen tree	固定候选中的模型
+work-items-read-only.json	ui.work_items_delivery_validated	Model and Work Item validation passed for this tree. This is not a measurement.	此候选树已通过模型和工单校验。这不代表测量通过。
+work-items-read-only.json	ui.work_items_preview_unavailable	This stage cannot be matched to a file at the same path in its pinned commit.	无法在此版本的固定提交中找到同一路径的匹配文件。
+work-items-record.json	ui.work_items_record_recorded	Recorded locally {commit}	已在本地记录 {commit}
+work-items-record.json	ui.work_items_record_unrecorded_hint	These saved project files are modified in the open project but not committed.	这些已保存的项目文件在当前项目中已修改，但尚未提交。
+work-items-record.json	ui.work_items_record_base	Committed blob	已提交的数据对象
+work-items-record.json	ui.work_items_record_current	Current blob	当前数据对象
+work-items-requirement.json	ui.work_items_requirement_uncertain	The requirement may have been recorded. Do not submit again. Refresh, then inspect the goal and its requirement link.	该要求可能已被记录。请勿再次提交。刷新后检查目标及其要求链接。
+work-items-snapshot.json	ui.work_items_snapshot_scope	Model and Work Item records from the verified delivery commit. The model is shown in a fixed isometric view. Your open design and branch do not change.	模型和工作项记录来自已验证的交付提交。模型以固定等轴测视图显示，当前打开的设计和分支不会改变。
+work-items-snapshot.json	ui.work_items_snapshot_commit	Delivery commit	交付提交
+work-items-snapshot.json	ui.work_items_snapshot_stale	This snapshot selection expired. Return to delivery history and select a verified receipt again.	此快照选择已失效。请返回交付历史并重新选择已验证的回执。
+work-items-snapshot.json	ui.work_items_result_scope	Model and Work Item records from the exact commit recorded by this delivery change. The model is shown in a fixed isometric view. Your open design and branch do not change. Refresh retires this view and offers no new write.	模型和工作项记录来自此交付更改记录的指定提交。模型以固定等轴测视图显示。当前打开的设计和分支不会改变。刷新后此视图不再提供，也不会提供新的写入。
+work-items-snapshot.json	ui.work_items_result_version_delivery	Delivery version	交付提交
+work-items-snapshot.json	ui.work_items_result_commit	Result commit	结果提交
+work-items-snapshot.json	ui.work_items_result_definition_absent	No Work Item definition exists at this result commit. This undo removed the item's first delivery.	此结果提交中没有工作项定义。此次撤销移除了该工作项的首次交付。
+work-items-snapshot.json	ui.work_items_result_definition_absent_restore	No Work Item definition exists at this result commit. The restore changed only the selected file.	此结果提交中没有工作项定义。此次恢复仅更改了选定的文件。
+work-items-snapshot.json	ui.work_items_result_definition	Work Item definition at the result commit	结果提交时的工作项定义
+work-items-snapshot.json	ui.work_items_result_activity	Work Item activity at the result commit	结果提交时的工作项活动
+work-items-snapshot.json	ui.work_items_result_no_activity	No Work Item activity exists at the result commit.	结果提交时没有此工作项的活动记录。
+work-items-snapshot.json	ui.work_items_result_model	Model at the result commit	结果提交时的模型
+work-items-snapshot.json	ui.work_items_result_path	Model path at the result commit	结果提交时的模型路径

@@ -1,0 +1,554 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 002df92e..8b149708 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	3c528ef94ef629dd940c55d3a2491c2a1e58e2ca0c2f0ae442c5d5780effea2e	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	5bd0ee36e0d3cfd1a9be5bf1910aaf3a7b6bfef0cccc966f22690c515ec694d5	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	dd9ab7e9e1e940757009a1cf1151756ab195d7b4f8079541949b95c43db58337	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	55fa28732049e8fbf8c24afec55ffb0b48c087f7b3e21b2042631338046dd412	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	d1fedb75061193a284f2ab00d70c6368a037bfbf3dc97a9573dacb0d4ea7e454	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 3df8f6a8..bd55a0f1 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -282,6 +282,8 @@ fn panel_delivery_result_reads_evidence_and_undoes() {
+     assert_eq!(delivered["delivery"]["commit"], delivery.commit,
+         "panel_delivery_result: the goal must explain the exact recorded delivery");
+     assert_eq!(delivered["delivery"]["evidence"]["reviewer"], "alice");
++    assert_eq!(delivered["delivery"]["designPath"], "Box.sc",
++        "panel_delivery_result: the delivered model entry pins the exact project path");
+     assert_eq!(delivered["delivery"]["evidence"]["rows"], json!([]));
+     let history = open_goal_history(&mut fixture, &delivery.commit);
+     let open = snapshot_open(&mut fixture, &history, "delivered-model");
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index eb5cd9a1..e65b1af4 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -272,6 +272,7 @@ struct GoalDeliveryPins<'a> {
+     source_tip: &'a str,
+     task_refs: &'a [(String, String)],
+     acceptance: Option<Value>,
++    waiver_versions: BTreeMap<String, String>,
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -398,6 +399,14 @@ fn deliver_with_review_held(
+     if let Some(acceptance) = goal_pins.as_ref().and_then(|pins| pins.acceptance.as_ref()) {
+         extra.insert("acceptance".into(), acceptance.clone());
+     }
++    if let Some(pins) = &goal_pins {
++        if !pins.waiver_versions.is_empty() {
++            extra.insert("waiver_versions".into(), serde_json::json!(pins.waiver_versions));
++        }
++        if accepted_source != frozen.source {
++            extra.insert("closure_commit".into(), Value::String(accepted_source.into()));
++        }
++    }
+     event.extra = extra;
+     let bytes =
+         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
+@@ -611,7 +620,7 @@ fn deliver_goal_with_writer(
+     let reads = git.bounded_history(false);
+     require_delivery_evidence(&reads)?;
+     let task_refs_before = reads.refs(&["refs/heads/task"])?;
+-    let (confirm, decision, source_tip, shown, recorded_acceptance) = {
++    let (confirm, decision, source_tip, shown, recorded_acceptance, waiver_versions) = {
+         let git = reads;
+         let frozen = read_frozen_review(&git, goal, review)?;
+         if let Some((_, Some(shown))) = acceptance
+@@ -705,6 +714,7 @@ fn deliver_goal_with_writer(
+             source_tip,
+             acceptance.map(|_| frozen),
+             recorded_acceptance,
++            report.waiver_versions,
+         )
+     };
+     if git.refs(&["refs/heads/task"])? != task_refs_before {
+@@ -715,6 +725,7 @@ fn deliver_goal_with_writer(
+     let pins = GoalDeliveryPins {
+         source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true),
+         acceptance: recorded_acceptance,
++        waiver_versions,
+     };
+     deliver_with_review_held(&git, &lock, &confirm, actor, decision, shown.as_ref(), Some(pins), began)
+ }
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 055042fd..b3111774 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -55,6 +55,9 @@ pub struct GateReport {
+     pub candidate_tree: String,
+     /// Every requirement of the goal, in the goal's link order.
+     pub requirements: Vec<(String, RequirementVerdict, Option<Check>)>,
++    /// Immutable decision versions used by the gate's waived rows.
++    #[serde(skip)]
++    pub waiver_versions: BTreeMap<String, String>,
+     /// Child tickets whose task tip is not an ancestor of the candidate.
+     pub unintegrated_tickets: Vec<String>,
+     /// Unresolved decisions that name the goal, its tickets or its requirements.
+@@ -288,11 +291,17 @@ fn evaluate_loaded(
+     }) && unintegrated_tickets.is_empty()
+         && open_decisions.is_empty()
+         && unreadable_items.is_empty();
++    let waiver_versions = requirements.iter().filter_map(|(_, verdict, _)| {
++        let RequirementVerdict::Waived { decision } = verdict else { return None };
++        let waiver = verified.iter().find(|waiver| &waiver.decision == decision && waiver.candidate_tree == candidate_tree)?;
++        Some((decision.clone(), waiver.version.clone()))
++    }).collect();
+ 
+     Ok(GateReport {
+         candidate,
+         candidate_tree,
+         requirements,
++        waiver_versions,
+         unintegrated_tickets,
+         open_decisions,
+         unreadable_items,
+@@ -595,6 +604,8 @@ pub fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String
+ #[serde(rename_all = "camelCase")]
+ pub struct ReviewedWaiver {
+     pub decision: String,
++    #[serde(skip)]
++    pub version: String,
+     pub review: Option<String>,
+     pub candidate: Option<String>,
+     pub candidate_tree: String,
+@@ -654,6 +665,7 @@ fn waiver_reads_at<'a>(
+         let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
+         Some((item, Ok(ReviewedWaiver {
+             decision: task.id.clone(),
++            version: task.tip.clone(),
+             review: alternative.and_then(|alternative| alternative.review.clone()),
+             candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
+             candidate_tree: waiver.candidate_tree.clone(),
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 46c80a4f..9d9a53e0 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -270,8 +270,11 @@ struct RecordedAcceptanceRow {
+ 
+ /// Read the acceptance evidence from a verified receipt at its immutable version.
+ pub fn delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receipt) -> Option<DeliveryEvidence> {
+-    let acceptance: RecordedAcceptance = serde_json::from_value(receipt.event.extra.get("acceptance")?.clone()).ok()?;
+     let git = &git.evidence_reads();
++    let Some(value) = receipt.event.extra.get("acceptance") else {
++        return closed_delivery_evidence(git, item, receipt);
++    };
++    let acceptance: RecordedAcceptance = serde_json::from_value(value.clone()).ok()?;
+     let commit = receipt.commit.as_str();
+     let recorded_actor = super::actor::read_recorded_actor(&git.text(&["log", "-1", "--format=%B", commit]).ok()?).ok()??;
+     if recorded_actor.is_agent() || recorded_actor.label() != acceptance.reviewer || acceptance.reviewer != receipt.event.actor
+@@ -280,27 +283,74 @@ pub fn delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receip
+     {
+         return None;
+     }
+-    let (goal, _) = check::read_definition_at(git, commit, item).ok()?;
+-    let requirements: BTreeSet<_> = goal.links.iter().filter(|link| link.rel == "requires").map(|link| link.id.as_str()).collect();
+-    let ids: BTreeSet<_> = acceptance.verdicts.iter().map(|row| row.id.as_str()).collect();
+     let checked: BTreeSet<_> = acceptance.checked.iter().map(String::as_str).collect();
+     let human_rows = acceptance.verdicts.iter().filter(|row| row.verdict == "human_checked")
+         .map(|row| row.id.as_str()).collect::<BTreeSet<_>>();
+-    if requirements != ids || ids.len() != acceptance.verdicts.len() || checked.len() != acceptance.checked.len() || checked != human_rows {
++    if checked.len() != acceptance.checked.len() || checked != human_rows {
+         return None;
+     }
+-    let rows = acceptance.verdicts.iter().map(|row| {
+-        let (definition, bytes) = check::read_definition_at(git, commit, &row.id).ok()?;
++    delivery_evidence_rows(git, item, receipt, acceptance.reviewer, acceptance.verdicts)
++}
++
++fn delivery_evidence_rows(
++    git: &Git, item: &str, receipt: &super::deliver::Receipt, reviewer: String, verdicts: Vec<RecordedAcceptanceRow>,
++) -> Option<DeliveryEvidence> {
++    let (goal, _) = check::read_definition_at(git, &receipt.commit, item).ok()?;
++    let requirements: BTreeSet<_> = goal.links.iter().filter(|link| link.rel == "requires").map(|link| link.id.as_str()).collect();
++    let ids: BTreeSet<_> = verdicts.iter().map(|row| row.id.as_str()).collect();
++    if goal.kind != "goal" || requirements != ids || ids.len() != verdicts.len() { return None; }
++    let tree = receipt.event.extra.get("candidate")?.as_str()?;
++    let rows = verdicts.iter().map(|row| {
++        let (definition, bytes) = check::read_definition_at(git, &receipt.commit, &row.id).ok()?;
+         let spec = kinds::requirement(&bytes).ok()?;
+-        let verdict = recorded_delivery_verdict(git, commit, &acceptance.candidate_tree, row, &spec)
++        let waiver_version = row.decision.as_ref().and_then(|decision| receipt.event.extra
++            .get("waiver_versions")?.get(decision)?.as_str());
++        let verdict = recorded_delivery_verdict(git, &receipt.commit, tree, row, &spec, waiver_version)
+             .unwrap_or(DeliveryEvidenceVerdict::Unavailable);
+         Some(DeliveryEvidenceRow { title: definition.title, verdict })
+     }).collect::<Option<Vec<_>>>()?;
+-    Some(DeliveryEvidence { reviewer: acceptance.reviewer, rows })
++    Some(DeliveryEvidence { reviewer, rows })
++}
++
++fn closed_delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Receipt) -> Option<DeliveryEvidence> {
++    let could_be_closure = receipt.event.extra.get("decision").and_then(Value::as_str)?;
++    if !matches!(could_be_closure, "evidence" | "approved") { return None; }
++    let source = receipt.event.extra.get("source")?.as_str()?;
++    let tree = receipt.event.extra.get("candidate")?.as_str()?;
++    let target = receipt.event.extra.get("target_ref")?.as_str()?;
++    let pinned = receipt.event.extra.get("closure_commit");
++    let tip = match pinned {
++        Some(pin) => pin.as_str()?.to_owned(),
++        None => git.ref_target(&WorkItems::task_ref_for(item)).ok()??,
++    };
++    let tip = check::exact_commit(git, &tip).ok()?;
++    let recorded_parents = check::raw_commit_parents(git, &receipt.commit).ok()?;
++    // Older receipts did not name the closure commit. Accept a unique historic
++    // closure only when the same source, target, parents and candidate tree match.
++    let mut matches = read_closure_evidence_at(git, item, &tip).ok()?.into_iter().filter(|closure| {
++        closure.status == ClosureEvidenceStatus::Verified && closure.candidate_tree == tree
++            && (pinned.is_none() || closure.commit == tip)
++            && super::deliver::read_review_record(git, &closure.review).is_ok_and(|review| {
++                review.source == source && review.target_ref == target && review.parents == recorded_parents
++            })
++    });
++    let closure = matches.next()?;
++    if matches.next().is_some() { return None; }
++    let time = |commit: &str| git.text(&["log", "-1", "--format=%ct", commit]).ok()?.parse::<i64>().ok();
++    if time(&closure.commit)? > time(&receipt.commit)? { return None; }
++    let verdicts = closure.verdicts.into_iter().map(|row| {
++        let mut checks = closure.measurements.iter().filter(|check| check.inputs.requirements
++            .iter().any(|pin| pin.id == row.requirement));
++        let check = checks.next().cloned();
++        let check = if checks.next().is_none() { check } else { None };
++        RecordedAcceptanceRow { id: row.requirement, verdict: row.verdict, decision: row.decision, check }
++    }).collect();
++    delivery_evidence_rows(git, item, receipt, closure.actor, verdicts)
+ }
+ 
+ fn recorded_delivery_verdict(
+     git: &Git, commit: &str, tree: &str, row: &RecordedAcceptanceRow, spec: &kinds::RequirementSpec,
++    waiver_version: Option<&str>,
+ ) -> Option<DeliveryEvidenceVerdict> {
+     let check = row.check.as_ref();
+     if let Some(check) = check {
+@@ -339,7 +389,7 @@ fn recorded_delivery_verdict(
+             Some(DeliveryEvidenceVerdict::Unchecked),
+         ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked), kinds::RequirementState::Confirmed) => {
+             format::safe_id(decision).ok()?;
+-            let (actor, reason) = recorded_delivery_waiver(git, commit, tree, &row.id, decision)
++            let (actor, reason) = waiver_version.and_then(|version| recorded_delivery_waiver(git, version, tree, &row.id, decision))
+                 .map_or((None, None), |choice| (Some(choice.by), Some(choice.reason)));
+             Some(DeliveryEvidenceVerdict::Waived { actor, reason, measured, extents })
+         }
+@@ -348,8 +398,10 @@ fn recorded_delivery_verdict(
+ }
+ 
+ fn recorded_delivery_waiver(
+-    git: &Git, commit: &str, tree: &str, requirement: &str, decision: &str,
++    git: &Git, version: &str, tree: &str, requirement: &str, decision: &str,
+ ) -> Option<kinds::Choice> {
++    let commit = check::exact_commit(git, version).ok()?;
++    let commit = commit.as_str();
+     let (definition, bytes) = check::read_definition_at(git, commit, decision).ok()?;
+     if !definition.links.iter().any(|link| link.rel == "resolves" && link.id == requirement) { return None; }
+     let choice = kinds::decision(&bytes).ok()?.choice?;
+@@ -1731,18 +1783,22 @@ pub fn read_closure_evidence(
+         let git = Git::open(root)?.bounded_history(false);
+         complete_local(&git)?;
+         let tip = check::exact_commit(&git, tip)?;
+-        let mut records = Vec::new();
+-        closure_claims(&git, &tip, item, false, |commit, path, event| {
+-            if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
+-                records.push(record);
+-            }
+-            Ok(false)
+-        })?;
+-        Ok(records)
++        read_closure_evidence_at(&git, item, &tip)
+     };
+     read().map_err(|error| error.to_string())
+ }
+ 
++fn read_closure_evidence_at(git: &Git, item: &str, tip: &str) -> Result<Vec<ClosureEvidence>, CheckError> {
++    let mut records = Vec::new();
++    closure_claims(git, tip, item, false, |commit, path, event| {
++        if let Some(record) = read_gated_closure(git, item, commit, path, event)? {
++            records.push(record);
++        }
++        Ok(false)
++    })?;
++    Ok(records)
++}
++
+ /// Recorded closures in the captured goal tip's history, in history order. Unlike the
+ /// applicability view, this also reports valid historical closures after a redirect.
+ pub fn inbox_goal_outcomes(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String, bool)>, CheckError> {
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index 3743f68a..e2920ddb 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -535,6 +535,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         candidate: text.clone(),
+         candidate_tree: text.clone(),
+         requirements: vec![(text.clone(), intcad_project::work_items::RequirementVerdict::Malformed(text.clone()), None)],
++        waiver_versions: Default::default(),
+         unintegrated_tickets: Vec::new(),
+         open_decisions: Vec::new(),
+         unreadable_items: Vec::new(),
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 7b0493e7..fc10e987 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -500,7 +500,7 @@ fn measurement(project: &Project, closure_commit: &str, method: &str) -> Check {
+ }
+ 
+ #[test]
+-fn an_agent_closes_and_delivers_when_everything_passes() {
++fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
+     let project = Project::new("agent-passes");
+     let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", true);
+     let report = gate::evaluate(&project.git, GOAL, &candidate.commit).unwrap();
+@@ -558,6 +558,16 @@ fn an_agent_closes_and_delivers_when_everything_passes() {
+     assert_eq!(receipt.kind, "delivery");
+     assert_eq!(receipt.actor, "agent claude for alice");
+     assert_eq!(receipt.extra["decision"], "evidence");
++    let mut history = intcad_project::work_items::deliver::latest_receipt_for_tip(
++        &project.git, GOAL, "refs/heads/main", &delivery.commit,
++    ).unwrap().unwrap();
++    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
++    assert_eq!(evidence["rows"].as_array().map(Vec::len), Some(2),
++        "panel_delivery_result: deliver the checks from the matching verified goal closure");
++    assert!(evidence["rows"].as_array().unwrap().iter().all(|row| row["kind"] == "measured"), "{evidence}");
++    history.event.extra.remove("closure_commit");
++    let legacy = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
++    assert_eq!(legacy, evidence, "older receipts still match the exact verified closure");
+     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
+     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
+     assert_eq!(receipt.extra["source"], json!(goal_tip));
+@@ -721,7 +731,7 @@ fn foundation_closure_evidence_keeps_the_classified_carried_merge() {
+ }
+ 
+ #[test]
+-fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
++fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+     let project = Project::new("miss-waiver");
+     let requirement_tip = project.task(
+         ENVELOPE,
+@@ -840,6 +850,13 @@ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+     )
+     .unwrap();
+     assert_eq!(project.receipt(&delivery).extra["decision"], "evidence");
++    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
++        &project.git, GOAL, "refs/heads/main", &delivery.commit,
++    ).unwrap().unwrap();
++    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
++    assert_eq!(evidence["rows"][0]["reason"], "the goal only needs stiffness",
++        "panel_delivery_result: read the waiver from the verified decision version");
++    assert_eq!(evidence["rows"][0]["actor"], "alice");
+ }
+ 
+ #[test]
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 7213fe00..d7d8923b 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -147,6 +147,7 @@ pub struct DeliveredVersion {
+     target: String,
+     tip: String,
+     design_name: Option<String>,
++    design_path: Option<String>,
+     evidence: Option<panel::DeliveryEvidence>,
+ }
+ 
+@@ -910,12 +911,13 @@ fn recorded_outcome(
+     }
+     Ok(latest.map(|(_, mut outcome, receipt)| {
+         if let Some((target, receipt)) = receipt {
+-            let design_name = git.blob(&receipt.commit, &Item::path(goal)).ok().flatten()
+-                .and_then(|bytes| kinds::goal(&bytes).ok()).and_then(|spec| spec.design_path)
+-                .and_then(|path| std::path::Path::new(&path).file_stem()?.to_str().map(str::to_owned));
++            let design_path = git.blob(&receipt.commit, &Item::path(goal)).ok().flatten()
++                .and_then(|bytes| kinds::goal(&bytes).ok()).and_then(|spec| spec.design_path);
++            let design_name = design_path.as_deref()
++                .and_then(|path| std::path::Path::new(path).file_stem()?.to_str().map(str::to_owned));
+             let evidence = panel::delivery_evidence(git, goal, &receipt);
+             outcome.delivery = Some(DeliveredVersion { commit: receipt.commit, path: receipt.path,
+-                target: target.reference.clone(), tip: target.tip.clone(), design_name, evidence });
++                target: target.reference.clone(), tip: target.tip.clone(), design_name, design_path, evidence });
+         }
+         outcome
+     }))
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 5d3769e1..2f8e5724 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1551,8 +1551,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2028977,
+-      "sha256": "3c528ef94ef629dd940c55d3a2491c2a1e58e2ca0c2f0ae442c5d5780effea2e"
++      "bytes": 2028932,
++      "sha256": "5bd0ee36e0d3cfd1a9be5bf1910aaf3a7b6bfef0cccc966f22690c515ec694d5"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index a9d7ba4a..e2eb3a7c 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -764,6 +764,7 @@ export type WorkItemsDestination = {
+ 
+ export type WorkItemsDelivered = {
+   commit: string; path: string; target: string; tip: string; designName?: string | null;
++  designPath?: string | null;
+   evidence?: { reviewer: string; rows: {
+     title: string; kind: 'measured' | 'waived' | 'accepted' | 'unchecked' | 'unavailable';
+     measured?: number | null; extents?: number[] | null; actor?: string | null; reason?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+index dcb0ef04..7e56e37a 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -171,7 +171,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+       </header>}
+       {!activeSnapshot && !opening && <div className="px-4 pt-3"><CheckoutNote checkout={view.checkout} words={words} pending={view.checkoutPending} error={view.checkoutError} context={context} /></div>}
+       {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
+-        preferredDesign={opening ? opening.delivery.designName ?? null : undefined}
++        deliveredDesignPath={opening ? opening.delivery.designPath ?? null : undefined}
+         busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
+         refusalOverflow={snapshotRefusalOverflow} onClose={() => {
+           post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+index c236a8a7..c4299d2a 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -20,10 +20,10 @@ export function snapshotRequestId() {
+ 
+ const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
+ 
+-export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, preferredDesign }: {
++export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose, deliveredDesignPath }: {
+   attempt: DeliveredViewAttempt; nativeReply: DeliveredViewReply | null | undefined; refusals: DeliveredSnapshotRefusal[] | undefined;
+   refusalOverflow: boolean; words: Words; busy: boolean; onClose: () => void;
+-  preferredDesign?: string | null;
++  deliveredDesignPath?: string | null;
+ }) {
+   const kind = attempt.kind;
+   const { page, request, context } = attempt;
+@@ -72,8 +72,9 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+   }, [exactInventory, inventoryPin, exactModel, modelPin, modelPhase]);
+ 
+   const modelPending = !!selected && (!modelPhase || modelPhase === 'pending');
++  const models = view?.models.filter(model => deliveredDesignPath === undefined || model.path === deliveredDesignPath);
+   const choose = (path: string) => {
+-    const model = view?.models.find(model => model.path === path);
++    const model = models?.find(model => model.path === path);
+     if (!view || !model || busy || modelPending || capacity || liveSelection.current) return;
+     const request = snapshotRequestId();
+     modelId.current = null;
+@@ -84,17 +85,15 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+       : { type: 'ticket_work_items_result_model', page, context, request, result: view.request.id, path: model.path });
+   };
+   useEffect(() => {
+-    if (!view || preferredDesign === undefined || selected || busy || liveSelection.current) return;
+-    const available = preferredDesign ? view.models.filter(model => modelName(model.path) === preferredDesign) : view.models;
+-    const [model, other] = available;
+-    if (model && !other) choose(model.path);
+-  }, [view, preferredDesign, selected, busy]);
++    if (!view || !deliveredDesignPath || selected || busy || liveSelection.current) return;
++    choose(deliveredDesignPath);
++  }, [view, deliveredDesignPath, selected, busy]);
+   const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply
+     : !reply && refusals?.find(refusal => refusal.page === page && (refusal.kind ?? 'snapshot') === kind
+       && refusal.snapshot === null && refusal.request === request);
+   const status = view
+     ? modelPhase ? message(words, kind, modelPhase) : modelPending ? kind === 'result' ? words.workItemsResultBuilding : words.workItemsSnapshotBuilding
+-      : view.models.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
++      : models?.length ? kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose
+         : kind === 'result' ? words.workItemsResultEmpty : words.workItemsSnapshotEmpty
+     : inventoryError ? message(words, kind, inventoryError.status)
+       : !reply && refusalOverflow ? kind === 'result' ? words.workItemsResultRequestLimit : words.workItemsSnapshotRequestLimit
+@@ -163,7 +162,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+           <Evidence evidence={resultView.evidence} overflow={resultView.evidenceOverflow} words={words} />
+         </details>
+       </>}
+-      {view && view.models.length > 0 && <div className="space-y-1">
++      {view && deliveredDesignPath === undefined && !!models?.length && <div className="space-y-1">
+         <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">
+           {kind === 'result' ? words.workItemsResultModel : words.workItemsSnapshotModel}
+         </label>
+@@ -171,7 +170,7 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+           className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
+           onChange={event => choose(event.target.value)}>
+           <option value="" disabled>{kind === 'result' ? words.workItemsResultChoose : words.workItemsSnapshotChoose}</option>
+-          {view.models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
++          {models.map(model => <option value={model.path} key={model.path}>{modelName(model.path)}</option>)}
+         </select>
+       </div>}
+       <div role="status" className="space-y-1 text-sm">
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index 1ad0be3b..8d3ef923 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -1,7 +1,7 @@
+ import assert from 'node:assert/strict';
+ import { fixture } from './fixture.mjs';
+ 
+-await fixture(async function manualActionsRemainAvailable(page, push, language, words) {
++async function manualActionsRemainAvailable(page, push, language, words) {
+   const pin = { reference: 'refs/heads/task/private-goal', tip: 'private-tip' };
+   const goal = { goal: 'private-goal', seen: pin.tip, title: 'Finish the bracket', description: 'Keep these notes.',
+     requirements: [], tasks: [], target: { name: 'main' }, targetChoices: [{ name: 'main', main: true }] };
+@@ -17,7 +17,7 @@ await fixture(async function manualActionsRemainAvailable(page, push, language,
+   assert.equal(await page.locator('[data-work-items-review]').getByRole('textbox').count(), 1,
+     'manualActionsRemainAvailable: edit the description in the main-area review');
+   assert.equal(await page.locator('#work-item-delivery-target').count(), 0);
+-});
++}
+ 
+ await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
+   await page.setViewportSize({ width: 1024, height: 720 });
+@@ -331,9 +331,9 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
+   const goal = { goal: 'delivered-goal', title: 'Ship the bracket', target: { name: 'main' }, requirements: [], tasks: [],
+     outcome: { kind: 'delivered', actor: 'Alice', at: '2026-12-13T00:00:00Z', delivery: {
+       commit: 'private-commit', path: 'private/receipt', target: 'refs/heads/main', tip: 'private-tip',
+-      designName: 'Bracket', evidence: { reviewer: 'Alice', rows: [
++      designName: 'Bracket', designPath: 'private/Bracket.sc', evidence: { reviewer: 'Alice', rows: [
+         { title: 'Keep it light', kind: 'measured', measured: 42 },
+-        { title: 'Mounting face', kind: 'waived', actor: 'Bea', reason: 'The wider face fits.' },
++        { title: 'Mounting face', kind: 'waived' },
+         { title: 'Paint colour', kind: 'unchecked' },
+       ] },
+     } }};
+@@ -344,7 +344,7 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
+   await push(input);
+   const delivery = page.locator('[data-goal-step="delivery"]');
+   assert.match(await delivery.innerText(), /42 mm³/, 'deliveryWhyAndUndo: display the recorded measurement beside the result');
+-  assert.match(await delivery.innerText(), /Bea.*The wider face fits\./s);
++  assert.equal(await delivery.getByText(words.workItemsDeliveryWaiverUnavailable, { exact: false }).count(), 1);
+   assert.match(await delivery.innerText(), zh ? /未检查/ : /Not checked/);
+   assert.doesNotMatch(await delivery.innerText(), /private-|refs\/heads/);
+   assert.equal(await delivery.getByRole('button', { name: zh ? '查看交付的模型' : 'View delivered model' }).count(), 1);
+@@ -405,8 +405,12 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
+     item: goal.goal, commit: open.commit, receiptPath: open.receiptPath };
+   const deliveredModel = { path: 'private/Bracket.sc', mode: '100644', object: 'private-object' };
+   const inventory = { page: open.page, request: open.request, status: 'ready',
+-    view: { request: snapshotPin, models: [deliveredModel], activity: [], notices: [] } };
++    view: { request: snapshotPin, models: [{ ...deliveredModel, path: 'unrelated/Bracket.sc' }, deliveredModel], activity: [], notices: [] } };
+   await push({ ...snapshotHistory, workItemsSnapshot: inventory });
++  const selectedExactModel = await page.waitForFunction(() => window.messages.some(
++    message => message.type === 'ticket_work_items_snapshot_model' && message.path === 'private/Bracket.sc'),
++  null, { timeout: 1500 }).catch(() => null);
++  assert.ok(selectedExactModel, 'deliveryWhyAndUndo: choose the delivered design by its exact project path');
+   const model = await message('ticket_work_items_snapshot_model');
+   assert.equal(model.snapshot, snapshotPin.id);
+   await push({ ...snapshotHistory, workItemsSnapshot: { ...inventory, model: { status: 'ready',
+@@ -418,3 +422,5 @@ await fixture(async function deliveryWhyAndUndo(page, push, language, words) {
+   assert.deepEqual(turn.motion, { mode: 'orbit', dx: 24, dy: 0 });
+   assert.doesNotMatch(await page.locator('body').innerText(), /private-|private\//);
+ });
++
++await fixture(manualActionsRemainAvailable);

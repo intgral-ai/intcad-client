@@ -1,0 +1,198 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 87e53210..0889ad92 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	8bf5f094ed0546bc0d4d133567187f3f7b0334626e5bc0bfae48aad1a020d1dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	a25fee0ec214f825d16f653a24ebb54ab8a114889270149d9fde12507c23d9f8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	dd9ab7e9e1e940757009a1cf1151756ab195d7b4f8079541949b95c43db58337	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	ebb74c883fe993c976e2b706ba3caaf270dee7a61740471d8accc7010f7117db	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	9dd999d4bbc98f3bf1e8275df6a9ca7f9919f2a858fe672cd2ee657a7898620c	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 9906c3c9..b8d4158b 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -74,6 +74,7 @@ pub struct ScanLayout {
+     passed: usize,
+     waived: usize,
+     integrated: usize,
++    assistant_closure_ready: bool,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+@@ -340,6 +341,7 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+                     passed: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Pass).count(),
+                     waived: goal.requirements.iter().filter(|row| row.confirmed == Some(true) && row.verdict == Verdict::Waived).count(),
+                     integrated: goal.tasks.iter().filter(|task| task.integrated).count(),
++                    assistant_closure_ready: goal.assistant_closure_ready,
+                 });
+             }
+         }
+@@ -401,6 +403,9 @@ fn suppress_goal_success(goal: &mut GoalProgress) {
+     for task in &mut goal.tasks {
+         task.integrated = false;
+     }
++    // A routine scan keeps the last displayed measurements marked unverified.
++    // A completed failed read has no scan layout and clears them.
++    if goal.scan_layout.is_some() { return; }
+     for requirement in &mut goal.requirements {
+         if requirement.verdict != Verdict::Pending {
+             requirement.verdict = Verdict::Unknown;
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index dfd220b3..c73f1f1d 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1549,8 +1549,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2012814,
+-      "sha256": "8bf5f094ed0546bc0d4d133567187f3f7b0334626e5bc0bfae48aad1a020d1dd"
++      "bytes": 2013006,
++      "sha256": "a25fee0ec214f825d16f653a24ebb54ab8a114889270149d9fde12507c23d9f8"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 78a489da..036db323 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -757,7 +757,7 @@ export interface WorkItemsGoalProgress {
+   legacy?: boolean;
+   readOnly?: boolean;
+   scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean;
+-    passed?: number; waived?: number; integrated?: number };
++    passed?: number; waived?: number; integrated?: number; assistantClosureReady?: boolean };
+   unknown?: boolean;
+   satisfied: boolean;
+   assistantClosureReady: boolean;
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index 34364ad1..0e941b40 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -152,6 +152,9 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
+   const when = outcome?.at ? new Date(outcome.at) : null;
+   const at = when && Number.isFinite(when.valueOf())
+     ? new Intl.DateTimeFormat(language === 'zh' ? 'zh' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(when) : null;
++  const rechecking = !!goal.scanLayout;
++  const showChecks = rechecking || !goal.unknown;
++  const ready = goal.scanLayout?.assistantClosureReady ?? (!goal.unknown && goal.assistantClosureReady);
+   const steps = [
+     { id: 'requirements', title: words.workItemsGoalRequirementsStep, later: words.workItemsGoalRequirementsLater, content:
+       <ul className="space-y-2">{goal.requirements.map(row => <li key={row.item}>
+@@ -167,13 +170,14 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
+         {goal.tasks.map(task => <li key={task.item} className="break-words">{task.title}</li>)}
+       </ul></> },
+     { id: 'checks', title: words.workItemsGoalChecksStep, later: words.workItemsGoalChecksLater, content:
+-      <><p>{goal.unknown ? words.workItemsGoalProblem : progressText(goal, words).slice(0, -1).join(' · ')}</p>
+-        {!goal.unknown && goal.assistantClosureReady && <p>{words.workItemsGoalReadyToClose}</p>}
++      <div className={rechecking ? 'text-muted-foreground' : undefined} aria-busy={rechecking}>
++        <p>{showChecks ? progressText(goal, words).slice(0, -1).join(' · ') : words.workItemsGoalProblem}</p>
++        {ready && <p>{words.workItemsGoalReadyToClose}</p>}
+         <ul className="space-y-1">{goal.requirements.map(row => <li key={row.item} className="break-words">
+           {row.title ? `${row.title}: ` : ''}{verdict[row.verdict]}
+           {row.measured != null && ` · ${number.format(row.measured)} mm³`}
+           {row.extentsMm?.length && ` · ${row.extentsMm.map(value => number.format(value)).join(' × ')} mm`}
+-        </li>)}</ul></> },
++        </li>)}</ul></div> },
+     { id: 'delivery', title: words.workItemsGoalDeliveryStep, later: words.workItemsGoalDeliveryLater, content:
+       <>{fact && <p>{[outcome?.actor, at, fact].filter(Boolean).join(' · ')}</p>}
+         {!goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+index 178eacdb..75d4e13e 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+@@ -40,6 +40,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
+   const designName = designs.find(design => design.path === designPath)?.name
+     ?? designPath?.split('/').at(-1)?.replace(/\.[^.]+$/, '');
+   const submission = useRef<string>();
++  const [submitting, setSubmitting] = useState(false);
+   const initialDraft = (): Draft => ({
+     seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
+     design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
+@@ -57,17 +58,22 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
+     if (!response) post({ type: 'ticket_work_items_request_open', ...target });
+     else if (enabled) {
+       const id = workItemRequestId();
+-      if (response.kind === 'edit') submission.current = id;
++      if (response.kind === 'edit') {
++        if (submission.current) return;
++        submission.current = id;
++        setSubmitting(true);
++      }
+       post({ type: 'ticket_work_items_request_respond', ...target, response, submission: id });
+     }
+   };
+   const stale = !!draft && draft.seen !== row.seen;
+-  const editing = enabled && !stale;
++  const editing = enabled && !stale && !submitting;
+   const response = inbox.lastResponse;
+   useEffect(() => {
+-    if (submission.current && response?.submission === submission.current && response.operation === 'edit' && !response.error) {
++    if (submission.current && response?.submission === submission.current && response.operation === 'edit') {
+       submission.current = undefined;
+-      setDraft(null);
++      setSubmitting(false);
++      if (!response.error) setDraft(null);
+     }
+   }, [response]);
+   const validModel = designs.some(design => design.path === draft?.design);
+@@ -152,7 +158,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
+       {stale && <p role="status">{words.changed}</p>}
+       <div className="flex flex-wrap gap-2">
+         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
+-        <Button size="sm" type="button" variant="ghost" onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
++        <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
+       </div>
+     </form> : editOnly ? <>
+       {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs
+index e265ab0d..e45d4746 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-inbox-review.mjs
+@@ -60,6 +60,22 @@ const findings = await Promise.allSettled([
+     assert.equal(await draft.inputValue(), 'Unsaved sidebar draft');
+     assert.equal(await card.getByRole('button', { name: inbox.words.save, exact: true }).isDisabled(), true);
+   }),
++  fixture(async function scanningKeepsTheGoalDetailChecks(page, push, _language, strings) {
++    const inbox = inboxFixture(strings);
++    const goal = { ...inbox.goal, requirements: [{ ...inbox.goal.requirements[0], measured: 42 }] };
++    const decision = { ...inbox.row, item: 'decision', kind: 'choose', title: 'Review the bracket' };
++    const workItems = { context: '1', items: [], detail: {
++      id: goal.goal, definition: { id: goal.goal, kind: 'goal', title: goal.title }, locations: [], events: [],
++    } };
++    await push({ workItems, workItemsInbox: { ...inbox, goals: [goal], requests: [decision] } });
++    const checks = page.locator('[data-goal-step="checks"]');
++    assert.match(await checks.innerText(), /42 mm³/);
++    const before = await checks.innerText();
++    await push({ workItems, workItemsInbox: { ...inbox, loaded: false, refreshing: true, requests: [decision],
++      goals: [{ ...goal, unknown: true, scanLayout: { allTasksIntegrated: true, passed: 1 } }] } });
++    assert.equal(await checks.innerText(), before,
++      'scanningKeepsTheGoalDetailChecks: a routine scan preserves the visible check summary and measurement');
++  }),
+   fixture(async function requirementEditShowsRefusalAndCarryRetry(page, push, _language, strings) {
+     const inbox = inboxFixture(strings);
+     const pin = { reference: 'refs/heads/task/requirement', tip: inbox.row.seen };
+@@ -82,6 +98,10 @@ const findings = await Promise.allSettled([
+     assert.equal(await card.getByText(inbox.words.refused, { exact: true }).count(), 1,
+       'requirementEditShowsRefusalAndCarryRetry: the in-force editor shows a refused save');
+     sent = await submit();
++    const count = await page.evaluate(() => window.messages.length);
++    await save.evaluate(button => button.form.requestSubmit(button));
++    assert.equal(await page.evaluate(() => window.messages.length), count,
++      'requirementEditShowsRefusalAndCarryRetry: a second submit must not replace the pending submission');
+     const carried = { ...inbox.row, seen: 'edited', kind: 'carry' };
+     const goal = { ...inbox.goal, requirements: [{ ...inbox.goal.requirements[0], seen: carried.seen }] };
+     await push({ workItems, workItemsInbox: { ...inbox, generation: 4, goals: [goal], requests: [carried],

@@ -1,0 +1,1060 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 9d07a33..bbe5ebb 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1131,15 +1131,16 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
+ [[package]]
+ name = "solidcore"
+ version = "1.0.1"
+-source = "git+https://github.com/intgral-ai/solidcore?rev=b8847093a112c576a5da026969be3a409e37cc39#b8847093a112c576a5da026969be3a409e37cc39"
++source = "git+https://github.com/tangency-labs/solidcore?rev=a445bdaac60a980b0e9d1dba3ee28eb7ada44f50#a445bdaac60a980b0e9d1dba3ee28eb7ada44f50"
+ dependencies = [
++ "serde",
+  "thiserror",
+ ]
+ 
+ [[package]]
+ name = "solidcore-record"
+ version = "0.1.0"
+-source = "git+https://github.com/tangency-labs/solidcore?rev=f5e8e9a29e0c9b7cf6c4040a5bc8878382b3c62f#f5e8e9a29e0c9b7cf6c4040a5bc8878382b3c62f"
++source = "git+https://github.com/tangency-labs/solidcore?rev=a445bdaac60a980b0e9d1dba3ee28eb7ada44f50#a445bdaac60a980b0e9d1dba3ee28eb7ada44f50"
+ dependencies = [
+  "serde",
+  "serde_json",
+diff --git a/Cargo.toml b/Cargo.toml
+index b4d80ef..f0b2700 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -26,9 +26,9 @@ solidcraft-derive = { path = "crates/derive" }
+ # test tooling: a dev-dependency only
+ solidcraft-testkit = { path = "crates/testkit" }
+ 
+-# The pinned public kernel sources. The fork and record notices remain in NOTICE.
+-solidcore = { git = "https://github.com/intgral-ai/solidcore", rev = "b8847093a112c576a5da026969be3a409e37cc39" }
+-solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "f5e8e9a29e0c9b7cf6c4040a5bc8878382b3c62f" }
++# The paired upstream kernel and record sources for this local spike.
++solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "a445bdaac60a980b0e9d1dba3ee28eb7ada44f50" }
++solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "a445bdaac60a980b0e9d1dba3ee28eb7ada44f50" }
+ 
+ # foundation
+ thiserror = "2"
+diff --git a/crates/kernel/tests/boolean_props.rs b/crates/kernel/tests/boolean_props.rs
+index 9bb609d..5eb8717 100644
+--- a/crates/kernel/tests/boolean_props.rs
++++ b/crates/kernel/tests/boolean_props.rs
+@@ -456,3 +456,25 @@ fn point_tangency_accepts_only_the_exact_refusal() {
+     assert!(!point_tangency(&a, &miss, error), "a sphere that misses the box is not a tangency");
+     assert!(!point_tangency(&a, &b, "SMLib boolean: SmBSplineSurface::Test #5 Bad NonMonotonic CPts"), "another refusal is not accepted");
+ }
++
++/// The positive-overlap fixture from solidcore#3402, with volume from independent
++/// integration of horizontal circle overlaps, not either operand order.
++#[test]
++fn overlapping_sphere_cylinder_union_is_valid_in_both_orders() {
++    let sphere = Prim::Sph { at: [2.5, 2.5, 5.0], r: 2.5 }.body();
++    let cylinder = Prim::Cyl { at: [2.5, 5.0, 0.0], axis: 2, r: 2.5, h: 5.0 }.body();
++    let results = [("sphere first", &sphere, &cylinder), ("cylinder first", &cylinder, &sphere)].map(|(name, a, b)| {
++        let observed = (|| {
++            let body = boolean(a, b, BoolOp::Union).map_err(|e| e.to_string())?.ok_or("empty union")?;
++            let problems = body.validity();
++            if !problems.is_empty() {
++                return Err(problems.join("; "));
++            }
++            let solids = body.smlib().map_err(|e| e.to_string())?.solid_count().map_err(|e| e.to_string())?;
++            let volume = measure(&body).map_err(|e| e.to_string())?.volume;
++            Ok((solids, volume))
++        })();
++        (name, observed)
++    });
++    assert!(results.iter().all(|(_, result)| matches!(result, Ok((1, volume)) if (volume - 150.39906531).abs() < 1e-5)), "{results:#?}");
++}
+diff --git a/crates/smlib/src/core.rs b/crates/smlib/src/core.rs
+index f2a6475..2e1a6a4 100644
+--- a/crates/smlib/src/core.rs
++++ b/crates/smlib/src/core.rs
+@@ -6,7 +6,6 @@
+ //! fork fixed in its own sources; each one turned on here says which fork commit it matches.
+ 
+ use std::panic::{AssertUnwindSafe, catch_unwind};
+-use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Mutex, PoisonError};
+ 
+ use solidcore::geom::attribute::{AttributeStore, ObjectKey};
+@@ -108,7 +107,6 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.offset_resolve_crossing_loops = true;
+     f.offset_walls_touch_refused = true;
+     f.offset_analytic_mate_edges = true;
+-    f.precise_properties_split_at_surface_knots = true;
+     f.nurb_cylinder_inside_out_frame = true;
+     f.shell_inner_shell_of_statuses = true;
+     f.local_operation_offset_status = true;
+@@ -147,13 +145,10 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.torus_signed_gen_curve_interval = true;
+     f.sheet_sweep_joins_profile_wires = true;
+     f.point_solve_keeps_triangle_guess = true;
+-    f.fillet_setback_from_start_vertex = true;
+     f.imprint_trims_edge_to_proto_vertex = true;
+     f.imprint_extends_edge_to_proto_vertex = true;
+     f.fillet_point_step_per_point = true;
+     f.analytic_copy_keeps_parameterization = true;
+-    f.fillet_point_bigger_step_retry = true;
+-    f.fillet_through_extended_rail_end = true;
+     f.precise_properties_body_length_scale = true;
+     f.offset_extension_from_base = true;
+     f.corner_blend_stays_inside_neighbours = true;
+@@ -174,11 +169,9 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.boolean_skips_faces_apart = true;
+     f.uv_trim_checks_on_surface = true;
+     f.loop_orientation_floor_from_loop_box = true;
+-    f.offset_extends_cones_as_themselves = true;
+     f.local_operation_box_holds_new_surfaces = true;
+     f.uv_trim_joins_drop_pieces = true;
+     f.shell_edges_on_analytics_exact = true;
+-    f.ssi_no_reverse_of_empty_trace = true;
+     f.ssi_pole_point_keeps_its_tangent = true;
+     f.iso_curve_sliver_domain_is_degenerate = true;
+     f.corner_blend_coons_patch_tangent_to_sides = true;
+@@ -230,7 +223,6 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.fillet_cleanup_removes_input_slits = true;
+     f.fillet_rail_end_on_continued_surface = true;
+     f.glue_vertices_joins_every_region = true;
+-    f.fillet_nx1_tangent_side_edge_same_convexity = true;
+     f.fillet_removal_takes_ring_fillets = true;
+     // The fork's commits that reached `SMLIB_REV` at eaa998a (tangency-labs/smlib#68, #69, #70).
+     f.fillet_trim_inside_by_best_dot = true;
+@@ -274,9 +266,7 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.offset_keep_cavity_regions = true;
+     f.offset_four_face_vertex_split = true;
+     f.gap_samples_non_bspline_v_stride = true;
+-    f.gap_array_append_updates_longest = true;
+     f.imprint_skips_collapsed_definition = true;
+-    f.precise_properties_trim_base_v = true;
+     f.fillet_blend_curve_revolved_on_arc = true;
+     f.temporary_radius_setup_errors = true;
+     f.ellipse_step_interval_checks = true;
+@@ -319,7 +309,6 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.circle_silhouette_perspective_center = true;
+     f.ellipse_convert_to_2d_uses_both_axes = true;
+     f.circle_offset_antiparallel_normal = true;
+-    f.masked_array_uses_bit_shift = true;
+     f.global_solver_identical_prefers_larger_when_maximizing = true;
+     f.surface_continuity_checks_last_v_knot = true;
+     f.surface_point_solver_propagates_bbox_failure = true;
+@@ -331,7 +320,6 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.crv_in_volume_mults_by_break_index = true;
+     f.curve_bounded_surface_read_uv_type_and_implicit_outer = true;
+     f.polar_box_region_to_arc_transposes_domain = true;
+-    f.point_set_centroid_all_blocks = true;
+     f.local_solve1d_unbounded_newton_step = true;
+     f.composite_curve_bbox_segment_intervals = true;
+     f.knot_vector_valid_requires_span = true;
+@@ -339,14 +327,12 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.curve_property_gs_branch_bounds = true;
+     f.volume_representational_end_continuities = true;
+     f.integrator_propagates_failure = true;
+-    f.precise_properties_span_end_from_below = true;
+     f.offset_open_edge_second_trim_point = true;
+     f.close_loop_relates_only_coincident_edges = true;
+     f.ssi_split_curves_at_singular_points = true;
+     f.surface_parallel_to_vector_checks = true;
+     f.fillet_round_ends_at_tangent_continuation = true;
+     f.geometric_g2_continuity = true;
+-    f.hash_table_grow_preserves_removed_records = true;
+     f.bend_volume_bbox_contains_wide_angle_and_inf_u = true;
+     f.bend_volume_trim_param_box_across_period = true;
+     f.point_set_tight_pbox_projects_points = true;
+@@ -376,8 +362,6 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.fillet_overflow_trim_at_creases = true;
+     f.fillet_section_end_trim_at_creases = true;
+     f.fillet_refuse_mixed_corner_crossing_rails = true;
+-    f.fillet_keep_features = true;
+-    f.fillet_blend_corner = true;
+     f.fillet_exact_arc_sections = true;
+     f.fillet_exact_arc_spans = true;
+     // Held back: see `HELD_BACK`.
+@@ -385,11 +369,21 @@ pub(crate) fn fixes() -> UpstreamFixes {
+     f.cone_unbounded_parameterized_as_nurb = true;
+     f.ellipse_open_arc_keeps_end_angle = true;
+     f.fillet_round_as_definition = true;
+-    f.fillet_round_on_round_as_definition = true;
+     f.fillet_overflow_crease_along_edge = true;
+     f.plane_first_torus_section_exact = true;
+     f.keep_exact_pcurves = true;
+     f.shell_one_construction = true;
++    f.approximate_surface_checks_every_row = true;
++    f.topological_vertex_has_only_edge_uses = true;
++    f.planar_section_face_tolerance = true;
++    f.face_swap_uv_transposes_trims = true;
++    f.closed_smooth_pole_tangent_limit = true;
++    // Held back: see `HELD_BACK`.
++    f.fillet_round_ends_on_outline = false;
++    f.fillet_setback_beside_curved_faces = true;
++    f.fillet_chamfer_corner = true;
++    f.brep_ray_classifies_current_trims = true;
++    f.revolution_frame_from_profile_origin = true;
+     f
+ }
+ 
+@@ -399,29 +393,31 @@ pub(crate) fn fixes() -> UpstreamFixes {
+ /// the fork doesn't have stays on, and where solidcore builds what SMLib refuses, a result right
+ /// against its closed form is a win.
+ ///
+-/// `fillet_refuse_rounds_breaking_through` (WR-707, solidcore#2311): sound geometry refused. With it
+-/// on, 11 rig cases that pass with it off, each graded against its closed form or invariants, are
+-/// refused as breaking through the part (190-fillet-disc-rim-past-its-2mm-wall fails status 1001
+-/// instead): every-hole-top-rim-r12-past-plate-bottom, 1080-chamfer-runs-into-openings-cut-by-them
+-/// (3350, its closed form), 1080-fillet-notched-block-top-outline-r8,
+-/// 324-fillet-over-hole-cut-by-overlong-cylinder, 324-fillet-over-hole-overlap,
+-/// 5158-fillet-adjacent-plate-edges-as-thick-as-plate and the sloped and equal-slope basin rims of
+-/// #1080 and #5835. A fix under the same flag is in progress on solidcore.
++/// `fillet_refuse_rounds_breaking_through` (WR-707, solidcore#2311): sound geometry refused. At
++/// solidcore 9856ffee5, with it on, the fillet rig's 1668-fillet-both-sides-of-thin-wall-r7 is
++/// refused as breaking through the wall into the hollow behind it ("the largest radius that fits is
++/// 6.828 mm"), where with it off it builds the closed form, 39509.938 (at 8ddce9016 it refused 11
++/// rig cases that pass with it off; at this pin the other 270 fillet rig cases come out as with it
++/// off).
++///
++/// `fillet_round_ends_on_outline` (WR-730, solidcore#2541): volumes wrong against their closed
++/// forms, and rounds too big for their faces built instead of refused. With it on, each of these
++/// passes with it off: `fillet_over_a_cliff` measures 721.832 against the closed form's 693.205;
++/// `a_round_wider_than_its_faces_overflows_onto_its_tangent_sides` 6125.719 against 6107.529;
++/// `taper_follows_the_room_along_the_edge` 4210.926 against 4195.579; the round larger than the
++/// cube in `hostile_inputs_are_errors` builds (4773.168 against the 1094.853 its refusal leaves),
++/// as do the fillets the CLI's `run_strict` and `json_out` tests need to fail; and
++/// `a_corner_round_wider_than_its_faces_overflows_and_takes_the_corners_other_edges`,
++/// `overflow_goes_first`, `corners_refuse_what_they_cannot_build` and
++/// `fillet_edge_removed_by_a_larger_overflowing_round_is_noted` are refused (too large, no room,
++/// status 1001), where with it off they build. Measured again at solidcore 9856ffee5: the same.
+ #[cfg(test)]
+-const HELD_BACK: &[&str] = &["fillet_refuse_rounds_breaking_through"];
+-
+-/// How far apart two kernels' procedural blend serials start. A body keeps the serials of the
+-/// kernel that made it and may be used on any other, whose memo of solved stations is keyed by
+-/// serial alone: the ranges keep one definition's stations from answering for another's. A serial
+-/// only names a definition, so which range one comes from changes no answer.
+-pub(crate) const BLEND_SERIALS_PER_KERNEL: u64 = 1 << 40;
++const HELD_BACK: &[&str] = &["fillet_refuse_rounds_breaking_through", "fillet_round_ends_on_outline"];
+ 
+-/// A new kernel. Each takes the next range of blend serials, the first starting at 0.
++/// A new kernel, with this backend's fixes.
+ fn fresh() -> Kernel {
+-    static MADE: AtomicU64 = AtomicU64::new(0);
+     let mut k = Kernel::new(&KernelOptions::default());
+     k.fixes = fixes();
+-    k.blend_last_serial.set(MADE.fetch_add(1, Ordering::Relaxed).wrapping_mul(BLEND_SERIALS_PER_KERNEL));
+     k
+ }
+ 
+diff --git a/crates/smlib/src/core/blend.rs b/crates/smlib/src/core/blend.rs
+index 9309277..3111d47 100644
+--- a/crates/smlib/src/core/blend.rs
++++ b/crates/smlib/src/core/blend.rs
+@@ -1,7 +1,7 @@
+ //! Fillets and chamfers on solidcore: the C API's composition round SMLib's fillet executive,
+ //! ported from the fork's `capi/src/smlib_ops.cpp` (`blend_call`, `round_edges`,
+-//! `chamfer_offsets`, `chamfer_edges`, `chamfer_radius`, `outer_faceuse`, `face_frame`,
+-//! `sides_offsets`, `blend_failure`, `setbacks_fit`, `overflow_first`, `Picked`,
++//! `chamfer_edges`, `outer_faceuse`, `face_frame`,
++//! `blend_failure`, `setbacks_fit`, `overflow_first`, `Picked`,
+ //! `size_ok`, `points_ok`, `tolerance_ok`, `law_ok`, `law_pinches`, `law_along`, `finish`,
+ //! `smlib_fillet`, `smlib_chamfer`, `smlib_blend`, `smlib_blend_dropping`, `smlib_blend_setback`,
+ //! `smlib_blend_setback_open`, `smlib_fillet_variable`, `smlib_chamfer_sides`) and
+@@ -11,10 +11,8 @@
+ //! corners by point, and drives the executive step by step (`SetFilletParameters`,
+ //! `CreateFilletCorners`, the corners' bevels and setbacks, `DoFilleting`, `StitchAndOrient`).
+ //!
+-//! What the capi asks of fork-only SMLib code that solidcore does not have is
+-//! [`Error::Unsupported`], refused where the capi would first reach it, so every error before
+-//! it is the C++ path's:
+-//! - a variable radius whose law has a corner (`SplitFilletFacesAtRadiusCorners`, fork 6eecf04; solidcore#430, PR #1403).
++//! A variable radius whose law has a corner is supported only on analytic straight edges
++//! (solidcore#2662, #2998). Other edge curves keep the wrapper's [`Error::Unsupported`] refusal.
+ //!
+ //! solidcore's own refusals of code it has not ported (`SolidError::Unported`) are
+ //! [`Error::Unsupported`] too.
+@@ -25,6 +23,7 @@ use std::sync::PoisonError;
+ use solidcore::EntityRef;
+ use solidcore::SolidError;
+ use solidcore::blend::blend_corner::BlendCornerEvent;
++use solidcore::blend::chamfer_side::faces_along;
+ use solidcore::blend::fillet_corner::p3::MIXED_CORNER_RAILS_CROSS;
+ use solidcore::blend::fillet_executive::p1::{FilletLaw, FilletLawKind};
+ use solidcore::blend::fillet_executive::p3::{ErrorInfo, FitKind, NoRoomReason};
+@@ -32,6 +31,7 @@ use solidcore::blend::fillet_executive::session::{FilletObject, FilletSession};
+ use solidcore::blend::fillet_geom::p1::{FilletCornerType, FilletErrorType};
+ use solidcore::blend::fillet_section::section::GN_THUMBWEIGHT_EQUAL_AREA;
+ use solidcore::blend::fillet_solver::p1::FilletSurfaceGeneratorType;
++use solidcore::curve::curve::CurveKind;
+ use solidcore::geom::attribute::{Attribute, AttributeHandlers, Behavior, ids as attribute_ids};
+ use solidcore::geom::vector3d::{Point3, Vec3};
+ use solidcore::kernel::Kernel;
+@@ -40,6 +40,7 @@ use solidcore::nurbs::b_spline_curve::p1::{BSplineCurve, BSplineCurveForm, Canon
+ use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+ use solidcore::query::api_queries::edge_closest_point;
+ use solidcore::query::brep::evaluate_surface_normal;
++use solidcore::surface::procedural_blend::chamfer::ChamferSize;
+ use solidcore::topology::brep::p1 as brep_p1;
+ use solidcore::topology::brep::p2 as brep_p2;
+ use solidcore::topology::brep::p2::ArenaNotifyState;
+@@ -222,30 +223,7 @@ fn mid(b: &Brep, e: EdgeId) -> solidcore::Result<f64> {
+     Ok(b.edge(e)?.interval.evaluate(0.5))
+ }
+ 
+-/// `chamfer_radius`: the radius of the ball whose tangent points on the two faces of `e` lie
+-/// `distance` back from the edge at its midpoint, `distance * tan(a / 2)` with `a` the angle
+-/// between the directions into the faces; at a cusp (a knife edge) `distance` itself, the ball
+-/// whose contacts the chamfer joins. `None` where the capi's returns false.
+-fn chamfer_radius(k: &Kernel, b: &mut Brep, e: EdgeId, distance: f64) -> solidcore::Result<Option<f64>> {
+-    let Some(u0) = edge::blend_edgeuse(k, b, e)? else { return Ok(None) };
+-    let Some(u1) = eu_p1::radial(b, u0)? else { return Ok(None) };
+-    let t = mid(b, e)?;
+-    let options = BinormalOptions::default();
+-    let Some(e0) = answer(evaluate_binormal(k, b, u0, t, false, &options))? else { return Ok(None) };
+-    let Some(e1) = answer(evaluate_binormal(k, b, u1, t, false, &options))? else { return Ok(None) };
+-    // Unitize's failure (a zero vector) is the capi's `return false`.
+-    let (Ok(n0), Ok(b0), Ok(b1)) = (e0.face_normal.unitize(), e0.binormal.unitize(), e1.binormal.unitize()) else { return Ok(None) };
+-    let c = b0.dot(b1).clamp(-1.0, 1.0);
+-    // At a cusp (a knife edge: the faces tangent within the half degree `GetBlendEdgeuse` calls
+-    // tangent, folded back on each other, the binormals the same way) a is 0 and no ball lies
+-    // `distance` back along both: the chamfer is the chord between the contacts of the ball of
+-    // radius `distance` (fork e96898d).
+-    let cusp = c > 0.0 && b1.dot(n0).abs() < (0.5 * std::f64::consts::PI / 180.0).sin();
+-    let radius = if cusp { distance } else { distance * ((1.0 - c) / (1.0 + c)).sqrt() };
+-    Ok((radius.is_finite() && radius > 0.0).then_some(radius))
+-}
+-
+-/// What `round_edges` makes: the capi's kinds less the chamfer, which `chamfer_offsets` makes.
++/// What `round_edges` makes.
+ #[derive(Clone, Copy, PartialEq)]
+ enum Section<'a> {
+     /// A circular section of constant radius (or of a variable radius's law), the turns of two
+@@ -256,9 +234,13 @@ enum Section<'a> {
+     /// `fillet_gn_section_generator`), which takes off what the ball's circle does.
+     Curvature,
+     Chord,
+-    /// A chamfer, with each edge's offset of its second surface (`chamfer_offsets`' `second`;
+-    /// the sizes are the first's).
+-    Chamfer(&'a [f64]),
++    /// A chamfer of the sizes asked: one for all the edges or one per edge, and for each edge
++    /// the face its first size is along (empty: the blend edge use's). The kernel makes their
++    /// offsets, one pair for a tangent chain of one size.
++    Chamfer {
++        sizes: &'a [ChamferSize],
++        along: &'a [FaceId],
++    },
+ }
+ 
+ /// The faces of `b`, for `made_faces`: a face whose id is new after the operation was made by
+@@ -373,13 +355,23 @@ fn blend_failure_unsized(info: &ErrorInfo<FilletObject>, e: SolidError, corner:
+ }
+ 
+ /// `e` ([`Error::TooLarge`]) with the point at the middle of `edge` of `b`, the edge its size was
+-/// found for; an equal chamfer's size (its ball's radius, [`chamfer_radius`]) as its distance.
+-/// Where the edge or its point can't be read the size stays as it is, with no point (a chamfer's
+-/// size then is not a distance, so it is left a plain refusal).
+-fn sized_on(k: &Kernel, b: &mut Brep, edge: Option<EdgeId>, section: Section<'_>, e: Error) -> solidcore::Result<Error> {
++/// found for; an equal chamfer's size (an offset, [`Section::Chamfer`]) as its distance, by the
++/// edge's own ratio of the distance asked to the offset the kernel made of it (`chamfered`: per
++/// edge of an equal chamfer, the two). Where the edge or its point can't be read the size stays
++/// as it is, with no point (a chamfer's size then is not a distance, so it is left a plain
++/// refusal).
++fn sized_on(
++    k: &Kernel,
++    b: &mut Brep,
++    edge: Option<EdgeId>,
++    section: Section<'_>,
++    chamfered: &[(EdgeId, f64, f64)],
++    e: Error,
++) -> solidcore::Result<Error> {
+     let Error::TooLarge { size, kind, why, .. } = e else { return Ok(e) };
++    let chamfer = matches!(section, Section::Chamfer { .. }) && kind == crate::FitKind::Radius;
+     let Some(edge) = edge else {
+-        return Ok(if matches!(section, Section::Chamfer(_)) && kind == crate::FitKind::Radius { Error::NoRoom } else { e });
++        return Ok(if chamfer { Error::NoRoom } else { e });
+     };
+     let at = match b.edge(edge) {
+         Ok(rec) => match rec.curve.as_ref() {
+@@ -388,11 +380,13 @@ fn sized_on(k: &Kernel, b: &mut Brep, edge: Option<EdgeId>, section: Section<'_>
+         },
+         Err(_) => None,
+     };
+-    if matches!(section, Section::Chamfer(_)) && kind == crate::FitKind::Radius {
+-        // The ball's radius is linear in the chamfer's distance along an edge.
+-        return Ok(match chamfer_radius(k, b, edge, 1.0)? {
+-            Some(per_mm) => Error::TooLarge { size: size / per_mm, kind: crate::FitKind::Distance, at, why },
+-            None => Error::NoRoom,
++    if chamfer {
++        // The offset is linear in the distance along an edge.
++        return Ok(match chamfered.iter().find(|(e, ..)| *e == edge) {
++            Some(&(_, distance, offset)) if offset > 0.0 => {
++                Error::TooLarge { size: size / offset * distance, kind: crate::FitKind::Distance, at, why }
++            }
++            _ => Error::NoRoom,
+         });
+     }
+     Ok(Error::TooLarge { size, kind, at, why })
+@@ -450,6 +444,8 @@ fn blend_edges_stopping(
+     let before = face_set(b)?;
+     // The edge a sized refusal names ([`blend_failure`]), read after the session lets `b` go.
+     let mut fit_edge = None;
++    // An equal chamfer's edges, each with its distance and the offset the kernel made of it.
++    let mut chamfered: Vec<(EdgeId, f64, f64)> = Vec::new();
+     let done = {
+         let mut s = FilletSession::new(k, b)?;
+         // `SetSweptTurns`: read as the corners are made (`fixes.fillet_blend_corner`).
+@@ -471,12 +467,21 @@ fn blend_edges_stopping(
+                 s.prepare_per_edge_constant_radius(k, edges, sizes, &[FilletSurfaceGeneratorType::BlendCurve], 2, GN_THUMBWEIGHT_EQUAL_AREA)
+             }
+             (Section::Chord, _) => s.prepare_per_edge_constant_distance(k, edges, sizes, &[FilletSurfaceGeneratorType::Circular], 1, 1.0),
+-            (Section::Chamfer(second), _) => chamfer_parameters(k, &mut s, edges, sizes, second),
++            (Section::Chamfer { sizes, along }, _) => s.prepare_chamfers_along(k, edges, sizes, along).map(|offsets| {
++                for (i, (&e, [r, _])) in edges.iter().zip(offsets).enumerate() {
++                    let size = sizes.get(if sizes.len() == 1 { 0 } else { i });
++                    if let Some(&ChamferSize::Distances([d, d2])) = size
++                        && d == d2
++                    {
++                        chamfered.push((e, d, r));
++                    }
++                }
++            }),
+         };
+         // `AddSetBackVertex` for each set-back vertex, before the corners are made: a set-back
+         // vertex is no Ball (`IsSetBackVertex`, read by `ClassifyBall`), so its corner is the one
+         // the setback is set on.
+-        if !matches!(section, Section::Chamfer(_)) {
++        if !matches!(section, Section::Chamfer { .. }) {
+             for sb in setbacks {
+                 s.add_set_back_vertex(sb.vertex);
+             }
+@@ -529,7 +534,7 @@ fn blend_edges_stopping(
+         Err(refusal) => {
+             b.refresh_cached_topology();
+             return Ok(Err(match refusal {
+-                Err(e @ Error::TooLarge { .. }) => Err(sized_on(k, b, fit_edge, section, e)?),
++                Err(e @ Error::TooLarge { .. }) => Err(sized_on(k, b, fit_edge, section, &chamfered, e)?),
+                 r => r,
+             }));
+         }
+@@ -571,16 +576,6 @@ fn blend_edges_stopping(
+     Ok(Ok(()))
+ }
+ 
+-/// `chamfer_offsets`' `SetFilletParameters(b, es, kinds, solvers, first, NULL, -1, -1, -1, -1,
+-/// 1, 1.0, &second)` with every kind `SM_FSG_LINEAR` and every solver `SM_FS_CONST_RADIUS`, as the
+-/// fork's `SetFilletParameters` runs it (its `pOptSecondRadii`, fork f653ac9).
+-fn chamfer_parameters(k: &mut Kernel, s: &mut FilletSession<'_>, edges: &[EdgeId], first: &[f64], second: &[f64]) -> solidcore::Result<()> {
+-    if edges.is_empty() {
+-        return Ok(());
+-    }
+-    s.prepare_per_edge_constant_radius_with_second(k, edges, first, second, &[FilletSurfaceGeneratorType::Linear], 1, 1.0)
+-}
+-
+ /// The corners' part of `round_edges` / `chamfer_offsets`: a chamfer's corners bevelled; each
+ /// setback set on its vertex's corner (`GetFilletCornerOfVertex`), which must be an
+ /// `SM_FCR_N_x_N_CONVEX` corner or a blend corner whose event is the setback (`SM_FCR_BLEND` with
+@@ -592,7 +587,7 @@ fn corners(
+     setbacks: &[SetBack],
+ ) -> solidcore::Result<std::result::Result<Vec<usize>, std::result::Result<usize, Error>>> {
+     let ids = s.fillet_corners()?;
+-    if matches!(section, Section::Chamfer(_)) {
++    if matches!(section, Section::Chamfer { .. }) {
+         for id in ids {
+             s.set_corner_bevel(id, true)?;
+         }
+@@ -936,16 +931,11 @@ fn blend_call(
+             Blend::Curvature if !one_wedge(k, &mut w, &picked)? => return Ok(Err(Error::Unported(CURVATURE_MIXED_WEDGES))),
+             Blend::Curvature => Section::Curvature,
+             Blend::Chord => Section::Chord,
+-            // `chamfer_edges`: each edge's offsets from its setback at its midpoint.
++            // `chamfer_edges`: the sizes asked; the kernel makes each edge's offsets.
+             Blend::Chamfer => {
+-                let mut radii = Vec::with_capacity(picked.len());
+-                for (&e, &d) in picked.iter().zip(&each) {
+-                    match chamfer_radius(k, &mut w, e, d)? {
+-                        Some(r) => radii.push(r),
+-                        None => return Ok(Err(Error::Status(INVALID_INPUT))),
+-                    }
+-                }
+-                return Ok(match blend_edges(k, &mut w, &picked, &radii, Section::Chamfer(&radii), None, &[], None)? {
++                let chamfers: Vec<ChamferSize> = each.iter().map(|&d| ChamferSize::Distances([d, d])).collect();
++                let section = Section::Chamfer { sizes: &chamfers, along: &[] };
++                return Ok(match blend_edges(k, &mut w, &picked, &[], section, None, &[], None)? {
+                     Ok(()) => finish(w, solid_in)?,
+                     Err(Ok(_)) => Err(Error::Unsupported),
+                     Err(Err(e)) => Err(e),
+@@ -1165,39 +1155,6 @@ fn face_frame(k: &Kernel, b: &mut Brep, u: EdgeuseId) -> solidcore::Result<Optio
+     Ok(Some((normal * (sign / len), at.binormal)))
+ }
+ 
+-/// `sides_offsets`: the surface offsets of `e` (its blend edge use's surface first) at which
+-/// `chamfer_offsets` cuts a chamfer `d1` back along the face whose outward normal at the edge's
+-/// midpoint leans most along `up`, and `second` back along the other (or at the angle `second`
+-/// to the first face). With b0, b1 the directions into the faces and θ the angle between them,
+-/// setbacks s0, s1 lie at offsets r0 = (s1 - s0 cos θ) / sin θ and r1 = (s0 - s1 cos θ) / sin θ;
+-/// an angle φ to the first face gives s1 = s0 sin φ / sin(θ + φ).
+-fn sides_offsets(k: &Kernel, b: &mut Brep, e: EdgeId, d1: f64, second: ChamferSecond, up: Vec3) -> solidcore::Result<Option<(f64, f64)>> {
+-    let Some(u0) = edge::blend_edgeuse(k, b, e)? else { return Ok(None) };
+-    let Some(u1) = eu_p1::radial(b, u0)? else { return Ok(None) };
+-    let (Some((n0, b0)), Some((n1, b1))) = (face_frame(k, b, u0)?, face_frame(k, b, u1)?) else { return Ok(None) };
+-    let c = b0.dot(b1).clamp(-1.0, 1.0);
+-    let sn = (1.0 - c * c).max(0.0).sqrt();
+-    if !(sn > 1e-6) {
+-        return Ok(None);
+-    }
+-    let mut s0 = d1;
+-    let mut s1 = match second {
+-        ChamferSecond::Distance(d) => d,
+-        ChamferSecond::Angle(phi) => {
+-            let d = (c.acos() + phi).sin();
+-            if !(d > 1e-9) {
+-                return Ok(None);
+-            }
+-            d1 * phi.sin() / d
+-        }
+-    };
+-    if n1.dot(up) > n0.dot(up) {
+-        std::mem::swap(&mut s0, &mut s1);
+-    }
+-    let (r0, r1) = ((s1 - s0 * c) / sn, (s0 - s1 * c) / sn);
+-    Ok((r0.is_finite() && r1.is_finite() && r0 > 0.0 && r1 > 0.0).then_some((r0, r1)))
+-}
+-
+ /// `smlib_chamfer_sides`: the edges nearest `points` chamfered `distance` back along the face
+ /// whose outward normal leans most along `first`, and by `second` on the other, with bevelled
+ /// corners.
+@@ -1219,17 +1176,20 @@ pub(crate) fn chamfer_sides(body: &Body, points: &[[f64; 3]], tolerance: f64, di
+             Err(m) => return Ok(Err(edge_miss(m))),
+         };
+         let solid_in = brep_p2::is_manifold_solid(&w)?;
+-        let (mut r0, mut r1) = (Vec::with_capacity(picked.len()), Vec::with_capacity(picked.len()));
++        // The first size is along the face leaning most along `up`.
++        let mut along = Vec::with_capacity(picked.len());
+         for &e in &picked {
+-            match sides_offsets(k, &mut w, e, distance, second, up)? {
+-                Some((a, b)) => {
+-                    r0.push(a);
+-                    r1.push(b);
+-                }
++            match answer(faces_along(k, &mut w, e, up))? {
++                Some([(f0, l0), (f1, l1)]) => along.push(if l1 > l0 { f1 } else { f0 }),
+                 None => return Ok(Err(Error::Status(INVALID_INPUT))),
+             }
+         }
+-        Ok(match blend_edges(k, &mut w, &picked, &r0, Section::Chamfer(&r1), None, &[], None)? {
++        let size = match second {
++            ChamferSecond::Distance(d) => ChamferSize::Distances([distance, d]),
++            ChamferSecond::Angle(angle) => ChamferSize::DistanceAngle { distance, angle },
++        };
++        let section = Section::Chamfer { sizes: std::slice::from_ref(&size), along: &along };
++        Ok(match blend_edges(k, &mut w, &picked, &[], section, None, &[], None)? {
+             Ok(()) => finish(w, solid_in)?,
+             Err(Ok(_)) => Err(Error::Unsupported),
+             Err(Err(e)) => Err(e),
+@@ -1400,9 +1360,9 @@ pub(crate) fn fillet_variable(
+         let Some(law) = law_along(k, &w, e, start, degree, knots, radii)? else {
+             return Ok(Err(Error::Status(INVALID_INPUT)));
+         };
+-        // A law with a corner splits the round's face there (`SplitFilletFacesAtRadiusCorners`,
+-        // fork 6eecf04), which solidcore does not have.
+-        if law_has_corner(degree, knots, radii) {
++        // Let solidcore build exact law corners on line-backed edges. Do not infer straightness
++        // from sampled points or admit curved and unclassified edge curves.
++        if law_has_corner(degree, knots, radii) && !w.edge(e)?.curve.as_ref().is_some_and(|curve| matches!(curve.kind(), CurveKind::Line(_))) {
+             return Ok(Err(Error::Unsupported));
+         }
+         // The round is the union of its balls (smlib#78, solidcore#2262 with
+diff --git a/crates/smlib/src/core/convert.rs b/crates/smlib/src/core/convert.rs
+index c2e56de..264f603 100644
+--- a/crates/smlib/src/core/convert.rs
++++ b/crates/smlib/src/core/convert.rs
+@@ -42,7 +42,9 @@ use solidcore::nurbs::srf_basic::Surface as NurbSurface;
+ use solidcore::query::brep::{BoundingBoxOptions, calculate_bounding_box};
+ use solidcore::surface::ball_patch::BallPatch;
+ use solidcore::surface::cone::Cone;
++use solidcore::surface::implicit::{ClassSurface, Implicit};
+ use solidcore::surface::plane::Plane;
++use solidcore::surface::procedural_blend::{BlendRef, exact::ExactClass};
+ use solidcore::surface::sphere::Sphere;
+ use solidcore::surface::surface::{Surface, SurfaceKind};
+ use solidcore::surface::torus::{Torus, TorusOptions};
+@@ -288,6 +290,43 @@ fn bspline_surface_part<'s>(k: &Kernel, s: &'s Surface) -> Result<Option<&'s BSp
+     })
+ }
+ 
++/// A circle-class round can carry a torus label if its certified net reads back as a torus.
++/// Its label comes from the supports, not the NURBS seam; the original net parameterises the face.
++struct RoundTorus {
++    centre: Point3,
++    axis: Vec3,
++    x_axis: Vec3,
++    major: f64,
++    minor: f64,
++}
++
++fn round_torus(k: &Kernel, surface: &Surface, xsect: f64) -> Result<Option<RoundTorus>> {
++    use solidcore::blend::fillet_exact::{class_surface, classify_supports};
++
++    if !matches!(surface.kind(), SurfaceKind::SurfOfRevolution(_)) {
++        return Ok(None);
++    }
++    let Some(BlendRef::Exact { round, net }) = surface.procedural_blend() else { return Ok(None) };
++    if round.class() != ExactClass::Circle {
++        return Ok(None);
++    }
++    round.recertify(k, net).map_err(sc("ExactRound::recertify"))?;
++    let (Some(a), Some(b)) = (round.support(0), round.support(1)) else {
++        return Err(bad("a circle-class round without its two supports"));
++    };
++    let blend = classify_supports(k, [a, b], round.inputs()).map_err(sc("classify_supports"))?;
++    let Some(ClassSurface::Implicit(Implicit::Torus { centre, axis, major, minor })) = class_surface(&blend, round.leader(), round.leader_map())
++    else {
++        return Err(bad("a circle-class round whose supports give no torus"));
++    };
++    let Some(form) = bspline_surface_part(k, surface)? else { return Ok(None) };
++    if analytic_of_nurbs(k, form, SURFACE_TORUS_I, xsect)?.is_none() {
++        return Ok(None);
++    }
++    let [axis, x_axis, _] = axis.make_unit_ortho_vectors(None).map_err(sc("make_unit_ortho_vectors"))?;
++    Ok(Some(RoundTorus { centre, axis, x_axis, major, minor }))
++}
++
+ // ---- export: FlatFromBrep ----------------------------------------------------------------------
+ 
+ /// `body` as the flat arrays the C API exports (`FlatFromBrep`).
+@@ -882,6 +921,7 @@ fn flat_from_brep(k: &mut Kernel, b: &mut Brep) -> Result<Arrays> {
+             return Err(bad("a face whose surface its B-rep does not hold"));
+         }
+         let trim_type = i64::from(fd.rectangular_trim == 1);
++        let round_torus = round_torus(k, surface, xsect)?;
+         let ty = match surface.kind() {
+             SurfaceKind::Sphere(_) => SURFACE_SPHERE_I,
+             SurfaceKind::Plane(_) => SURFACE_PLANE_I,
+@@ -889,6 +929,7 @@ fn flat_from_brep(k: &mut Kernel, b: &mut Brep) -> Result<Arrays> {
+             SurfaceKind::Cone(_) => SURFACE_CONE_I,
+             SurfaceKind::Torus(_) => SURFACE_TORUS_I,
+             SurfaceKind::BallPatch(_) => SURFACE_BALL_PATCH_I,
++            _ if round_torus.is_some() => SURFACE_TORUS_I,
+             _ => SURFACE_NURBS_I,
+         };
+         // A ball patch is a NURBS face (its net, range and trims) with its sphere as its
+@@ -991,7 +1032,15 @@ fn flat_from_brep(k: &mut Kernel, b: &mut Brep) -> Result<Arrays> {
+                 o.r3(FACE_DEFINITION_REALS, bp.centre());
+                 o.r(FACE_DEFINITION_REALS).push(bp.radius());
+             }
+-            _ => {}
++            _ => {
++                if let Some(t) = round_torus {
++                    o.r3(FACE_TORUS_ORIGIN, t.centre);
++                    o.r3(FACE_TORUS_AXIS, t.axis);
++                    o.r3(FACE_TORUS_REF_DIRECTION, t.x_axis);
++                    o.r(FACE_TORUS_MAJOR_RADIUS).push(t.major);
++                    o.r(FACE_TORUS_MINOR_RADIUS).push(t.minor);
++                }
++            }
+         }
+         if nurbs_form || nurbs_kind {
+             // Every analytic class is an SmBSplineSurface: its own NURBS, in face order with the
+diff --git a/crates/smlib/src/core/offset.rs b/crates/smlib/src/core/offset.rs
+index 25d1d3a..13fb5dc 100644
+--- a/crates/smlib/src/core/offset.rs
++++ b/crates/smlib/src/core/offset.rs
+@@ -18,6 +18,8 @@
+ 
+ use solidcore::EntityRef;
+ use solidcore::SolidError;
++use solidcore::error::offset::OffsetFailure;
++use solidcore::error::{ErrorKind, Reason};
+ use solidcore::geom::attribute::{Attribute, Behavior, ids};
+ use solidcore::geom::axis2_placement::Axis2Placement;
+ use solidcore::geom::object::Shape;
+@@ -29,7 +31,6 @@ use solidcore::nurbs::b_spline_curve::ControlPointForm;
+ use solidcore::nurbs::b_spline_surface::p1::SurfParamType;
+ use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+ use solidcore::nurbs::knots::Side;
+-use solidcore::offset::construction::ShellRefusal;
+ use solidcore::offset::offset_executive::p2::{OffsetOptions, ShellOptions, local_operation_simple, offset_brep_simple, shell_brep_simple};
+ use solidcore::offset::offset_faces::{OffsetFacesExecutive, OffsetFacesRefusal};
+ use solidcore::query::api_queries::{face_bounding_box, face_classify_uv, face_closest_point_in_shape, face_internal_point};
+@@ -50,21 +51,23 @@ type Out<T> = std::result::Result<T, Error>;
+ /// `SM_ERR_INVALID_INPUT`.
+ const INVALID_INPUT: i32 = 1007;
+ 
+-/// `SM_ERR_OFFSET_WALLS_TOUCH` (fork a759622), which `status` (smlib_shim.h) reports as
+-/// `SMLIB_ERR_WALLS_TOUCH`.
+-const OFFSET_WALLS_TOUCH: i32 = 1042;
+-
+ /// `status` (smlib_shim.h): an offset whose walls touch is [`Error::WallsTouch`]; a vertex moved
+ /// past an edge's other end (`SM_ERR_OFFSET_EDGE_VANISHES`, fork 34318f4) is
+ /// `SMLIB_ERR_UNSUPPORTED`; a wall whose face's offset folds, which solidcore's one construction
+ /// refuses (`fixes.shell_one_construction`, solidcore#2367), is [`Error::WallFolds`] with the
+-/// largest wall it names; any other status as the blends pass it on.
++/// largest wall it names; any other status as the blends pass it on. solidcore names an offset's
++/// refusals by their kind and reason (its errors in its own terms, solidcore#2654), whichever
++/// status the pinned C++ gives them.
+ fn status(e: SolidError) -> Error {
+-    match e {
+-        SolidError::Upstream { code: OFFSET_WALLS_TOUCH, .. } => Error::WallsTouch,
+-        SolidError::ShellRefused { refusal: ShellRefusal::Fold, size, .. } => Error::WallFolds { largest: size },
+-        e if e.is_offset_edge_vanishes() => Error::Unsupported,
+-        e => blend_status(e),
++    if let SolidError::Failed(f) = &e
++        && let Reason::Offset(OffsetFailure::Folds { largest, .. }) = f.reason
++    {
++        return Error::WallFolds { largest: Some(largest) };
++    }
++    match e.kind() {
++        ErrorKind::OffsetWallsTouch => Error::WallsTouch,
++        ErrorKind::OffsetEdgeVanishes => Error::Unsupported,
++        _ => blend_status(e),
+     }
+ }
+ 
+diff --git a/crates/smlib/src/core/offset_tests.rs b/crates/smlib/src/core/offset_tests.rs
+index acfe8d0..0eb77a3 100644
+--- a/crates/smlib/src/core/offset_tests.rs
++++ b/crates/smlib/src/core/offset_tests.rs
+@@ -546,9 +546,8 @@ fn offset_faces_close_a_step_wall() {
+ /// Rig case shell/4492's rounded box: four mitred rounds, r 3, come off a 40 x 30 x 10 box's top
+ /// together and follow it. From height 0 the outline is the 34 x 24 top moved out by the round's
+ /// w(z) = sqrt(9 - (z - axis)^2), or 3 below the axis. With the fork's values at +19, and bodies
+-/// whose rounds go all the way down from -7 and are cut short from -7.5 (solidcore#2027). At -9
+-/// solidcore refuses to put the rounds back (solidcore#2020, open): SolidCraft says it does not
+-/// make that move.
++/// whose rounds go all the way down from -7 and are cut short from -7.5 (solidcore#2027). At -9,
++/// which solidcore refused before 9856ffee5 (solidcore#2020), it builds the closed form too.
+ #[test]
+ fn mitred_rounds_follow_a_moved_top() {
+     use super::blend::{Corners, blend};
+@@ -574,6 +573,7 @@ fn mitred_rounds_follow_a_moved_top() {
+         (-7.0, [6, 12, 8]),
+         (-7.5, [6, 12, 8]),
+         (-8.0, [6, 12, 8]),
++        (-9.0, [6, 12, 8]),
+         (-9.5, [6, 12, 8]),
+     ];
+     for (d, n) in moves {
+@@ -582,7 +582,6 @@ fn mitred_rounds_follow_a_moved_top() {
+         assert_eq!(counts(&moved).unwrap(), n, "d {d}");
+         assert!(rel(v, analytic(d)) < 1e-6, "d {d}: {v} vs {}", analytic(d));
+     }
+-    assert!(matches!(offset_faces(&rounded, &[top], 0.1, -9.0), Err(Error::Unsupported)));
+ }
+ 
+ /// `moved_faces`: drafts so small they leave a plane or cylinder where it was still moved a face
+diff --git a/crates/smlib/src/core/trim.rs b/crates/smlib/src/core/trim.rs
+index 8d9d8d4..06b94f0 100644
+--- a/crates/smlib/src/core/trim.rs
++++ b/crates/smlib/src/core/trim.rs
+@@ -24,21 +24,20 @@
+ 
+ use std::sync::PoisonError;
+ 
+-use solidcore::EntityRef;
+ use solidcore::curve::curve::Curve;
+ use solidcore::geom::extent2d::Extent2d;
+-use solidcore::geom::geom_utility::p2::ContinuityType;
+ use solidcore::geom::object::Shape;
+ use solidcore::geom::tol::USE_DEFAULT;
+ use solidcore::geom::vector2d::Point2;
+ use solidcore::geom::vector3d::{Point3, Vec3};
+ use solidcore::kernel::Kernel;
+-use solidcore::nurbs::b_spline_surface::p1::SurfParamType;
+ use solidcore::nurbs::b_spline_surface_n_lib::p2::EvaluateFlags;
+ use solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType;
+ use solidcore::query::api_queries::{edge_closest_point, face_closest_point_in_shape, face_internal_point};
+ use solidcore::query::brep::{BrepQuery, LiveBrepObjects};
+ use solidcore::surface::cone::p1::Cone;
++use solidcore::surface::extend::Continuity;
++use solidcore::surface::side::BoxSide;
+ use solidcore::surface::surface::Surface;
+ use solidcore::surface::surface::SurfaceKind;
+ use solidcore::topology::brep::p1 as brep_p1;
+@@ -54,6 +53,7 @@ use solidcore::topology::face::{p1 as face_p1, p2 as face_p2, p4 as face_p4};
+ use solidcore::topology::loopuse::{loop_edges, loop_loopuses, notify_ref};
+ use solidcore::topology::topology_traverser::Marks;
+ use solidcore::topology::{Brep, BrepId, EdgeId, FaceId, LoopId, edge};
++use solidcore::{EntityRef, SolidError};
+ 
+ use super::blend::{p3, status};
+ use super::sweep::build_faces;
+@@ -454,17 +454,17 @@ pub(crate) fn untrim_face(body: &Body, point: [f64; 3], tol: f64, holes: Option<
+ /// grows in u), and whether it is at the box's max.
+ #[derive(Clone, Copy)]
+ struct Side {
+-    which: SurfParamType,
++    which: BoxSide,
+     u: bool,
+     high: bool,
+ }
+ 
+ /// `SIDES`.
+ const SIDES: [Side; 4] = [
+-    Side { which: SurfParamType::UMin, u: true, high: false },
+-    Side { which: SurfParamType::UMax, u: true, high: true },
+-    Side { which: SurfParamType::VMin, u: false, high: false },
+-    Side { which: SurfParamType::VMax, u: false, high: true },
++    Side { which: BoxSide::UMin, u: true, high: false },
++    Side { which: BoxSide::UMax, u: true, high: true },
++    Side { which: BoxSide::VMin, u: false, high: false },
++    Side { which: BoxSide::VMax, u: false, high: true },
+ ];
+ 
+ /// `SAMPLES`.
+@@ -546,55 +546,6 @@ fn side_edge(k: &Kernel, b: &Brep, surf: &Surface, dom: &Extent2d, s: Side, edge
+     e.filter(|_| d <= on)
+ }
+ 
+-/// `across`: how far `ext` (the face's surface extended past side `s` of its box `dom`, on the
+-/// same parameters) runs past that side, measured across it through the side's middle, by
+-/// 16-point Gauss-Legendre quadrature on 64 pieces. Negative when it can't be evaluated.
+-fn across(k: &Kernel, ext: &Surface, dom: &Extent2d, s: Side) -> f64 {
+-    const X: [f64; 8] = [
+-        0.0950125098376374,
+-        0.2816035507792589,
+-        0.4580167776572274,
+-        0.6178762444026438,
+-        0.755404408355003,
+-        0.8656312023878318,
+-        0.9445750230732326,
+-        0.9894009349916499,
+-    ];
+-    const W: [f64; 8] = [
+-        0.1894506104550685,
+-        0.1826034150449236,
+-        0.1691565193950025,
+-        0.1495959888165767,
+-        0.1246289712555339,
+-        0.0951585116824928,
+-        0.0622535239386479,
+-        0.0271524594117541,
+-    ];
+-    const PIECES: usize = 64;
+-    let Ok(bx) = ext.natural_uv_domain_with_nurb(k) else { return -1.0 };
+-    let mid = on_side(dom, s, 0.5);
+-    let from = if s.u { mid.x } else { mid.y };
+-    let to = match (s.u, s.high) {
+-        (true, true) => bx.max().x,
+-        (true, false) => bx.min().x,
+-        (false, true) => bx.max().y,
+-        (false, false) => bx.min().y,
+-    };
+-    let h = (to - from) / PIECES as f64;
+-    let mut length = 0.0;
+-    for piece in 0..PIECES {
+-        let c = from + (piece as f64 + 0.5) * h;
+-        for i in 0..16 {
+-            let (x, w) = if i < 8 { (-X[i], W[i]) } else { (X[i - 8], W[i - 8]) };
+-            let t = c + 0.5 * h * x;
+-            let uv = if s.u { Point2::new(t, mid.y) } else { Point2::new(mid.x, t) };
+-            let Some((_, du, dv)) = eval(k, ext, uv) else { return -1.0 };
+-            length += 0.5 * h.abs() * w * if s.u { du } else { dv }.length();
+-        }
+-    }
+-    length
+-}
+-
+ /// `cone_continued`: a cone's or cylinder's face continued naturally `distance` past side `s` of
+ /// its box `dom`, as the analytic itself over a wider STEP domain (degrees round the axis,
+ /// height along it). `None` where the cone can't be widened so (more than a turn, or past the
+@@ -656,82 +607,16 @@ fn same_patch(k: &Kernel, p: &Surface, q: &Surface, tol: f64) -> bool {
+ }
+ 
+ /// `extended_by`: the surface `surf` (whose face is its whole box `dom`) extended past side `s` as
+-/// `ct` says, so that it runs `distance` past that side measured across it ([`across`]), within
+-/// 1e-9 of it. `CreateExtendedSurface` takes its distance as an estimate, and how far it then runs
+-/// is increasing in what it is asked: a bracketed solve on that (each ask scaled by the distance
+-/// over what it gave until two asks fall either side, then Illinois false position). An extension
+-/// that moves the face's side off its parameters, or a target not met, is [`Error::NotExact`],
+-/// never the surface as it came out.
+-fn extended_by(k: &Kernel, surf: &Surface, dom: &Extent2d, s: Side, ct: ContinuityType, distance: f64, model_tol: f64) -> Result<Surface> {
+-    const BRACKET_TRIES: usize = 40;
+-    const SOLVE_TRIES: usize = 100;
+-    let tol = 1e-9 * distance;
+-    // How far asking `ask` runs, and the surface it makes.
+-    let try_ask = |ask: f64| -> Result<(Surface, f64)> {
+-        let tried = surf.create_extended_surface_dir(k, s.which, ask, ct).map_err(status)?;
+-        // The face's side stays where it was on the extended surface's parameters.
+-        let mid = on_side(dom, s, 0.5);
+-        let stays = matches!((point_at(k, surf, mid), point_at(k, &tried, mid)), (Some(was), Some(now)) if (was - now).length() <= model_tol);
+-        if !stays {
+-            return Err(Error::NotExact);
+-        }
+-        let got = across(k, &tried, dom, s);
+-        if got.is_finite() && got > 0.0 { Ok((tried, got)) } else { Err(Error::NotExact) }
+-    };
+-    // Asks that run short of and past `distance`, by f = got - distance.
+-    let (mut short, mut past) = (None, None);
+-    let mut ask = distance;
+-    for _ in 0..BRACKET_TRIES {
+-        let (made, got) = try_ask(ask)?;
+-        let f = got - distance;
+-        if f.abs() <= tol {
+-            return Ok(made);
+-        }
+-        if f < 0.0 {
+-            short = Some((ask, f));
+-        } else {
+-            past = Some((ask, f));
+-        }
+-        if short.is_some() && past.is_some() {
+-            break;
+-        }
+-        ask *= distance / got;
+-    }
+-    let (Some((mut lo, mut flo)), Some((mut hi, mut fhi))) = (short, past) else { return Err(Error::NotExact) };
+-    // Illinois: false position, halving the value at the end that stays when the same end moves
+-    // twice running.
+-    #[derive(PartialEq)]
+-    enum Moved {
+-        Neither,
+-        Lo,
+-        Hi,
+-    }
+-    let mut moved = Moved::Neither;
+-    for _ in 0..SOLVE_TRIES {
+-        let x = hi - fhi * (hi - lo) / (fhi - flo);
+-        if !(x > lo.min(hi) && x < lo.max(hi)) {
+-            break;
+-        }
+-        let (made, got) = try_ask(x)?;
+-        let f = got - distance;
+-        if f.abs() <= tol {
+-            return Ok(made);
+-        }
+-        if f < 0.0 {
+-            (lo, flo) = (x, f);
+-            if moved == Moved::Lo {
+-                fhi *= 0.5;
+-            }
+-            moved = Moved::Lo;
+-        } else {
+-            (hi, fhi) = (x, f);
+-            if moved == Moved::Hi {
+-                flo *= 0.5;
+-            }
+-            moved = Moved::Hi;
+-        }
++/// `how` says, so that it runs `distance` past that side measured across it, exactly: solidcore's
++/// one extension ([`Surface::extended_by_distance`]), which keeps the source's own part bit for bit
++/// and meets the distance within 1e-9 of it. A distance it cannot meet exactly is
++/// [`Error::NotExact`], never a surface that falls short or runs past.
++fn extended_by(k: &Kernel, surf: &Surface, dom: &Extent2d, s: Side, how: Continuity, distance: f64) -> Result<Surface> {
++    match surf.extended_by_distance(k, dom, s.which, how, distance) {
++        Ok(e) => Ok(e.surface),
++        Err(SolidError::ExtendRefused { .. } | SolidError::NotConverged { .. }) => Err(Error::NotExact),
++        Err(e) => Err(status(e)),
+     }
+-    Err(Error::NotExact)
+ }
+ 
+ /// `smlib_extend_sheet`: the one-face sheet `sheet`, whose face is its surface's whole parameter
+@@ -787,15 +672,13 @@ pub(crate) fn extend_sheet(sheet: &Body, point: [f64; 3], tol: f64, distance: f6
+         if (nl.x - dl.x).abs() > ptol || (nl.y - dl.y).abs() > ptol || (nh.x - dh.x).abs() > ptol || (nh.y - dh.y).abs() > ptol {
+             return Ok(Err(Error::Unsupported));
+         }
+-        let ct = match how {
+-            Continuation::Tangent => ContinuityType::G1,
+-            Continuation::Curvature => ContinuityType::G1G2,
+-            Continuation::Natural => ContinuityType::CInfinity,
++        let continuity = match how {
++            Continuation::Tangent => Continuity::Tangent,
++            Continuation::Curvature => Continuity::Curvature,
++            Continuation::Natural => Continuity::Natural,
+         };
+-        // CreateExtendedSurface takes its distance as an estimate (a natural parabola falls 2.5%
+-        // short, a G2 run-off of a circle runs more than twice as far): the distance asked of it
+-        // is solved for until the extension measures `distance` across the side's middle.
+-        let extended = match extended_by(k, &surf, &dom, grow, ct, distance, model_tol) {
++        // The extension runs `distance` across the side, exactly (solidcore's one extension).
++        let extended = match extended_by(k, &surf, &dom, grow, continuity, distance) {
+             Ok(e) => e,
+             Err(e) => return Ok(Err(e)),
+         };
+diff --git a/crates/smlib/src/lib.rs b/crates/smlib/src/lib.rs
+index 209ef8d..5008f58 100644
+--- a/crates/smlib/src/lib.rs
++++ b/crates/smlib/src/lib.rs
+@@ -55,7 +55,7 @@ pub enum Error {
+     /// middle of the edge it was found for, and why there is no room, when the refusal names them.
+     TooLarge { size: f64, kind: FitKind, at: Option<[f64; 3]>, why: Option<RoomReason> },
+     /// A shell, offset or thicken whose wall is thicker than a face curves: the face's offset
+-    /// folds (solidcore's `ShellRefused`, `ShellRefusal::Fold`). The largest wall that works,
++    /// folds (solidcore's `OffsetFailure::Folds`). The largest wall that works,
+     /// when solidcore names one.
+     WallFolds { largest: Option<f64> },
+     /// SMLib cannot build this exactly yet (a variable radius whose law has a corner).
+diff --git a/crates/smlib/src/ops_tests.rs b/crates/smlib/src/ops_tests.rs
+index f52e242..5448c10 100644
+--- a/crates/smlib/src/ops_tests.rs
++++ b/crates/smlib/src/ops_tests.rs
+@@ -328,6 +328,14 @@ fn a_variable_round_with_a_corner_in_its_law_is_its_balls_union() {
+     assert_close(volume(&corner), 8000.0 - 39.542073, 1e-5, "corner law");
+ }
+ 
++#[test]
++fn a_variable_round_with_a_corner_in_its_law_is_refused_on_a_curved_edge() {
++    let cylinder = Brep::make_cylinder([0.0; 3], 10.0, 20.0).unwrap();
++    let rim = [0.0, 10.0, 20.0];
++    let result = cylinder.fillet_variable(rim, 0.1, [10.0, 0.0, 20.0], 1, &[0.0, 0.0, 0.5, 1.0, 1.0], &[1.0, 2.0, 1.0]);
++    assert!(matches!(result, Err(Error::Unsupported)), "{result:?}");
++}
++
+ /// Unequal chamfers of a cube's top edge y = 20: 5 back along the face facing `first` most and 2
+ /// along the other take away a triangle 5 × 2 / 2 along the 20 mm edge, either way round; 5 at
+ /// 30° to the first face is 5 and 5 tan 30°.
+diff --git a/crates/smlib/src/tests.rs b/crates/smlib/src/tests.rs
+index 1c04e47..7bfd857 100644
+--- a/crates/smlib/src/tests.rs
++++ b/crates/smlib/src/tests.rs
+@@ -486,17 +486,41 @@ fn bodies_move_between_kernels_and_calls_run_side_by_side() {
+     }
+ }
+ 
+-/// Each kernel has its own range of blend serials: a body keeps the serials of the kernel that
+-/// made it, and another kernel's memo of solved stations must not take them for its own.
++/// Another kernel's memo of solved stations must not answer for a different definition.
++/// Solidcore now keys the memo by definition identity instead of kernel-local serials.
+ #[test]
+-fn kernels_never_issue_the_same_blend_serial() {
+-    let range = core::BLEND_SERIALS_PER_KERNEL as usize;
+-    let ranges = core::run("outer", |outer| {
+-        let inner = core::run("inner", |inner| Ok(inner.blend_last_serial.get() as usize)).unwrap_or_default();
+-        Ok([outer.blend_last_serial.get() as usize / range, inner / range])
+-    });
+-    let [outer, inner] = ranges.unwrap();
+-    assert_ne!(outer, inner);
++fn kernels_keep_blend_stations_separate() {
++    use solidcore::surface::procedural_blend::{BlendRef, ProceduralBlend};
++    use solidcore::topology::brep::p1::faces;
++
++    fn definition(radius: f64) -> ProceduralBlend {
++        let b = Brep::make_box([0.0; 3], [10.0; 3]).unwrap();
++        let b = b.blend(Blend::Curvature, &[[5.0, 0.0, 10.0]], &[radius], 1e-6).unwrap();
++        let b = b.core().0.lock().unwrap();
++        faces(&b, None)
++            .unwrap()
++            .into_iter()
++            .find_map(|f| match b.face(f).unwrap().surface.as_ref()?.procedural_blend()? {
++                BlendRef::Procedural(d) => Some(d.clone()),
++                _ => None,
++            })
++            .expect("a curvature round must keep its procedural definition")
++    }
++
++    let shared = definition(1.0);
++    let other = definition(2.0);
++    core::run("outer", |outer| {
++        let reference = shared.evaluate_definition(outer, 0.37, 0.6, 2, 2)?;
++        core::run("inner", |inner| {
++            let unrelated = other.evaluate_definition(inner, 0.37, 0.6, 2, 2)?;
++            assert_ne!(unrelated, reference);
++            assert_eq!(shared.evaluate_definition(inner, 0.37, 0.6, 2, 2)?, reference);
++            Ok(())
++        })
++        .unwrap();
++        Ok(())
++    })
++    .unwrap();
+ }
+ 
+ /// A panic in a call running beside another costs neither: the panicking call's kernel is thrown

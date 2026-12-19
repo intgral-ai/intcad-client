@@ -1,0 +1,26 @@
+### Task 8c: MSI and DMG consumers (two parts)
+
+Base for 8c.1: `ec24943cd7356727687d9fe1cecf558312655d84` (8b, reviewed PASS). Read `task-8a-brief.md`, `task-8a2-report.md`, `task-8b-report.md` (the migration pattern), `task-7.3-report.md` (`stage_dmg`/`assemble_dmg` API), `task-7.4b-report.md` (MSI 7 members, DMG 1 member `stage-manifest.json`, pins contract) and progress.md rows "8 size limits" and "7.4b→8 archive contract". Do not touch `release_readiness`, `active_release_aggregate.py`, `GATE_ENVIRONMENT` or `load_release` (8d). Packaging stays disabled.
+
+Current code (ec24943c): `desktop-build.yml` `windows_msi` @3135 (windows-2025) and `macos_dmg` @3210 (macos-15) `need: [linux_tar_policy, release_admission, windows|macos]`, declare `environment:` and read `secrets[env.NATIVE_PIN_NAME]` into `NATIVE_APPROVAL_PIN`. `native_package_workflow.py` `select_approval` (90) parses that pin and `prepare` (171) downloads admission, payload and a flat `intcad-<kind>-approval` by ID. `stage` (185) then calls `extract_materials`, stages the payload and checks build-info. For DMG it also seals, runs `produce_dmg` and records the sealed inventory.
+
+#### 8c.1: MSI, plus the two P3s from the 8b review
+
+1. `windows_msi` also needs `inputs_windows`. Its `prepare` reads `needs.inputs_windows.outputs.pins` through one explicit env variable and parses it with `parse_input_pins` (lane `msi`). It measures the outer `intcad-package-inputs-msi` once with `verify_input_upload` and the shared limits, then extracts the original `approval-msi.zip` (2 GiB limit, streamed; never the 16 MiB `approval.json` limit). It checks the inner digest and the `formats.msi` approval JSON digest before the existing `extract_materials`. The payload ID and digest in the pins must equal the `windows` job outputs it downloads. Keep the static CRT and build-info checks. This job runs on Windows (`python`, not `python3`): keep paths and the streaming reader working there, and do not depend on POSIX-only calls on this path.
+2. Remove `environment:`, `NATIVE_PIN_NAME`, `NATIVE_APPROVAL_PIN` and `secrets[...]` from `windows_msi`. Add the `inputs_windows` success and non-empty-pins conditions while keeping every existing condition. Keep the token only in download steps.
+3. P3 (8b review): in `package_inputs_workflow.py:365–371`, also compare `gitSource.version` with the lock's `git-source` tool version, and add a lock-drift refusal test.
+4. P3 (8b review): in `test_linux_fanout_consumers.py:578–626` and the equivalent tests for the jobs migrated so far, forbid both `secrets.` and `secrets[` forms. Assert the complete gate of each migrated consumer (its base protected-caller/enabled/admission conditions plus its inputs conditions), not a subset.
+
+#### 8c.2: DMG
+
+1. `macos_dmg` (macos-15) also needs `inputs_macos`, `agent_macos` and `agent_macos_smoke` (plus whatever `load_inputs`/`load_agent_inputs` require, as direct needs). With the read token only in the step that downloads, it:
+   - parses `needs.inputs_macos.outputs.pins` (lane `dmg`) and measures the outer `intcad-package-inputs-dmg` and its single `stage-manifest.json` member with `verify_input_upload`;
+   - loads the same-run macOS lane (`package_inputs.load_inputs`, lane `dmg`) and agent (`agent_inputs.load_agent_inputs`) with explicit locators;
+   - exports the admitted candidate from Git objects (`export_candidate`);
+   - calls `package_assemble_native.assemble_dmg(manifest, ...)`. This rebuilds the stage, compares it byte for byte with the pinned manifest, and only then plans and takes Apple's `hdiutil` and `codesign` under the `apple-platform` trust rule from the trusted control tool lock.
+   The resulting approval, stage and kit feed the existing seal, `produce_dmg`, upload and readback steps unchanged. No flat approval artifact remains.
+2. Remove `environment:`, `NATIVE_PIN_NAME`, `NATIVE_APPROVAL_PIN` and `secrets[...]` from `macos_dmg`; extend the gate as for MSI. No candidate code runs in this job: the agent smoke stays in `agent_macos_smoke`.
+3. Python on macos-15 is the runner's `python3`. Do not assume 3.10-only behaviour, but do not add a new interpreter either. State in the report which version the code paths require.
+4. Tests must mark simulated Apple tools explicitly. Real `hdiutil`/`codesign` identifiers, the `com.apple.hdiutil` inference and the DMG readback stay NOT_RUN until T12.
+
+Both parts: test first with the real 7.4b pins shapes and member names. Cover wrong run, binding, tool lock, upload ID or digest, inner approval or manifest digest, payload mismatch, a manifest that differs from the rebuilt stage (no kit acquired), missing or extra members, absent pins, and a disabled policy. Run both full suites (the Jammy read-only offline container, and the hash-locked SDK with RUSTC_WRAPPER/SCCACHE_* cleared), protected caller lint with `SHELLCHECK=/nix/store/bspf6ka6ck7dlfy00vgpgdkr81sbmi2m-shellcheck-0.11.0-bin/bin/shellcheck` and `git diff --check`. One local named commit per part. No delegation, push, PR, cloud run, secret access, enabling packaging or release. Report in `task-8c1-report.md` and `task-8c2-report.md` (Chinese): API, removed names, red and green commands and results, limits and commits.

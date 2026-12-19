@@ -1,0 +1,1145 @@
+1addb27 Quiet the r17a read-failure hook
+7303186 Admit recovery after an admitted write
+87aef84 Update r17a indexed working hashes
+f49579d Keep read retries from admitting recovery
+9d2c7f5 Test r17a read retries never recover or drop decisions
+0a684ef Keep failed reads read-only and surfaced
+43c35d6 Test r17a failed reads stay read-only
+ desktop/SOURCES.tsv                                |   2 +-
+ .../src/assistant_web/work_items_record_tests.rs   | 204 ++++++++++++++++++++-
+ desktop/crates/project/src/work_items/action.rs    |   5 +-
+ desktop/crates/project/src/work_items/git.rs       |  81 ++++++++
+ desktop/crates/project/src/work_items/panel.rs     | 165 +++++++++++++++--
+ desktop/crates/project/src/work_items/store.rs     |   2 +-
+ desktop/crates/ui-egui/src/tickets.rs              |  13 +-
+ .../ui-egui/src/tickets/work_items_record.rs       |  92 ++++++++--
+ 8 files changed, 516 insertions(+), 48 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index bf2123a..5a62eb1 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -627,21 +627,21 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d6ec1a9e60f3b55fab76d266e80dc641842a53da4562ebdd1b80fd7e58e1f211	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	1909c0080a164280ab591bbaf384b44b9d3faf5927e226bd7a499b8e4d1a16cc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 90d7fe2..99bbad9 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -937,20 +937,110 @@ fn record_interrupted_adoption_journal_is_recovered_without_a_second_commit() {
+     assert_eq!(host.count(), base, "recovery never makes a second commit");
+     assert!(ui::save_job::record_status(&host.app).is_none(), "recovery is not a save status");
+ 
+     let context = host.context();
+     host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
+     host.wait_record();
+     assert_eq!(host.count(), base + 1);
+     assert_eq!(host.commit_paths("HEAD"), vec![host.relative()]);
+ }
+ 
++#[test]
++fn a_read_retry_does_not_recover_a_journal_or_dismiss_a_pending_decision() {
++    let mut host = Host::new("read-retry-journal");
++    // A pending restore decision must survive every kind of read retry.
++    let saved = design_bytes(7.0);
++    let worktree = design_bytes(8.0);
++    let base = design_bytes(9.0);
++    adoption_archive(&mut host, "retryconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"retryconfirm"})).unwrap();
++    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the fixture pins a decision");
++    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
++
++    // The first scan was clean; a crashed record leaves a journal after it.
++    let journal_bytes = design_bytes(6.0);
++    let journal = adoption_journal(&host, "readretryjournal", &journal_bytes);
++    let head = host.head();
++    let count = host.count();
++    let published = std::fs::read(&host.design).unwrap();
++
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    for _ in 0..3 {
++        host.app.logic(&host.ctx);
++    }
++    let state = host.state();
++    assert!(journal.exists(), "an accepted read retry recovered the journal: {state}");
++    assert_eq!(host.head(), head, "a read retry moved the recorded version");
++    assert_eq!(host.count(), count, "a read retry recorded a version");
++    assert_eq!(std::fs::read(&host.design).unwrap(), published, "a read retry changed the design");
++    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a read retry cleared an uncertain-goal hold");
++    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a read retry dismissed a pending decision");
++
++    // A deferred scan runs after the save settles, and still does not recover.
++    let uid = host.app.session.uid;
++    ui::save_job::begin_test_save(&mut host.app, uid);
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    host.app.logic(&host.ctx);
++    assert!(journal.exists(), "the retry ran recovery while a save was writing");
++    ui::save_job::end_test_save(&mut host.app);
++    for _ in 0..6 {
++        host.app.logic(&host.ctx);
++    }
++    assert!(journal.exists(), "the deferred read retry recovered once the save settled");
++    assert_eq!(host.head(), head);
++    assert_eq!(host.count(), count);
++    assert!(ui::tickets::test_goal_held(&host.app, "goal"));
++}
++
++#[test]
++fn an_explicit_recovery_still_resolves_a_journal_after_a_clean_scan() {
++    let mut host = Host::new("explicit-recovery");
++    host.state();
++    let journal = adoption_journal(&host, "explicitjournal", &design_bytes(6.0));
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
++    host.wait_recovery();
++    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
++}
++
++#[test]
++fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
++    let mut host = Host::new("stale-read-retry");
++    let saved = design_bytes(7.0);
++    let worktree = design_bytes(8.0);
++    let base = design_bytes(9.0);
++    adoption_archive(&mut host, "staleconfirm", &[("Box.sc", &saved, &worktree, Some(&base))]);
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"staleconfirm"})).unwrap();
++    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
++    ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
++    let journal_bytes = design_bytes(6.0);
++    let journal = adoption_journal(&host, "stalejournal", &journal_bytes);
++    let head = host.head();
++    let count = host.count();
++    let published = std::fs::read(&host.design).unwrap();
++
++    let error = host.send(json!({"type":"ticket_work_items_refresh","context":"outdated"})).unwrap_err();
++    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
++    for _ in 0..3 {
++        host.app.logic(&host.ctx);
++    }
++    let state = host.state();
++    assert!(journal.exists(), "a rejected read retry recovered the journal: {state}");
++    assert_eq!(host.head(), head);
++    assert_eq!(host.count(), count);
++    assert_eq!(std::fs::read(&host.design).unwrap(), published);
++    assert!(ui::tickets::test_goal_held(&host.app, "goal"), "a rejected message cleared a hold");
++    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a rejected message dismissed a decision");
++}
++
+ #[test]
+ fn record_third_result_editor_save_never_records() {
+     let mut host = Host::new("third-editor");
+     let base = host.count();
+     let scratch = host.root.join("Scratch.sc");
+     let mut session = host.app.session.scratch();
+     session.execute("solid.box", &json!({"length": 8, "width": 8, "height": 8})).unwrap();
+     std::fs::write(&scratch, solidcraft_engine::io::write_design(&session.doc)).unwrap();
+     host.app.session.path = Some(scratch.to_string_lossy().into_owned());
+     host.app.session.mark_saved();
+@@ -1464,26 +1554,118 @@ fn recovery_archive_restore_refuses_a_save_in_progress_and_a_held_lock() {
+     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+     assert!(error.contains("Wait for the current save"), "{error}");
+     ui::save_job::end_test_save(&mut host.app);
+     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+     let held = intcad_project::work_items::Lock::acquire(&git).unwrap();
+     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"guardtest","confirm":true})).unwrap_err();
+     assert!(error.contains("lock") || error.contains("writer"), "{error}");
+     drop(held);
+ }
+ 
++/// Write a valid interrupted adoption journal for the open design, leaving the work tree bytes.
++fn adoption_journal(host: &Host, action: &str, bytes: &[u8]) -> PathBuf {
++    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
++    std::fs::write(&host.design, bytes).unwrap();
++    let head = host.head();
++    let old_object = git.text(&["rev-parse", &format!("HEAD:{}", host.relative())]).unwrap();
++    let object = git.write_blob(bytes).unwrap();
++    let journal = json!({
++        "kind": "adoption", "action": action, "branch": "main", "base": head,
++        "commit": null, "tree": null,
++        "paths": [{
++            "path": host.relative(), "new_sha256": sha256_hex(bytes), "old_exists": true,
++            "object": object, "old_object": old_object, "old_mode": "100644",
++        }],
++        "started_unix_nanos": 0,
++    });
++    let path = git.private("journal").unwrap().join(format!("{action}.json"));
++    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
++    path
++}
++
+ fn design_bytes(diameter: f64) -> Vec<u8> {
+     let mut session = Session::default();
+     session.execute("solid.sphere", &json!({"diameter": diameter})).unwrap();
+     solidcraft_engine::io::write_design_container(&session.doc).unwrap()
+ }
+ 
++/// Make Git root discovery fail for this checkout: `.git` is present but not a repository.
++/// Returns the moved real repository so the test can restore it.
++fn break_git_root(root: &PathBuf) -> PathBuf {
++    let moved = root.join(".git-real");
++    std::fs::rename(root.join(".git"), &moved).unwrap();
++    std::fs::create_dir(root.join(".git")).unwrap();
++    moved
++}
++
++fn restore_git_root(root: &PathBuf, moved: &PathBuf) {
++    std::fs::remove_dir(root.join(".git")).unwrap();
++    std::fs::rename(moved, root.join(".git")).unwrap();
++}
++
++#[test]
++fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
++    let mut host = Host::new("inspect-open-read");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    ui::tickets::tick(&mut host.app);
++    let context = host.context();
++    assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(), "the fixture has a saved change");
++    let moved = break_git_root(&host.root);
++    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_inspect_busy(&host.app) {
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the failed Inspect worker did not finish");
++        std::thread::yield_now();
++    }
++    let state = host.state();
++    let error = &state["workItemsUnrecorded"]["error"];
++    assert_eq!(error["situation"], "unknown", "an Inspect read never claims a partial write: {state}");
++    assert_eq!(error["action"], "retry_read", "{state}");
++    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
++    restore_git_root(&host.root, &moved);
++}
++
++#[test]
++fn a_failed_banner_open_is_a_read_error_not_a_silent_empty_list() {
++    let mut host = Host::new("banner-open-read");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    let before = host.state();
++    assert!(!before["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{before}");
++    let moved = break_git_root(&host.root);
++    ui::tickets::work_items_record_changed(&mut host.app);
++    let state = host.state();
++    let error = &state["workItemsUnrecorded"]["error"];
++    assert_eq!(error["situation"], "unknown", "a failed banner open is a read failure: {state}");
++    assert_eq!(error["action"], "retry_read", "{state}");
++    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{state}");
++    restore_git_root(&host.root, &moved);
++}
++
++#[test]
++fn an_unreadable_journal_directory_is_a_read_error_not_a_journal() {
++    let mut host = Host::new("journal-read-error");
++    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
++    let journal = git.private("journal").unwrap();
++    std::fs::remove_dir(&journal).unwrap();
++    std::fs::write(&journal, b"not a directory").unwrap();
++    ui::tickets::work_items_record_changed(&mut host.app);
++    let state = host.state();
++    let error = &state["workItemsUnrecorded"]["error"];
++    assert_eq!(error["situation"], "unknown", "a journal read failure is a read error: {state}");
++    assert_eq!(error["action"], "retry_read", "{state}");
++    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "{state}");
++    assert_eq!(std::fs::read(&journal).unwrap(), b"not a directory", "recovery must not run on an unread journal");
++}
++
+ #[test]
+ fn recovery_archive_restores_directly_when_current_matches_base() {
+     let mut host = Host::new("archive-base");
+     let saved = design_bytes(8.0);
+     let base = design_bytes(9.0);
+     adoption_archive(&mut host, "basetest", &[("Box.sc", &saved, &base, Some(&base))]);
+     let context = host.context();
+     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"basetest"})).unwrap();
+     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved, "a base match restores directly");
+     assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null());
+@@ -1594,25 +1776,24 @@ fn recovery_archive_restore_requires_confirmation_for_a_differing_file() {
+     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
+         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
+     let mut stale = pins.clone();
+     stale.insert("Box.sc".into(), json!("0".repeat(64)));
+     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":stale})).unwrap_err();
+     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
+     let mut missing = pins.clone();
+     missing.remove("Box.sc");
+     let error = host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":missing})).unwrap_err();
+     assert!(error.contains("the file changed since you looked; review it again"), "{error}");
+-    // A rescan drops the stale confirmation; ask again and pin the digest it shows now.
++    // A read-only retry keeps a pending decision; the confirmation is revalidated, not discarded.
+     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+-    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_null(), "a rescan clears the pinned confirmation");
+-    host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest"})).unwrap();
+-    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array().unwrap().clone();
++    let files = host.state()["workItemsUnrecorded"]["restoreConfirm"].as_array()
++        .expect("a read retry keeps the pending confirmation").clone();
+     let pins: serde_json::Map<String, serde_json::Value> = files.iter()
+         .map(|file| (file["path"].as_str().unwrap().to_string(), file["currentSha256"].clone())).collect();
+     host.send(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"confirmtest","confirm":true,"currentSha256":pins})).unwrap();
+     assert_eq!(std::fs::read(host.root.join("Box.sc")).unwrap(), saved);
+ }
+ 
+ #[test]
+ fn recovery_archive_restores_saved_bytes_and_records_them() {
+     let mut host = Host::new("archive-restore");
+     let mut saved = Session::default();
+@@ -1802,23 +1983,36 @@ fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
+         assert!(Instant::now() < deadline, "the lock recovery worker did not finish");
+         std::thread::yield_now();
+     }
+     let state = host.state();
+     let error = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default().to_string();
+     assert!(error.contains("another writer") || error.contains("holds the project lock"), "{error}");
+     assert!(marker.is_file(), "the Recover action never steals a live lock");
+ 
+     holder.0.kill().unwrap();
+     holder.0.wait().unwrap();
++    // A read retry does not authorize retiring the dead writer's marker.
+     host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+     let state = host.state();
+-    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the killed writer's marker is recovered on refresh: {state}");
++    assert!(state["workItemsUnrecorded"]["lock"].is_object(),
++        "a refresh is not permission to retire a dead writer's marker: {state}");
++    assert!(marker.is_file(), "the refreshed page keeps the interrupted marker");
++    // The explicit Recover action is separately admitted and retires it.
++    host.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_lock_busy(&host.app) {
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the explicit lock recovery did not finish");
++        std::thread::yield_now();
++    }
++    let state = host.state();
++    assert!(state["workItemsUnrecorded"]["lock"].is_null(), "the explicit recovery left the lock notice: {state}");
+     assert!(!marker.exists());
+ }
+ 
+ #[test]
+ fn lock_recovery_is_signed_in_and_has_no_assistant_or_control_route() {
+     let mut signed_out = Host::signed_out("lock-out");
+     let context = signed_out.context();
+     let error = signed_out.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+     assert!(error.contains("sign in"), "{error}");
+ 
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index c538057..b563cc6 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -2371,22 +2371,23 @@ fn record_adoption(
+ fn remove_adoption_journal(path: &Path) -> std::io::Result<()> {
+     #[cfg(test)]
+     if tests::fail_journal_removal() {
+         return Err(std::io::Error::other("injected journal removal failure"));
+     }
+     std::fs::remove_file(path)
+ }
+ 
+ /// The mode, object and stage of the index entry for one literal path.
+ fn staged_entry(git: &Git, path: &str) -> Result<Option<(String, String, u32)>, ActionError> {
+-    let literal = format!(":(literal){path}");
+-    let output = git.output(&["ls-files", "--stage", "-z", "--", &literal])?;
++    // Bounded Git commands add `--literal-pathspecs`; asking for the same explicit rule here
++    // makes the lookup identical on both handles and keeps magic characters literal.
++    let output = git.output(&["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path])?;
+     if !output.status.success() {
+         return Err(ActionError::Git(GitError::Repository(
+             "`git ls-files` failed".into(),
+         )));
+     }
+     let mut found = None;
+     for field in output.stdout.split(|byte| *byte == 0) {
+         if field.is_empty() {
+             continue;
+         }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 6697403..99aee18 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -317,20 +317,89 @@ thread_local! {
+ pub(crate) fn set_test_facts_disabled(disabled: bool) {
+     TEST_FACTS_DISABLED.with(|value| value.set(disabled));
+ }
+ #[cfg(any(test, feature = "test-support"))]
+ fn test_facts_disabled() -> bool {
+     TEST_FACTS_DISABLED.with(std::cell::Cell::get)
+ }
+ #[cfg(not(any(test, feature = "test-support")))]
+ fn test_facts_disabled() -> bool { false }
+ 
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    /// Host tests: make every blob read report a typed failed Git command.
++    static TEST_FAIL_BLOBS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    /// Host tests: pass this many partial-clone probes, then report a failed Git command.
++    static TEST_FAIL_PARTIAL_CLONE_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
++    /// Host tests: pass this many runs of one Git subcommand, then report a failed command.
++    static TEST_FAIL_COMMAND_AFTER: std::cell::RefCell<Option<(String, usize)>> = const { std::cell::RefCell::new(None) };
++}
++#[cfg(any(test, feature = "test-support"))]
++#[cfg_attr(not(test), allow(dead_code))]
++pub(crate) fn set_test_fail_blobs(fail: bool) {
++    TEST_FAIL_BLOBS.with(|value| value.set(fail));
++}
++#[cfg(any(test, feature = "test-support"))]
++#[cfg_attr(not(test), allow(dead_code))]
++pub(crate) fn set_test_fail_partial_clone_after(passes: usize) {
++    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|value| value.set(Some(passes)));
++}
++#[cfg(any(test, feature = "test-support"))]
++#[cfg_attr(not(test), allow(dead_code))]
++pub(crate) fn set_test_fail_command_after(command: &str, passes: usize) {
++    TEST_FAIL_COMMAND_AFTER.with(|value| *value.borrow_mut() = Some((command.to_owned(), passes)));
++}
++#[cfg(any(test, feature = "test-support"))]
++fn take_test_blob_failure() -> Option<GitError> {
++    TEST_FAIL_BLOBS.with(|fail| fail.get()).then(|| injected_read_failure("cat-file blob"))
++}
++#[cfg(any(test, feature = "test-support"))]
++fn take_test_partial_clone_failure() -> Option<GitError> {
++    TEST_FAIL_PARTIAL_CLONE_AFTER.with(|remaining| match remaining.get() {
++        Some(0) => {
++            remaining.set(None);
++            Some(injected_read_failure("config --get extensions.partialclone"))
++        }
++        Some(passes) => {
++            remaining.set(Some(passes - 1));
++            None
++        }
++        None => None,
++    })
++}
++#[cfg(any(test, feature = "test-support"))]
++fn take_test_command_failure<S: AsRef<OsStr>>(args: &[S]) -> Option<GitError> {
++    let matches = |name: &str| args.iter().any(|arg| arg.as_ref() == OsStr::new(name));
++    TEST_FAIL_COMMAND_AFTER.with(|failure| {
++        let mut failure = failure.borrow_mut();
++        let (command, passes) = failure.as_mut()?;
++        if !matches(command.as_str()) {
++            return None;
++        }
++        if *passes == 0 {
++            let command = command.clone();
++            *failure = None;
++            return Some(injected_read_failure(&format!("read {command}")));
++        }
++        *passes -= 1;
++        None
++    })
++}
++#[cfg(any(test, feature = "test-support"))]
++fn injected_read_failure(command: &str) -> GitError {
++    GitError::Failed {
++        command: command.into(),
++        status: Some(128),
++        stderr: "injected read failure".into(),
++    }
++}
++
+ /// Configuration that makes a repository untrusted for Work Items writes. It can run a program
+ /// or rewrite content, and any scope the repository controls (`local`, `worktree`, or a scope we
+ /// do not recognize) is refused.
+ pub(super) const UNSAFE_WRITE_CONFIG: &str = r"^(filter\..*|merge\..*|core\.hooksPath)$";
+ 
+ /// Configuration that can run a program while Work Items inspects or writes a checkout.
+ pub(super) const UNSAFE_CHECKOUT_CONFIG: &str =
+     r"^(filter\..*\.(clean|smudge|process)|core\.fsmonitor)$";
+ 
+ /// Configuration that can run a program inside a scratch comparison checkout.
+@@ -516,20 +585,24 @@ impl Git {
+         if !output.status.success() {
+             return Err(git_failed(display_command(args), &output));
+         }
+         Ok(String::from_utf8_lossy(&output.stdout)
+             .trim_end()
+             .to_string())
+     }
+ 
+     /// Run a command and return its complete output without judging the status.
+     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
++        #[cfg(any(test, feature = "test-support"))]
++        if let Some(error) = take_test_command_failure(args) {
++            return Err(error);
++        }
+         if let Some(budget) = &self.history_budget {
+             let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
+             budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
+             #[cfg(any(test, feature = "test-support"))]
+             {
+                 let cost = test_spawn_cost();
+                 if !cost.is_zero() {
+                     budget.simulated += cost;
+                     if Instant::now() + budget.simulated >= budget.until {
+                         return Err(GitError::ReadLimited);
+@@ -690,20 +763,24 @@ impl Git {
+         let output = self.output(&["cat-file", "blob", object])?;
+         if !output.status.success() || output.stdout.len() as u64 != size {
+             return Err(git_failed("cat-file blob", &output));
+         }
+         Ok(output.stdout)
+     }
+ 
+     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
+     /// on a path that promises not to fetch, even on the supported Git floor.
+     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
++        #[cfg(any(test, feature = "test-support"))]
++        if let Some(error) = take_test_partial_clone_failure() {
++            return Err(error);
++        }
+         if !test_facts_disabled() && let Some(answer) = *self.facts.partial_clone.lock()
+             .map_err(|_| GitError::Repository("the repository facts cache is unavailable".into()))?
+         {
+             return Ok(answer);
+         }
+         let extension = self.output(&["config", "--get", "extensions.partialclone"])?;
+         let remotes = self.output(&["config", "--bool", "--get-regexp", r"^remote\..*\.promisor$"])?;
+         if !matches!(extension.status.code(), Some(0 | 1)) || !matches!(remotes.status.code(), Some(0 | 1)) {
+             return Err(GitError::Repository("could not verify the repository's partial clone configuration".into()));
+         }
+@@ -975,20 +1052,24 @@ impl Git {
+         let output = self.output(&["cat-file", "blob", object])?;
+         if output.status.success() {
+             Ok(Some(output.stdout))
+         } else {
+             Ok(None)
+         }
+     }
+ 
+     /// Read a blob from a revision and path. Returns `None` when the path does not exist there.
+     pub fn blob(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
++        #[cfg(any(test, feature = "test-support"))]
++        if let Some(error) = take_test_blob_failure() {
++            return Err(error);
++        }
+         let spec = format!("{revision}:{path}");
+         let output = self.output(&["cat-file", "blob", &spec])?;
+         if output.status.success() {
+             Ok(Some(output.stdout))
+         } else {
+             Ok(None)
+         }
+     }
+ 
+     /// The tree id of a commit.
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index d16e2cf..5e6c910 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -2513,66 +2513,102 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+         match store.git().is_partial_clone() {
+             Ok(false) => {}
+             Ok(true) => {
+                 view.error = Some(PageError::new(
+                     Situation::ProjectUnusable,
+                     "reading activity requires a complete local repository, not a partial clone",
+                 ));
+                 return view;
+             }
+             Err(error) => {
+-                view.error = Some(PageError::of_git(&error));
++                view.error = Some(PageError::of_git_read(&error));
+                 return view;
+             }
+         }
+         view.definition = found.item.clone();
+         if view.definition.as_ref().is_some_and(|item| item.kind == "goal") {
+-            view.requirement_models = panel_definition::requirement_models(store.git(), &found.tip)
+-                .unwrap_or_default();
+-            view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+-                .err().map(|error| PageError::of_work_items_read(&error));
+-            view.volume_requirement = panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id)
+-                .ok().flatten();
++            match panel_definition::requirement_models(store.git(), &found.tip) {
++                Ok(models) => view.requirement_models = models,
++                Err(error) if view.requirement_error.is_none() => {
++                    view.requirement_error = Some(PageError::of_git_read(&error));
++                }
++                Err(_) => {}
++            }
++            if view.requirement_error.is_none() {
++                view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
++                    .err().map(|error| PageError::of_work_items_read(&error));
++            }
++            match panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id) {
++                Ok(requirement) => view.volume_requirement = requirement,
++                Err(error) => {
++                    if view.error.is_none() {
++                        view.error = Some(PageError::of_work_items_read(&error));
++                    }
++                }
++            }
+         }
+         if writable {
+-            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
++            match panel_definition::edit_target(store.git(), discovery) {
++                Ok(target) => view.edit_target = target,
++                // A checkout that cannot take the edit (for example the task branch is open in
++                // another worktree) is a true absence, not a failed read.
++                Err(super::WorkItemsError::Action(super::ActionError::Verification(_))) => {}
++                Err(error) => {
++                    if view.error.is_none() {
++                        view.error = Some(PageError::of_work_items_read(&error));
++                    }
++                }
++            }
+         }
+         // These remain owner probes: each is one command under its own 1 s/1 budget.
+         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
+-        view.delivery_targets = store.git().final_probe().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+-            .filter(|(reference, _)| is_panel_destination(reference))
+-            .map(|(reference, tip)| DeliveryTarget {
+-                open: checked_out.as_deref() == Some(reference.as_str()),
+-                reference,
+-                tip,
+-            }).collect();
++        match store.git().final_probe().refs(&["refs/heads"]) {
++            Ok(refs) => {
++                view.delivery_targets = refs.into_iter()
++                    .filter(|(reference, _)| is_panel_destination(reference))
++                    .map(|(reference, tip)| DeliveryTarget {
++                        open: checked_out.as_deref() == Some(reference.as_str()),
++                        reference,
++                        tip,
++                    }).collect();
++            }
++            Err(error) => {
++                if view.error.is_none() {
++                    view.error = Some(PageError::of_git_read(&error));
++                }
++            }
++        }
+         match store.events_at(&discovery.id, &found.tip) {
+             Ok(mut events) => {
+                 for event in &mut events {
+                     check::label_git_check(event);
+                     if event.kind == "goal_closure" {
+                         event.extra.insert("actor_provenance".into(), "reported_unverified".into());
+                     }
+                 }
+                 view.events = events;
+             }
+-            Err(error) => view.error = Some(PageError::of_store_read(&error)),
++            Err(error) => {
++                if view.error.is_none() {
++                    view.error = Some(PageError::of_store_read(&error));
++                }
++            }
+         }
+     }
+     view
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use super::super::panel_compare::contributions;
+-    use crate::work_items::{Git, test_support::scratch_repo};
++    use crate::work_items::{Action, Git, test_support::scratch_repo};
+     use std::time::Duration;
+ 
+     /// The keys the page declares for one interface (optionally one nested
+     /// field object), parsed from the same host.ts the Tickets page ships.
+     fn host_declared_keys(interface: &str, field: Option<&str>) -> Vec<String> {
+         let host = std::fs::read_to_string(concat!(
+             env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/host.ts"
+         )).unwrap();
+         let start = host.find(&format!("export interface {interface} {{")).unwrap();
+         let mut open = host[start..].find('{').unwrap() + start;
+@@ -3169,20 +3205,115 @@ mod tests {
+         assert_eq!(snapshot["detail"]["contributionsPending"], false, "{snapshot}");
+         assert_eq!(snapshot["detail"]["contributionsError"], serde_json::Value::Null, "{snapshot}");
+         assert_eq!(snapshot["detail"]["contributions"].as_array().map(Vec::len), Some(1), "{snapshot}");
+         assert_eq!(snapshot["detail"]["contributions"][0]["label"], "Alice", "{snapshot}");
+         assert_eq!(snapshot["checkoutPending"], false, "{snapshot}");
+         assert_eq!(snapshot["checkoutError"], serde_json::Value::Null, "{snapshot}");
+         assert!(snapshot["checkout"].is_object(), "{snapshot}");
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn a_failed_definition_read_is_a_read_error_without_recovery() {
++        let (root, git, _task) = work_items_repo();
++        let head = git.resolve("HEAD").unwrap();
++        let tracked = git.text(&["status", "--porcelain", "--untracked-files=no"]).unwrap();
++        let design = std::fs::read(root.join("Bracket.sc")).unwrap();
++        // A real project fixture whose definition read fails as a typed Git command failure.
++        crate::work_items::git::set_test_fail_blobs(true);
++        let mut panel = Panel::default();
++        panel.root = Some(root.clone());
++        panel.read(Some("t01"));
++        crate::work_items::git::set_test_fail_blobs(false);
++        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++        let failed = snapshot["detail"]["locations"].as_array().unwrap().iter()
++            .find(|location| location["error"].is_object()).expect("the failed read is shown");
++        assert_eq!(failed["error"]["situation"], "unknown", "{snapshot}");
++        assert_eq!(failed["error"]["action"], "retry_read", "{snapshot}");
++        assert_eq!(failed["error"]["refusal"], serde_json::Value::Null, "{snapshot}");
++        assert_eq!(git.resolve("HEAD").unwrap(), head, "the failed read changed the tip");
++        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), design, "the failed read changed the design");
++        assert_eq!(git.text(&["status", "--porcelain", "--untracked-files=no"]).unwrap(), tracked);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_failed_partial_clone_probe_is_a_read_error_without_recovery() {
++        let (root, git, _task) = work_items_repo();
++        let head = git.resolve("HEAD").unwrap();
++        let design = std::fs::read(root.join("Bracket.sc")).unwrap();
++        crate::work_items::git::set_test_facts_disabled(true);
++        // The store admission and the writable probe pass; the detail's own probe fails.
++        crate::work_items::git::set_test_fail_partial_clone_after(2);
++        let mut panel = Panel::default();
++        panel.root = Some(root.clone());
++        panel.read(Some("t01"));
++        crate::work_items::git::set_test_fail_partial_clone_after(usize::MAX);
++        crate::work_items::git::set_test_facts_disabled(false);
++        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++        assert_eq!(snapshot["detail"]["error"]["situation"], "unknown", "{snapshot}");
++        assert_eq!(snapshot["detail"]["error"]["action"], "retry_read", "{snapshot}");
++        assert_eq!(git.resolve("HEAD").unwrap(), head, "the failed read changed the tip");
++        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), design, "the failed read changed the design");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_failed_destination_probe_is_shown_instead_of_an_empty_list() {
++        let (root, _git, _task) = work_items_repo();
++        let store = WorkItems::open(&root).unwrap();
++        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
++        crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
++        let view = detail(&store, &discovery, true);
++        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
++        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
++        assert!(view.delivery_targets.is_empty());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_failed_requirement_model_probe_is_shown_instead_of_an_empty_picker() {
++        let root = scratch_repo();
++        let design_path = root.join("Bracket.sc");
++        std::fs::write(&design_path, b"fixture design\n").unwrap();
++        crate::project::attach(&design_path).unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "-A"]).unwrap();
++        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
++        let tree = git.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
++        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
++        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
++        let store = WorkItems::open(&root).unwrap();
++        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
++        crate::work_items::git::set_test_fail_command_after("ls-tree", 0);
++        let view = detail(&store, &discovery, true);
++        assert!(view.requirement_models.is_empty());
++        assert_eq!(view.requirement_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
++        assert_eq!(view.requirement_error.as_ref().map(PageError::action), Some(Action::RetryRead));
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_failed_edit_target_probe_is_shown_instead_of_silent_absence() {
++        let (root, _git, _task) = work_items_repo();
++        let store = WorkItems::open(&root).unwrap();
++        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
++        crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
++        let view = detail(&store, &discovery, true);
++        assert!(view.edit_target.is_none());
++        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
++        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {
+         let path = std::env::temp_dir().join(format!("intcad-panel-worktree-{}-{tag}", format::new_id()));
+         let path = path.to_string_lossy().into_owned();
+         let mut args = vec!["worktree", "add", "--quiet"];
+         if detached {
+             args.push("--detach");
+         }
+         args.push(&path);
+         args.push(revision);
+         git.text(&args).unwrap();
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 4c95575..e273eb1 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -677,21 +677,21 @@ impl WorkItems {
+                     error: Some(error.to_string()),
+                     error_situation: super::Situation::ProjectUnusable,
+                 },
+             },
+             Err(error) => Found {
+                 ref_name: ref_name.into(),
+                 tip: tip.into(),
+                 source,
+                 item: None,
+                 error: Some(error.to_string()),
+-                error_situation: super::Situation::of_git(&error),
++                error_situation: super::Situation::of_git_read(&error),
+             },
+         }
+     }
+ 
+     /// One item, when its tips agree. Different tips are an explicit error, not a silent choice.
+     pub fn load(&self, id: &str) -> Result<Found, StoreError> {
+         format::safe_id(id)?;
+         let discoveries = self.discover()?;
+         let Some(discovery) = discoveries.into_iter().find(|discovery| discovery.id == id) else {
+             return Err(StoreError::Missing(id.into()));
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 9957584..e4b1392 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -2724,20 +2724,25 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     }
+     let review = goal::Operation::from_wire(kind);
+     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+         return Err("unknown Tickets review action".into());
+     }
+     if let Some(operation) = contribution::Operation::from_wire(kind) {
+         let result = contribution::receive(app, ctx, operation, &action);
+         ctx.request_repaint();
+         return result;
+     }
++    if kind == "ticket_work_items_record_inspect" {
++        // The banner's Recover/Inspect action is an explicit recovery request: its scan may
++        // resolve an unfinished journal before the read-only worker lists the saved bytes.
++        app.tickets.work_items_record.admit_recovery = true;
++    }
+     observe_work_items(app);
+     if let Some(operation) = review {
+         let result = goal::receive(app, ctx, operation, &action);
+         answer(app, (n, ask, result.is_ok()));
+         ctx.request_repaint();
+         return result;
+     }
+     if kind.starts_with("ticket_work_items_snapshot_") || kind.starts_with("ticket_work_items_result_") {
+         let result = snapshot::receive(app, ctx, action);
+         ctx.request_repaint();
+@@ -3037,26 +3042,26 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+                     // banner. A snapshot keeps its pinned comparison open, only rereading the rest.
+                     if app.tickets.work_items.snapshot().is_none() {
+                         app.tickets.seen = None;
+                         refresh(app);
+                         work_items_record::changed(app);
+                         true
+                     } else if app.tickets.work_items.refresh(context) {
+                         snapshot::dismiss(&mut app.tickets);
+                         goal::after_refresh(&mut app.tickets);
+                         contribution::after_refresh(&mut app.tickets);
+-                        work_items_record::changed(app);
++                        work_items_record::refresh(app);
+                         true
+                     } else {
+-                        // A stale context or an open comparison refuses the full reread, but the
+-                        // banner is still read again and the page keeps its current view.
+-                        work_items_record::changed(app);
++                        // A stale context or an open comparison refuses the full reread. It is
++                        // still a rejected read retry: do not invalidate the banner scan or
++                        // dismiss a pending decision, and never let it admit recovery.
+                         false
+                     }
+                 }
+                 _ => app.tickets.work_items.close(context),
+             };
+             accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
+         }
+         "ticket_work_items_read_retry" => {
+             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+             let comparison = action.get("comparison").and_then(serde_json::Value::as_str).unwrap_or_default();
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index b2064e1..2a783e1 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -186,41 +186,61 @@ pub struct State {
+     /// A checked-out publication this scan finished or restored.
+     pub recovered: Option<RecoveryNotice>,
+     /// When a scan first found a save or load still writing.
+     pub(crate) deferred_since: Option<std::time::Instant>,
+     /// The root the wait belongs to; a project change resets it.
+     pub(crate) deferred_root: Option<PathBuf>,
+     /// The page's visible wait, or `None` when no scan is deferred.
+     pub wait: Option<RecoveryWait>,
+     /// The signed-in Recover anyway action asked to run despite the writer.
+     pub(crate) force_recovery: bool,
++    /// The first checkout scanned in this state. Only this project-open scan may resolve an
++    /// interrupted journal or an abandoned writer marker without an explicit Recover.
++    pub(crate) initial_root: Option<PathBuf>,
++    /// The page's next message is an explicit recovery request (its Recover/Inspect action), so
++    /// the scan that precedes that dispatch may resolve an interrupted journal.
++    pub(crate) admit_recovery: bool,
+     /// The page's Recover action after an incomplete publication, running on a worker.
+     pub recovering: Option<RecoveryRun>,
+     /// The page's Inspect action, reading the reported blobs on a worker.
+     pub inspecting: Option<InspectRun>,
+     /// The page's lock Recover action, proving and retiring a writer marker on a worker.
+     pub locking: Option<LockRun>,
+     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
+     #[cfg(feature = "test-support")]
+     pub test_recovery: Option<Vec<Recovery>>,
+ }
+ 
+-/// Read the banner again after a save recorded, a recovery ran, or the project changed.
++/// Read the banner again after a save recorded, a recovery ran, or the project changed. A
++/// data-changing event invalidates the pending decisions its scan produced.
+ pub fn changed(app: &mut SolveApp) {
+     app.tickets.work_items_record.scanned = None;
+     app.tickets.work_items_record.inspect = None;
+     app.tickets.work_items_record.restore_confirm = None;
+     app.tickets.work_items_record.discard_confirm = None;
++    // The event that triggers this rescan is an admitted write or a project change, not a
++    // read retry. Its scan may resolve a journal or marker that write left behind.
++    app.tickets.work_items_record.admit_recovery = true;
++}
++
++/// Read the banner again for a read retry or panel refresh. This is not a write: pending
++/// restore/discard decisions stay visible, and recovery is not admitted by the rescan.
++pub fn refresh(app: &mut SolveApp) {
++    app.tickets.work_items_record.scanned = None;
++    app.tickets.work_items_record.inspect = None;
+ }
+ 
+ /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
+ pub fn tick(app: &mut SolveApp) {
++    // The explicit Recover/Inspect message admits the scan that precedes its dispatch. Take it
++    // here so a tick that cannot scan never leaves a stale admission for a later read retry.
++    let admit_recovery = std::mem::take(&mut app.tickets.work_items_record.admit_recovery);
+     poll_background(app);
+     if app.tickets.work_items.snapshot().is_none() {
+         clear(&mut app.tickets.work_items_record);
+         return;
+     }
+     let Some(root) = crate::tickets::root(app) else {
+         clear(&mut app.tickets.work_items_record);
+         return;
+     };
+     let key = format!(
+@@ -267,74 +287,102 @@ pub fn tick(app: &mut SolveApp) {
+         state.wait = Some(RecoveryWait {
+             waiting: true,
+             can_force: since.elapsed() >= std::time::Duration::from_secs(30),
+         });
+         return;
+     }
+     app.tickets.work_items_record.deferred_since = None;
+     app.tickets.work_items_record.wait = None;
+     app.tickets.work_items_record.force_recovery = false;
+     app.tickets.work_items_record.scanned = Some(key);
+-    // A rescan, including a project/root change with the same archive id, invalidates a
+-    // confirmation whose digests came from the previous scan.
+-    app.tickets.work_items_record.restore_confirm = None;
++    // A read rescan keeps pending restore/discard decisions. They are cleared only when the
++    // scan is invalidated by a write or a project change, and are revalidated below otherwise.
+     app.tickets.work_items_record.inspect = None;
+     app.tickets.work_items_record.manual.clear();
+     app.tickets.work_items_record.error = None;
+     app.tickets.work_items_record.lock = None;
+     let state = &mut app.tickets.work_items_record;
+     let store = match WorkItems::open(&root) {
+         Ok(store) => store,
+-        Err(_) => {
++        Err(error) => {
+             state.paths.clear();
++            state.error = Some(PageError::of_store_read(&error));
+             return;
+         }
+     };
+     let git = store.git();
+-    let journals = journal_exists(git);
++    let (journals, journal_error) = match journal_exists(git) {
++        Ok(found) => (found, None),
++        Err(error) => (false, Some(PageError::new(
++            Situation::Unknown,
++            format!("the saved-changes journal could not be read: {error}"),
++        ))),
++    };
++    if let Some(error) = journal_error.as_ref() {
++        state.error = Some(error.clone());
++    }
++    // Only the first scan for this checkout is a project open, which may resolve an interrupted
++    // journal. Later scans are reads: a journal or abandoned lock that appeared since the last
++    // scan waits for an explicit Recover. The page's own Recover/Inspect dispatch admits one scan.
++    let first_scan = state.initial_root.as_deref() != Some(root.as_path());
++    if first_scan {
++        state.initial_root = Some(root.clone());
++    }
++    let admitted = first_scan || admit_recovery;
+     // A marker without a journal is a writer that exited after taking the lock and before it
+     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
+     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
+     let mut lock = match Lock::presence(git) {
+         Ok(Presence::None) => None,
+         Ok(Presence::Live { pid }) => Some(LockNotice { pid, error: None }),
+         Ok(Presence::Stale { pid }) => {
+             if journals {
+                 Some(LockNotice { pid, error: None })
+-            } else {
++            } else if let Some(error) = journal_error.clone() {
++                // An unread journal directory is a read failure, not proof that there is no
++                // journal. Recovery must not run over a state the page could not read.
++                Some(LockNotice { pid, error: Some(error) })
++            } else if admitted {
+                 match store.recover() {
+                     Ok(_) => None,
+                     Err(error) => {
+                         let error = PageError::of_store(&error);
+                         state.error = Some(error.clone());
+                         Some(LockNotice { pid, error: Some(error) })
+                     }
+                 }
++            } else {
++                // A stale marker found by a later scan is shown for explicit recovery.
++                Some(LockNotice { pid, error: None })
+             }
+         }
+         Err(error) => {
+             let error = PageError::new(Situation::Busy, error.to_string());
+             state.error = Some(error.clone());
+             Some(LockNotice { pid: None, error: Some(error) })
+         }
+     };
++    if lock.is_none() && journals && !admitted {
++        // A journal without a marker still needs the person's explicit Recover after a read.
++        lock = Some(LockNotice { pid: None, error: None });
++    }
+     #[cfg(feature = "test-support")]
+     let injected = state.test_recovery.take();
+     #[cfg(not(feature = "test-support"))]
+     let injected: Option<Vec<Recovery>> = None;
+     let journals = journals || injected.is_some();
+     // Resolve an interrupted adoption before listing: a journal from a crash between save and
+     // record must not hide the saved bytes, and a journal that already committed must not leave
+     // a second record for the person to make. With no journal this only reads a directory.
+     let recovered = if let Some(outcomes) = injected {
+         outcomes
+-    } else if journals {
++    } else if journals && admitted {
+         match store.recover() {
+             Ok(outcomes) => {
+                 lock = None;
+                 outcomes
+             }
+             Err(error) => {
+                 let error = PageError::of_store(&error);
+                 state.error = Some(error.clone());
+                 if let Some(notice) = lock.as_mut() {
+                     notice.error = Some(error);
+@@ -372,29 +420,30 @@ pub fn tick(app: &mut SolveApp) {
+             state.error.get_or_insert_with(|| PageError::of_git_read(&error));
+             Vec::new()
+         }
+     };
+     if !reload_paths.is_empty() {
+         crate::tickets::queue_reload_paths(app, &root, reload_paths);
+     }
+ }
+ 
+ /// Whether an unfinished action journal waits for recovery. Reading it must not create the
+-/// private state directories (a plain project open stays read-only).
+-fn journal_exists(git: &Git) -> bool {
++/// private state directories (a plain project open stays read-only). A directory this cannot
++/// read is an error, never proof that no journal exists.
++fn journal_exists(git: &Git) -> Result<bool, std::io::Error> {
+     let directory = git.git_dir().join("intcad-work-items").join("journal");
+     match std::fs::read_dir(directory) {
+-        Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
++        Ok(entries) => Ok(entries.filter_map(Result::ok).any(|entry| {
+             entry.path().extension().is_some_and(|extension| extension == "json")
+-        }),
+-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+-        Err(_) => true,
++        })),
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
++        Err(error) => Err(error),
+     }
+ }
+ 
+ /// Take up the typed recovery outcomes: list preserved directories, name a finished or restored
+ /// checked-out publication, and return the files its owner must reload.
+ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Option<RecoveryNotice>, Vec<String>) {
+     let mut notice = RecoveryNotice::default();
+     let mut reload_paths = Vec::new();
+     for outcome in outcomes {
+         match outcome {
+@@ -427,20 +476,22 @@ pub(crate) fn recovery_reload_paths(outcomes: &[Recovery]) -> Vec<String> {
+     }
+     paths
+ }
+ 
+ fn clear(state: &mut State) {
+     state.scanned = None;
+     state.recovered = None;
+     state.deferred_since = None;
+     state.wait = None;
+     state.force_recovery = false;
++    state.initial_root = None;
++    state.admit_recovery = false;
+     state.paths.clear();
+     state.manual.clear();
+     state.archives.clear();
+     state.restore_confirm = None;
+     state.discard_confirm = None;
+     state.inspect = None;
+     state.error = None;
+     state.owner_errors.clear();
+     state.lock = None;
+ }
+@@ -915,27 +966,32 @@ const BACKGROUND_READ_SECONDS: u64 = 60;
+ 
+ /// One worker's read-only Inspect: list what is still unrecorded and show each path's base and
+ /// current blob. An unfinished journal is refused, never resolved by this read-only action.
+ fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
+     let work = || -> Result<(Vec<String>, Vec<InspectEntry>), PageError> {
+         let store = WorkItems::open_bounded(
+             root,
+             std::time::Instant::now() + std::time::Duration::from_secs(BACKGROUND_READ_SECONDS),
+             BACKGROUND_READ_COMMANDS,
+         )
+-        .map_err(|error| PageError::of_store(&error))?;
++        .map_err(|error| PageError::of_store_read(&error))?;
+         let git = store.git();
+-        if journal_exists(git) {
+-            return Err(PageError::refused(
++        match journal_exists(git) {
++            Ok(true) => return Err(PageError::refused(
+                 RefusalReason::TryAgain,
+                 "recover the unfinished saved change before inspecting the saved changes",
+-            ));
++            )),
++            Ok(false) => {}
++            Err(error) => return Err(PageError::new(
++                intcad_project::work_items::Situation::Unknown,
++                format!("the saved-changes journal could not be read: {error}"),
++            )),
+         }
+         let paths = try_unrecorded_changes(git).map_err(|error| PageError::of_git_read(&error))?;
+         if paths.is_empty() {
+             return Ok((paths, Vec::new()));
+         }
+         let branch = git.branch().map_err(|error| PageError::of_git_read(&error))?;
+         let base = git
+             .resolve(&format!("refs/heads/{branch}"))
+             .map_err(|error| PageError::of_git_read(&error))?;
+         let mut entries = Vec::with_capacity(paths.len());

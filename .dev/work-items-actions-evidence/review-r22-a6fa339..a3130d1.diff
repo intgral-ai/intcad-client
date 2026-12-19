@@ -1,0 +1,1864 @@
+a3130d1a chore(sources): refresh R22 runner and exit fix hashes
+ca437beb fix(loader): own file arguments before consuming admission
+c2f3d81c fix(control): enforce the record hold at execution and release on exit
+251dbd2a test(control): pin runner backstop and exit disposal regressions
+ desktop/SOURCES.tsv                                |  30 +--
+ .../src/assistant_ticket_writes_tests.rs           |  72 +++++++
+ desktop/apps/solidcraft/src/main.rs                |   7 +-
+ desktop/crates/mcp/src/account.rs                  |  35 ++-
+ desktop/crates/mcp/src/server.rs                   |   3 +
+ desktop/crates/mcp/src/ticket_tools.rs             |  26 ++-
+ desktop/crates/mcp/src/tools.rs                    |   3 +
+ desktop/crates/mcp/tests/ticket_write_hold.rs      |  48 +++++
+ .../crates/ui-egui/src/agent_chat/host_bridge.rs   |   4 +-
+ desktop/crates/ui-egui/src/agent_chat/review.rs    |  59 +++--
+ desktop/crates/ui-egui/src/agent_cursor.rs         |  28 +++
+ desktop/crates/ui-egui/src/control.rs              | 238 ++++++++++++++++++---
+ desktop/crates/ui-egui/src/control_job.rs          |  26 ++-
+ desktop/crates/ui-egui/src/execution_guard.rs      |  47 ++++
+ desktop/crates/ui-egui/src/file_load.rs            |   8 +-
+ desktop/crates/ui-egui/src/lib.rs                  |  33 ++-
+ 16 files changed, 580 insertions(+), 87 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 4adfae77..c8a6fa3f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -7,21 +7,21 @@ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc5
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	dd5e918af736c4758555ad56130fc8d053292dbe72d9ebb03aebb6e990e8320d	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state; Client #101 Work Items page goal hooks and page-load reset
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/device_lost.rs	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	126b062a79a19566436cd1788a88612c55ad5f8a1a1f09a97650ce449bdb0a0e	derived	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/keyring_store.rs	ed2c7cd3f393ce6f68273ec32ee0efb7f6a4f14c660a90643799ee49d9bbb0a1	ed2c7cd3f393ce6f68273ec32ee0efb7f6a4f14c660a90643799ee49d9bbb0a1	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/main.rs	ceeb30d9aa5dc27a0142e3bca1352e9f69746a467b80fc84a43721d8be4e4664	ffa266aaf6c132e7ed3a5f696555a9d782944d170f18c89d57c80666371dad3a	derived	first-party production source; repo MIT OR Apache-2.0
++apps/solidcraft/src/main.rs	ceeb30d9aa5dc27a0142e3bca1352e9f69746a467b80fc84a43721d8be4e4664	3101cadd490ff7fcb7631b986f52ce3f21388308a6daf22df18041369111f9ea	derived	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_crash.rs	23cc73974674b5ecaa03495c72079a4720595b67302fe31993dfd7ecb139a01a	23cc73974674b5ecaa03495c72079a4720595b67302fe31993dfd7ecb139a01a	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_crash_macos.rs	f63468780a4bad85b20e81f3a5925f1e20325144d44a932eeb81685e3402c9bf	f63468780a4bad85b20e81f3a5925f1e20325144d44a932eeb81685e3402c9bf	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_frame.rs	617494d86cfa4753e2f872a85a668ca9b2cc7ea1ceb797315652c625883f740f	617494d86cfa4753e2f872a85a668ca9b2cc7ea1ceb797315652c625883f740f	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_menu.rs	0a53c76414475cdcdcef5589475ed2a7a9ba1433f96376e5546b1ac20c990c8f	0a53c76414475cdcdcef5589475ed2a7a9ba1433f96376e5546b1ac20c990c8f	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/nav_bridge.rs	a64a489dfb26237b4103e3bd6e1476b0866664bbfd4c802a1bb6d60f35ebb584	a64a489dfb26237b4103e3bd6e1476b0866664bbfd4c802a1bb6d60f35ebb584	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/open_documents.rs	33f0d6fd4326d9f0a3b9d6b2d8d7f872c04e35836ffec4196c2f1be1ebebfa90	33f0d6fd4326d9f0a3b9d6b2d8d7f872c04e35836ffec4196c2f1be1ebebfa90	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/runtime_assent.rs	84b8686600a232c253f4b91ee9f8e229b8e20deb0973ed74ad35af70c4c586dc	84b8686600a232c253f4b91ee9f8e229b8e20deb0973ed74ad35af70c4c586dc	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/space_mouse/hidraw.rs	239787e1dbedeb4fd6c55be44cab6fbc14171c17d26bd42e53d7f26e7a15ad9e	239787e1dbedeb4fd6c55be44cab6fbc14171c17d26bd42e53d7f26e7a15ad9e	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/space_mouse/spacenavd.rs	3212d86bc5dd36bb490f4d4c68d1f366f5b07b5ec2309aa4310c3dc18c0415a6	3212d86bc5dd36bb490f4d4c68d1f366f5b07b5ec2309aa4310c3dc18c0415a6	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/space_mouse/windows_hid.rs	a05fd2d6df61140b3c745ceb61409731cb89bd5769ef6b9d51852a0d2bb38182	a05fd2d6df61140b3c745ceb61409731cb89bd5769ef6b9d51852a0d2bb38182	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -382,48 +382,48 @@ crates/ui-egui/src/agent_chat/host_ai/artifacts.rs	6da2dcc87f48dc11a3efbfb195914
+ crates/ui-egui/src/agent_chat/host_ai/call.rs	efcc96afb2f5f62eeef225774c02992f3ead39e0087d2db82c577221ee3e25d4	efcc96afb2f5f62eeef225774c02992f3ead39e0087d2db82c577221ee3e25d4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/connections.rs	50ca3f16091b50dcb5ca75eaf1db4821c49ea74532e954896a2193debe070374	50ca3f16091b50dcb5ca75eaf1db4821c49ea74532e954896a2193debe070374	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/continuation.rs	8c24d74e18aeef330a0a3878cc84603afa13fad230c903bd62b3802822af86c5	8c24d74e18aeef330a0a3878cc84603afa13fad230c903bd62b3802822af86c5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/go.rs	efaf8db5030d430c12e8f0ba4fd4d853f7216b0fdfe03d3d5d0c97869ec321bf	efaf8db5030d430c12e8f0ba4fd4d853f7216b0fdfe03d3d5d0c97869ec321bf	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/messages.rs	c0fdbca42633fd33db01f2764de7b66816f5eb23b3d2b85d2a49fcc00f25da3a	c0fdbca42633fd33db01f2764de7b66816f5eb23b3d2b85d2a49fcc00f25da3a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/mod.rs	b05cb379c9fc881d7053076ab89d68af6a3e32b030415f20d7263eefb3c5b072	b05cb379c9fc881d7053076ab89d68af6a3e32b030415f20d7263eefb3c5b072	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/provider.rs	679f62b75f70e10f4509bb9eac3c2163632c907eeaa727260d6cb4557885f3d2	679f62b75f70e10f4509bb9eac3c2163632c907eeaa727260d6cb4557885f3d2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/stream.rs	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/task.rs	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/types.rs	1a5f562bcd6518e44261d22bfd28a0572568aab985bf75194c5a51693473e33b	913ec94ac26a8eb09728dd9450e6ec24c840cd5cb1d842c6d4b8c715a54f9059	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	2637e8905f8c3de28220bee8f85cb14ec4b0b16e6728ef3b8bf0f67bf1f16c32	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	a1a6d9c2e1f06cf0c4fd6c637e6574b7b12d2cceb0780b2b01efeffef0c09802	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/agent_chat/markdown.rs	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/markdown_view.rs	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9b62239d0a1a68edc6e6d9b74e0af2bdf	6673d29726a87d4bb710ce1e46bef3a1dc19e62bcae1ec49fb4edf57a5a98284	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	a7e622bb22a183b738c5c352e2e511245da5a87bd1f60b805ed709af69c9c66b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	bc4690fbcf68a71db0894c093ddef4fc0c3ecb83edf7d75b3eb9b377cdf90fe4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/paste.rs	d1d48512dc30e7ad07e98003cff056f1b640ae3596dea9afb83fb534fe35d7da	d1d48512dc30e7ad07e98003cff056f1b640ae3596dea9afb83fb534fe35d7da	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/predict.rs	577db7c6a54ede58f187ce6ae26ad611e2f38bbaea56e828a7895ebd0c4df878	6544e7f8c2d56804a641fe31cac1866ff41f3e85135fe501314ef8ec7ff22eb5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/predict_card.rs	14b7ceb4d25fb44f3ee9c5b0395f6b63650085a0a6c0e7c2e893ff8b03e51e05	14b7ceb4d25fb44f3ee9c5b0395f6b63650085a0a6c0e7c2e893ff8b03e51e05	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/predict_panel.rs	73c96b9da1cefc163f893ba09ce56ae80cf139409de58214f41bb2150d2e83ec	73c96b9da1cefc163f893ba09ce56ae80cf139409de58214f41bb2150d2e83ec	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/process.rs	82bfde6a8024379251db3acc24c0b4d760784fc10f803f6eaaf65454c970c5dc	82bfde6a8024379251db3acc24c0b4d760784fc10f803f6eaaf65454c970c5dc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/project_brief.rs	d985e72da936521bd61048e44df4bc56ee998808b60bf97d339131fbac3cc2f1	d985e72da936521bd61048e44df4bc56ee998808b60bf97d339131fbac3cc2f1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/read_file.rs	000a22de818abe1cf0a811b5fc9d2205df6482e80c9fef296b2df9c5101949d1	000a22de818abe1cf0a811b5fc9d2205df6482e80c9fef296b2df9c5101949d1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/review.rs	bbd766a7a45ab964937eee26fa6052c1bf705d2e56c587d68f907d0a99fee310	c036ebbd86bf93a8bd7cb3c0a9f9ccbc39bf554a81d50e9dda4eea67de3fab5c	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/review.rs	bbd766a7a45ab964937eee26fa6052c1bf705d2e56c587d68f907d0a99fee310	4abffb07cb1476976127a44f30ade7aa4e8a94304ef97acdf247f3cb74b75622	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/runtime_client.rs	a3fd6982884583f45ed174304d728f46c5fbb9fe95e055c19e1b03117eab9e77	a3fd6982884583f45ed174304d728f46c5fbb9fe95e055c19e1b03117eab9e77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/runtime_client/worker.rs	68789eae89d6e1034b2382eaee5b741ab47af0c4e22151310b922a995f2a05d7	68789eae89d6e1034b2382eaee5b741ab47af0c4e22151310b922a995f2a05d7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/settings.rs	17650ee16fe424a16d557e6bfeb03d358ee45aeedc909d7c5b7ef995a85ffb3d	306271bc20b4261f52ee5afed1a9177fd6fe8f3df402c8d0601b65438f6d57d7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/skill.rs	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/summary.rs	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/task_runtime.rs	5b9bb9a3c6d38572ef1b003f999ac5ae90308a367b1cf691b4f15d0bbf957d57	3ae0a9f6f1ec6cdc267124a889b25f7b253aa4440e53b34bfa1549be9b2dd0ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	902875d1532b095b528bb1e46a0bf5844700c71bf41479949e5bcae8936afa8f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/words.rs	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_cursor.rs	d86963de4bfb0b83a0c7da278997777817749a876b6722bd836bc06b880248cb	26db1755bc56db1be5e8fb203d61acd2d57a52873dc32911565fe06e7ae0f4b2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/agent_cursor.rs	d86963de4bfb0b83a0c7da278997777817749a876b6722bd836bc06b880248cb	d9a0c1ab5fc018cea8e0d608ca7d5d44f9aa08164a31f00020ab343d841404b1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/ai_connect.rs	15d0fb1b67a3a6ace94c0b48825c26818f3ab2f72d18793bee6b1db2e5160ab8	4f9e5cbcee09b09664ec3f25d491c73bbac9252841c24dd63d318b031acef238	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring
+ crates/ui-egui/src/bidi.rs	de2791554df1a1ad8628df06cb459ba11d86e5794f723f2ade350fdaae7007a9	de2791554df1a1ad8628df06cb459ba11d86e5794f723f2ade350fdaae7007a9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/billing_adapter.rs	a216a5dcdd49ae66225ebbeb94d04ea335228468e862926c1ae733ad6883b261	59839184f7ac4beaa22926051af37bc5bd435cdeaacccfcee8548912b61baec8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/blur.rs	40221d2274b02e9b4438e89da2847522d1f0863e0081fa7197cdd34988a699ef	40221d2274b02e9b4438e89da2847522d1f0863e0081fa7197cdd34988a699ef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/blur.wgsl	f7a81abd37e707bafa9211facf8d370b569caa7048257f1b108e1b354eb8ba3f	f7a81abd37e707bafa9211facf8d370b569caa7048257f1b108e1b354eb8ba3f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/blur_native.rs	ffab3a48cb823142a2b211fe77aef5d9a2739f224547fc691d061b0065d12ba9	ffab3a48cb823142a2b211fe77aef5d9a2739f224547fc691d061b0065d12ba9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/body_gizmo.rs	fc2712ed96b4d9ea96751457d5688f60a188dc91a8e85ecfce76a6680029bd97	fc2712ed96b4d9ea96751457d5688f60a188dc91a8e85ecfce76a6680029bd97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/bom_panel.rs	3dafb869e8c1dbcdd49db7fe4a664e741821615f46f3807ccb46d04fd4cccf33	3dafb869e8c1dbcdd49db7fe4a664e741821615f46f3807ccb46d04fd4cccf33	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser.rs	e92a6b97ca7ca86aa3971f1d1b50286bfaa550395a4061833c48dc0580e9387f	e92a6b97ca7ca86aa3971f1d1b50286bfaa550395a4061833c48dc0580e9387f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser/features.rs	ea7c0db9d5f1f95c28418f5e9c728bcb159a86b7a80405c322bd3846384993b1	ea7c0db9d5f1f95c28418f5e9c728bcb159a86b7a80405c322bd3846384993b1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -433,22 +433,22 @@ crates/ui-egui/src/browser/range_track.rs	7e888ab436e72faa808d55922bacf1b7398bdf
+ crates/ui-egui/src/browser_cache.rs	013d6ab5a7527e8fc0519036940f09ce7e05398cb7f6a3113e3ca424adf5c853	013d6ab5a7527e8fc0519036940f09ce7e05398cb7f6a3113e3ca424adf5c853	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser_canvas.rs	0cdc9361df991c4a11dc1e0c49ea4ddebcd5401157ad00381a3cd6f1983f75b0	0cdc9361df991c4a11dc1e0c49ea4ddebcd5401157ad00381a3cd6f1983f75b0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser_model.rs	2470692a8d42384236b84182e7f006df48999e4dfe4c35c9f035212f86b6c79c	2470692a8d42384236b84182e7f006df48999e4dfe4c35c9f035212f86b6c79c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser_prompts.rs	7b64b7a21c9823f6b261df5c382e3bb6a9b52282240e4cc5a8cf53e76895ee44	7b64b7a21c9823f6b261df5c382e3bb6a9b52282240e4cc5a8cf53e76895ee44	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/canvas.rs	692d32192c787036918b9c5dd1b585f4a8cafaada1d6e3aae217fe1529174c5c	692d32192c787036918b9c5dd1b585f4a8cafaada1d6e3aae217fe1529174c5c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/cli_link.rs	ab438c89b84d863e50cc0a31b7a437264ad81711462c6cffd7a0fbc06f5e5c2a	ab438c89b84d863e50cc0a31b7a437264ad81711462c6cffd7a0fbc06f5e5c2a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	7447e8dfab8a4aa3bb16ba44e3b7fbad7de71cce335601eca944f39d33b59a1e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+-crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	8a60336a9e04e495a9289c0828ebaa9bb192b129c568d377829ed732362997a8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	d713247cd0ca39be4f4e2ffc98d5974e01754f146d26aa215eac4e0a9b679fac	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	23af292f37e64dc859a78edbb99cac48aa83f641953bf79db836d724ba5ad17f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/delete.rs	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/design_properties.rs	ca7810d1e829ed45cd038c777cea8f96e4a704017af6901282a7a6936125afb3	ca7810d1e829ed45cd038c777cea8f96e4a704017af6901282a7a6936125afb3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dfm_chat.rs	242aed0785308649e7dc3a1bc317484d4e51b1706bb6bdf133fe38f0214be9de	6e11a3a971f0e6e93fc466591b4a46cf72ba1786a150ba745087336a71435c93	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; native private DFM report read only
+ crates/ui-egui/src/dfm_overlay.rs	f19c66d15197b144283f858deb65d23ca2d8acf835ee623492ae57e795f9e3af	f19c66d15197b144283f858deb65d23ca2d8acf835ee623492ae57e795f9e3af	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dfm_review.rs	a5dab56295425f392ec1fc5d4de596806902f87ebf16fa523d6933cb2f8d9aa8	0d73c3682a0071f213c86d5f09e4b277e600ad5b58e4921310bd27e14291f394	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/dialog_column.rs	c0cefa3e574fa5756538c21b1beec5612b6c6819a8f02004831b6bf433a38022	c0cefa3e574fa5756538c21b1beec5612b6c6819a8f02004831b6bf433a38022	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialog_descriptor.rs	4bf7444b1dbeab31481a6b3b6a46cd34506fbd643af40e493259a377a1249a09	4bf7444b1dbeab31481a6b3b6a46cd34506fbd643af40e493259a377a1249a09	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs.rs	0cbf706d0d25df9030d3fa7194e2f73547007f3e1ff2f028b1abb5050582da29	314e8ff76b0b381a40e5e991f82c522821b8203c6bf4bbb08ae427691fc8b9b6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -476,25 +476,25 @@ crates/ui-egui/src/dialogs_trace.rs	35402b96a76e7a0f37d1df8acd1b5256395416570aae
+ crates/ui-egui/src/dialogs_view_dxf.rs	71ad6e80a356d8c4b29887a7d29531bee50e80405f7e6a7653444b356e4465e7	71ad6e80a356d8c4b29887a7d29531bee50e80405f7e6a7653444b356e4465e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dim_view.rs	bbd39932b828e71eed24e56b1fbbe0880f55b6dcbb8f3de9251b9a0d1bda529b	bbd39932b828e71eed24e56b1fbbe0880f55b6dcbb8f3de9251b9a0d1bda529b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dim_view/window.rs	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/display_lod.rs	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	cdbeafd7923c112f83f5e120da47acda47e360dc48c47fc100cd8bc12246ac89	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	51f3005a90259392e537dd64e57d29874f404980be7e7cbfc1664bd64bfe76f4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	dec44aaf0901f7a9fd8b40c36fa22a9f160e20353bd3a0b324308cefb89e99af	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	ee448d8fc79725d16b0458097325d3a7b609d150402e1e28851921e03adc7825	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
++crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	c02492bbe5f3127bc77d9c961126c95584ab0b7d13b7e07651c24cb4ace8771a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/file_picker.rs	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	a5c1c86a799abd0ce5bb80cd127b513b566c3741093d30bf0bec558f08c03c56	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/file_tree_panel.rs	9a7e1ec5da2142b1fd686d8e613a180138ea3b8dc166e822b51692b98a6bb4a5	043079ebb7530b6d015e6796371459e2aeca04be289768ed2b7c7e9ab530090b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/fonts.rs	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame.rs	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_rate.rs	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_watch.rs	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gizmo.rs	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gpu.rs	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/help.rs	bf8605c5ea7f7ff3d49974009cf3642e75124141d2d1d88861f4fcc5063514d3	d2bae9436c03679df33b75d4fb641867cbec9627ce2d429131b9187a628eb580	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring; INT-1501 approved Client-authored attribution wording embeds the shared statement, prefixes the clipboard text, labels the preserved Engine text as historical upstream and keeps the separate GUI notices unchanged
+@@ -509,21 +509,21 @@ crates/ui-egui/src/icons.rs	18c5aae86a1a5775cfabd6f5e5e24e1229de83d2372aa279d4fc
+ crates/ui-egui/src/inference.rs	21cad4bc7bd6d57d977355601347c1c82571f3b1c94d6f85465b0133512ce135	21cad4bc7bd6d57d977355601347c1c82571f3b1c94d6f85465b0133512ce135	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/input_provenance.rs	dfcc2a7356f67e365ebda66afc4e080add4a8879c0abb99ec8e24710dbee4e32	d835353e014fd2e3750a56fc92fe0672fe5b9833e672ac1d9673766c051a4359	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/insert_handles.rs	3894c5c510e06087732a57089e4a675c8a3d387485226b7527119ca585df5ea4	3894c5c510e06087732a57089e4a675c8a3d387485226b7527119ca585df5ea4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/install.rs	fac4f8aa83299118ea0b4edbe5c341eb86df0b6df17edb774e86d60fff3f5f9f	fac4f8aa83299118ea0b4edbe5c341eb86df0b6df17edb774e86d60fff3f5f9f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/issue_report.rs	ed86b302002c798d0fe931a9911a02ef97b054934232500775b50a773ba3432e	603d42dbcbbef8c76288a013e211a39b20c81a3db8077738a8b083cc29766ab2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/issue_report/form.rs	5646ce062e785f9b497f9aa0c7226e7a226f24952ba2d5acf590fee8085a2a77	5646ce062e785f9b497f9aa0c7226e7a226f24952ba2d5acf590fee8085a2a77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a793ae9b10fe953cf1	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a793ae9b10fe953cf1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	16c110e9b3da9d330968b727cf62f96fbe5e33ffe57dcbda56025e6d78d2079b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	6c27198ec9e91574b79d83244dba945070d6bafe8f4834e817a9f2d24f9695c9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mesh_lod.rs	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/messages.rs	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/motion.rs	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mouse_gesture.rs	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/move_preview.rs	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation.rs	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1188,36 +1188,36 @@ crates/dfm-rules/src/sink_rules.rs	88cc6a902abfce7847b9459e8b05f6dd911002768ad46
+ crates/project/Cargo.toml	-	69a253907104a053e961c3693fdc7888154b3d150f63a245dc278abd78a9db1f	locally-authored	Private project crate manifest
+ crates/project/src/lib.rs	-	e1d04b46152fea7686db276050987118b000574a395f9ab4b2a3bfc65579b3e9	locally-authored	Private project module exports; private project command and host state wiring
+ crates/project/tests/ticket_store.rs	-	9075d70a0e9209b3b4eaaf9b78facb2b48027693bb2a2e56948872044a96766b	locally-authored	Original synthetic project-local ticket persistence regression; private project command and host state wiring
+ crates/project/src/command/project.rs	77282fb0dedbd2305bfa6aef994985f4a037826920136e6c33d803ed9f7c9148	e066acccdb692e4f3a0d2ef712dcf5d56a6eb21f52fdd553221ac7a849ed7344	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/project.rs
+ crates/project/src/command/ticket.rs	f5f804c50ccdae715a55ed969a9319bb5d0187689c72c4233c23ccb1b532d88f	081131e04e08ce3c95fa64b69296f11f80eedaf0c4350cb51d8511b897883111	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/ticket.rs
+ crates/project/src/schema/project.rs	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	derived	Approved frozen command or typed schema; source crates/engine/src/schema/project.rs
+ crates/project/src/schema/ticket.rs	2585078f9249d63a5a9280a6a24cc54d6cfdef033f6771156093ccb5b97f28ba	86c85ef653042d64eba2e3c5914354d33e7c71d1272472a41973f2c7b6adde3b	derived	Approved frozen command or typed schema; source crates/engine/src/schema/ticket.rs
+ crates/project/src/command/mod.rs	-	53ca6bd3a128787f368bb756951ed5b8eff6f78a77b67462bf27f5df51f3315a	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
+ crates/project/src/command/ticket_target.rs	-	491464e064d5e8ba5dd93ad99cd17a21548da2dfaf21a0d716f1a3fa2410a835	locally-authored	Private admission target identity precondition; does not authorize writes
+ crates/mcp/Cargo.toml	3290fbd9bb8383b499d141163803016a8236d14e280c76e677d2691f82f1a1fb	e619a83d2424ec314beb50a16e9783561662729ae24620f23041f7e9ed9592c2	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/account.rs	9b3fe74f4c178d061a81106c14f4b11889ec1b3342d29a052a1f8a9b9fdbd233	4468bd43820572bc006140a5fb453c9c068d7d078d928a18fa4b9c6a70dab886	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/account.rs	9b3fe74f4c178d061a81106c14f4b11889ec1b3342d29a052a1f8a9b9fdbd233	9c71d4ccd28a3a426836d0779cc5d54854597af08f054ea1ded8c4f851d56704	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/backend.rs	a810682500f05f81d4f077a3909e4e0ea0ce3942b66ff384765658b1513d1438	16505950fdd016006fb13c08ff4713e3bad4545fbe5a7a59e401e887eb3b4da1	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/document_guard.rs	bf6c826ed43202b0bf13a0eb772e8da60b0696f91af8095cafc6b504db83c1d1	b6d1f5eaf57c2f6f96c2a708ee99ca35b81939b81be644e146dd56ef99710125	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/lib.rs	c7608219f9580eb26b63690c574dc18c6e14bd075d817b84e6aa76d8bbd03ee7	0ef1821cf37431e77bceb5a33df4b1cfa6a2aedc67c381da826a8aa686af3b38	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/server.rs	b955e9cd47f5fabff962a896c60ec2ca2cae128ab921b75e845585ca43ad92a9	044457a89842a2a7de0954d41a8d2ea10ffbb065b3013f9d8cd694dee0055b42	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/server.rs	b955e9cd47f5fabff962a896c60ec2ca2cae128ab921b75e845585ca43ad92a9	38fe274144910506893a7a1c5283ff4cb8e49591284a9e2299a3cf91c05f009f	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/skill_reference.rs	0333c2cafcd27d4ea9356c7ae0023f000aff709ba09cc8e840bb09ff3ff2a0ce	0333c2cafcd27d4ea9356c7ae0023f000aff709ba09cc8e840bb09ff3ff2a0ce	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/ticket_tools.rs	50fa004ded06d207dc2b7cc2ac5406a5ca1076dc3596abab5c339505f829e2a9	00eff04143075b21eb1e3c5296180321b53b3d3bb2880d2664703fef868864fa	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/tools.rs	d3816bb945722a23e3aac25cfccf1d9e2ecf757e22ef738e3c0bb58ef45e3834	dd0206d4bfc1ee82f6d5cabb27c557ea2889ee8896d21000d0f60806b6f99e66	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/ticket_tools.rs	50fa004ded06d207dc2b7cc2ac5406a5ca1076dc3596abab5c339505f829e2a9	a2eb0f7bba63dd24a04c5dea2ffabe5d1d1c675a74f8ffe0ab49b86a40424f9d	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/tools.rs	d3816bb945722a23e3aac25cfccf1d9e2ecf757e22ef738e3c0bb58ef45e3834	34e42026fd96a985d0b0eb4b05a547a31234de4934026997f9bb9d9805075d79	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-checking/SKILL.md	5efe763c6e42f99475b70d0759b2b94c658b021dff55a38e6bf18b0a1529be8a	5efe763c6e42f99475b70d0759b2b94c658b021dff55a38e6bf18b0a1529be8a	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-checking/reference/porting.md	c2614bcbacd5811bb3a7dcd2e0ee984ba2d61f79d07cb4e477b4f301fc0c88d0	c2614bcbacd5811bb3a7dcd2e0ee984ba2d61f79d07cb4e477b4f301fc0c88d0	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-editing/SKILL.md	d8730bbed1c0dd8de8c8602f545c694fd6d78fabad90d864da89f614794ce195	d8730bbed1c0dd8de8c8602f545c694fd6d78fabad90d864da89f614794ce195	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-mechanisms/SKILL.md	cc7320809f96c9a8094529b61a87f1e6802141684d07c3b18883aa3cf59eb790	cc7320809f96c9a8094529b61a87f1e6802141684d07c3b18883aa3cf59eb790	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-mechanisms/reference.md	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/SKILL.md	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/reference.md	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/tests/ticket_write_hold.rs	-	7361556f8c5055fd9266ff76e7cfe88544a2954bcf6fa2543ca2930c6fe2aeed	locally-authored	Synthetic no-forward regression for held native ticket writes
++crates/mcp/tests/ticket_write_hold.rs	-	f6ab6a81d7f919f25aaed73330da07caa0e429a0435834f55b392bb6042208c7	locally-authored	Synthetic no-forward regression for held native ticket writes
+ crates/client-dfm/src/lib.rs	-	502584b91d3409d7a2c4c8239601fd758dacf4580dae4a37157dd607fd605ef3	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 06df3a419a2fcda0b39b17807a222e0edb7a82e58d207e808113b6c98849b957
+ crates/client-dfm/src/dfm.rs	-	c5f6a5b7d7dcd0ac65d04d208c38369b1ef6f9750e7fe18ed1bc25f1e6769615	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6563d665ed862f59311e1eda34105403d08829737e3fdfbc145a92b0f69020d7; removed one trailing blank line
+ crates/client-dfm/src/dfm/compile.rs	-	05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6
+ crates/client-dfm/src/dfm/findings.rs	-	5094300d1bdb8f640b72b9a63f23990c4cbbdafe8c9b6b7a38659c7a0485c257	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 5094300d1bdb8f640b72b9a63f23990c4cbbdafe8c9b6b7a38659c7a0485c257
+ crates/client-dfm/src/dfm/run.rs	-	eb38fe659080b120b88d03b949225ede1bc1afc1979608088f60cc434b18f650	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 e36e62bac2ae7d8373f3b7b7233bbb4ea881b80c160be1b3c3873a79a1773d1f; exact Review report and partial-publication evidence checks; controlled pre-port terminal evidence
+ crates/client-dfm/src/dfm/runner.rs	-	2980726a9580671b18cef30b78e379b293f84ac26e4fc7f32cd35b5af79f653c	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 2980726a9580671b18cef30b78e379b293f84ac26e4fc7f32cd35b5af79f653c
+ crates/client-dfm/src/dfm/service.rs	-	a468f7af5e630eac0b7a5da140f244df8af892671fae48979d6886f5beccfb06	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 3baaaf28c82133dabcd064e2013e044d511b68a9cd4a232bb9a3123c09b51486; exact Review report and partial-publication evidence checks; controlled pre-port terminal evidence
+ crates/client-dfm/src/dfm/test_sync.rs	-	69e6974b60fff45cee556e0c3ea0be21f23c3f661856fd0c97ce1f5e362e266b	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 69e6974b60fff45cee556e0c3ea0be21f23c3f661856fd0c97ce1f5e362e266b
+ crates/client-dfm/src/dfm/worker.rs	-	dcc94c070c0f6a4819f841cbd0f1d9a54e66eb21868b34b83e4503ceab856881	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 dcc94c070c0f6a4819f841cbd0f1d9a54e66eb21868b34b83e4503ceab856881
+ crates/client-dfm/src/dispatch.rs	-	761c12a93ab3602ae1786644426644ab293dc8cd89d205ee3e662b64293dd024	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 761c12a93ab3602ae1786644426644ab293dc8cd89d205ee3e662b64293dd024
+@@ -1248,21 +1248,21 @@ assets/locales/pending/work-items-project.json	-	903a8e0a02dfc8ea84de6f27fc20fe1
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+-apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	ee58dd4ca0f2806576c214305be619a9ae5c4aca756fe55f6f1273560b2ec77e	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
++apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	2da2daede5316bd957062d871c21a2b358121d55e8810770cb31e89e58d9ff12	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+ packaging/linux/postinst.sh	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 775e4df91a104cb98467aa14d8ce343538bc638c; desktop, MIME and icon cache integration
+ packaging/linux/AppRun	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 6c959850c8b439f4580257b41f75ac4e49714091; desktop and CLI launch from AppImage
+ assets/platforms/linux/ai.intgral.intcad.desktop	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	verbatim	INT-1501 approved private Linux source intake; frozen Git blob b15954e9e2b4af914f4e7594800fc7fc88945dbf; usr/share/applications metadata
+ assets/platforms/linux/ai.intgral.intcad.mime.xml	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	verbatim	INT-1501 approved private Linux source intake; frozen Git blob d7fb365e90ea771f14de69f7b25b6aa8b6162ca1; usr/share/mime/packages metadata
+ assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in	da5712c94ac23820160683f9bc8095115df7a07ba814c99276ba2e643ba384da	f658935b86ddcc087d70b3a3e53458a49ca410ef2a04a9153dffde972fa492ee	derived	INT-1501 approved private Linux source intake; frozen Git blob dd47c03e3c70d7d5cee1d2296176f1bba8655621; usr/share/metainfo release metadata; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and omits the product-level project_license while preserving metadata_license CC0-1.0
+ assets/icons/app/linux/exports/hicolor/16x16/apps/ai.intgral.intcad.png	004f429898851028d0234b55512ce84bd7f2822bb633ab8d7bd3bced06d2eb86	004f429898851028d0234b55512ce84bd7f2822bb633ab8d7bd3bced06d2eb86	verbatim	INT-1501 approved private Linux source intake; frozen Git blob b10733de09a1777c977b05766b81313158ea9f10; canonical hicolor icon
+ assets/icons/app/linux/exports/hicolor/24x24/apps/ai.intgral.intcad.png	5caf2471b9a06431c5557737e37c7b44126061a9e7d974d61eb5179f098e01d2	5caf2471b9a06431c5557737e37c7b44126061a9e7d974d61eb5179f098e01d2	verbatim	INT-1501 approved private Linux source intake; frozen Git blob ef688e48b2d02acc7e4abbe0d50855bcb8bb04e6; canonical hicolor icon
+diff --git a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+index b9fa0d63..c61a415a 100644
+--- a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+@@ -888,20 +888,66 @@ fn record_reads_stay_open_signed_out_with_todays_exact_outcome() {
+ 
+ #[test]
+ fn non_record_prefixes_are_not_writes() {
+     let project = project_fixture("non-record");
+     let mut h = project_app(Who::SignedOut, &project);
+     for (id, hints) in [("tickets.archive", ""), ("project.archive", ""), ("workitems.archive", "")] {
+         assert_unknown_today(&project, &mut h, id, &json!({}), hints, id);
+     }
+ }
+ 
++#[test]
++fn ui_start_holds_record_writes_before_billing() {
++    let project = project_fixture("ui-start-hold");
++    let mut h = project_app(Who::SignedOut, &project);
++    let params = json!({"command":" Work_Item.Recover "});
++    let (request, _) = ControlRequest::trusted_control("ui.start", params.clone());
++    assert_eq!(without_project_changes(&project, || dispatch(&mut h, request)), unsupported("work_item.recover"));
++    let reply = without_project_changes(&project, || send(&mut h, "ui.start", params, true));
++    assert_sign_in(&reply, "work_item.recover", "signed-out ui.start");
++}
++
++#[test]
++fn the_runner_itself_holds_record_writes() {
++    let project = project_fixture("runner-hold");
++    let mut h = project_app(Who::SignedIn, &project);
++    let reply = without_project_changes(&project, || h.app.run(" TICKET.Update ", json!({"id":"T-1","action":"comment","text":"hold this"})));
++    assert_eq!(reply.unwrap_err(), "This execution path does not support guarded requests.");
++    assert!(h.app.run("solid.box", json!({"length":2,"width":3,"height":4})).is_ok());
++}
++
++#[test]
++fn a_substituted_batch_step_is_held_at_execution() {
++    let project = project_fixture("substituted-batch");
++    let mut h = project_app(Who::SignedIn, &project);
++    let reply = without_project_changes(&project, || ui::control::disposal_test::substituted_step(&mut h.app, "engine.batch", "ticket.archive"));
++    assert_eq!(reply["result"]["failed"]["error"], "This execution path does not support guarded requests.");
++}
++
++#[test]
++fn a_substituted_script_step_is_held_at_execution() {
++    let project = project_fixture("substituted-script");
++    let mut h = project_app(Who::SignedIn, &project);
++    let reply = without_project_changes(&project, || ui::control::disposal_test::substituted_step(&mut h.app, "engine.script", "ticket.archive"));
++    assert_eq!(reply, unsupported("ticket.archive"));
++}
++
++#[test]
++fn a_substituted_preview_step_is_held_when_accepted() {
++    let project = project_fixture("substituted-preview");
++    let mut h = project_app(Who::SignedIn, &project);
++    let before = stamp(&mut h);
++    let error = without_project_changes(&project, || ui::agent_chat::review::test_accept_substituted_step(&mut h.app, "ticket.archive")).unwrap_err();
++    assert!(error.contains("This execution path does not support guarded requests."), "{error}");
++    assert_eq!(stamp(&mut h)["documentId"], before["documentId"]);
++}
++
+ mod disposal {
+     use super::*;
+     use intcad_entitlement::BillingResult;
+     use std::sync::Mutex;
+     use ui::control::disposal_test as seam;
+ 
+     #[derive(Clone, Default)]
+     struct Authority {
+         operations: Arc<Mutex<BTreeMap<String, OperationStatus>>>,
+         releases: Arc<AtomicUsize>,
+@@ -1106,20 +1152,46 @@ mod disposal {
+                     req.params = json!({});
+                 } else {
+                     req.params = json!({"command":"doc.open","params":{"path":"unused.sc"}});
+                 }
+                 seam::copy_or_load(&mut h.app, req, copy);
+                 assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UnsafeToStart");
+             });
+         }
+     }
+ 
++    #[test]
++    fn the_loader_document_guard_releases_only_unstarted_work() {
++        each_disposal(|h, mut req, reply| {
++            req.params = json!({"command":"doc.open","params":{"path":"unused.sc"},"expectedDocument":"invalid"});
++            seam::copy_or_load(&mut h.app, req, false);
++            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "INVALID_REQUEST");
++        });
++    }
++
++    #[test]
++    fn normal_exit_releases_held_unstarted_work_before_clearing_authority() {
++        each_disposal(|h, req, _| {
++            seam::exit_with_held(&mut h.app, [req]);
++            seam::exit_with_held(&mut h.app, []);
++        });
++    }
++
++    #[test]
++    fn normal_exit_releases_ahead_and_cursor_admissions() {
++        for cursor in [false, true] {
++            each_disposal(|h, req, _| {
++                seam::exit_with_worker(&mut h.app, req, cursor);
++            });
++        }
++    }
++
+     #[test]
+     fn an_ahead_job_refusal_consumes_only_its_unstarted_admission() {
+         for cancelled in [false, true] {
+             each_disposal(|h, mut req, reply| {
+                 if cancelled {
+                     req = req.in_chat_turn(Arc::new(AtomicBool::new(false)));
+                 } else {
+                     req.params["expectedDocument"] = json!("invalid document stamp");
+                 }
+                 seam::poll_ahead(&mut h.app, req);
+diff --git a/desktop/apps/solidcraft/src/main.rs b/desktop/apps/solidcraft/src/main.rs
+index cc2d4003..e314437e 100644
+--- a/desktop/apps/solidcraft/src/main.rs
++++ b/desktop/apps/solidcraft/src/main.rs
+@@ -364,24 +364,23 @@ impl eframe::App for App {
+         {
+             ui.ctx().request_repaint_after(wait);
+         }
+     }
+     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+         let prefs = self.solve.prefs();
+         storage.set_string(solidcraft_ui_egui::prefs::STORAGE_KEY, prefs.clone());
+         self.prefs_writer.written = Some(prefs);
+     }
+     fn on_exit(&mut self) {
+-        // Exit ends the session's authority before Agent work or saves wind down. The secure
+-        // credential store keeps the session for the next start; only in-memory scheduling and
+-        // the commit gate are closed here.
+-        self.solve.end_controlled_session();
++        // Release unused admissions before closing the commit gate. The credential store
++        // keeps the session for the next start.
++        self.solve.end_desktop_controlled_session();
+         // A sign-out cleanup still running on its worker finishes before the process leaves, so
+         // its durable tombstone/delete result is not lost on a normal exit.
+         self.solve.account.shutdown();
+         // The Assistant's web view is a child of the window: it goes while the window is there.
+         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+         {
+             self.assistant_web.close();
+             self.tickets_web.close();
+         }
+         // The agent chat's agent and everything it started end with the app.
+diff --git a/desktop/crates/mcp/src/account.rs b/desktop/crates/mcp/src/account.rs
+index 3e59481c..8d88bcd9 100644
+--- a/desktop/crates/mcp/src/account.rs
++++ b/desktop/crates/mcp/src/account.rs
+@@ -250,43 +250,69 @@ impl MeteredReply {
+         let operation = context.operation.clone();
+         let body = json!({
+             "error": message,
+             "errorDetails": {"code": "OP_OUTCOME_UNKNOWN", "retry": "never"},
+             "operationId": operation.as_str(),
+         });
+         Self { value: error_result(body), operation, outcome: CallOutcome::Unknown, context: context.clone(), paused: None }
+     }
+ }
+ 
+-/// Protocol, notification, render, catalog and diagnostics helpers, and the part tickets' own
+-/// tools (the Assistant's ticket and goal calls cost no credit, decided 2026-11-29). These map to
++/// Protocol, notification, render, catalog and diagnostics helpers, and the part-ticket reads. These map to
+ /// no billed Intcad logical operation; Mastra's own prompt/plan tools never reach this module at
+ /// all. A model change stays charged, in the same turn as well.
+ pub fn tool_is_free(name: &str) -> bool {
+     matches!(
+         name,
+         "pending" | "screenshot" | "compare_picture" | "running" | "list_commands" | "describe_command" | "skill_reference" | "crash_reports"
+-    ) || crate::ticket_tools::is_ticket_tool(name)
++    ) || crate::ticket_tools::tool_access(name) == Some(intcad_project::command::RecordAccess::Read)
++}
++
++pub(crate) fn held_record_tool(name: &str) -> Option<Value> {
++    if !crate::ticket_tools::ticket_tool_writes(name) {
++        return None;
++    }
++    let crate::document_guard::GuardedCallError::Rejected { message, error_details } = crate::document_guard::unsupported(name) else {
++        unreachable!("unsupported is a local refusal");
++    };
++    let mut result = error_result(json!({"error":message,"errorDetails":error_details}));
++    result["noEffect"] = json!(true);
++    Some(result)
++}
++
++impl MeteredReply {
++    fn held_record_tool(name: &str, context: &ToolCallContext) -> Option<Self> {
++        Some(Self {
++            value: held_record_tool(name)?,
++            operation: context.operation.clone(),
++            outcome: CallOutcome::Refused(RefusalCode::CapabilityDenied),
++            context: context.clone(),
++            paused: None,
++        })
++    }
+ }
+ 
+ /// Run one MCP tool under a host operation context and settle it exactly once.
+ ///
+ /// A charged call needs a classified entry, a verified safe-stop bound, enough remaining
+ /// authorization and a server-issued grant. Missing context is refused before dispatch.
+ pub fn call_tool_with(
+     backend: &mut dyn Backend,
+     name: &str,
+     args: &Value,
+     context: &ToolCallContext,
+     budget: &BudgetTable,
+     billing: &mut dyn BillingPort,
+ ) -> MeteredReply {
++    if let Some(reply) = MeteredReply::held_record_tool(name, context) {
++        return reply;
++    }
+     let operation = context.operation.clone();
+     if tool_is_free(name) {
+         if billing.checks_live_window() && name == "screenshot" && args.get("path").is_some() {
+             return MeteredReply::refused(context, screenshot_path_refusal());
+         }
+         let value = crate::tools::call_tool(backend, name, args);
+         return MeteredReply { value, operation, outcome: CallOutcome::Free, context: context.clone(), paused: None };
+     }
+     // A charged tool cannot borrow a free human/web origin to skip admission. Only the free
+     // helper catalog above is free; everything else needs a host-minted operation.
+@@ -406,20 +432,23 @@ pub(crate) fn screenshot_path_refusal() -> Refusal {
+ }
+ 
+ /// Forward one charged tool call to the host's own control authority without a local charge.
+ ///
+ /// This is the GUI/Mastra bridge path: the backend forwards the same host-minted operation to the
+ /// app's control seam, which owns admission and settlement. The MCP boundary still refuses a
+ /// call that has no provable host context; it never accepts a source label, request id or
+ /// caller-supplied account/session field. No admission or commit happens here, so the operation
+ /// cannot be billed twice.
+ pub fn call_tool_forwarded(backend: &mut dyn Backend, name: &str, args: &Value, context: &ToolCallContext) -> MeteredReply {
++    if let Some(reply) = MeteredReply::held_record_tool(name, context) {
++        return reply;
++    }
+     let operation = context.operation.clone();
+     if tool_is_free(name) {
+         let value = crate::tools::call_tool(backend, name, args);
+         return MeteredReply { value, operation, outcome: CallOutcome::Free, context: context.clone(), paused: None };
+     }
+     if context.entry.is_free() {
+         return MeteredReply::refused(context, Refusal::new(RefusalCode::CapabilityDenied, "a charged tool cannot run from a free origin"));
+     }
+     if !context.is_host_bound() || context.entry == EntryCategory::Unknown {
+         return MeteredReply::refused(context, Refusal::new(RefusalCode::CapabilityDenied, "this forwarded call has no authenticated host context"));
+diff --git a/desktop/crates/mcp/src/server.rs b/desktop/crates/mcp/src/server.rs
+index 8a12906a..1aac8eb5 100644
+--- a/desktop/crates/mcp/src/server.rs
++++ b/desktop/crates/mcp/src/server.rs
+@@ -293,20 +293,23 @@ impl Server {
+                 let args = match params.get("arguments") {
+                     None | Some(Value::Null) => json!({}),
+                     Some(a) => a.clone(),
+                 };
+                 // Provenance is host data. A wire argument that names an origin, operation,
+                 // grant, account or session is refused before schema handling or any dispatch.
+                 if let Some(field) = crate::account::provenance_claim(&args) {
+                     return Ok(crate::account::forged_context_result(field));
+                 }
+                 check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
++                if let Some(refusal) = crate::account::held_record_tool(name) {
++                    return Ok(refusal);
++                }
+                 // The open design's folder counts, and goes on counting for the rest of this run
+                 // when a save-as or open moves the design elsewhere (#7181).
+                 let open = self.backend.design_path();
+                 self.scope = self.scope.take().map(|s| s.with_design(open.as_deref()));
+                 let scope = self.scope.clone();
+                 let forwarded = matches!(self.authority, Authority::Forwarded);
+                 let helper = crate::account::tool_is_free(name).then_some(name);
+                 if let Authority::Metered(accounting) = &mut self.authority
+                     && let Some(paused) = &accounting.pending
+                 {
+diff --git a/desktop/crates/mcp/src/ticket_tools.rs b/desktop/crates/mcp/src/ticket_tools.rs
+index 969c5e14..92bd9013 100644
+--- a/desktop/crates/mcp/src/ticket_tools.rs
++++ b/desktop/crates/mcp/src/ticket_tools.rs
+@@ -1,37 +1,51 @@
+ //! The part tickets' own tools: the agent lists, reads, saves, moves and comments on the project's
+ //! tickets and goals, closes a goal's round and opens the next one. Each tool is one engine
+ //! command (`ticket.*`, `goal.*`, `crates/engine/src/cmd/ticket.rs`) with fixed parameter names;
+ //! a wrong name is answered with the right one, and a write's reply holds only what the call
+ //! changed and the ticket ready next, not the whole ticket and its record.
+ 
+ use serde_json::{Map, Value, json};
++use intcad_project::command::{RecordAccess, record_access};
+ use intcad_project::project::tickets::{goal_number, number};
+ 
+ use crate::backend::Backend;
+ use crate::tools::{Effect, obj, string, tool};
+ 
+ /// A ticket's states, as `ticket_move` takes them.
+ const STATES: &[&str] = &["draft", "confirmed", "in_progress", "waiting", "done", "blocked", "void"];
+ 
+-/// The tools, in the order the agent reads them.
+-pub(crate) const NAMES: &[&str] = &["ticket_list", "ticket_get", "ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
++/// Every command each named tool can select, including its goal variants.
++pub(crate) fn tool_access(name: &str) -> Option<RecordAccess> {
++    let commands: &[_] = match name {
++        "ticket_list" => &["ticket.list"],
++        "ticket_get" => &["ticket.inspect"],
++        "ticket_save" => &["ticket.create", "ticket.edit", "goal.create", "goal.update"],
++        "ticket_move" | "ticket_comment" => &["ticket.update", "goal.update"],
++        "goal_close" | "goal_round" => &["goal.update"],
++        _ => return None,
++    };
++    Some(if commands.iter().all(|id| matches!(record_access(id), Some((_, RecordAccess::Read)))) {
++        RecordAccess::Read
++    } else {
++        RecordAccess::Write
++    })
++}
+ 
+ /// Whether `name` is one of these tools.
+ pub(crate) fn is_ticket_tool(name: &str) -> bool {
+-    NAMES.contains(&name)
++    tool_access(name).is_some()
+ }
+ 
+-/// Whether `name` is one of these tools that writes the project's tickets or goals: free like the
+-/// others, but a turn that ran one has changed something and is not run again by itself.
++/// Whether this named tool can write a project record.
+ pub fn ticket_tool_writes(name: &str) -> bool {
+-    is_ticket_tool(name) && !matches!(name, "ticket_list" | "ticket_get")
++    tool_access(name) == Some(RecordAccess::Write)
+ }
+ 
+ /// Record lines `ticket_get` shows, newest last.
+ const RECORD_LINES: usize = 5;
+ /// The longest text of a record line `ticket_get` shows.
+ const RECORD_NOTE: usize = 300;
+ 
+ /// The tools' definitions (INT-1514, the prompt study's tool text, in its words where the store does
+ /// what it says).
+ pub(crate) fn definitions() -> Vec<Value> {
+diff --git a/desktop/crates/mcp/src/tools.rs b/desktop/crates/mcp/src/tools.rs
+index b706edbd..35483e73 100644
+--- a/desktop/crates/mcp/src/tools.rs
++++ b/desktop/crates/mcp/src/tools.rs
+@@ -590,20 +590,23 @@ fn text_result(v: &Value, is_error: bool) -> Value {
+     r
+ }
+ 
+ /// Run a tool without admission. This is the internal unmetered body; the external MCP boundary
+ /// must use [`crate::call_tool_with`] (through [`crate::Server::with_billing`]) so a charged call
+ /// cannot bypass the operation gate. A default [`crate::Server`] refuses charged tools before
+ /// reaching this function; only free helpers and the crate's sealed tests call it directly.
+ /// Failures are tool results with `isError: true` (the model sees the message); nothing here
+ /// panics on hostile arguments.
+ pub(crate) fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Value {
++    if let Some(refusal) = crate::account::held_record_tool(name) {
++        return refusal;
++    }
+     let expected = match tool_guard(name, args) {
+         Ok(expected) => expected,
+         Err(error) => return guarded_local_error(error),
+     };
+     let empty = Map::new();
+     let a = args.as_object().unwrap_or(&empty);
+     if let Some(expected) = expected {
+         return match name {
+             "execute" => guarded_execute(b, a, &expected),
+             "batch" => guarded_batch(b, a, &expected),
+diff --git a/desktop/crates/mcp/tests/ticket_write_hold.rs b/desktop/crates/mcp/tests/ticket_write_hold.rs
+index 3195ee5a..d2e4e5f7 100644
+--- a/desktop/crates/mcp/tests/ticket_write_hold.rs
++++ b/desktop/crates/mcp/tests/ticket_write_hold.rs
+@@ -1,17 +1,65 @@
+ use std::io::{BufRead, BufReader, Write};
+ use std::net::TcpListener;
+ use std::time::Duration;
+ 
+ use serde_json::{Value, json};
+ use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
+ 
++const NAMED_WRITES: &[&str] = &["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
++
++#[test]
++fn only_named_record_reads_are_free() {
++    let free_writes: Vec<_> = NAMED_WRITES.iter().copied().filter(|name| solidcraft_mcp::tool_is_free(name)).collect();
++    assert!(free_writes.is_empty(), "writes treated as free helpers: {free_writes:?}");
++    assert!(solidcraft_mcp::tool_is_free("ticket_list"));
++    assert!(solidcraft_mcp::tool_is_free("ticket_get"));
++}
++
++#[test]
++fn named_record_writes_are_refused_before_helper_or_billing_routing() {
++    struct UnusedBackend;
++
++    impl Backend for UnusedBackend {
++        fn call(&mut self, method: &str, _: Value) -> Result<Value, String> {
++            panic!("held named tool dispatched {method}");
++        }
++        fn has_ui(&self) -> bool { false }
++        fn describe(&self) -> String { "unreached fixture".into() }
++        fn design_path(&self) -> Option<String> {
++            panic!("held named tool reached the backend before refusal");
++        }
++    }
++
++    for (name, arguments) in [
++        ("ticket_save", json!({"title":"Test ticket"})),
++        ("ticket_move", json!({"id":"T-1","to":"confirmed"})),
++        ("ticket_comment", json!({"id":"T-1","text":"Test comment"})),
++        ("goal_close", json!({"id":"G-1","results":[]})),
++        ("goal_round", json!({"id":"G-1","text":"Test round"})),
++    ] {
++        for mut server in [
++            solidcraft_mcp::Server::new(Box::new(UnusedBackend)),
++            solidcraft_mcp::Server::with_forwarded_authority(Box::new(UnusedBackend)),
++        ] {
++            let line = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}});
++            let response: Value = serde_json::from_str(&server.handle_line(&line.to_string()).unwrap()).unwrap();
++            let message = "This execution path does not support guarded requests.";
++            assert_eq!(response["result"]["isError"], true, "{name}: {response}");
++            assert_eq!(response["result"]["structuredContent"], json!({
++                "error":message,
++                "errorDetails":{"code":"UNSUPPORTED_CAPABILITY","message":message,"retry":"never","details":{"capability":name}}
++            }), "{name}");
++        }
++    }
++}
++
+ #[test]
+ fn auto_refuses_held_ticket_writes_before_discovering_a_peer() {
+     let mut backend = Auto::new(Headless::default(), Box::new(|| panic!("a held write must not look for a peer")), None);
+     let reply = backend.call("command", json!({"id":" TICKET.CREATE ","params":{"title":"Synthetic"}})).unwrap_err();
+     assert!(reply.contains("ticket writes are not available"), "{reply}");
+ }
+ 
+ #[test]
+ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
+     let mut backend = Remote::new("127.0.0.1:0", None);
+diff --git a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+index f7e5fd04..90ec44eb 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+@@ -373,23 +373,21 @@ impl Backend for ChatBackend {
+ /// such a turn must not be replayed automatically after a provider sign-in.
+ pub(crate) fn serve_acp_cad(
+     tools: Sender<ControlRequest>,
+     check: Option<BridgeScopeCheck>,
+     active: Arc<AtomicBool>,
+     document: DocumentStamp,
+     working_dir: std::path::PathBuf,
+     name: String,
+     arguments: Value,
+ ) -> (Result<Value, String>, bool) {
+-    // A free call changes nothing, except a ticket tool that writes: it costs no credit but has
+-    // changed the project's tickets, so its turn is not replayed by itself either.
+-    let free = solidcraft_mcp::tool_is_free(&name) && !solidcraft_mcp::ticket_tool_writes(&name);
++    let free = solidcraft_mcp::tool_is_free(&name);
+     let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable).map(HostProvenance::new);
+     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+     state.begin(active);
+     let backend = ChatBackend {
+         tools,
+         state,
+         events: Arc::new(Mutex::new(VecDeque::new())),
+         next_call: Arc::new(AtomicU64::new(0)),
+         provenance: provenance.clone(),
+         forwarded: None,
+diff --git a/desktop/crates/ui-egui/src/agent_chat/review.rs b/desktop/crates/ui-egui/src/agent_chat/review.rs
+index 1315277f..089f9783 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/review.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/review.rs
+@@ -222,21 +222,25 @@ impl Copy {
+ 
+     /// The copy's placed model, worked out once per change.
+     fn after(&mut self) -> Option<Arc<ModelState>> {
+         if self.after.is_none() {
+             self.after = self.session.world_state().ok();
+         }
+         self.after.clone()
+     }
+ 
+     fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
+-        self.steps.push(Step::new(id, params.clone(), result.cloned()));
++        self.record_step(Step::new(id, params.clone(), result.cloned()));
++    }
++
++    fn record_step(&mut self, step: Step) {
++        self.steps.push(step);
+         self.after = None;
+         self.changes += 1;
+     }
+ 
+     /// The copy as it is, to go back to if the request about to run is stopped. Not an engine
+     /// checkpoint: those are the agent's own (`edit.checkpoint`), and taking or dropping one here
+     /// would use theirs up.
+     fn save(&self) -> Saved {
+         let s = &self.session;
+         Saved {
+@@ -409,78 +413,76 @@ fn ok(v: Value) -> Value {
+ }
+ 
+ fn err(e: impl std::fmt::Display) -> Value {
+     json!({"ok": false, "error": e.to_string()})
+ }
+ 
+ /// A batch's steps run on the copy, counting each as it starts.
+ struct Counting<'a> {
+     session: &'a mut Session,
+     now: &'a AtomicUsize,
++    ran: &'a mut Vec<Step>,
+ }
+ 
+ fn execute_counting(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
+     c.now.fetch_add(1, Ordering::Relaxed);
+-    c.session.execute(id, &params).map_err(|e| e.to_string())
++    let value = crate::execution_guard::RequestedCommand(id).execute(c.session, &params)?;
++    if changes_the_design(id, &params) {
++        c.ran.push(Step::new(id, params, Some(value.clone())));
++    }
++    Ok(value)
+ }
+ 
+ fn execute_history(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
+     c.session.execute(id, &params).map_err(|e| e.to_string())
+ }
+ 
+ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
+     match method {
+         "engine.execute" | "command" => {
+             let Some(id) = crate::control::execute_command(p) else { return err("missing `command`") };
+             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+             now.store(1, Ordering::Relaxed);
+-            match copy.session.execute(id, &params) {
++            match crate::execution_guard::RequestedCommand(id).execute(&mut copy.session, &params) {
+                 Ok(v) => {
+                     if changes_the_design(id, &params) {
+                         copy.record(id, &params, Some(&v));
+                     }
+                     ok(v)
+                 }
+                 Err(e) => err(e),
+             }
+         }
+         "engine.batch" => {
+             let Some(steps) = p.get("commands").and_then(Value::as_array).filter(|s| s.len() <= 10_000) else {
+                 return err("engine.batch: commands must be an array of at most 10000 steps");
+             };
+             if let Some(why) = crate::control::batch_refusal(steps) {
+                 return err(why);
+             }
+             if let Some(refusal) = solidcraft_engine::batch_preflight::check(steps, copy.session.param_check, &[]) {
+                 return ok(refusal.reply(steps.len()));
+             }
++            let mut ran = Vec::new();
+             let reply = solidcraft_engine::batch::run_document_steps(
+-                &mut Counting { session: &mut copy.session, now },
++                &mut Counting { session: &mut copy.session, now, ran: &mut ran },
+                 steps,
+                 p,
+                 execute_counting,
+                 execute_history,
+                 solidcraft_engine::batch::CheckpointPolicy::Required,
+             );
+-            // What stayed on the copy: every step, none (rolled back), or the steps before the
+-            // one that failed (`rollback: false`).
+-            let kept = match reply.get("failed") {
+-                None => steps.len(),
+-                Some(_) if reply.get("rolled_back") == Some(&Value::Bool(true)) => 0,
+-                Some(_) => reply.get("completed").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0)),
+-            };
+-            let results = reply.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+-            for (i, step) in steps.iter().take(kept).enumerate() {
+-                let Some(id) = crate::control::batch_step_command(step) else { continue };
+-                let params = step.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+-                if changes_the_design(id, &params) {
+-                    copy.record(id, &params, results.get(i));
++            // Accept replays the checked ids and arguments that actually ran, including the
++            // engine's coalesced parameter steps, rather than parsing the request again.
++            if reply.get("rolled_back") != Some(&Value::Bool(true)) {
++                for step in ran {
++                    copy.record_step(step);
+                 }
+             }
+             ok(reply)
+         }
+         "document.inspect" | "document.revision" => match copy.session.execute(method, p) {
+             Ok(v) => ok(v),
+             Err(e) => err(e),
+         },
+         _ => refusal(),
+     }
+@@ -890,21 +892,21 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
+     }
+     let steps: Vec<(String, Value)> = copy.steps.iter().map(|step| (step.id.clone(), step.params.clone())).collect();
+     let start_doc = copy.start_doc.clone();
+     let start_undo = app.session.undo.len();
+     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {
+         Item::User { text, .. } => Some(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(48).collect::<String>()),
+         _ => None,
+     });
+     let checkpoint = app.session.checkpoint();
+     for (i, (command, params)) in steps.iter().enumerate() {
+-        if let Err(e) = app.run(command, params.clone()) {
++        if let Err(e) = app.run_requested(crate::execution_guard::RequestedCommand(command), params.clone()) {
+             let _ = app.session.restore_checkpoint(checkpoint);
+             let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
+             app.agent_chat.notice(why.clone(), true);
+             super::preview_not_committed(app, id);
+             return Err(why);
+         }
+     }
+     app.session.drop_checkpoint(checkpoint);
+     let label = trf("ui.agent_chat_undo_label", &[("message", label.as_deref().unwrap_or(""))]);
+     let merged = super::merge_undo(&mut app.session.undo, &start_doc, start_undo, &label);
+@@ -913,20 +915,41 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
+     set_outcome(chat, id, Outcome::Accepted);
+     chat.seen = Some(app.session.doc.clone());
+     chat.review_note = Some(ACCEPTED_NOTE.to_string());
+     if merged > 0 {
+         chat.push(Item::Changes { steps: merged, doc: app.session.doc.clone(), undone: false });
+     }
+     super::preview_accepted(app, id);
+     Ok(())
+ }
+ 
++#[cfg(feature = "test-support")]
++#[doc(hidden)]
++pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Result<(), String> {
++    app.agent_chat.force_preview = true;
++    begin(app);
++    let preview = app.agent_chat.preview.as_mut().unwrap();
++    let Slot::Here(copy) = &mut preview.slot else { panic!("expected a local copy") };
++    let reply = run(
++        copy,
++        "engine.execute",
++        &json!({"command":"solid.box","params":{"length":2,"width":3,"height":4}}),
++        &AtomicUsize::new(0),
++    );
++    assert_eq!(reply["ok"], true);
++    assert_eq!(copy.steps.len(), 1);
++    copy.steps[0].id = replacement.into();
++    preview.phase = Phase::Review;
++    let id = preview.id;
++    accept(app, id).map_err(|error| error.reading())
++}
++
+ /// Reject: drop the copy; the open design stays as it is.
+ pub fn reject(app: &mut SolveApp, id: u64) {
+     let chat = &mut app.agent_chat;
+     if chat.preview.as_ref().is_none_or(|p| p.id != id || p.phase != Phase::Review) {
+         return;
+     }
+     chat.preview = None;
+     set_outcome(chat, id, Outcome::Rejected);
+     chat.seen = Some(app.session.doc.clone());
+     chat.review_note = Some(REJECTED_NOTE.to_string());
+diff --git a/desktop/crates/ui-egui/src/agent_cursor.rs b/desktop/crates/ui-egui/src/agent_cursor.rs
+index 5def9f77..921e13b3 100644
+--- a/desktop/crates/ui-egui/src/agent_cursor.rs
++++ b/desktop/crates/ui-egui/src/agent_cursor.rs
+@@ -158,20 +158,28 @@ pub struct Job {
+ pub struct AgentCursor {
+     pub pos: Option<Pos2>,
+     job: Option<Job>,
+     /// Click ripples: where and when.
+     ripples: Vec<(Pos2, f64)>,
+     /// The view before a followed sketch (restored when it finishes).
+     saved_view: Option<solidcraft_engine::render::Camera>,
+ }
+ 
+ impl AgentCursor {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn take_unstarted_on_exit(&mut self) -> Option<crate::control::Reissue> {
++        if self.job.as_ref()?.reissue.has_started() {
++            return None;
++        }
++        self.job.take().map(|job| job.reissue)
++    }
++
+     /// A request is being acted out (later requests wait behind it).
+     pub fn busy(&self) -> bool {
+         self.job.is_some()
+     }
+ 
+     /// Since when the pointer has waited at its last stop for its command to compute (ms), and
+     /// the command.
+     pub fn computing(&self) -> Option<(f64, String)> {
+         self.job.as_ref().filter(|j| j.stops.is_empty()).and_then(|j| j.ahead.as_ref()).map(|a| (a.started, a.steps.shown()))
+     }
+@@ -394,20 +402,40 @@ pub fn intercept(app: &mut SolveApp, req: &mut crate::control::ControlRequest) -
+         glide,
+         click,
+         from,
+         started: app.now,
+         clicked: false,
+         ahead,
+     });
+     true
+ }
+ 
++#[cfg(feature = "test-support")]
++pub(crate) fn test_stage_exit_cursor(app: &mut SolveApp, mut req: crate::control::ControlRequest) {
++    let reissue = crate::control::Reissue::from_request(&mut req);
++    app.agent.job = Some(Job {
++        method: req.method,
++        params: req.params,
++        reply: req.reply,
++        chat_turn: req.chat_turn,
++        guarded: req.guarded,
++        reissue,
++        stops: VecDeque::new(),
++        glide: 0.0,
++        click: 0.0,
++        from: Pos2::ZERO,
++        started: app.now,
++        clicked: false,
++        ahead: None,
++    });
++}
++
+ impl SolveApp {
+     /// Where the agent pointer starts: where it was, else the middle of the viewport.
+     fn cursor_start(&self) -> Pos2 {
+         self.agent.pos.or_else(|| self.viewport.rect.map(|r| r.center())).unwrap_or(pos2(600.0, 400.0))
+     }
+ }
+ 
+ fn ease(t: f64) -> f64 {
+     let t = t.clamp(0.0, 1.0);
+     t * t * (3.0 - 2.0 * t)
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index adbcbb02..5dca1083 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -533,20 +533,24 @@ impl Reissue {
+             work_started: req.work_started.clone(),
+             local_no_effect: req.local_no_effect.clone(),
+             local_unknown_effect: req.local_unknown_effect.clone(),
+             trusted: req.trusted.clone(),
+             deadline: req.deadline.clone(),
+             now: req.now,
+             helper: req.helper.clone(),
+             bridge_effect: req.bridge_effect.clone(),
+         }
+     }
++
++    pub(crate) fn has_started(&self) -> bool {
++        self.work_started.load(Ordering::Relaxed)
++    }
+ }
+ 
+ /// Rebuild a request the agent cursor held back, keeping the origin and operation the host
+ /// admitted. Reconstructing it as a free GUI request would let any entry bypass admission.
+ ///
+ /// The origin is not chosen here; it comes only from [`Reissue::from_request`].
+ pub(crate) fn reissue(parts: Reissue, method: impl Into<String>, params: Value) -> (ControlRequest, std::sync::mpsc::Receiver<ControlResponse>) {
+     let Reissue {
+         entry,
+         operation,
+@@ -812,74 +816,195 @@ fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission:
+ /// Release a just-taken, never-dispatched admission. Only call this when there is positive
+ /// evidence that no effect occurred (for example, admission itself refused before any step).
+ /// A release transport failure is kept as recovery work instead of silently discarded.
+ fn release_admission(
+     app: &mut SolveApp,
+     admission: Admission,
+     scope: Option<AuthenticatedHostScope>,
+     source: Option<Arc<()>>,
+     reason: RefusalCode,
+ ) {
+-    let Admission::NewlyAdmitted { operation, .. } = admission else { return };
+-    app.account.control_finished(&operation);
+-    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
+-        log_unsettled_release(&operation);
+-        return;
+-    }
++    let Some(operation) = release_operation(app, admission, scope, source) else { return };
+     let Some(mut billing) = app.billing_source() else {
+         log_unsettled_release(&operation);
+         return;
+     };
+     if let Err(refusal) = billing.port().release(&operation, reason) {
+         app.pending_settlements.push(SettlementNotice {
+             operation,
+             kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
+         });
+     }
+ }
+ 
++/// Stop renewal and authorize a release only against the captured original source.
++fn release_operation(
++    app: &mut SolveApp,
++    admission: Admission,
++    scope: Option<AuthenticatedHostScope>,
++    source: Option<Arc<()>>,
++) -> Option<OperationId> {
++    let Admission::NewlyAdmitted { operation, .. } = admission else { return None };
++    app.account.control_finished(&operation);
++    if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
++        log_unsettled_release(&operation);
++        return None;
++    }
++    Some(operation)
++}
++
++struct UnstartedAdmission {
++    admission: Admission,
++    scope: Option<AuthenticatedHostScope>,
++    source: Option<Arc<()>>,
++}
++
++impl UnstartedAdmission {
++    fn take_from(
++        started: bool,
++        bridge_owned: bool,
++        admission: &mut Option<Admission>,
++        scope: &mut Option<AuthenticatedHostScope>,
++        source: &mut Option<Arc<()>>,
++    ) -> Option<Self> {
++        if started {
++            return None;
++        }
++        let admission = admission.take();
++        let scope = scope.take();
++        let source = source.take();
++        // The bridge worker owns its journaled settlement.
++        if bridge_owned {
++            return None;
++        }
++        Some(Self { admission: admission?, scope, source })
++    }
++
++    fn request(req: &mut ControlRequest) -> Option<Self> {
++        Self::take_from(
++            req.work_started.load(Ordering::Relaxed),
++            req.bridge_effect.is_some(),
++            &mut req.admission,
++            &mut req.admission_scope,
++            &mut req.admission_billing,
++        )
++    }
++
++    fn reissue(reissue: &mut Reissue) -> Option<Self> {
++        Self::take_from(
++            reissue.has_started(),
++            reissue.bridge_effect.is_some(),
++            &mut reissue.admission,
++            &mut reissue.admission_scope,
++            &mut reissue.admission_billing,
++        )
++    }
++
++    fn release(self, app: &mut SolveApp, reason: RefusalCode) {
++        release_admission(app, self.admission, self.scope, self.source, reason);
++    }
++}
++
+ /// Consume a grant taken earlier when a later seam discovers that the async path cannot carry it
+ /// to a durable commit. Taking the typed admission out of the request prevents a released
+ /// request from being reused as if it were still admitted. Only an unstarted admission is
+ /// released: started work may already have an effect and keeps its hold.
+ pub(crate) fn release_unstarted(app: &mut SolveApp, req: &mut ControlRequest) {
+     release_unstarted_with(app, req, RefusalCode::UnsafeToStart);
+ }
+ 
+ pub(crate) fn release_unstarted_with(app: &mut SolveApp, req: &mut ControlRequest, reason: RefusalCode) {
+-    if req.work_started.load(Ordering::Relaxed) {
+-        return;
+-    }
+-    let admission = req.admission.take();
+-    let scope = req.admission_scope.take();
+-    let billing = req.admission_billing.take();
+-    if req.bridge_effect.is_some() {
+-        // The worker owns settlement for the admitted bridge request.
+-        return;
+-    }
+-    if let Some(admission) = admission {
+-        release_admission(app, admission, scope, billing, reason);
++    if let Some(admission) = UnstartedAdmission::request(req) {
++        admission.release(app, reason);
+     }
+ }
+ 
+ pub(crate) fn release_reissue_unstarted(app: &mut SolveApp, reissue: &mut Reissue, reason: RefusalCode) {
+-    if reissue.work_started.load(Ordering::Relaxed) {
+-        return;
++    if let Some(admission) = UnstartedAdmission::reissue(reissue) {
++        admission.release(app, reason);
++    }
++}
++
++/// A normal exit has stopped intake. Move any matching original billing source to one worker
++/// and wait at most this long for settlement, even if an in-flight transport call blocks.
++#[cfg(not(target_arch = "wasm32"))]
++const EXIT_RELEASE_WAIT: Duration = Duration::from_millis(500);
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn release_on_exit(app: &mut SolveApp) {
++    let mut admissions = Vec::new();
++    for mut req in std::mem::take(&mut app.control_held) {
++        if req.work_started.load(Ordering::Relaxed) {
++            app.control_held.push_back(req);
++        } else {
++            admissions.extend(UnstartedAdmission::request(&mut req));
++            // Dropping an unstarted bridge request wakes its own settlement worker.
++        }
+     }
+-    let admission = reissue.admission.take();
+-    let scope = reissue.admission_scope.take();
+-    let billing = reissue.admission_billing.take();
+-    if reissue.bridge_effect.is_some() {
++    if let Some(mut req) = app.take_unstarted_ahead_on_exit() {
++        admissions.extend(UnstartedAdmission::request(&mut req));
++    }
++    if let Some(mut reissue) = app.agent.take_unstarted_on_exit() {
++        admissions.extend(UnstartedAdmission::reissue(&mut reissue));
++    }
++    let mut remaining: std::collections::VecDeque<_> =
++        admissions.into_iter().filter_map(|hold| release_operation(app, hold.admission, hold.scope, hold.source)).collect();
++    if remaining.is_empty() {
+         return;
+     }
+-    if let Some(admission) = admission {
+-        release_admission(app, admission, scope, billing, reason);
++
++    // The scope/instance check above used the installed source. Take that exact source, never
++    // look up another from the worker, and leave the sign-out path entirely independent.
++    type Release = Box<dyn FnMut(&OperationId) -> Result<(), Refusal> + Send>;
++    let mut release: Release = if let Some((_, mut billing)) = app.billing.take() {
++        Box::new(move |operation| billing.release(operation, RefusalCode::UnsafeToStart))
++    } else {
++        let Some((scope, mut account, clock)) =
++            app.commit_scope.clone().zip(app.commit_account.take()).zip(app.commit_clock.take()).map(|((scope, account), clock)| (scope, account, clock))
++        else {
++            for operation in remaining {
++                log_unsettled_release(&operation);
++            }
++            return;
++        };
++        Box::new(move |operation| {
++            crate::billing_adapter::CommitAuthorityBilling::new(&scope, clock.as_ref(), account.as_mut())
++                .release(operation, RefusalCode::UnsafeToStart)
++        })
++    };
++    let deadline = std::time::Instant::now() + EXIT_RELEASE_WAIT;
++    let queued = remaining.clone();
++    let (done, results) = std::sync::mpsc::channel();
++    let started = std::thread::Builder::new().name("control-exit-release".into()).spawn(move || {
++        for operation in queued {
++            if std::time::Instant::now() >= deadline {
++                break;
++            }
++            if done.send(release(&operation)).is_err() {
++                break;
++            }
++        }
++    });
++    if started.is_ok() {
++        while !remaining.is_empty() {
++            let wait = deadline.saturating_duration_since(std::time::Instant::now());
++            let Ok(result) = results.recv_timeout(wait) else { break };
++            let operation = remaining.pop_front().expect("each reply removes one queued release");
++            if let Err(refusal) = result {
++                log::warn!("control: exit release for operation {} failed ({})", operation.as_str(), refusal.code.as_str());
++            }
++        }
++    }
++    // The in-flight call may finish later with its original credentials, but cannot keep this
++    // window waiting or start another call after the deadline.
++    for operation in remaining {
++        log::warn!("control: exit release for operation {} was not confirmed within the shutdown bound", operation.as_str());
+     }
+ }
+ 
+ pub(crate) fn hold_record_write(app: &mut SolveApp, req: &mut ControlRequest) -> Option<ControlResponse> {
+     let refusal = crate::execution_guard::record_dispatch_refusal(app, req)?;
+     req.local_no_effect.store(true, Ordering::Relaxed);
+     release_unstarted_with(app, req, refusal.release_code());
+     Some(crate::execution_guard::refusal_json(&refusal))
+ }
+ 
+@@ -964,20 +1089,50 @@ pub mod disposal_test {
+ 
+     pub fn copy_or_load(app: &mut SolveApp, req: ControlRequest, copy: bool) {
+         if copy {
+             app.apply_off_thread = Some(Duration::from_secs(1));
+             offload(app, req);
+         } else {
+             assert!(crate::file_load::control(app, req).is_none());
+         }
+     }
+ 
++    pub fn exit_with_held(app: &mut SolveApp, requests: impl IntoIterator<Item = ControlRequest>) {
++        app.control_held.extend(requests);
++        app.end_desktop_controlled_session();
++    }
++
++    pub fn exit_with_worker(app: &mut SolveApp, req: ControlRequest, cursor: bool) {
++        if cursor {
++            crate::agent_cursor::test_stage_exit_cursor(app, req);
++        } else {
++            crate::control_job::test_stage_ahead(app, req);
++        }
++        exit_with_held(app, []);
++    }
++
++    pub fn substituted_step(app: &mut SolveApp, method: &str, replacement: &str) -> Value {
++        let mut envelope = json!({"commands":[{"command":"solid.box","params":{"length":2,"width":3,"height":4}}]});
++        let checked = envelope["commands"].as_array().unwrap();
++        assert!(solidcraft_engine::batch_preflight::check(checked, app.session.param_check, &[]).is_none());
++        envelope["commands"][0]["command"] = replacement.into();
++        if method == "engine.batch" {
++            let steps = envelope["commands"].as_array().unwrap();
++            return json!({"ok":true,"result":run_document_steps(app, steps, &envelope, execute, SolveApp::run, CheckpointPolicy::Required)});
++        }
++        let (req, _) = ControlRequest::trusted_gui(method, envelope.clone());
++        let Outcome::Done(reply) = dispatch(app, &egui::Context::default(), method, &envelope, false, &req, &Admission::Allowed) else {
++            panic!("expected a command reply");
++        };
++        reply
++    }
++
+     pub fn poll_ahead(app: &mut SolveApp, req: ControlRequest) {
+         crate::control_job::test_poll_ahead(app, req);
+     }
+ 
+     pub fn queued(app: &mut SolveApp, req: ControlRequest) {
+         app.control_held.push_back(req);
+         app.drain_control(&egui::Context::default());
+     }
+ 
+     pub fn cancel_reissue(app: &mut SolveApp, req: ControlRequest) {
+@@ -1983,47 +2138,48 @@ fn key_from(name: &str) -> Option<egui::Key> {
+         "delete" => Some(egui::Key::Delete),
+         "space" => Some(egui::Key::Space),
+         "tab" => Some(egui::Key::Tab),
+         _ => None,
+     })
+ }
+ 
+ /// Run one command as `engine.execute` does: through `app.run`, then the first-body fit and the
+ /// camera the command asked for.
+ fn execute(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String> {
++    let checked = crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+     // One spelling, as the engine resolves it: the id compared below (`engine.commands`,
+     // `view.pick`) and the command that runs are the registered one.
+     let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
+     if solidcraft_engine::panels::commands::is_command(id) {
+         // No first-body meshing, camera-follow or fit tail for application layout.
+-        return app.run(id, params);
++        return app.run_checked(checked, params);
+     }
+     // User bindings live in the UI. A bridged agent needs the same key the menus show,
+     // including null for a cleared binding; the standalone engine keeps its defaults.
+     if id == "engine.commands" {
+         let mut commands = app.session.execute(id, &params).map_err(|e| e.to_string())?;
+         if let Some(rows) = commands.as_array_mut() {
+             for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                 let key = row.get("id").and_then(Value::as_str).and_then(|id| crate::keymap::effective(app, id));
+                 row.insert("shortcut".into(), json!(key));
+             }
+         }
+         return Ok(commands);
+     }
+     // `view.pick` is answered by the viewport, not the engine: pixels and rays need the
+     // window's camera and pick index, and the command must not touch the document, the
+     // selection or the undo stack. Intercepted here so `engine.execute` and `engine.batch`
+     // (and through them MCP `execute` and `batch`) reach it like any other command.
+     if id == "view.pick" {
+         return crate::view_pick::pick_command(app, &params);
+     }
+-    let r = app.run(id, params);
++    let r = app.run_checked(checked, params);
+     // Update Links in a part edited in place reads the assembly around it too, as its button does.
+     if r.is_ok() && is_command(Some(id), "component.update_links") && app.edit_in_place.active.is_some() {
+         crate::edit_in_place::refresh(app);
+     }
+     if r.is_ok()
+         && !matches!(
+             id,
+             "view.fit"
+                 | "view.home"
+                 | "view.tool"
+@@ -2260,20 +2416,25 @@ fn batch(app: &mut SolveApp, p: &Value, guarded: bool, req: &ControlRequest, adm
+             return ok(refusal.reply(steps.len()));
+         }
+         let rollback = p.get("rollback").and_then(Value::as_bool).unwrap_or(true);
+         if rollback {
+             if panels != steps.len() {
+                 return err(solidcraft_engine::panels::commands::error_text(solidcraft_engine::panels::error(
+                     solidcraft_engine::panels::Rule::Capability,
+                     "atomic mixed document/layout batches are unavailable; use rollback:false or separate transactions",
+                 )));
+             }
++            for id in steps.iter().filter_map(command) {
++                if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
++                    return Outcome::Done(crate::execution_guard::refusal_json(&error));
++                }
++            }
+             return wrap(app.run_panel_batch(steps).map_err(solidcraft_engine::panels::commands::error_text));
+         }
+         // Explicit sequential mode has per-command atomicity and no document
+         // checkpoint; previous application changes are truthfully retained.
+         let mut results = Vec::new();
+         for (i, step) in steps.iter().enumerate() {
+             let result = command(step)
+                 .ok_or_else(|| "missing command".to_string())
+                 .and_then(|id| execute(app, id, step.get("params").cloned().filter(|p| !p.is_null()).unwrap_or(json!({}))));
+             match result {
+@@ -2746,20 +2907,24 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
+                     return err("workspace must be design or render");
+                 }
+                 if let Err(e) = crate::render_workspace::enter(app, workspace == "render") {
+                     return err(e);
+                 }
+             }
+             ok(json!({"workspace":if crate::render_workspace::active(app) {"render"} else {"design"}}))
+         }
+         "engine.execute" | "command" => {
+             let Some(id) = execute_command(p) else { return err("missing `command`") };
++            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
++                req.local_no_effect.store(true, Ordering::Relaxed);
++                return Outcome::Done(crate::execution_guard::refusal_json(&error));
++            }
+             wrap(execute(app, id, p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}))))
+         }
+         #[cfg(not(target_arch = "wasm32"))]
+         "agent.task.revalidate" => wrap(crate::agent_chat::task_runtime::revalidate(app)),
+         "engine.batch" => batch(app, p, guarded, req, admission),
+         "ui.agent_cursor" => {
+             let s = &mut app.ui.agent_cursor;
+             if let Some(v) = p.get("show").and_then(Value::as_bool) {
+                 s.show = v;
+             }
+@@ -2768,20 +2933,24 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
+             }
+             if let Some(v) = p.get("speed") {
+                 match crate::agent_cursor::Speed::from_value(v) {
+                     Some(sp) => s.speed = sp,
+                     None => return err("speed must be a number from 1 to 5, or \"instant\""),
+                 }
+             }
+             ok(json!(app.ui.agent_cursor))
+         }
+         "engine.script" => {
++            if let Err(error) = crate::execution_guard::check_runner_script(p) {
++                req.local_no_effect.store(true, Ordering::Relaxed);
++                return Outcome::Done(crate::execution_guard::refusal_json(&error));
++            }
+             let steps = p.as_array().or_else(|| p.get("commands").and_then(Value::as_array));
+             if let Some(c) = steps.and_then(|steps| steps.iter().find_map(switches_design)) {
+                 return err(format!("engine.script unavailable: {c} switches to another design (send it on its own)"));
+             }
+             if let Some(steps) =
+                 steps.filter(|steps| steps.iter().any(|step| command(step).is_some_and(solidcraft_engine::panels::commands::is_command)))
+             {
+                 if steps.len() > 100_000 {
+                     return err("script too long");
+                 }
+@@ -2797,28 +2966,37 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
+                             if let Some(reason) = solidcraft_engine::panels::commands::structured_error(&error) {
+                                 reply["panel_error"] = reason;
+                             }
+                             return Outcome::Done(reply);
+                         }
+                     }
+                 }
+                 return ok(json!(results));
+             }
+             let mut replaced = false;
++            // The immutable script is checked above. Keep the check on the actual Engine step
++            // as well, including steps the native script runner resolves itself.
++            let previous = app.session.command_check();
++            let downstream = previous.clone();
++            app.session.set_command_check(Some(Arc::new(move |id, params, session| {
++                crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
++                downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
++            })));
+             let r = app
+                 .session
+                 .run_script_each(p, &mut |i, _| {
+                     let id = steps.and_then(|steps| steps.get(i)).and_then(command).and_then(solidcraft_engine::find_command).map(|spec| spec.id);
+                     replaced |= matches!(id, Some("file.new" | "doc.open" | "doc.recover"));
+                 })
+                 .map(|v| json!(v))
+                 .map_err(|e| e.to_string());
++            app.session.set_command_check(previous);
+             // A successful replacement still happened if a later script step failed.
+             if replaced {
+                 crate::documents::reset_chat(app);
+                 app.edit_in_place.active = None;
+             }
+             app.follow_view_request(false);
+             wrap(r)
+         }
+         "engine.commands" => wrap(execute(app, "engine.commands", json!({}))),
+         "document.inspect" => wrap(app.session.execute("document.inspect", p).map_err(|e| e.to_string())),
+@@ -2989,20 +3167,24 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
+             } else {
+                 app.start("ui.palette");
+                 if let Some(query) = s("text") {
+                     app.sbox.text = query.chars().take(crate::shortcut_box::MAX_QUERY).collect();
+                 }
+             }
+             ok(json!({"open": app.ui.palette_open, "text": app.sbox.text}))
+         }
+         "ui.start" => {
+             let Some(id) = s("command") else { return err("missing `command`") };
++            if let Err(error) = crate::execution_guard::RequestedCommand(id).checked() {
++                req.local_no_effect.store(true, Ordering::Relaxed);
++                return Outcome::Done(crate::execution_guard::refusal_json(&error));
++            }
+             // `params`: what the dialog opens on. Refused: nothing starts, or the dialog closes.
+             let params = p.get("params").filter(|v| !v.is_null());
+             if params.is_some() && id != "joint.drive" && id != "motion.study" {
+                 return err(format!("`{id}` takes no ui.start params yet (joint.drive takes joint, values; motion.study takes study)"));
+             }
+             app.start(id);
+             if let Some(params) = params.filter(|_| id == "motion.study") {
+                 let Some(crate::dialogs::Kind::Motion(k)) = app.dialog.as_mut().map(|d| &mut d.kind) else {
+                     return err("Motion Study did not open");
+                 };
+diff --git a/desktop/crates/ui-egui/src/control_job.rs b/desktop/crates/ui-egui/src/control_job.rs
+index d3f21249..4c124054 100644
+--- a/desktop/crates/ui-egui/src/control_job.rs
++++ b/desktop/crates/ui-egui/src/control_job.rs
+@@ -235,20 +235,24 @@ impl Steps {
+     }
+ }
+ 
+ /// Evaluate `commands` ahead on a copy of the session, on a worker (with the folder scope
+ /// `request` names). What it computes is kept for the run here.
+ fn evaluate_ahead(
+     app: &SolveApp,
+     request: &Value,
+     commands: Vec<(String, Value)>,
+ ) -> Option<(Receiver<Option<Value>>, Arc<KeptResults>, Arc<Steps>)> {
++    // The worker receives this exact, owned plan; its command ids cannot change after checking.
++    for (id, _) in &commands {
++        crate::execution_guard::RequestedCommand(id).checked().ok()?;
++    }
+     let scope = crate::control::request_scope(app, request).ok()?;
+     let ahead = app.session.ahead();
+     let kept = ahead.kept();
+     let steps = Steps::new(app, request, &commands);
+     let counting = steps.clone();
+     let rx = spawn(scope, move || {
+         let _ = ahead.evaluate_counting(&commands, &counting.now);
+         None
+     })?;
+     Some((rx, kept, steps))
+@@ -260,32 +264,37 @@ fn begin_ahead(
+     req: &ControlRequest,
+     commands: Vec<(String, Value)>,
+     tries: u8,
+ ) -> Option<(Work, Receiver<Option<Value>>, Arc<Steps>)> {
+     let (rx, kept, steps) = evaluate_ahead(app, &req.params, commands.clone())?;
+     Some((Work::Ahead { commands, doc: app.session.doc.clone(), revision: app.session.revision, tries, kept }, rx, steps))
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub(crate) fn test_poll_ahead(app: &mut SolveApp, req: ControlRequest) {
++    test_stage_ahead(app, req);
++    let ctx = egui::Context::default();
++    app.poll_control_jobs(&ctx);
++    app.poll_control_jobs(&ctx);
++}
++
++#[cfg(feature = "test-support")]
++pub(crate) fn test_stage_ahead(app: &mut SolveApp, req: ControlRequest) {
+     let (_sender, done) = std::sync::mpsc::channel();
+     let work = Work::Ahead {
+         commands: Vec::new(),
+         doc: app.session.doc.clone(),
+         revision: app.session.revision,
+         tries: 0,
+         kept: app.session.ahead().kept(),
+     };
+     app.control_job = Some(ControlJob { req, work, done, started: crate::now_ms(), label: "Fixture command".into(), steps: None });
+-    let ctx = egui::Context::default();
+-    app.poll_control_jobs(&ctx);
+-    app.poll_control_jobs(&ctx);
+ }
+ 
+ /// A copy answered on a worker cannot carry typed admission into a durable commit gate yet.
+ /// Refuse a controlled entry before starting the worker or taking a grant; free GUI and browser
+ /// work still answers on the copy.
+ fn admit_copy_path(app: &mut SolveApp, req: &mut ControlRequest) -> bool {
+     if !crate::control::free_entry(req.entry) {
+         crate::control::release_unstarted(app, req);
+         let _ = req.reply.send(crate::control::async_controlled_refusal(req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
+         return false;
+@@ -450,20 +459,29 @@ impl SolveApp {
+             Some((reply, response)) => {
+                 let _ = reply.send(response);
+             }
+             // The agent chat's request computing on its copy of the design (preview, then accept).
+             None => {
+                 crate::agent_chat::review::stop(&mut self.agent_chat);
+             }
+         }
+     }
+ 
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn take_unstarted_ahead_on_exit(&mut self) -> Option<ControlRequest> {
++        let job = self.control_job.as_ref()?;
++        if job.req.work_started.load(std::sync::atomic::Ordering::Relaxed) {
++            return None;
++        }
++        self.control_job.take().map(|job| job.req)
++    }
++
+     /// Take a control request off the window thread when it computes long (see the module
+     /// notes). Returns it when it should simply run here now.
+     pub(crate) fn offload_control(&mut self, ctx: &egui::Context, mut req: ControlRequest) -> Option<ControlRequest> {
+         if req.refuse_cancelled_chat() {
+             crate::control::release_unstarted(self, &mut req);
+             return None;
+         }
+         // Normally admitted by the queue; direct callers must pin the same live source too.
+         if let Err(error) = crate::execution_guard::admit(self, &mut req) {
+             crate::control::release_unstarted_with(self, &mut req, error.release_code());
+@@ -547,21 +565,21 @@ impl SolveApp {
+             // the caller's design folder, never from the process working directory.
+             copy.path = self.session.path.clone();
+         }
+         if let Some(level) = level {
+             copy.param_check = level;
+         }
+         // The copy has no history and no file (#9624): an inspection reports the design's own.
+         let s = &self.session;
+         let own = (id == "document.inspect").then(|| (s.undo.len(), s.redo.len(), s.path.clone()));
+         let rx = spawn(scope, move || {
+-            let mut reply = match copy.execute(id, &params) {
++            let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
+                 Ok(mut v) => {
+                     if let (Some((undo, redo, path)), Some(o)) = (own, v.as_object_mut()) {
+                         o.insert("undo".into(), json!(undo));
+                         o.insert("redo".into(), json!(redo));
+                         o.insert("path".into(), json!(path));
+                     }
+                     json!({"ok": true, "result": v})
+                 }
+                 Err(e) => json!({"ok": false, "error": e.to_string()}),
+             };
+diff --git a/desktop/crates/ui-egui/src/execution_guard.rs b/desktop/crates/ui-egui/src/execution_guard.rs
+index 121bbdea..200e595c 100644
+--- a/desktop/crates/ui-egui/src/execution_guard.rs
++++ b/desktop/crates/ui-egui/src/execution_guard.rs
+@@ -183,37 +183,84 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
+         _ => None,
+     }
+ }
+ 
+ /// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
+ /// `goal.*` and `work_item.*` command but the project's explicit read list
+ /// ([`intcad_project::command::RECORD_COMMANDS`]), in any spelling dispatch resolves. Unknown ids
+ /// in those areas are writes.
+ fn record_write(raw: &str) -> Option<String> {
+     intcad_project::command::record_write(raw)
++        .or_else(|| solidcraft_engine::resolve_command_id(raw).and_then(intcad_project::command::record_write))
++}
++
++/// A name from a request. No wire argument or caller can turn it into a trusted exception.
++pub(crate) struct RequestedCommand<'a>(pub(crate) &'a str);
++
++/// The desktop runner's checked command, whether its caller is a request or in-process code.
++/// No caller can construct one without the record hold; a future project executor must require
++/// reviewed window authority itself before it can accept a record write.
++pub(crate) struct RunnerCommand<'a> {
++    raw: &'a str,
++}
++
++impl<'a> RunnerCommand<'a> {
++    pub(crate) fn checked(raw: &'a str) -> Result<Self, GuardRefusal> {
++        match record_write(raw) {
++            Some(capability) => Err(GuardRefusal::Unsupported { capability }),
++            None => Ok(Self { raw }),
++        }
++    }
++
++    pub(crate) fn id(&self) -> &'a str {
++        self.raw
++    }
++}
++
++impl<'a> RequestedCommand<'a> {
++    pub(crate) fn checked(self) -> Result<RunnerCommand<'a>, GuardRefusal> {
++        RunnerCommand::checked(self.0)
++    }
++
++    pub(crate) fn execute(self, session: &mut solidcraft_engine::Session, params: &Value) -> Result<Value, String> {
++        let command = self.checked().map_err(|error| refusal_message(&error))?;
++        session.execute(command.id(), params).map_err(|error| error.to_string())
++    }
++}
++
++pub(crate) fn refusal_message(error: &GuardRefusal) -> String {
++    refusal_json(error)["error"].as_str().unwrap_or("This command was refused.").to_string()
++}
++
++pub(crate) fn check_runner_script(script: &Value) -> Result<(), GuardRefusal> {
++    match first_record_write("engine.script", script, 0) {
++        Some(capability) => Err(GuardRefusal::Unsupported { capability }),
++        None => Ok(()),
++    }
+ }
+ 
+ /// Deeper than this, a request's wrappers are not followed and the request counts as a write.
+ const MAX_RECORD_DEPTH: usize = 32;
+ 
+ /// The first ticket, goal or Work Items write in a request: the command itself, the steps of
+ /// `engine.batch` and `engine.script`, and execute and batch wrappers nested in any spelling, as
+ /// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
+ /// request cannot hide one.
+ fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<String> {
+     if depth > MAX_RECORD_DEPTH {
+         return Some("command nesting".into());
+     }
+     if let Some(id) = record_write(method) {
+         return Some(id);
+     }
+     match method.trim().to_ascii_lowercase().as_str() {
++        "ui.start" => envelope.get("command").and_then(Value::as_str).and_then(record_write),
+         "engine.execute" | "command" | "execute" => {
+             let id = control::execute_command(envelope)?;
+             first_record_write(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1)
+         }
+         "engine.batch" | "batch" | "engine.script" | "script" => {
+             let steps = envelope.as_array().or_else(|| envelope.get("commands")?.as_array())?;
+             steps.iter().find_map(|step| first_record_write(control::batch_step_command(step)?, step.get("params").unwrap_or(&Value::Null), depth + 1))
+         }
+         _ => None,
+     }
+diff --git a/desktop/crates/ui-egui/src/file_load.rs b/desktop/crates/ui-egui/src/file_load.rs
+index 8c2d6825..71568038 100644
+--- a/desktop/crates/ui-egui/src/file_load.rs
++++ b/desktop/crates/ui-egui/src/file_load.rs
+@@ -409,20 +409,21 @@ fn reuse_open(app: &mut SolveApp, request: &Request) -> bool {
+         }
+     }
+ }
+ 
+ /// A control-channel (MCP) `doc.open` or STEP/mesh import runs like File > Open: off the window
+ /// thread, answered when the file is in. Other requests come back to be handled now.
+ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> Option<crate::control::ControlRequest> {
+     // Also defend direct callers: unsupported guarded routes must never consume the request
+     // into a loader that cannot preserve its original document precondition.
+     if let Err(error) = crate::execution_guard::admit(app, &mut req) {
++        crate::control::release_unstarted_with(app, &mut req, error.release_code());
+         let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
+         return None;
+     }
+     if cfg!(target_arch = "wasm32") || !matches!(req.method.as_str(), "engine.execute" | "command") {
+         return Some(req);
+     }
+     let command = req.params.get("command").or(req.params.get("id")).and_then(Value::as_str);
+     let kind = match command {
+         Some("doc.open") => Kind::Open,
+         Some("file.insert_step" | "file.insert_mesh" | "pointcloud.insert") => Kind::Insert,
+@@ -442,33 +443,38 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
+     }
+     let params = req.params.get("params");
+     let path = match params.and_then(|p| p.get("path")).and_then(Value::as_str) {
+         Some(path) => path,
+         None if kind == Kind::ExportDxf => "",
+         None => return Some(req),
+     };
+     let scope = match crate::control::request_scope(app, &req.params) {
+         Ok(scope) => scope,
+         Err(e) => {
++            crate::control::release_unstarted(app, &mut req);
+             let _ = req.reply.send(json!({"ok": false, "error": e}));
+             return None;
+         }
+     };
+     // Everything but the path, as given: taking only `up` and `names` dropped an import's
+     // `matrix` and `name`, so it landed at the origin with nothing said (#4676).
+     let mut options = params.and_then(Value::as_object).cloned().unwrap_or_default();
+     if kind != Kind::ExportDxf {
+         options.remove("path");
+         options.retain(|_, v| !v.is_null());
+     }
++    let path = path.to_string();
++    // The loader queue owns only free file operations and replies. Never transfer a billing
++    // admission into it; a bridge request still has its own settlement owner.
++    crate::control::release_unstarted(app, &mut req);
+     let request = Request {
+-        path: path.into(),
++        path,
+         kind,
+         reply: Some(req.reply.clone()),
+         scope,
+         options,
+         allow_hosts: Vec::new(),
+         design: None,
+         chat_turn: req.chat_turn,
+     };
+     let _ = begin_request(app, request);
+     None
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index 642bd420..60316e82 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1172,29 +1172,37 @@ impl SolveApp {
+     }
+ 
+     /// Drain settlement work that needs host recovery under its original operation id. The host
+     /// retries only settlement; it never reruns the engineering operation.
+     pub fn take_pending_settlements(&mut self) -> Vec<crate::control::SettlementNotice> {
+         std::mem::take(&mut self.pending_settlements)
+     }
+ 
+     /// Close the current account session's authority without touching work already committed.
+     ///
+-    /// Sign-out, an account switch and app exit call this: new controlled work is refused, queued
++    /// Sign-out and account switches call this: new controlled work is refused, queued
+     /// admissions become stale, and results admitted by the old session cannot commit. Settlement
+     /// recovery stays behind under its original operation id; nothing is rerun.
+     pub fn end_controlled_session(&mut self) {
+         self.clear_commit_authority();
+         crate::execution_guard::invalidate_context(self);
+         crate::save_job::clear_record_state(self);
+     }
+ 
++    /// Stop desktop intake and release unused admissions while their original authority is live.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn end_desktop_controlled_session(&mut self) {
++        self.control_rx = None;
++        control::release_on_exit(self);
++        self.end_controlled_session();
++    }
++
+     /// Apply an account lifecycle event raised by the injected port, outside a frame.
+     ///
+     /// The port reports only an explicit sign-out or switch; an ordinary status refresh, chat or
+     /// GUI click never closes authority.
+     pub fn drain_account_lifecycle(&mut self) {
+         if self.account.take_lifecycle_event().is_some() {
+             self.end_controlled_session();
+             #[cfg(not(target_arch = "wasm32"))]
+             tickets::goal_account_changed(self);
+         }
+@@ -1494,38 +1502,49 @@ impl SolveApp {
+         {
+             return Err("the third-result editor can only save its assigned scratch model".into());
+         }
+         params["cache"] = false.into();
+         params["preview"] = false.into();
+         Ok(())
+     }
+ 
+     /// Run a command programmatically (JSON parameters, no dialogs).
+     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        let command = execution_guard::RunnerCommand::checked(id).map_err(|error| execution_guard::refusal_message(&error))?;
++        self.run_checked(command, params)
++    }
++
++    pub(crate) fn run_requested(&mut self, command: execution_guard::RequestedCommand<'_>, params: Value) -> Result<Value, String> {
++        let command = command.checked().map_err(|error| execution_guard::refusal_message(&error))?;
++        self.run_checked(command, params)
++    }
++
++    fn run_checked(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
+         // One spelling for every caller (menus, control channel, tests): the comparisons below
+         // and the engine execute the registered id, whatever case the caller used.
+-        let id = solidcraft_engine::resolve_command_id(id).unwrap_or(id);
++        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
+         if let Some(path) = self.work_item_editor.as_deref() {
+             let mut params = params;
+             if id.starts_with("file.") {
+                 self.guard_work_item_save(id, &mut params)?;
+             }
+             if id == "doc.open" && params.get("path").and_then(Value::as_str) != Some(path) {
+                 return Err("the third-result editor can only open its assigned scratch model".into());
+             }
+             let scope = self.work_item_editor_scope();
+-            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(id, params));
++            return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(command, params));
+         }
+-        self.run_resolved(id, params)
++        self.run_resolved(command, params)
+     }
+ 
+-    fn run_resolved(&mut self, id: &str, params: Value) -> Result<Value, String> {
++    fn run_resolved(&mut self, command: execution_guard::RunnerCommand<'_>, params: Value) -> Result<Value, String> {
++        let id = solidcraft_engine::resolve_command_id(command.id()).unwrap_or(command.id());
+         if solidcraft_engine::panels::commands::is_command(id) {
+             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
+         }
+         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+             || crate::tickets::work_items_publication_busy(self)
+             || crate::tickets::work_items_recovery_busy(self)
+         {
+             return Err("a file operation is in progress".into());
+         }
+         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
+@@ -1942,20 +1961,24 @@ impl SolveApp {
+     pub(crate) fn start_pinned(&mut self, id: &str, opener: Option<egui::Rect>) {
+         self.start_with_variant_memory(id, false, opener, false);
+     }
+ 
+     /// Existing Section editor uses the normal command-start lifecycle, with explicit edit intent.
+     pub(crate) fn start_section_edit(&mut self) {
+         self.start_with_variant_memory("inspect.section", true, None, true);
+     }
+ 
+     fn start_with_variant_memory(&mut self, id: &str, remember_variant: bool, opener: Option<egui::Rect>, section_edit: bool) {
++        if let Err(error) = execution_guard::RunnerCommand::checked(id) {
++            self.set_status(execution_guard::refusal_message(&error), true);
++            return;
++        }
+         // A tool can be started outside the frame's scope (a direct `start`, a shortcut in
+         // `logic`): build its hint in the user's language, not the thread default.
+         let _language = crate::i18n::scope(&self.preferences.language);
+         if solidcraft_engine::panels::commands::is_command(id) {
+             if let Err(why) = self.run(id, json!({})) {
+                 self.set_status(why, true);
+             }
+             return;
+         }
+         self.tree.clear_folder_pick();

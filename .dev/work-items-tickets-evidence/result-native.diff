@@ -1,0 +1,1903 @@
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index 09e67c3..57e1866 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -403,14 +403,29 @@ pub fn verify_volume(
+         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+     }
+     let git = open_local_evidence(root)?;
+-    let current = exact_commit(&git, current)?;
+-    let evidence = exact_commit(&git, evidence)?;
++    verify_volume_at(&git, current, evidence, item, event_id, requirement)
++}
++
++/// The shared read-only verification behind `verify_volume`, for a caller that
++/// already holds an exact-local, bounded Git handle. It never writes.
++///
++/// `item`, `event_id` and `requirement` must already be safe path IDs. The
++/// public `verify_volume` validates them; the result reader validates the
++/// activity path and the recorded requirement before calling this helper.
++pub(super) fn verify_volume_at(
++    git: &Git, current: &str, evidence: &str, item: &str, event_id: &str, requirement: &str,
++) -> Result<VolumeVerification, CheckError> {
++    debug_assert!(format::safe_id(item).is_ok());
++    debug_assert!(format::safe_id(event_id).is_ok());
++    debug_assert!(format::safe_id(requirement).is_ok());
++    let current = exact_commit(git, current)?;
++    let evidence = exact_commit(git, evidence)?;
+     let path = format::Item::event_path(item, event_id);
+     let bytes = git.blob(&evidence, &path)?
+         .ok_or_else(|| CheckError::Missing("the named measurement event is not in the evidence commit".into()))?;
+     let stored = format::parse_event(&bytes).map_err(|error| CheckError::Format(error.to_string()))?;
+     let unverified = |message: &str| VolumeVerification::ReportedUnverified { reasons: vec![message.into()] };
+-    let parents = raw_commit_parents(&git, &evidence)?;
++    let parents = raw_commit_parents(git, &evidence)?;
+     if stored.kind != "check_measurement" || !matches!(parents.as_slice(), [parent]
+         if stored.extra.get("candidate").and_then(Value::as_str) == Some(parent.as_str())) {
+         return Ok(unverified("the stored event does not identify its measured candidate"));
+@@ -418,7 +433,7 @@ pub fn verify_volume(
+     let Some(recorded) = stored.extra.get("check").cloned().and_then(|check| serde_json::from_value::<Check>(check).ok()) else {
+         return Ok(unverified("the stored event does not contain a typed measurement claim"));
+     };
+-    let (fresh, limit) = match recompute_volume(&git, &current, item, requirement) {
++    let (fresh, limit) = match recompute_volume(git, &current, item, requirement) {
+         Ok(fresh) => fresh,
+         Err(CheckError::Missing(reason)) => return Ok(VolumeVerification::Stale { reasons: vec![reason] }),
+         Err(error) => return Err(error),
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index a42a7c4..78805d7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -23,10 +23,13 @@ pub use super::panel_history_change::{
+     DeliveryParent, DeliveryPathChange, DeliveryVersion,
+ };
+ pub use super::panel_history_snapshot::{
+-    DeliverySnapshotActivity, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry,
+-    DeliverySnapshotJob, DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob,
+-    DeliverySnapshotModelRequest, DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture,
+-    DeliverySnapshotRequest, DeliverySnapshotView,
++    DeliveryResultCompletion, DeliveryResultEvidence, DeliveryResultGeometry, DeliveryResultHeader,
++    DeliveryResultJob, DeliveryResultModelCompletion, DeliveryResultModelJob, DeliveryResultModelRequest,
++    DeliveryResultPicture, DeliveryResultRequest, DeliveryResultView, DeliverySnapshotActivity,
++    DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry, DeliverySnapshotJob,
++    DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob, DeliverySnapshotModelRequest,
++    DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture, DeliverySnapshotRequest,
++    DeliverySnapshotView,
+ };
+ 
+ #[derive(Serialize)]
+@@ -283,10 +286,39 @@ pub struct Panel {
+     pending_delivery_confirmation: Option<delivery_change::Request>,
+     uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
+     delivery_snapshot: delivery_snapshot::SnapshotState,
++    delivery_results: VecDeque<RecordedDeliveryResult>,
++    delivery_result: delivery_snapshot::ResultState,
+ }
+ 
+ // Do not evict a request that may be redelivered with the same checkout context.
+ const MAX_DEFINITION_REQUESTS: usize = 512;
++// Bounded retained results. Only a native Recorded outcome can enter this list.
++const MAX_DELIVERY_RESULTS: usize = 32;
++
++#[derive(Clone)]
++struct RecordedDeliveryResult {
++    context: String,
++    generation: String,
++    item: String,
++    target: String,
++    receipt_path: String,
++    operation: DeliveryChange,
++    tip: String,
++    commit: String,
++}
++
++impl RecordedDeliveryResult {
++    fn matches(&self, request: &delivery_snapshot::DeliveryResultRequest) -> bool {
++        self.context == request.context
++            && self.generation == request.generation
++            && self.item == request.item
++            && self.target == request.target
++            && self.receipt_path == request.receipt_path
++            && self.operation == request.operation
++            && self.tip == request.parent
++            && self.commit == request.commit
++    }
++}
+ 
+ impl Panel {
+     /// Accept an exact receipt from the displayed history, with no account or
+@@ -297,7 +329,7 @@ impl Panel {
+         let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
+         let receipt = history_receipt(history, commit, receipt_path)
+             .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
+-        if self.delivery_snapshot.flight.upgrade().is_some() {
++        if self.delivery_inspection_busy() {
+             return Err(DeliverySnapshotError::Busy);
+         }
+         let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+@@ -306,6 +338,7 @@ impl Panel {
+             item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
+         };
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.delivery_snapshot.pending = Some(request.clone());
+         let flight = Arc::new(());
+         self.delivery_snapshot.flight = Arc::downgrade(&flight);
+@@ -336,7 +369,7 @@ impl Panel {
+             .ok_or(DeliverySnapshotError::Stale)?;
+         let model = models.iter().find(|model| model.path == path)
+             .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
+-        if self.delivery_snapshot.flight.upgrade().is_some() {
++        if self.delivery_inspection_busy() {
+             return Err(DeliverySnapshotError::Busy);
+         }
+         let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
+@@ -368,6 +401,104 @@ impl Panel {
+         })
+     }
+ 
++    /// Inspect the exact commit of a result this panel recorded from a native
++    /// delivery change. The caller supplies only a commit; item, target,
++    /// operation and reviewed parent come from the retained native outcome.
++    pub fn begin_delivery_result(
++        &mut self, context: &str, generation: &str, commit: &str,
++    ) -> Result<DeliveryResultJob, DeliverySnapshotError> {
++        let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
++        let (item, target, tip) = (
++            history.request.item.clone(), history.request.target.clone(), history.request.tip.clone(),
++        );
++        let pin = self.delivery_results.iter().rev().find(|pin| {
++            pin.context == context && pin.generation == generation
++                && pin.item == item && pin.target == target && pin.commit == commit && pin.tip == tip
++        }).cloned().ok_or_else(|| {
++            DeliverySnapshotError::refused("choose the recorded result of a delivery change confirmed in this displayed history")
++        })?;
++        if self.delivery_inspection_busy() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref()
++            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliveryResultRequest {
++            id: format::new_id(), context: context.into(), generation: generation.into(),
++            item: pin.item, target: pin.target, receipt_path: pin.receipt_path,
++            operation: pin.operation, parent: pin.tip, commit: pin.commit,
++        };
++        self.delivery_snapshot.clear();
++        self.delivery_result.clear();
++        self.delivery_result.pending = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_result.flight = Arc::downgrade(&flight);
++        Ok(DeliveryResultJob { git, request, _flight: flight })
++    }
++
++    /// Observe the live checkout and displayed history before accepting the
++    /// result. A discarded worker never replaces the displayed view.
++    pub fn complete_delivery_result(
++        &mut self, completion: DeliveryResultCompletion,
++    ) -> Result<DeliveryResultView, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_result.pending.as_ref() != Some(request) || !self.delivery_result_live(request) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_result.pending = None;
++        let view = completion.result?;
++        self.delivery_result.inventory = Some((view.request.clone(), view.models.clone()));
++        Ok(view)
++    }
++
++    /// A model selection supplies a path; the exact result commit is retained
++    /// by the panel, never accepted from the view.
++    pub fn begin_delivery_result_model(
++        &mut self, context: &str, result_id: &str, path: &str,
++    ) -> Result<DeliveryResultModelJob, DeliverySnapshotError> {
++        let (result, models) = self.delivery_result.inventory.as_ref()
++            .filter(|(result, _)| result.context == context && result.id == result_id && self.delivery_result_live(result))
++            .ok_or(DeliverySnapshotError::Stale)?;
++        let model = models.iter().find(|model| model.path == path)
++            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned result inventory"))?;
++        if self.delivery_inspection_busy() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref()
++            .ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliveryResultModelRequest { id: format::new_id(), result: result.clone(), model: model.clone() };
++        self.delivery_result.selected = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_result.flight = Arc::downgrade(&flight);
++        Ok(DeliveryResultModelJob { git, request, _flight: flight })
++    }
++
++    pub fn complete_delivery_result_model(
++        &mut self, completion: DeliveryResultModelCompletion,
++    ) -> Result<DeliveryResultGeometry, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_result.selected.as_ref() != Some(request) || !self.delivery_result_live(&request.result) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_result.selected = None;
++        completion.result
++    }
++
++    pub fn close_delivery_result(&mut self, context: &str) -> bool {
++        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.delivery_result.clear()
++    }
++
++    fn delivery_inspection_busy(&self) -> bool {
++        self.delivery_snapshot.flight.upgrade().is_some() || self.delivery_result.flight.upgrade().is_some()
++    }
++
++    fn delivery_result_live(&self, request: &DeliveryResultRequest) -> bool {
++        self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
++            history.request.item == request.item && history.request.target == request.target
++                && history.request.tip == request.parent
++                && self.delivery_results.iter().any(|pin| pin.matches(request))
++        })
++    }
++
+     /// A signed-in read-only review of an exact receipt in the displayed history.
+     /// Target, tip and item are taken from that history, never from a free-form revision.
+     pub fn begin_delivery_change_preview(
+@@ -450,24 +581,56 @@ impl Panel {
+     pub fn complete_delivery_change_confirmation(
+         &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
+     ) -> DeliveryChangeOutcome {
+-        if self.pending_delivery_confirmation.as_ref() != Some(&completion.request) {
++        let request = completion.request;
++        if self.pending_delivery_confirmation.as_ref() != Some(&request) {
+             return DeliveryChangeOutcome::Stale;
+         }
+         self.pending_delivery_confirmation = None;
+-        if let Err(outcome) = self.delivery_change_live(host, &completion.request) {
++        if let Err(outcome) = self.delivery_change_live(host, &request) {
+             return outcome;
+         }
+         let Some(store) = &self.store else { return delivery_change::refused("the local project is unavailable") };
++        let root = store.git().root().to_owned();
+         let result = match completion.result {
+             Ok(prepared) => delivery_change::publish(store.git(), prepared),
+             Err(outcome) => outcome,
+         };
++        self.record_delivery_outcome(&request, &result);
+         if matches!(result, DeliveryChangeOutcome::Uncertain { .. }) {
+-            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), completion.request.target));
++            self.uncertain_delivery_targets.insert((root, request.target));
+         }
+         result
+     }
+ 
++    /// Only a native Recorded outcome names an inspectable result commit. An
++    /// Uncertain, Stale, NoChange, Limited, Conflict or Refused outcome never
++    /// becomes a result view, even if it names a prepared commit.
++    fn record_delivery_outcome(
++        &mut self, request: &delivery_change::Request, outcome: &DeliveryChangeOutcome,
++    ) {
++        if let DeliveryChangeOutcome::Recorded { target, commit } = outcome {
++            self.retain_delivery_result(request, target, commit);
++        }
++    }
++
++    fn retain_delivery_result(
++        &mut self, request: &delivery_change::Request, target: &str, commit: &str,
++    ) {
++        let pin = RecordedDeliveryResult {
++            context: request.context.clone(), generation: request.generation.clone(),
++            item: request.item.clone(), target: target.into(), receipt_path: request.receipt_path.clone(),
++            operation: request.operation.clone(), tip: request.tip.clone(), commit: commit.into(),
++        };
++        self.delivery_results.retain(|entry| {
++            !(entry.context == pin.context && entry.generation == pin.generation
++                && entry.item == pin.item && entry.target == pin.target)
++        });
++        if self.delivery_results.len() == MAX_DELIVERY_RESULTS {
++            self.delivery_results.pop_front();
++        }
++        self.delivery_results.push_back(pin);
++    }
++
+     /// Revocation does not stop a worker already preparing unreachable objects.
+     /// Its flight remains occupied until the worker and its completion are dropped.
+     pub fn cancel_delivery_change(&mut self, context: &str) -> bool {
+@@ -650,6 +813,7 @@ impl Panel {
+         view.history = None;
+         let job = HistoryTargetsJob { git: git.clone(), request };
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -686,6 +850,7 @@ impl Panel {
+         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
+         let job = HistoryJob { git: git.clone(), request };
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -715,6 +880,7 @@ impl Panel {
+             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
+         }
+         closed |= self.delivery_snapshot.clear();
++        closed |= self.delivery_result.clear();
+         self.clear_delivery_change() || closed
+     }
+ 
+@@ -801,6 +967,7 @@ impl Panel {
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -825,6 +992,7 @@ impl Panel {
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -1018,6 +1186,8 @@ impl Panel {
+         self.discard_open_comparison();
+         self.clear_goal_review();
+         self.uncertain_goals.clear();
++        self.delivery_results.clear();
++        self.delivery_result.clear();
+         self.root = root.map(Path::to_path_buf);
+         self.context = self.context.wrapping_add(1);
+         self.snapshot = None;
+@@ -1049,6 +1219,7 @@ impl Panel {
+         let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
+             return false;
+         };
++        self.delivery_results.clear();
+         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
+             return false;
+         };
+@@ -1056,6 +1227,7 @@ impl Panel {
+         view.history = None;
+         self.clear_goal_review();
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
+         true
+     }
+@@ -1118,13 +1290,17 @@ impl Panel {
+         view.history = None;
+         self.clear_goal_review();
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
++        self.delivery_results.clear();
+         true
+     }
+ 
+     fn read(&mut self, id: Option<&str>) {
+         self.delivery_snapshot.clear();
++        self.delivery_result.clear();
+         self.clear_delivery_change();
++        self.delivery_results.clear();
+         self.store = None;
+         self.discovered.clear();
+         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
+@@ -1280,6 +1456,93 @@ mod tests {
+     use super::*;
+     use crate::work_items::{Git, test_support::scratch_repo};
+ 
++    #[test]
++    fn panel_delivery_result_only_accepts_a_recorded_outcome() {
++        let mut panel = Panel::default();
++        let request = delivery_change::Request {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
++            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
++            actor: "actor".into(), operation: DeliveryChange::Undo,
++        };
++        for outcome in [
++            DeliveryChangeOutcome::NoChange,
++            DeliveryChangeOutcome::Stale,
++            DeliveryChangeOutcome::Limited,
++            DeliveryChangeOutcome::Conflict { paths: vec!["a".into()] },
++            DeliveryChangeOutcome::Refused { error: "no".into() },
++            DeliveryChangeOutcome::Uncertain {
++                target: "refs/heads/main".into(), commit: "c".into(), error: "lost ack".into(),
++            },
++        ] {
++            panel.record_delivery_outcome(&request, &outcome);
++            assert!(panel.delivery_results.is_empty(), "{outcome:?} offered an inspection");
++        }
++        panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
++            target: "refs/heads/main".into(), commit: "c".into(),
++        });
++        assert_eq!(panel.delivery_results.len(), 1);
++        assert_eq!(panel.delivery_results[0].commit, "c");
++    }
++
++    #[test]
++    fn panel_delivery_result_fix_clears_pins_on_read_and_close() {
++        let mut panel = Panel::default();
++        let request = delivery_change::Request {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
++            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
++            actor: "actor".into(), operation: DeliveryChange::Undo,
++        };
++        let recorded = DeliveryChangeOutcome::Recorded {
++            target: "refs/heads/main".into(), commit: "c".into(),
++        };
++        panel.record_delivery_outcome(&request, &recorded);
++        assert_eq!(panel.delivery_results.len(), 1);
++        panel.read(None);
++        assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        panel.snapshot = Some(Snapshot {
++            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
++            definition_admission_error: None, definition_receipt: None, comment: None,
++            comparison: None, comparison_error: None, history: None,
++        });
++        assert!(panel.close("1"));
++        assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        assert!(!panel.open("1", "missing"), "the fixture has no store for a successful open");
++        assert!(panel.delivery_results.is_empty(), "open must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        assert!(panel.refresh("1"));
++        assert!(panel.delivery_results.is_empty(), "refresh must drop retained pins");
++    }
++
++    #[test]
++    fn panel_delivery_result_retention_is_bounded_and_keeps_the_last_per_key() {
++        let mut panel = Panel::default();
++        let request = |generation: &str| delivery_change::Request {
++            id: "id".into(), context: "1".into(), generation: generation.into(), item: "item".into(),
++            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
++            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
++            actor: "actor".into(), operation: DeliveryChange::Undo,
++        };
++        for index in 0..MAX_DELIVERY_RESULTS + 4 {
++            panel.retain_delivery_result(
++                &request(&index.to_string()), "refs/heads/main", &format!("{index:040x}"),
++            );
++        }
++        assert_eq!(panel.delivery_results.len(), MAX_DELIVERY_RESULTS);
++        let last = MAX_DELIVERY_RESULTS + 3;
++        assert_eq!(panel.delivery_results.back().unwrap().generation, last.to_string());
++        let replacement = request("last");
++        panel.retain_delivery_result(&replacement, "refs/heads/main", "a");
++        let length = panel.delivery_results.len();
++        panel.retain_delivery_result(&replacement, "refs/heads/main", "b");
++        assert_eq!(panel.delivery_results.len(), length);
++        assert_eq!(panel.delivery_results.back().unwrap().commit, "b");
++        assert_eq!(panel.delivery_results.iter().filter(|pin| pin.generation == "last").count(), 1);
++    }
++
+     #[test]
+     fn goal_ack_loss_reports_uncertain_and_never_replays_the_consumed_confirmation() {
+         use super::super::git::DefinitionRefError;
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 8601439..d007694 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -938,3 +938,156 @@ fn read_closure(
+         applicable: false,
+     }))
+ }
++
++/// Resolve the exact addition commit that proves a recorded goal closure and
++/// whose bytes are still present at `result`. A closure can be deleted and
++/// re-added by a revert of the undo, so inspect the bounded set of addition
++/// commits newest first. Only a commit whose tree carries the result's exact
++/// closure and check bytes and whose single parent lacks the closure path is
++/// eligible; the closure must then verify at its recorded candidate.
++pub(super) fn verified_closure_commit(
++    git: &Git, result: &str, item: &str, path: &str, event: &Event,
++) -> Result<Option<String>, CheckError> {
++    let Some(result_entry) = git.tree_entry(result, path)? else { return Ok(None) };
++    let output = git.output(&[
++        "log", "--full-history", "--topo-order", "--diff-filter=A", "--max-count=8",
++        "--format=%H", result, "--", path,
++    ])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(invalid("could not read the exact goal closure history").into());
++    }
++    let text = std::str::from_utf8(&output.stdout)
++        .map_err(|_| CheckError::Format("invalid goal closure history output".into()))?;
++    let check_path = event.extra.get("review").cloned()
++        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
++        .filter(|review| format::safe_id(&review.check).is_ok())
++        .map(|review| Item::event_path(item, &review.check));
++    for commit in text.lines() {
++        if commit.len() != result.len() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
++            continue;
++        }
++        if git.tree_entry(commit, path)? != Some(result_entry.clone()) {
++            continue;
++        }
++        let parents = git.parents(commit)?;
++        let [parent] = parents.as_slice() else { continue };
++        if git.tree_entry(parent, path)?.is_some() {
++            continue;
++        }
++        if let Some(check_path) = &check_path
++            && git.tree_entry(commit, check_path)? != git.tree_entry(result, check_path)?
++        {
++            continue;
++        }
++        match read_closure(git, result, item, commit, path, event.clone()) {
++            Ok(Some(_)) => return Ok(Some(commit.to_owned())),
++            Ok(None) => continue,
++            Err(CheckError::Format(_) | CheckError::Missing(_)) => continue,
++            Err(error) => return Err(error),
++        }
++    }
++    Ok(None)
++}
++
++/// Recompute a recorded goal closure against another exact local tree. The
++/// bool says whether the closure proved itself at its recorded candidate; it is
++/// true even when the result no longer satisfies the recorded inputs. Only a
++/// verified closure may own its measurement event in the result evidence list.
++pub(super) fn verify_closure_claim_at(
++    git: &Git, current: &str, item: &str, commit: &str, path: &str, event: Event,
++) -> Result<(bool, check::VolumeVerification), CheckError> {
++    let Some(closure) = read_closure(git, current, item, commit, path, event)? else {
++        return Ok((false, check::VolumeVerification::ReportedUnverified {
++            reasons: vec!["the goal closure does not match its recorded candidate and measurement".into()],
++        }));
++    };
++    let (fresh, _) = match measure(git, current, item) {
++        Ok(fresh) => fresh,
++        Err(CheckError::Format(reason) | CheckError::Missing(reason)) => {
++            return Ok((true, check::VolumeVerification::Stale { reasons: vec![reason] }));
++        }
++        Err(error) => return Err(error),
++    };
++    let reasons = check::stale_reasons(&closure.check.inputs, &fresh.inputs);
++    if !reasons.is_empty() {
++        return Ok((true, check::VolumeVerification::Stale { reasons }));
++    }
++    if closure.check.result != fresh.result
++        || closure.check.measured != fresh.measured
++        || closure.check.uncovered != fresh.uncovered
++    {
++        return Ok((true, check::VolumeVerification::ReportedUnverified {
++            reasons: vec!["the recorded closure result does not match the local Engine recomputation".into()],
++        }));
++    }
++    Ok((true, check::VolumeVerification::LocallyRecomputed { check: fresh }))
++}
++
++
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++
++    #[test]
++    fn panel_delivery_result_goal_closure_recomputes_then_stales() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let mut engine = solidcraft_engine::Session::default();
++        engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
++        let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
++        requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
++        let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
++        goal.links.push(super::super::Link {
++            rel: "requires".into(), id: "volume".into(), extra: Default::default(),
++        });
++        let tree = git.tree_from(Some(&head), &[
++            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&engine.doc))),
++            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
++            (Item::path("volume"), Some(format::item_bytes(&requirement).unwrap())),
++        ]).unwrap();
++        let tip = git.commit_object(&tree, &[head], "goal candidate").unwrap();
++        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
++        let (check, limit) = check::recompute_goal_volume(&git, &tip, "goal", "volume").unwrap();
++        assert_eq!(check.result, CheckResult::Pass);
++        let check_id = format::new_id();
++        let check_path = Item::event_path("goal", &check_id);
++        let closure_path = Item::event_path("goal", &format::new_id());
++        let mut measurement = Event::new(MEASUREMENT.into(), "intcad.engine".into(), None);
++        measurement.extra.insert("candidate".into(), json!(tip));
++        measurement.extra.insert("max_mm3".into(), json!(limit));
++        measurement.extra.insert("check".into(), json!(check));
++        let mut decision = Event::new(CLOSURE.into(), "alice".into(), None);
++        decision.extra.insert("actor_provenance".into(), json!(UNVERIFIED));
++        decision.extra.insert("goal_ref".into(), json!("refs/heads/task/goal"));
++        decision.extra.insert("candidate".into(), json!(tip));
++        decision.extra.insert("candidate_tree".into(), json!(git.commit_tree(&tip).unwrap()));
++        decision.extra.insert("review".into(), json!(check::Review {
++            check: check_id,
++            decision: "closed".into(),
++            inputs: json!(check.inputs),
++        }));
++        let tree = git.tree_from(Some(&tip), &[
++            (check_path, Some(format::event_bytes(&measurement).unwrap())),
++            (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
++        ]).unwrap();
++        let closure = git.commit_object(&tree, &[tip.clone()], "closure").unwrap();
++        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone())
++            .unwrap().is_some());
++        let current = verify_closure_claim_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap().1;
++        assert!(matches!(current, check::VolumeVerification::LocallyRecomputed { check }
++            if check.result == CheckResult::Pass && check.measured == Some(8.0)));
++        let mut changed = solidcraft_engine::Session::default();
++        changed.execute("solid.box", &json!({"length":4,"width":3,"height":4})).unwrap();
++        let tree = git.tree_from(Some(&tip), &[
++            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&changed.doc))),
++        ]).unwrap();
++        let changed = git.commit_object(&tree, &[tip], "changed model").unwrap();
++        let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
++        assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
++            if reasons.iter().any(|reason| reason.contains("blobs"))));
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 966ce56..1ced92b 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -402,7 +402,7 @@ fn regular_file(git: &Git, commit: &str, path: &str) -> Result<Option<DeliveryFi
+     }
+ }
+ 
+-fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
++pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
+     let args = [
+         "diff-tree",
+         "--no-commit-id",
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index 6cdd9c0..eb78261 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -1,16 +1,23 @@
+ //! Immutable delivery snapshots. Jobs have no live document or publication authority.
+ 
+-use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}};
++use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{Arc, Weak}, time::{Duration, Instant}};
+ 
+ use serde::Serialize;
+ use solidcraft_engine::render::{Camera, Scene};
+ 
+-use super::{Event, Git, GitError, Item, format, panel_preview};
++use super::{Event, Git, GitError, Item, check, format, panel_goal, panel_preview};
++use super::panel_history_change::DeliveryChange;
+ 
+ const MAX_ENTRIES: usize = 4096;
+ const MAX_MODELS: usize = 64;
+ const MAX_NOTICES: usize = 64;
+ const MAX_ACTIVITY: usize = 128;
++const MAX_RESULT_EVIDENCE: usize = 32;
++// Each evidence row gets its own fresh read budget so the declared evidence
++// bound is reachable. Exhausting that row budget is reported for that row, not
++// for the whole result view.
++const EVIDENCE_ROW_COMMANDS: usize = 256;
++const EVIDENCE_ROW_SECONDS: u64 = 5;
+ const MAX_RECORD_BYTES: u64 = 128 * 1024;
+ const MAX_RECORD_TOTAL: usize = 1024 * 1024;
+ // The existing bounded exact-object reader has a 1 MiB per-command output cap.
+@@ -99,6 +106,93 @@ pub struct DeliverySnapshotView {
+     pub notices_overflow: bool,
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryResultRequest {
++    pub id: String,
++    pub context: String,
++    pub generation: String,
++    pub item: String,
++    pub target: String,
++    pub receipt_path: String,
++    #[serde(flatten)]
++    pub operation: DeliveryChange,
++    /// The reviewed tip this result was prepared against.
++    pub parent: String,
++    /// The exact recorded result commit; never a ref, tag or live tip.
++    pub commit: String,
++}
++
++/// The reviewed change, not the current tree. A one-file restore is labelled
++/// partial so the view cannot present it as a whole undo.
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryResultHeader {
++    #[serde(flatten)]
++    pub operation: DeliveryChange,
++    pub partial: bool,
++    pub parent: String,
++    pub commit: String,
++    pub paths: Vec<String>,
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryResultEvidence {
++    pub path: String,
++    pub kind: String,
++    pub actor: String,
++    pub actor_provenance: &'static str,
++    pub candidate: Option<String>,
++    pub requirement: Option<String>,
++    pub applicability: check::VolumeVerification,
++}
++
++#[derive(Serialize)]
++pub struct DeliveryResultView {
++    pub request: DeliveryResultRequest,
++    pub header: DeliveryResultHeader,
++    /// Absent when an undo restored a tree from before the item existed.
++    pub definition: Option<Item>,
++    pub activity: Vec<DeliverySnapshotActivity>,
++    pub models: Vec<DeliverySnapshotModel>,
++    pub notices: Vec<DeliverySnapshotNotice>,
++    /// Additional notices were omitted; the model inventory was not truncated.
++    #[serde(rename = "noticesOverflow")]
++    pub notices_overflow: bool,
++    /// Only recorded portable volume checks and goal closures are interpreted.
++    pub evidence: Vec<DeliveryResultEvidence>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryResultModelRequest {
++    pub id: String,
++    pub result: DeliveryResultRequest,
++    pub model: DeliverySnapshotModel,
++}
++
++/// A view-owned camera and scene; no writable Engine session or document path.
++pub struct DeliveryResultGeometry {
++    pub request: DeliveryResultModelRequest,
++    pub camera: Camera,
++    pub scene: Scene,
++}
++
++#[derive(Serialize)]
++pub struct DeliveryResultPicture {
++    pub request: DeliveryResultModelRequest,
++    pub png: String,
++}
++
++impl DeliveryResultGeometry {
++    /// Capture using the installed renderer. Call on the renderer's owning thread.
++    pub fn picture(self) -> std::result::Result<DeliveryResultPicture, String> {
++        let png = panel_preview::capture_picture(&self.scene, &self.camera)?;
++        Ok(DeliveryResultPicture { request: self.request, png })
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+ pub struct DeliverySnapshotModelRequest {
+     pub id: String,
+@@ -143,6 +237,21 @@ impl SnapshotState {
+     }
+ }
+ 
++#[derive(Default)]
++pub(super) struct ResultState {
++    pub(super) flight: Weak<()>,
++    pub(super) pending: Option<DeliveryResultRequest>,
++    pub(super) inventory: Option<(DeliveryResultRequest, Vec<DeliverySnapshotModel>)>,
++    pub(super) selected: Option<DeliveryResultModelRequest>,
++}
++
++impl ResultState {
++    pub(super) fn clear(&mut self) -> bool {
++        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
++        open
++    }
++}
++
+ pub struct DeliverySnapshotJob {
+     pub(super) git: Git,
+     pub(super) request: DeliverySnapshotRequest,
+@@ -195,6 +304,59 @@ impl DeliverySnapshotModelJob {
+     }
+ }
+ 
++pub struct DeliveryResultJob {
++    pub(super) git: Git,
++    pub(super) request: DeliveryResultRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliveryResultCompletion {
++    pub(super) request: DeliveryResultRequest,
++    pub(super) result: Result<DeliveryResultView>,
++}
++
++impl DeliveryResultRequest {
++    pub fn unavailable(self) -> DeliveryResultCompletion {
++        DeliveryResultCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery result worker is unavailable")) }
++    }
++}
++
++impl DeliveryResultJob {
++    pub fn request(&self) -> &DeliveryResultRequest { &self.request }
++
++    pub fn run(self) -> DeliveryResultCompletion {
++        let result = local_read(&self.git).and_then(|git| result_inventory(&git, &self.request));
++        DeliveryResultCompletion { request: self.request, result }
++    }
++}
++
++pub struct DeliveryResultModelJob {
++    pub(super) git: Git,
++    pub(super) request: DeliveryResultModelRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliveryResultModelCompletion {
++    pub(super) request: DeliveryResultModelRequest,
++    pub(super) result: Result<DeliveryResultGeometry>,
++}
++
++impl DeliveryResultModelRequest {
++    pub fn unavailable(self) -> DeliveryResultModelCompletion {
++        DeliveryResultModelCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery result model worker is unavailable")) }
++    }
++}
++
++impl DeliveryResultModelJob {
++    pub fn request(&self) -> &DeliveryResultModelRequest { &self.request }
++
++    pub fn run(self) -> DeliveryResultModelCompletion {
++        let result = local_read(&self.git).and_then(|git| model_geometry_at(&git, &self.request.result.commit, &self.request.model)
++            .map(|(camera, scene)| DeliveryResultGeometry { request: self.request.clone(), camera, scene }));
++        DeliveryResultModelCompletion { request: self.request, result }
++    }
++}
++
+ fn local_read(git: &Git) -> Result<Git> {
+     let git = git.bounded_history(false);
+     if git.is_partial_clone()? {
+@@ -203,16 +365,44 @@ fn local_read(git: &Git) -> Result<Git> {
+     Ok(git)
+ }
+ 
++struct SnapshotInventory {
++    // A recorded undo can restore a tree before the item's definition existed.
++    // The receipt view still requires it; the result view reports the absence.
++    definition: Option<Item>,
++    activity: Vec<DeliverySnapshotActivity>,
++    models: Vec<DeliverySnapshotModel>,
++    notices: Vec<DeliverySnapshotNotice>,
++    notices_overflow: bool,
++}
++
+ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySnapshotView> {
++    let inventory = read_inventory(git, &request.item, &request.commit, Some(&request.receipt_path))?;
++    let definition = inventory.definition
++        .ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
++    Ok(DeliverySnapshotView {
++        request: request.clone(),
++        definition,
++        activity: inventory.activity,
++        models: inventory.models,
++        notices: inventory.notices,
++        notices_overflow: inventory.notices_overflow,
++    })
++}
++
++/// The one exact pinned tree reader for receipts and recorded results. Both
++/// callers use the same entry, model, activity and byte bounds.
++fn read_inventory(
++    git: &Git, item_id: &str, commit: &str, receipt_path: Option<&str>,
++) -> Result<SnapshotInventory> {
+     let incomplete = || DeliverySnapshotError::incomplete("could not read the pinned delivery tree");
+-    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", &request.commit])?;
++    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", commit])?;
+     if !output.status.success() || !output.stderr.is_empty() {
+         return Err(incomplete());
+     }
+     let tree = std::str::from_utf8(&output.stdout).map_err(|_| incomplete())?;
+     if !tree.is_empty() && !tree.ends_with('\0') { return Err(incomplete()); }
+-    let definition_path = Item::path(&request.item);
+-    let event_dir = Item::event_dir(&request.item);
++    let definition_path = Item::path(item_id);
++    let event_dir = Item::event_dir(item_id);
+     let event_prefix = format!("{event_dir}/");
+     let mut definition = None;
+     let mut activity = Vec::new();
+@@ -227,7 +417,7 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
+         let mut fields = metadata.split_whitespace();
+         let (Some(mode), Some(kind), Some(object), None) = (fields.next(), fields.next(), fields.next(), fields.next())
+             else { return Err(incomplete()); };
+-        if path.is_empty() || !seen.insert(path) || object.len() != request.commit.len()
++        if path.is_empty() || !seen.insert(path) || object.len() != commit.len()
+             || !object.bytes().all(|byte| byte.is_ascii_hexdigit())
+         {
+             return Err(incomplete());
+@@ -246,13 +436,13 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
+             if record_total > MAX_RECORD_TOTAL { return Err(DeliverySnapshotError::limited("the pinned Work Item records exceed the total byte limit")); }
+             if path == definition_path {
+                 let item = format::parse_item(&bytes).map_err(record_error)?;
+-                if item.id != request.item { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
++                if item.id != item_id { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
+                 if item.v != format::SCHEMA_VERSION || !format::KINDS.contains(&item.kind.as_str()) {
+                     return Err(DeliverySnapshotError::unsupported("the pinned Work Item definition uses an unsupported schema or kind"));
+                 }
+                 definition = Some(item);
+             } else {
+-                let event_id = format::event_id(path, &request.item).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
++                let event_id = format::event_id(path, item_id).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
+                 format::safe_id(&event_id).map_err(record_error)?;
+                 let event = format::parse_event(&bytes).map_err(record_error)?;
+                 if event.v != format::SCHEMA_VERSION { return Err(DeliverySnapshotError::unsupported("the pinned activity uses an unsupported schema")); }
+@@ -285,11 +475,244 @@ fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySna
+             }
+         }
+     }
+-    let definition = definition.ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
+-    if !activity.iter().any(|row| row.path == request.receipt_path && row.event.kind == "delivery") {
++    if let Some(receipt_path) = receipt_path
++        && !activity.iter().any(|row| row.path == receipt_path && row.event.kind == "delivery")
++    {
+         return Err(DeliverySnapshotError::incomplete("the selected receipt is missing from the pinned activity"));
+     }
+-    Ok(DeliverySnapshotView { request: request.clone(), definition, activity, models, notices, notices_overflow })
++    Ok(SnapshotInventory { definition, activity, models, notices, notices_overflow })
++}
++
++fn result_inventory(git: &Git, request: &DeliveryResultRequest) -> Result<DeliveryResultView> {
++    let commit = check::exact_commit(git, &request.commit).map_err(result_check_error)?;
++    if git.parents(&commit)? != [request.parent.clone()] {
++        return Err(DeliverySnapshotError::incomplete(
++            "the recorded result is not a single-parent change from the reviewed tip",
++        ));
++    }
++    let changes = super::panel_history_change::delta(git, &request.parent, &commit)
++        .map_err(DeliverySnapshotError::from)?;
++    match &request.operation {
++        DeliveryChange::Undo if changes.is_empty() => {
++            return Err(DeliverySnapshotError::incomplete("the recorded undo has no changed paths"));
++        }
++        DeliveryChange::Restore { path, .. }
++            if changes.len() != 1 || &changes[0].path != path =>
++        {
++            return Err(DeliverySnapshotError::incomplete(
++                "the recorded one-file restore did not change exactly the selected path",
++            ));
++        }
++        DeliveryChange::Undo | DeliveryChange::Restore { .. } => {}
++    }
++    let inventory = read_inventory(git, &request.item, &commit, None)?;
++    let evidence = result_evidence(git, request, &inventory.activity)?;
++    Ok(DeliveryResultView {
++        request: request.clone(),
++        header: DeliveryResultHeader {
++            operation: request.operation.clone(),
++            partial: matches!(request.operation, DeliveryChange::Restore { .. }),
++            parent: request.parent.clone(),
++            commit,
++            paths: changes.into_iter().map(|change| change.path).collect(),
++        },
++        definition: inventory.definition,
++        activity: inventory.activity,
++        models: inventory.models,
++        notices: inventory.notices,
++        notices_overflow: inventory.notices_overflow,
++        evidence,
++    })
++}
++
++fn result_check_error(error: check::CheckError) -> DeliverySnapshotError {
++    match error {
++        check::CheckError::Git(GitError::ReadLimited) => {
++            DeliverySnapshotError::limited("the recorded result exceeded its Git read budget")
++        }
++        check::CheckError::Git(error) => error.into(),
++        check::CheckError::Action(error) => DeliverySnapshotError::incomplete(error.to_string()),
++        check::CheckError::Format(message) | check::CheckError::Missing(message) => {
++            DeliverySnapshotError::incomplete(message)
++        }
++    }
++}
++
++fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
++    check::VolumeVerification::ReportedUnverified { reasons: vec![reason.into()] }
++}
++
++/// Each evidence row gets a fresh bounded read budget. A row that exhausts it
++/// becomes reported_unverified for that row; the inventory and header keep
++/// their strict whole-view limits.
++fn evidence_row_git(git: &Git) -> Git {
++    git.bounded_reads(
++        Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS),
++        EVIDENCE_ROW_COMMANDS,
++    )
++}
++
++fn evidence_row(
++    row: &DeliverySnapshotActivity, candidate: Option<String>, requirement: Option<String>,
++    applicability: check::VolumeVerification,
++) -> DeliveryResultEvidence {
++    DeliveryResultEvidence {
++        path: row.path.clone(), kind: row.event.kind.clone(), actor: row.event.actor.clone(),
++        actor_provenance: "reported_unverified",
++        candidate, requirement, applicability,
++    }
++}
++
++fn claimed_check(event: &Event) -> Option<String> {
++    let review: check::Review = serde_json::from_value(event.extra.get("review")?.clone()).ok()?;
++    format::safe_id(&review.check).ok()?;
++    Some(review.check)
++}
++
++/// Interpret only recorded portable volume checks and goal closures. Other
++/// activity is displayed by the shared inventory and never scored here.
++fn result_evidence(
++    git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
++) -> Result<Vec<DeliveryResultEvidence>> {
++    let closures: Vec<_> = activity.iter().filter(|row| row.event.kind == "goal_closure").collect();
++    if closures.len() > MAX_RESULT_EVIDENCE {
++        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
++    }
++    let mut closure_rows = BTreeMap::new();
++    let mut claimed = BTreeSet::new();
++    for row in closures {
++        let row_git = evidence_row_git(git);
++        let (evidence, verified) = goal_evidence(&row_git, request, row)?;
++        if verified && let Some(check_id) = claimed_check(&row.event) {
++            claimed.insert(check_id);
++        }
++        closure_rows.insert(row.path.clone(), evidence);
++    }
++    let checks = activity.iter().filter(|row| {
++        row.event.kind == "check_measurement"
++            && format::event_id(&row.path, &request.item).is_some_and(|id| !claimed.contains(&id))
++    }).count();
++    if closure_rows.len() + checks > MAX_RESULT_EVIDENCE {
++        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
++    }
++    let mut evidence = Vec::with_capacity(closure_rows.len() + checks);
++    for row in activity {
++        if row.event.kind == "goal_closure" {
++            evidence.push(closure_rows.remove(&row.path).expect("precomputed goal closure"));
++        } else if row.event.kind == "check_measurement"
++            && let Some(event_id) = format::event_id(&row.path, &request.item)
++            && !claimed.contains(&event_id)
++        {
++            let row_git = evidence_row_git(git);
++            evidence.push(measurement_evidence(&row_git, request, row, &event_id)?);
++        }
++    }
++    Ok(evidence)
++}
++
++fn measurement_evidence(
++    git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity, event_id: &str,
++) -> Result<DeliveryResultEvidence> {
++    let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
++    let check = row.event.extra.get("check").cloned()
++        .and_then(|value| serde_json::from_value::<check::Check>(value).ok());
++    let requirement = check.as_ref().and_then(|check| {
++        let [pin] = check.inputs.requirements.as_slice() else { return None };
++        format::safe_id(&pin.id).ok().map(|_| pin.id.clone())
++    });
++    let Some(requirement) = requirement else {
++        return Ok(evidence_row(
++            row, candidate, None,
++            unverified("the recorded measurement does not identify exactly one volume requirement"),
++        ));
++    };
++    let evidence = match git.ref_target(&format!("refs/intcad/checks/{event_id}")) {
++        Ok(Some(evidence)) => evidence,
++        Ok(None) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("no local evidence commit is retained for this measurement"),
++        )),
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let result_blob = match git.tree_entry(&request.commit, &row.path) {
++        Ok(blob) => blob,
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let evidence_blob = match git.tree_entry(&evidence, &row.path) {
++        Ok(blob) => blob,
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let applicability = if result_blob.is_none() || result_blob != evidence_blob {
++        unverified("the activity record differs from its local measurement evidence")
++    } else {
++        match check::verify_volume_at(git, &request.commit, &evidence, &request.item, event_id, &requirement) {
++            Ok(verification) => verification,
++            Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => unverified(reason),
++            Err(check::CheckError::Git(GitError::ReadLimited)) => {
++                unverified("this measurement exceeded its row read budget")
++            }
++            Err(error) => return Err(result_check_error(error)),
++        }
++    };
++    Ok(evidence_row(row, candidate, Some(requirement), applicability))
++}
++
++fn goal_evidence(
++    git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity,
++) -> Result<(DeliveryResultEvidence, bool)> {
++    let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
++    let requirement = row.event.extra.get("review").cloned()
++        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
++        .and_then(|review| serde_json::from_value::<check::Inputs>(review.inputs).ok())
++        .and_then(|inputs| {
++            let [pin] = inputs.requirements.as_slice() else { return None };
++            Some(pin.id.clone())
++        });
++    let commit = match panel_goal::verified_closure_commit(
++        git, &request.commit, &request.item, &row.path, &row.event,
++    ) {
++        Ok(commit) => commit,
++        Err(check::CheckError::Git(GitError::ReadLimited)) => {
++            return Ok((evidence_row(
++                row, candidate, requirement,
++                unverified("this goal closure exceeded its row read budget"),
++            ), false));
++        }
++        Err(error) => return Err(result_check_error(error)),
++    };
++    let Some(commit) = commit else {
++        return Ok((evidence_row(
++            row, candidate, requirement,
++            unverified("the goal closure does not have an exact verified addition commit"),
++        ), false));
++    };
++    match panel_goal::verify_closure_claim_at(
++        git, &request.commit, &request.item, &commit, &row.path, row.event.clone(),
++    ) {
++        Ok((verified, applicability)) => {
++            Ok((evidence_row(row, candidate, requirement, applicability), verified))
++        }
++        Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => {
++            Ok((evidence_row(row, candidate, requirement, unverified(reason)), false))
++        }
++        Err(check::CheckError::Git(GitError::ReadLimited)) => Ok((evidence_row(
++            row, candidate, requirement,
++            unverified("this goal closure exceeded its row read budget"),
++        ), false)),
++        Err(error) => Err(result_check_error(error)),
++    }
+ }
+ 
+ enum InventoryRow {
+@@ -345,17 +768,48 @@ fn read_sized_blob(git: &Git, object: &str, size: u64) -> Result<Vec<u8>> {
+ }
+ 
+ fn model_geometry(git: &Git, request: &DeliverySnapshotModelRequest) -> Result<DeliverySnapshotGeometry> {
+-    let model = &request.model;
++    let (camera, scene) = model_geometry_at(git, &request.snapshot.commit, &request.model)?;
++    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
++}
++
++fn model_geometry_at(
++    git: &Git, commit: &str, model: &DeliverySnapshotModel,
++) -> Result<(Camera, Scene)> {
+     if !panel_preview::is_preview_file(&model.path, &model.mode) {
+         return Err(DeliverySnapshotError::unsupported("only regular self-contained native CAD designs can be previewed"));
+     }
+-    if !panel_preview::matches_tree_entry(git, &request.snapshot.commit, &model.path, &model.mode, &model.object)? {
++    if !panel_preview::matches_tree_entry(git, commit, &model.path, &model.mode, &model.object)? {
+         return Err(DeliverySnapshotError::incomplete("the selected model does not match its pinned tree entry"));
+     }
+     let bytes = read_blob(git, &model.object, MAX_MODEL_BYTES)?;
+-    let (camera, scene) = panel_preview::historical_geometry(&bytes).map_err(|error| match error {
++    panel_preview::historical_geometry(&bytes).map_err(|error| match error {
+         panel_preview::PreviewError::Limited(error) => DeliverySnapshotError::limited(error),
+         panel_preview::PreviewError::Unsupported(error) => DeliverySnapshotError::unsupported(error),
+-    })?;
+-    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn panel_delivery_result_fix_requires_the_reviewed_parent() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let parent = git.resolve("HEAD").unwrap();
++        let tree = git.tree_from(Some(&parent), &[("x".into(), Some(b"x".to_vec()))]).unwrap();
++        let child = git.commit_object(&tree, &[parent], "child").unwrap();
++        let request = DeliveryResultRequest {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
++            parent: child.clone(), commit: child,
++        };
++        let error = match result_inventory(&git.bounded_history(false), &request) {
++            Ok(_) => panic!("a result must have the reviewed tip as its parent"),
++            Err(error) => error,
++        };
++        assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
++            if error.contains("single-parent")));
++        std::fs::remove_dir_all(root).unwrap();
++    }
+ }
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 26c0d88..886a668 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1548,6 +1548,7 @@ fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json
+ 
+ const CHANGE_TARGET: &str = "refs/heads/main";
+ const CHANGE_FILE: &str = "design[1].txt";
++const CHECK_REQUIREMENT: &str = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+ 
+ struct DeliveryChangeFixture {
+     root: PathBuf,
+@@ -1574,25 +1575,79 @@ impl DeliveryChangeFixture {
+         later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool,
+         files: Vec<(String, Option<Vec<u8>>)>,
+     ) -> Self {
+-        use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
++        Self::with_change(CHANGE_FILE, later, old, delivered, executable_baseline, files)
++    }
++
++    fn with_records(
++        change: &str, later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8],
++        files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
++        Self::build(true, false, change, later, old, delivered, false, files)
++    }
++
++    fn with_check(
++        change: &str, later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8],
++        files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
++        Self::build(true, true, change, later, old, delivered, false, files)
++    }
++
++    fn with_change(
++        change: &str, later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8],
++        executable_baseline: bool, files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
++        Self::build(false, false, change, later, old, delivered, executable_baseline, files)
++    }
++
++    fn build(
++        records: bool, requirement: bool, change: &str, later: &[(&str, Option<&[u8]>)], old: &[u8],
++        delivered: &[u8], executable_baseline: bool, files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
++        use intcad_project::work_items::{Item, Link, deliver::{self, Confirm}, integrate};
+         let (root, git, panel, item) = history_panel();
+-        std::fs::write(root.join(CHANGE_FILE), old).unwrap();
++        std::fs::write(root.join(change), old).unwrap();
+         #[cfg(unix)]
+         if executable_baseline {
+             use std::os::unix::fs::PermissionsExt;
+-            std::fs::set_permissions(root.join(CHANGE_FILE), std::fs::Permissions::from_mode(0o755)).unwrap();
++            std::fs::set_permissions(root.join(change), std::fs::Permissions::from_mode(0o755)).unwrap();
+         }
+-        git.text(&["add", "--", CHANGE_FILE]).unwrap();
++        git.text(&["add", "--", change]).unwrap();
+         if executable_baseline {
+-            git.text(&["update-index", "--chmod=+x", "--", CHANGE_FILE]).unwrap();
++            git.text(&["update-index", "--chmod=+x", "--", change]).unwrap();
+         }
+         git.text(&["commit", "-qm", "base model"]).unwrap();
+-        let parent = git.resolve(CHANGE_TARGET).unwrap();
++        let mut parent = git.resolve(CHANGE_TARGET).unwrap();
+         let task = format!("refs/heads/task/{item}");
+         let item_path = Item::path(&item);
+-        let record = git.blob(&task, &item_path).unwrap();
++        let mut record = None;
++        if records {
++            let definition = if requirement {
++                let mut linked = Item::new(item.clone(), "ticket", "Read delivery history".into());
++                linked.links.push(Link {
++                    rel: "requires".into(), id: CHECK_REQUIREMENT.into(), extra: Default::default(),
++                });
++                intcad_project::work_items::format::item_bytes(&linked).unwrap()
++            } else {
++                git.blob(&task, &item_path).unwrap().unwrap()
++            };
++            let mut baseline = vec![(item_path.clone(), Some(definition.clone()))];
++            if requirement {
++                let mut rule = Item::new(CHECK_REQUIREMENT.into(), "requirement", "Volume limit".into());
++                rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
++                baseline.push((
++                    Item::path(CHECK_REQUIREMENT),
++                    Some(intcad_project::work_items::format::item_bytes(&rule).unwrap()),
++                ));
++            }
++            let tree = git.tree_from(Some(&parent), &baseline).unwrap();
++            parent = git.commit_object(&tree, &[parent], "baseline records").unwrap();
++            git.text(&["update-ref", CHANGE_TARGET, &parent]).unwrap();
++            git.text(&["reset", "--hard", &parent]).unwrap();
++            record = Some(definition);
++        }
++        let record = record.or_else(|| git.blob(&task, &item_path).unwrap());
+         let mut changes = vec![
+-            (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
++            (item_path, record), (change.into(), Some(delivered.to_vec())),
+         ];
+         changes.extend(files);
+         let tree = git.tree_from(Some(&parent), &changes).unwrap();
+@@ -2015,6 +2070,551 @@ fn panel_delivery_restore_writes_one_literal_path_without_marking_undo() {
+     assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
+ }
+ 
++fn begin_delivery_result(
++    f: &mut DeliveryChangeFixture, commit: &str,
++) -> intcad_project::work_items::panel::DeliveryResultJob {
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    f.panel.begin_delivery_result(&f.panel.context(), &generation, commit).unwrap()
++}
++
++fn completed_delivery_result(
++    f: &mut DeliveryChangeFixture, commit: &str,
++) -> Result<intcad_project::work_items::panel::DeliveryResultView,
++    intcad_project::work_items::panel::DeliverySnapshotError> {
++    let job = begin_delivery_result(f, commit);
++    f.panel.complete_delivery_result(job.run())
++}
++
++#[test]
++fn panel_delivery_result_undo_reopens_the_restored_model_and_preserves_later_decisions() {
++    use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome}};
++    let old = delivered_box(2, false);
++    let delivered = delivered_box(3, false);
++    let mut f = DeliveryChangeFixture::with_records("Delivered.sc", &[], &old, &delivered, Vec::new());
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    assert!(f.panel.begin_delivery_result(&context, &generation, &f.tip).is_err(), "the live tip is not a result");
++    assert!(f.panel.begin_delivery_result(&context, &generation, &f.commit).is_err(), "the delivery receipt commit is not a result");
++    let head = f.git.resolve("HEAD").unwrap();
++    let index = std::fs::read(f.git.git_dir().join("index")).unwrap();
++    let before = (
++        f.git.refs(&["refs"]).unwrap(),
++        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
++        index,
++        f.git.git_dir().join("intcad-work-items/tmp").read_dir().ok().map(|dir| dir.map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()),
++    );
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    assert!(matches!(f.panel.begin_delivery_result(&context, &generation, &commit),
++        Err(intcad_project::work_items::panel::DeliverySnapshotError::Busy)));
++    let completion = std::thread::spawn(move || job.run()).join().unwrap();
++    let result = f.panel.complete_delivery_result(completion).unwrap();
++    assert_eq!(result.header.parent, f.tip);
++    assert_eq!(result.header.commit, commit);
++    assert_eq!(result.header.paths.iter().filter(|path| *path == "Delivered.sc").count(), 1);
++    assert!(result.header.paths.iter().any(|path| *path == f.receipt));
++    assert!(!result.header.partial);
++    assert_eq!(result.request.item, f.item);
++    assert_eq!(result.request.operation, DeliveryChange::Undo);
++    let shown = serde_json::to_value(&result).unwrap();
++    assert_eq!(shown["header"]["operation"], "undo");
++    assert_eq!(shown["header"]["partial"], false);
++    assert_eq!(shown["request"]["operation"], "undo");
++    assert_eq!(shown["definition"]["title"], "Read delivery history");
++    assert!(result.activity.iter().any(|row| row.path == Item::event_path(&f.item, "later-decision")));
++    assert!(!result.activity.iter().any(|row| row.path == f.receipt), "the undone receipt is not in the restored tree");
++    assert_eq!(result.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Delivered.sc"]);
++    assert_eq!(result.models[1].object, f.git.resolve(&format!("{commit}:Delivered.sc")).unwrap());
++    let job = f.panel.begin_delivery_result_model(&context, &result.request.id, "Delivered.sc").unwrap();
++    let frame = f.panel.complete_delivery_result_model(job.run()).unwrap();
++    assert!((frame.scene.meshes[0].mesh.bounds().diagonal() - 3.0_f64.sqrt() * 2.0).abs() < 1e-6);
++    assert_eq!(f.git.resolve("HEAD").unwrap(), head);
++    let after = (
++        f.git.refs(&["refs"]).unwrap(),
++        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
++        std::fs::read(f.git.git_dir().join("index")).unwrap(),
++        f.git.git_dir().join("intcad-work-items/tmp").read_dir().ok().map(|dir| dir.map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()),
++    );
++    assert_eq!(after, before);
++    assert!(f.git.status().unwrap().is_empty());
++}
++
++#[test]
++fn panel_delivery_result_undo_reports_a_tree_before_the_item_definition() {
++    use intcad_project::work_items::Item;
++    let mut f = DeliveryChangeFixture::with_change(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), false, Vec::new(),
++    );
++    let view = f.preview(intcad_project::work_items::panel::DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let intcad_project::work_items::panel::DeliveryChangeOutcome::Recorded { commit, .. } = outcome
++    else { panic!("{outcome:?}") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert!(result.definition.is_none(), "a first-delivery undo removes the item definition");
++    assert_eq!(result.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Delivered.sc"]);
++    assert!(result.activity.iter().any(|row| row.path == Item::event_path(&f.item, "later-decision")));
++}
++
++#[test]
++fn panel_delivery_result_partial_restore_changes_one_path_and_is_labeled_partial() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::with_change(CHANGE_FILE, &[], b"old\n", b"delivered\n", true, Vec::new());
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation.clone()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert_eq!(result.header.paths, [CHANGE_FILE]);
++    assert!(result.header.partial);
++    assert_eq!(result.header.parent, f.tip);
++    assert_eq!(result.request.operation, operation);
++    let shown = serde_json::to_value(&result).unwrap();
++    assert_eq!(shown["header"]["operation"], "restore");
++    assert_eq!(shown["header"]["version"], "target_parent");
++    assert_eq!(shown["header"]["path"], CHANGE_FILE);
++    assert_eq!(shown["header"]["paths"], json!([CHANGE_FILE]));
++    assert_eq!(f.git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &f.tip, &commit]).unwrap(), CHANGE_FILE);
++    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
++}
++
++#[test]
++fn panel_delivery_result_evidence_stales_after_undo_and_survives_an_unrelated_restore() {
++    use intcad_project::work_items::{CheckResult, check, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut stale = DeliveryChangeFixture::with_check(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false),
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let measured = check::measure_volume(&stale.root, &stale.tip, &stale.item, CHECK_REQUIREMENT).unwrap();
++    assert_eq!(measured.check.result, CheckResult::Miss);
++    assert!((measured.check.measured.unwrap() - 27.0).abs() < 1e-8);
++    stale.git.text(&["update-ref", CHANGE_TARGET, &measured.evidence_commit, &stale.tip]).unwrap();
++    stale.tip = measured.evidence_commit.clone();
++    stale.reload();
++    let view = stale.preview(DeliveryChange::Undo).unwrap();
++    let completion = stale.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = stale.panel.complete_delivery_change_confirmation(&stale.host, completion)
++    else { panic!("expected a recorded undo") };
++    let result = completed_delivery_result(&mut stale, &commit).unwrap();
++    let row = result.evidence.iter().find(|row| row.path == measured.event_path).unwrap();
++    assert_eq!(row.kind, "check_measurement");
++    assert_eq!(row.actor, "intcad.engine");
++    assert_eq!(row.actor_provenance, "reported_unverified");
++    let shown = serde_json::to_value(&result).unwrap();
++    let row = shown["evidence"].as_array().unwrap().iter()
++        .find(|row| row["path"] == measured.event_path).unwrap();
++    assert_eq!(row["applicability"]["status"], "stale");
++    assert!(row["applicability"]["reasons"].as_array().unwrap().iter()
++        .any(|reason| reason.as_str().unwrap().contains("blobs")));
++    assert!(row["applicability"].get("check").is_none());
++
++    let mut applicable = DeliveryChangeFixture::with_check(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n",
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let measured = check::measure_volume(&applicable.root, &applicable.tip, &applicable.item, CHECK_REQUIREMENT).unwrap();
++    applicable.git.text(&["update-ref", CHANGE_TARGET, &measured.evidence_commit, &applicable.tip]).unwrap();
++    applicable.tip = measured.evidence_commit.clone();
++    applicable.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = applicable.preview(operation).unwrap();
++    let completion = applicable.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = applicable.panel.complete_delivery_change_confirmation(&applicable.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut applicable, &commit).unwrap();
++    assert_eq!(result.header.paths, [CHANGE_FILE]);
++    let row = result.evidence.iter().find(|row| row.path == measured.event_path).unwrap();
++    let shown = serde_json::to_value(row).unwrap();
++    assert_eq!(shown["applicability"]["status"], "locally_recomputed");
++    assert_eq!(shown["applicability"]["check"]["result"], "miss");
++    assert_eq!(shown["applicability"]["check"]["measured"], 27.0);
++}
++
++#[test]
++fn panel_delivery_result_keeps_forged_and_unverifiable_claims_reported_unverified() {
++    use intcad_project::work_items::{Event, Item, check, format, panel::DeliveryChange};
++    let mut f = DeliveryChangeFixture::with_check(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false),
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let measured = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
++    let original = format::parse_event(&f.git.blob(&measured.evidence_commit, &measured.event_path).unwrap().unwrap()).unwrap();
++    let mut forged = original.clone();
++    forged.extra.get_mut("check").unwrap()["measured"] = json!(1.0);
++    forged.extra.get_mut("check").unwrap()["result"] = json!("pass");
++    let mut imported = Event::new("check_measurement", "intcad.engine".into(), None);
++    imported.extra.insert("candidate".into(), json!(f.tip));
++    imported.extra.insert("max_mm3".into(), json!(20.0));
++    imported.extra.insert("check".into(), forged.extra["check"].clone());
++    let imported_path = Item::event_path(&f.item, "imported-check");
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (measured.event_path.clone(), Some(format::event_bytes(&forged).unwrap())),
++        (imported_path.clone(), Some(format::event_bytes(&imported).unwrap())),
++    ]).unwrap();
++    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "forged and imported evidence").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++    f.tip = tip;
++    f.reload();
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let intcad_project::work_items::panel::DeliveryChangeOutcome::Recorded { commit, .. } = outcome
++    else { panic!("{outcome:?}") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    let shown = serde_json::to_value(&result).unwrap();
++    for path in [&measured.event_path, &imported_path] {
++        let row = shown["evidence"].as_array().unwrap().iter().find(|row| row["path"] == *path).unwrap();
++        assert_eq!(row["applicability"]["status"], "reported_unverified", "{path}: {row}");
++        assert!(row["applicability"].get("check").is_none(), "never surface a forged claim as current evidence");
++    }
++    assert_eq!(f.git.text(&["for-each-ref", "refs/intcad/checks"]).unwrap().lines().count(), 1);
++}
++
++#[test]
++fn panel_delivery_result_recomputes_a_recorded_goal_closure() {
++    use intcad_project::work_items::{CheckResult, Event, Item, Link, check, format,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_change(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n", false, Vec::new(),
++    );
++    let mut goal = Item::new(f.item.clone(), "goal", "Read delivery history".into());
++    goal.links.push(Link {
++        rel: "requires".into(), id: CHECK_REQUIREMENT.into(), extra: Default::default(),
++    });
++    let mut rule = Item::new(CHECK_REQUIREMENT.into(), "requirement", "Volume limit".into());
++    rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (Item::path(&f.item), Some(format::item_bytes(&goal).unwrap())),
++        (Item::path(CHECK_REQUIREMENT), Some(format::item_bytes(&rule).unwrap())),
++        ("Bracket.sc".into(), Some(delivered_box(2, false))),
++    ]).unwrap();
++    let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
++    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
++    assert_eq!(check.result, CheckResult::Pass);
++    let check_id = format::new_id();
++    let check_path = Item::event_path(&f.item, &check_id);
++    let closure_path = Item::event_path(&f.item, &format::new_id());
++    let inputs = check.inputs.clone();
++    let mut measurement = Event::new("check_measurement", "intcad.engine".into(), None);
++    measurement.extra.insert("candidate".into(), json!(candidate));
++    measurement.extra.insert("max_mm3".into(), json!(20.0));
++    measurement.extra.insert("check".into(), json!(check));
++    let mut decision = Event::new("goal_closure", "alice".into(), None);
++    decision.extra.insert("actor_provenance".into(), json!("reported_unverified"));
++    decision.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
++    decision.extra.insert("candidate".into(), json!(candidate));
++    decision.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&candidate).unwrap()));
++    decision.extra.insert("review".into(), json!(check::Review {
++        check: check_id,
++        decision: "closed".into(),
++        inputs: json!(inputs),
++    }));
++    let tree = f.git.tree_from(Some(&candidate), &[
++        (check_path, Some(format::event_bytes(&measurement).unwrap())),
++        (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
++    ]).unwrap();
++    let closure = f.git.commit_object(&tree, &[candidate], "closure").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &closure]).unwrap();
++    f.tip = closure;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    let row = result.evidence.iter().find(|row| row.path == closure_path).unwrap();
++    assert_eq!(row.kind, "goal_closure");
++    assert_eq!(row.actor_provenance, "reported_unverified");
++    let shown = serde_json::to_value(row).unwrap();
++    assert_eq!(shown["applicability"]["status"], "locally_recomputed", "{shown}");
++    assert_eq!(shown["applicability"]["check"]["result"], "pass");
++    assert_eq!(shown["applicability"]["check"]["measured"], 8.0);
++}
++
++#[test]
++fn panel_delivery_result_discards_late_close_refresh_and_checkout_completions() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    assert!(f.panel.close_delivery_result(&context));
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Stale)));
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    let view = f.panel.complete_delivery_result(job.run()).unwrap();
++    let job = f.panel.begin_delivery_result_model(&context, &view.request.id, "Delivered.sc").unwrap();
++    assert!(f.panel.refresh(&context));
++    assert!(matches!(f.panel.complete_delivery_result_model(job.run()), Err(Error::Stale)));
++
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    let linked = f.root.join("alternate-result-checkout");
++    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.parent]).unwrap();
++    f.panel.observe(Some(&linked));
++    assert_ne!(f.panel.context(), context);
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Stale)));
++    assert!(f.panel.begin_delivery_result(&context, &generation, &commit).is_err());
++}
++
++#[test]
++fn panel_delivery_result_requires_a_recorded_outcome_and_stays_bounded() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    assert!(f.panel.begin_delivery_result(&context, &generation, &f.tip).is_err(), "no result was recorded");
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation.clone()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.parent]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++    assert!(f.panel.begin_delivery_result(&context, &generation, &f.tip).is_err(), "a stale outcome records no result");
++
++    let mut f = DeliveryChangeFixture::with_records(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n", Vec::new(),
++    );
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation.clone()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    f.tip = commit;
++    f.reload();
++    let view = f.preview(operation.clone()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::NoChange));
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    assert!(f.panel.begin_delivery_result(&context, &generation, &f.tip).is_err(), "a no-change outcome records no result");
++
++    let mut f = DeliveryChangeFixture::with_change(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n", false,
++        (0..65).map(|index| (format!("Model{index:02}.sc"), Some(delivered_box(3, false)))).collect(),
++    );
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let job = begin_delivery_result(&mut f, &commit);
++    assert!(matches!(f.panel.complete_delivery_result(job.run()),
++        Err(intcad_project::work_items::panel::DeliverySnapshotError::Limited { .. })));
++}
++
++#[test]
++fn panel_delivery_result_fix_reads_the_declared_evidence_bound() {
++    use intcad_project::work_items::{CheckResult, check,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_check(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n",
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let mut records = Vec::new();
++    for _ in 0..32 {
++        let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
++        let bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
++        records.push((run.event_path, Some(bytes)));
++    }
++    let tree = f.git.tree_from(Some(&f.tip), &records).unwrap();
++    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "32 recorded checks").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++    f.tip = tip;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert_eq!(result.evidence.len(), 32);
++    assert_eq!(result.evidence.iter().filter(|row| row.kind == "check_measurement").count(), 32);
++    for row in &result.evidence {
++        assert!(matches!(&row.applicability, check::VolumeVerification::LocallyRecomputed { check }
++            if check.result == CheckResult::Miss && check.measured == Some(27.0)), "{}", row.path);
++    }
++}
++
++#[test]
++fn panel_delivery_result_fix_forged_closure_does_not_hide_a_valid_check() {
++    use intcad_project::work_items::{Event, Item, check, format,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_check(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n",
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
++    let event_bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
++    let event_id = format::event_id(&run.event_path, &f.item).unwrap();
++    let inputs = run.check.inputs.clone();
++    let mut forged = Event::new("goal_closure", "mallory".into(), None);
++    forged.extra.insert("actor_provenance".into(), json!("reported_unverified"));
++    forged.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
++    forged.extra.insert("candidate".into(), json!(f.commit));
++    forged.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&f.commit).unwrap()));
++    forged.extra.insert("review".into(), json!(check::Review {
++        check: event_id,
++        decision: "closed".into(),
++        inputs: json!(inputs),
++    }));
++    let closure_path = Item::event_path(&f.item, "forged-closure");
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (run.event_path.clone(), Some(event_bytes)),
++        (closure_path, Some(format::event_bytes(&forged).unwrap())),
++    ]).unwrap();
++    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "forged closure").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++    f.tip = tip;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    let shown = serde_json::to_value(&result).unwrap();
++    let rows = shown["evidence"].as_array().unwrap();
++    assert_eq!(rows.len(), 2, "{shown}");
++    let check_row = rows.iter().find(|row| row["path"] == run.event_path).unwrap();
++    assert_eq!(check_row["kind"], "check_measurement");
++    assert_eq!(check_row["applicability"]["status"], "locally_recomputed");
++    let closure_row = rows.iter().find(|row| row["kind"] == "goal_closure").unwrap();
++    assert_eq!(closure_row["applicability"]["status"], "reported_unverified");
++}
++
++#[test]
++fn panel_delivery_result_fix_readded_goal_closure_stays_verifiable() {
++    use intcad_project::work_items::{Event, Item, Link, check, format,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_change(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n", false, Vec::new(),
++    );
++    let mut goal = Item::new(f.item.clone(), "goal", "Read delivery history".into());
++    goal.links.push(Link {
++        rel: "requires".into(), id: CHECK_REQUIREMENT.into(), extra: Default::default(),
++    });
++    let mut rule = Item::new(CHECK_REQUIREMENT.into(), "requirement", "Volume limit".into());
++    rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (Item::path(&f.item), Some(format::item_bytes(&goal).unwrap())),
++        (Item::path(CHECK_REQUIREMENT), Some(format::item_bytes(&rule).unwrap())),
++        ("Bracket.sc".into(), Some(delivered_box(2, false))),
++    ]).unwrap();
++    let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
++    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
++    let check_id = format::new_id();
++    let check_path = Item::event_path(&f.item, &check_id);
++    let closure_path = Item::event_path(&f.item, &format::new_id());
++    let inputs = check.inputs.clone();
++    let mut measurement = Event::new("check_measurement", "intcad.engine".into(), None);
++    measurement.extra.insert("candidate".into(), json!(candidate));
++    measurement.extra.insert("max_mm3".into(), json!(20.0));
++    measurement.extra.insert("check".into(), json!(check));
++    let mut decision = Event::new("goal_closure", "alice".into(), None);
++    decision.extra.insert("actor_provenance".into(), json!("reported_unverified"));
++    decision.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
++    decision.extra.insert("candidate".into(), json!(candidate));
++    decision.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&candidate).unwrap()));
++    decision.extra.insert("review".into(), json!(check::Review {
++        check: check_id,
++        decision: "closed".into(),
++        inputs: json!(inputs),
++    }));
++    let measurement_bytes = format::event_bytes(&measurement).unwrap();
++    let decision_bytes = format::event_bytes(&decision).unwrap();
++    let tree = f.git.tree_from(Some(&candidate), &[
++        (check_path.clone(), Some(measurement_bytes.clone())),
++        (closure_path.clone(), Some(decision_bytes.clone())),
++    ]).unwrap();
++    let closure = f.git.commit_object(&tree, &[candidate], "closure").unwrap();
++    let tree = f.git.tree_from(Some(&closure), &[
++        (check_path.clone(), None), (closure_path.clone(), None),
++    ]).unwrap();
++    let undone = f.git.commit_object(&tree, &[closure], "undo closure").unwrap();
++    let tree = f.git.tree_from(Some(&undone), &[
++        (check_path, Some(measurement_bytes)), (closure_path.clone(), Some(decision_bytes)),
++    ]).unwrap();
++    let readded = f.git.commit_object(&tree, &[undone], "restore closure").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &readded]).unwrap();
++    f.tip = readded;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert_eq!(result.evidence.len(), 1,
++        "{}", result.evidence.iter().map(|row| row.path.as_str()).collect::<Vec<_>>().join(","));
++    let row = &result.evidence[0];
++    assert_eq!(row.path, closure_path);
++    assert_eq!(row.kind, "goal_closure");
++    let shown = serde_json::to_value(row).unwrap();
++    assert_eq!(shown["applicability"]["status"], "locally_recomputed", "{shown}");
++    assert_eq!(shown["applicability"]["check"]["result"], "pass");
++}
++
++#[test]
++fn panel_delivery_result_fix_opening_a_comparison_drops_a_pending_completion() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let task = format!("refs/heads/task/{}", f.item);
++    let task_tip = f.git.resolve(&task).unwrap();
++    let tree = f.git.tree_from(Some(&task_tip), &[
++        ("Contribution.txt".into(), Some(b"contribution\n".to_vec())),
++    ]).unwrap();
++    let source_tip = f.git.commit_object(&tree, &[task_tip], "contribution").unwrap();
++    let source = format!("refs/heads/work/{}/fixture", f.item);
++    f.git.text(&["update-ref", &source, &source_tip]).unwrap();
++    f.reload();
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    f.panel.start_comparison(&f.host, &context, &source, &source_tip).unwrap();
++    assert!(f.panel.has_open_comparison());
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Stale)));
++}
++
++#[test]
++fn panel_delivery_result_fix_refuses_a_partial_clone() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    f.git.text(&["config", "remote.fixture.promisor", "true"]).unwrap();
++    let job = begin_delivery_result(&mut f, &commit);
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Incomplete { .. })));
++}
++
+ #[test]
+ fn panel_delivery_change_rejects_unverified_receipts_and_unsafe_restore_paths() {
+     use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
+
+# Untracked files present in the worktree (pre-existing requirements plan; not authored by this task):
+
+diff --git a/docs/superpowers/plans/2026-12-08-work-items-panel-result.md b/docs/superpowers/plans/2026-12-08-work-items-panel-result.md
+new file mode 100644
+index 0000000..0f06a25
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-08-work-items-panel-result.md
+@@ -0,0 +1,11 @@
++# Native post-change result inspection implementation plan
++
++> For agentic workers: use subagent-driven development and test-driven development, with independent task and final reviews.
++
++**Goal:** Cover the remaining #98/Case 11 inspection step from accepted Docs `c84f637`: after a recorded delivery undo or one-file restore, reopen and inspect the resulting combined tree, and recompute evidence applicability against that tree instead of the historical snapshot.
++
++**Design:** The inspected commit comes only from a native `Recorded` delivery-change outcome retained by the panel for the current checkout context, item, target and generation. It is never taken from a free-form revision, the live tip, or an `Uncertain` outcome. Reuse the reviewed read-only delivery-snapshot reader: bounded exact-local object reads, same-commit Work Item definition and activity, model inventory with nonselectable notices, and an isolated fixed-isometric scene. Add evidence applicability for the result commit. For each recorded portable volume Check or goal closure on the item, report `locally_recomputed` (with pass/miss), `stale` (with reasons), or `reported_unverified`, using the existing `verify_volume` semantics. No other evidence kinds are interpreted; this is not a new measurement, delivery, or closure. The panel shows the result's parent (the reviewed target tip), operation and changed paths, so a partial restore is never labeled an undo. No writes, checkout, scratch, account requirement, or Assistant/MCP change.
++
++- [ ] **Native:** Real Git/Engine red/green tests: undo result shows the restored-to-mainline model and same-commit records, and preserves a later unrelated decision; one-file restore result changes only the selected file and is labeled partial; evidence that was locally recomputed at delivery becomes `stale` after undo when its inputs changed and stays applicable for an unrelated restore; forged/unverifiable claims stay `reported_unverified`; `Uncertain`/`Stale`/`NoChange` outcomes and late close/refresh/checkout changes offer no result inspection; no Git/worktree/index/scratch mutation. Bounded like the existing snapshot.
++- [ ] **Tickets:** After `Recorded`, offer **Inspect resulting version (read-only)**, reusing the snapshot viewer with a result header (operation, parent tip, result commit, changed paths) and an evidence applicability list with text statuses. Single worker, retired request IDs, close-before-complete, EN/ZH, focus, browser and native host regressions, regenerated pinned bundle.
++- [ ] **Delivery:** Independent native, Tickets and final reviews; project/write holds/desktop/bundle/browser/attribution checks; draft push and #98 update. Signed-in real-window acceptance (#99), interactive overlap resolution and the final Docs revision remain separate.

@@ -1,0 +1,1150 @@
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index e7a6180..7891e4f 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -25,6 +25,9 @@ use crate::SolveApp;
+ #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+ use crate::i18n::{format as trf, tr};
+ 
++#[cfg(not(target_arch = "wasm32"))]
++mod goal;
++
+ #[cfg(not(target_arch = "wasm32"))]
+ struct WorkItemsPicture {
+     context: String,
+@@ -65,6 +68,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_history: Option<WorkItemsHistory>,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_goal: goal::State,
++    #[cfg(not(target_arch = "wasm32"))]
+     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+     #[cfg(not(target_arch = "wasm32"))]
+     third_retained: Option<String>,
+@@ -251,6 +256,29 @@ fn observe_work_items(app: &mut SolveApp) {
+     }
+ }
+ 
++/// The Tickets WebView lifecycle, independently of the Assistant's page.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
++    goal::reset(&mut app.tickets, ready);
++}
++
++/// Explicit account transitions revoke even if the new sign-in has the same label.
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn goal_account_changed(app: &mut SolveApp) {
++    goal::invalidate(&mut app.tickets);
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub fn goal_visibility(app: &mut SolveApp, visible: bool) {
++    goal::visibility(app, visible);
++}
++
++/// Called by the owning WebView after dispatching queued messages, never from paint.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
++    goal::poll(app, ctx);
++}
++
+ /// Reap Tickets workers and scratch editors even when Tickets is hidden.
+ /// Switching the checkout never imports or removes an old editor result.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -1221,6 +1249,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
+         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
+     if let Some(work_items) = app.tickets.work_items.snapshot() {
++        let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
++        let goal = &app.tickets.work_items_goal;
+         return serde_json::json!({
+             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
+             "language": app.preferences.language, "strings": page_strings(),
+@@ -1230,6 +1260,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
++            "workItemsGoalPage": goal.page(),
++            "workItemsGoalBusy": goal.busy(),
++            "workItemsGoal": goal.reply,
++            "workItemsGoalUncertain": goal.uncertain(&work_items),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1510,6 +1544,26 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+     observe_work_items(app);
++    if let Some(operation) = kind.strip_prefix("ticket_work_items_goal_") {
++        let result = goal::receive(app, ctx, operation, &action);
++        ctx.request_repaint();
++        return result;
++    }
++    if app.tickets.work_items_goal.busy()
++        && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
++            | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
++    {
++        answer(app, (n, ask, false));
++        ctx.request_repaint();
++        return Err("a goal operation is still running".into());
++    }
++    // Old controls have their own receipts. Do not swallow a queued write;
++    // revoke goal authority before handling it instead.
++    if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
++        && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
++    {
++        goal::invalidate(&mut app.tickets);
++    }
+     app.tickets.error = None;
+     app.tickets.refusal = None;
+     let done = match kind {
+@@ -1639,7 +1693,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+             let accepted = match kind {
+                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
+                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
+-                "ticket_work_items_refresh" => app.tickets.work_items.refresh(context),
++                "ticket_work_items_refresh" => {
++                    let accepted = app.tickets.work_items.refresh(context);
++                    if accepted {
++                        goal::after_refresh(&mut app.tickets);
++                    }
++                    accepted
++                }
+                 _ => app.tickets.work_items.close(context),
+             };
+             accepted.then_some(()).ok_or_else(|| "the Work Items selection is no longer current".into())
+@@ -2193,6 +2253,52 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
++        ("workItemsGoalReview", "ui.work_items_goal_review"),
++        ("workItemsGoalHeading", "ui.work_items_goal_heading"),
++        ("workItemsGoalClose", "ui.work_items_goal_close"),
++        ("workItemsGoalConfirm", "ui.work_items_goal_confirm"),
++        ("workItemsGoalHistory", "ui.work_items_goal_history"),
++        ("workItemsGoalHistoryHeading", "ui.work_items_goal_history_heading"),
++        ("workItemsGoalHistoryClose", "ui.work_items_goal_history_close"),
++        ("workItemsGoalReading", "ui.work_items_goal_reading"),
++        ("workItemsGoalConfirming", "ui.work_items_goal_confirming"),
++        ("workItemsGoalHistoryReading", "ui.work_items_goal_history_reading"),
++        ("workItemsGoalPass", "ui.work_items_goal_pass"),
++        ("workItemsGoalMiss", "ui.work_items_goal_miss"),
++        ("workItemsGoalUncovered", "ui.work_items_goal_uncovered"),
++        ("workItemsGoalStale", "ui.work_items_goal_stale"),
++        ("workItemsGoalRefused", "ui.work_items_goal_refused"),
++        ("workItemsGoalRecorded", "ui.work_items_goal_recorded"),
++        ("workItemsGoalUncertain", "ui.work_items_goal_uncertain"),
++        ("workItemsGoalHistoryEmpty", "ui.work_items_goal_history_empty"),
++        ("workItemsGoalHistoryFailed", "ui.work_items_goal_history_failed"),
++        ("workItemsGoalHistoryStale", "ui.work_items_goal_history_stale"),
++        ("workItemsGoalScope", "ui.work_items_goal_scope"),
++        ("workItemsGoalProcedure", "ui.work_items_goal_procedure"),
++        ("workItemsGoalReference", "ui.work_items_goal_reference"),
++        ("workItemsGoalTip", "ui.work_items_goal_tip"),
++        ("workItemsGoalTree", "ui.work_items_goal_tree"),
++        ("workItemsGoalActor", "ui.work_items_goal_actor"),
++        ("workItemsGoalActorUnverified", "ui.work_items_goal_actor_unverified"),
++        ("workItemsGoalModel", "ui.work_items_goal_model"),
++        ("workItemsGoalRequirement", "ui.work_items_goal_requirement"),
++        ("workItemsGoalBlob", "ui.work_items_goal_blob"),
++        ("workItemsGoalSelection", "ui.work_items_goal_selection"),
++        ("workItemsGoalMethod", "ui.work_items_goal_method"),
++        ("workItemsGoalVersion", "ui.work_items_goal_version"),
++        ("workItemsGoalUnits", "ui.work_items_goal_units"),
++        ("workItemsGoalMeasured", "ui.work_items_goal_measured"),
++        ("workItemsGoalMaximum", "ui.work_items_goal_maximum"),
++        ("workItemsGoalCommit", "ui.work_items_goal_commit"),
++        ("workItemsGoalCheckPath", "ui.work_items_goal_check_path"),
++        ("workItemsGoalClosurePath", "ui.work_items_goal_closure_path"),
++        ("workItemsGoalHistoricalCheck", "ui.work_items_goal_historical_check"),
++        ("workItemsGoalApplicable", "ui.work_items_goal_applicable"),
++        ("workItemsGoalNotApplicable", "ui.work_items_goal_not_applicable"),
++        ("workItemsGoalPresent", "ui.work_items_goal_present"),
++        ("workItemsGoalAbsent", "ui.work_items_goal_absent"),
++        ("workItemsGoalRefresh", "ui.work_items_goal_refresh"),
++        ("workItemsGoalCurrentTip", "ui.work_items_goal_current_tip"),
+         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index b56a0b2..4e7f150 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -516,13 +516,52 @@ export type TicketStringKey =
+   | 'workItemsHistoryPresent' | 'workItemsHistoryAbsent' | 'workItemsHistoryUndone' | 'workItemsHistoryNotUndone'
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+-  | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
++  | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
++  | WorkItemsGoalString;
++
++type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Confirm' | 'History' | 'HistoryHeading'
++  | 'HistoryClose' | 'HistoryStale' | 'Reading' | 'Confirming' | 'HistoryReading' | 'Pass' | 'Miss' | 'Uncovered' | 'Stale' | 'Refused' | 'Recorded'
++  | 'Uncertain' | 'HistoryEmpty' | 'HistoryFailed' | 'Scope' | 'Procedure' | 'Reference' | 'Tip' | 'Tree' | 'Actor'
++  | 'ActorUnverified' | 'Model' | 'Requirement' | 'Blob' | 'Selection' | 'Method' | 'Version' | 'Units' | 'Measured'
++  | 'Maximum' | 'Commit' | 'CheckPath' | 'ClosurePath' | 'HistoricalCheck' | 'Applicable' | 'NotApplicable'
++  | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
+ 
+ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ 
+ interface WorkItemLocation { reference: string; tip: string; error: string | null }
+ 
+ export interface WorkItemDefinitionPin { reference: string; tip: string }
++export interface WorkItemsGoalCheck {
++  inputs: { paths: { path: string; blob: string }[]; requirements: { id: string; blob: string }[];
++    selection: unknown; method: string; version: string; units: string };
++  measured?: number;
++  uncovered: string[];
++  result: 'pass' | 'miss' | 'not_checked' | 'manual';
++}
++export interface WorkItemsGoalReview extends WorkItemDefinitionPin {
++  id: string; context: string; item: string; actor: string; tree: string;
++  check: WorkItemsGoalCheck | null; maxMm3: number | null; canConfirm: boolean; reasons: string[];
++}
++export interface WorkItemsGoalReceipt { reference: string; commit: string; checkPath: string; closurePath: string }
++export interface WorkItemsGoalUncertain { receipt: WorkItemsGoalReceipt; error: string }
++export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'reference'> {
++  candidate: string; tree: string; actor: string; actorProvenance: 'reported_unverified';
++  check: WorkItemsGoalCheck; maxMm3: number; present: boolean; applicable: boolean;
++}
++type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
++export type WorkItemsGoalReply = WorkItemsGoalRequest & { operation: 'review' | 'confirm' | 'history' } & (
++  | { status: 'pending' | 'stale' }
++  | { status: 'failed'; error: string }
++  | { status: 'ready'; review: WorkItemsGoalReview; stale?: boolean }
++  | { status: 'history'; closures: WorkItemsGoalClosure[] }
++  | { status: 'publication'; publication: { status: 'recorded'; receipt: WorkItemsGoalReceipt }
++      | ({ status: 'uncertain' } & WorkItemsGoalUncertain)
++      | { status: 'refused'; error: string } | { status: 'stale' } }
++);
++type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
++  | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
++  | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
++);
+ type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+ export type WorkItemsHistoryTargets =
+   | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+@@ -615,7 +654,7 @@ export type WorkItemsComparisonOpen =
+   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+ 
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+@@ -643,6 +682,10 @@ export interface TicketsState {
+   workItemsContext?: string;
+   workItemsCanComment?: boolean;
+   workItemsHistoryBusy?: boolean;
++  workItemsGoalPage?: string | null;
++  workItemsGoalBusy?: boolean;
++  workItemsGoal?: WorkItemsGoalReply | null;
++  workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 618266f..3c31283 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -115,6 +115,8 @@ export function Tickets({ state }: { state: TicketsState }) {
+   useLayoutEffect(() => hear(state), [state]);
+   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
++    goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
++    goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index f1170a4..03b60f9 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -8,15 +8,19 @@ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { WorkItemsComparisonView } from './WorkItemsComparisonView';
+ import { WorkItemsHistoryView } from './WorkItemsHistoryView';
++import { WorkItemsGoalView } from './WorkItemsGoalView';
+ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+-export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained }: {
++export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
++  goalPage, goalBusy, goalReply, goalUncertain }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
++  goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
++  goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+ }) {
+   const { context, detail, items } = view;
+   const byId = new Map(items.map(row => [row.id, row]));
+@@ -27,6 +31,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   }
+   const open = (id: string) => post({ type: 'ticket_work_items_open', context, id });
+   const heading = useRef<HTMLHeadingElement>(null);
++  const focusDetail = useCallback(() => heading.current?.focus(), []);
+   const previous = useRef<string | null>(null);
+   const rows = useRef(new Map<string, HTMLButtonElement>());
+   const compareButtons = useRef(new Map<string, HTMLButtonElement>());
+@@ -36,12 +41,21 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   const [deliveryRef, setDeliveryRef] = useState('');
+   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
+   const detailId = detail?.id ?? null;
++  const [activeGoal, setActiveGoal] = useState<{ page: string; item: string } | null>(null);
++  const inGoal = activeGoal !== null && activeGoal.page === goalPage && (!detail || detail.id === activeGoal.item);
++  // A Refresh may remove the selected goal or make it ambiguous. Keep the
++  // old review mounted but without a current pin. A view/selection change
++  // instead gets a new native page generation and discards the old review.
++  const goalItem = inGoal ? activeGoal.item : detail?.definition?.kind === 'goal' && !detail.error ? detail.id : null;
++  const setGoalOpen = useCallback((active: boolean) =>
++    setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
++  const goalBlocks = inGoal || goalBusy;
+   const [historyItem, setHistoryItem] = useState<string | null>(null);
+   const historyButton = useRef<HTMLElement>(null);
+   const returnFromHistory = useRef(false);
+   const [comparisonPending, setComparisonPending] = useState(false);
+   const openComparison = (action: WorkItemsComparisonOpen) => {
+-    if (comparisonPending) return;
++    if (comparisonPending || goalBlocks) return;
+     setComparisonPending(true);
+     ask(action, () => setComparisonPending(false));
+   };
+@@ -62,7 +76,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   }, [editor]);
+   const reply = submitted?.request === view.comment?.request ? view.comment : null;
+   const waiting = submitted !== null && !reply;
+-  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending;
++  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
+   const openDefinition = (next: DefinitionEditor) => {
+     if (commentBlocksDefinition) return;
+     // The editor can reread the snapshot and retire a terminal comment reply.
+@@ -72,6 +86,8 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+     setEditor(next);
+   };
+   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
++  const goalPin = detail?.definition?.kind === 'goal' && !detail.error && detail.locations.find(location =>
++    location.reference === `refs/heads/task/${detail.id}` && !location.error);
+   const draft = detailId ? drafts.get(detailId) ?? '' : '';
+   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
+   useEffect(() => {
+@@ -99,7 +115,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+     post({ type: 'ticket_work_items_refresh', context });
+   };
+   const submit = () => {
+-    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending
++    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending || goalBlocks
+       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
+     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+     setSubmitted({ id: detailId, request, text: draft });
+@@ -145,11 +161,11 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+         {detail && !editor ? (
+-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
++          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending} onClick={refresh}>
++        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
+           {words.workItemsRefresh}
+         </Button>}
+       </header>
+@@ -172,6 +188,13 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+           </div>
+         )}
+         {reply?.status === 'uncertain' && <Notice variant="destructive"><Notice.Message>{words.workItemsCommentUncertain} {reply.error}</Notice.Message></Notice>}
++        {goalItem && goalPage && <div className="mb-3">
++          <WorkItemsGoalView key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem}
++            pin={goalPin || undefined} words={words} signedIn={canComment} busy={goalBusy}
++            blocked={waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || historyBusy || !!thirdBusy}
++            nativeReply={goalReply} nativeUncertain={goalUncertain}
++            focusDetail={focusDetail} setActive={setGoalOpen} />
++        </div>}
+         {Array.from(drafts).filter(([id, text]) => text.trim() && !byId.has(id)).map(([id, text]) => (
+           <section className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3" key={id} aria-label={words.workItemsOrphanDraft}>
+             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
+@@ -232,7 +255,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+             {canComment && !!detail.deliveryTargets?.length && (
+               <div className="space-y-2 rounded-md border border-border p-2">
+                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
+-                <select id="work-item-delivery-target" value={deliveryRef} onChange={event => setDeliveryRef(event.target.value)}
++                <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
+                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+                   <option value="">—</option>
+                   {detail.deliveryTargets.map(branch => (
+@@ -260,7 +283,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+             ))}
+             {links.length ? <ul className="space-y-1 text-sm">
+               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
++                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+               </li>)}
+             </ul> : null}
+             <section className="space-y-2">
+@@ -290,7 +313,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
+               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
+-               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
++                <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+                 {words.workItemsSubmitComment}
+               </Button>
+             </form>}
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+new file mode 100644
+index 0000000..f4d7032
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -0,0 +1,98 @@
++{
++  "en": {
++    "ui.work_items_goal_review": "Review goal",
++    "ui.work_items_goal_heading": "Goal review",
++    "ui.work_items_goal_close": "Close goal review",
++    "ui.work_items_goal_confirm": "Confirm and record goal closure",
++    "ui.work_items_goal_history": "Read goal closure history",
++    "ui.work_items_goal_history_heading": "Goal closure history",
++    "ui.work_items_goal_history_close": "Close goal closure history",
++    "ui.work_items_goal_reading": "Checking the pinned goal…",
++    "ui.work_items_goal_confirming": "Preparing to record the confirmed closure…",
++    "ui.work_items_goal_history_reading": "Reading closure history at the pinned goal tip…",
++    "ui.work_items_goal_pass": "Measured pass — not a closure",
++    "ui.work_items_goal_miss": "Measured miss",
++    "ui.work_items_goal_uncovered": "Not checked — unsupported or uncovered",
++    "ui.work_items_goal_stale": "This review is stale. Refresh and start a new review before confirming.",
++    "ui.work_items_goal_refused": "The goal action was not completed. Close this review and resolve the issue before starting another.",
++    "ui.work_items_goal_recorded": "Goal closure recorded locally.",
++    "ui.work_items_goal_uncertain": "The closure may have been recorded. Do not submit again. Use Refresh, then read goal closure history and compare the proposed commit. History is not a confirmation receipt.",
++    "ui.work_items_goal_history_empty": "No locally verified goal closure records at this pinned tip.",
++    "ui.work_items_goal_history_failed": "Could not finish reading goal closure history.",
++    "ui.work_items_goal_history_stale": "The displayed goal pin changed. Refresh and explicitly read the history of the new tip.",
++    "ui.work_items_goal_scope": "Read-only history of this exact local goal tip. Historical evidence is not a fresh passing review or a formal delivery.",
++    "ui.work_items_goal_procedure": "Review the pinned goal and measured evidence before confirming. Only the explicit confirmation records closure. It does not deliver the work. Keep the goal branch unchecked out and ensure exclusive Git access when recording.",
++    "ui.work_items_goal_reference": "Local goal ref",
++    "ui.work_items_goal_tip": "Goal commit reviewed",
++    "ui.work_items_goal_tree": "Goal tree reviewed",
++    "ui.work_items_goal_actor": "Signed-in reviewer",
++    "ui.work_items_goal_actor_unverified": "Recorded actor (unverified)",
++    "ui.work_items_goal_model": "Model path",
++    "ui.work_items_goal_requirement": "Requirement ID",
++    "ui.work_items_goal_blob": "Exact blob",
++    "ui.work_items_goal_selection": "Measured selection",
++    "ui.work_items_goal_method": "Method",
++    "ui.work_items_goal_version": "Method version",
++    "ui.work_items_goal_units": "Units",
++    "ui.work_items_goal_measured": "Measured value",
++    "ui.work_items_goal_maximum": "Maximum allowed",
++    "ui.work_items_goal_commit": "Closure commit",
++    "ui.work_items_goal_check_path": "Check record path",
++    "ui.work_items_goal_closure_path": "Closure record path",
++    "ui.work_items_goal_historical_check": "Recomputed check for this historical closure",
++    "ui.work_items_goal_applicable": "This historical evidence applies to the selected version",
++    "ui.work_items_goal_not_applicable": "This historical evidence does not apply to the selected version",
++    "ui.work_items_goal_present": "Original records match at the selected tip",
++    "ui.work_items_goal_absent": "Original records are missing or changed at the selected tip",
++    "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
++    "ui.work_items_goal_current_tip": "Now displayed goal commit"
++  },
++  "zh": {
++    "ui.work_items_goal_review": "检查目标",
++    "ui.work_items_goal_heading": "目标检查",
++    "ui.work_items_goal_close": "关闭目标检查",
++    "ui.work_items_goal_confirm": "确认并记录目标达成",
++    "ui.work_items_goal_history": "读取目标达成历史",
++    "ui.work_items_goal_history_heading": "目标达成历史",
++    "ui.work_items_goal_history_close": "关闭目标达成历史",
++    "ui.work_items_goal_reading": "正在检查目标的固定版本…",
++    "ui.work_items_goal_confirming": "正在准备记录已确认的目标达成…",
++    "ui.work_items_goal_history_reading": "正在读取目标固定版本的达成历史…",
++    "ui.work_items_goal_pass": "实测通过，尚未确认目标达成",
++    "ui.work_items_goal_miss": "实测未达到要求",
++    "ui.work_items_goal_uncovered": "未检查：不支持或未覆盖",
++    "ui.work_items_goal_stale": "此检查已过时。请刷新并重新检查，然后再确认。",
++    "ui.work_items_goal_refused": "未完成目标操作。请关闭此检查并解决问题，再重新检查。",
++    "ui.work_items_goal_recorded": "目标达成已记录在本地。",
++    "ui.work_items_goal_uncertain": "目标达成可能已记录。请勿再次提交。请刷新后读取目标达成历史，并比对拟记录的提交。历史记录不是确认回执。",
++    "ui.work_items_goal_history_empty": "此固定提交没有经过本地核验的目标达成记录。",
++    "ui.work_items_goal_history_failed": "无法完成目标达成历史的读取。",
++    "ui.work_items_goal_history_stale": "显示的目标版本已变化。请刷新，再主动读取新版本的历史。",
++    "ui.work_items_goal_scope": "仅查看指定本地提交的历史。历史证据不代表当前检查已通过，也不是正式交付。",
++    "ui.work_items_goal_procedure": "确认前，请查看目标的固定版本和实测证据。只有主动确认才会记录目标达成，不会交付工作。记录时不要检出目标分支，并确保独占 Git 仓库。",
++    "ui.work_items_goal_reference": "本地目标引用",
++    "ui.work_items_goal_tip": "检查的目标提交",
++    "ui.work_items_goal_tree": "检查的目标树",
++    "ui.work_items_goal_actor": "已登录的检查人",
++    "ui.work_items_goal_actor_unverified": "记录中的操作者（未验证）",
++    "ui.work_items_goal_model": "模型路径",
++    "ui.work_items_goal_requirement": "要求 ID",
++    "ui.work_items_goal_blob": "固定的 Git blob",
++    "ui.work_items_goal_selection": "测量对象",
++    "ui.work_items_goal_method": "方法",
++    "ui.work_items_goal_version": "方法版本",
++    "ui.work_items_goal_units": "单位",
++    "ui.work_items_goal_measured": "实测值",
++    "ui.work_items_goal_maximum": "允许的上限",
++    "ui.work_items_goal_commit": "达成记录的提交",
++    "ui.work_items_goal_check_path": "检查记录路径",
++    "ui.work_items_goal_closure_path": "达成记录路径",
++    "ui.work_items_goal_historical_check": "为此历史达成记录重新计算的检查",
++    "ui.work_items_goal_applicable": "此历史记录适用于所选版本",
++    "ui.work_items_goal_not_applicable": "此历史记录不适用于所选版本",
++    "ui.work_items_goal_present": "原始记录在所选提交中一致",
++    "ui.work_items_goal_absent": "原始记录在所选提交中缺失或已更改",
++    "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
++    "ui.work_items_goal_current_tip": "当前显示的目标提交"
++  }
++}
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+new file mode 100644
+index 0000000..4e1d4c0
+--- /dev/null
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -0,0 +1,365 @@
++//! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
++use std::{collections::BTreeMap, path::PathBuf, sync::mpsc, thread, time::Duration};
++
++use intcad_project::work_items::panel::{
++    GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
++};
++use serde::Serialize;
++use serde_json::Value;
++
++use super::{SolveApp, pass_host, root, tickets};
++
++#[derive(Default)]
++pub(super) struct State {
++    epoch: u64,
++    ready: bool,
++    visible: bool,
++    live: Option<Live>,
++    checkout: Option<PathBuf>,
++    worker: Option<Worker>,
++    pub(super) reply: Option<Reply>,
++    // Keep a hold even if the person leaves this checkout and returns in the
++    // same desktop session. History is read-only and never lifts the hold.
++    uncertain: BTreeMap<(PathBuf, String), Uncertain>,
++}
++
++#[derive(PartialEq, Eq)]
++struct Live {
++    context: String,
++    design: Option<String>,
++    actor: Option<String>,
++}
++
++#[derive(Serialize)]
++pub(super) struct Uncertain {
++    receipt: GoalReceipt,
++    error: String,
++}
++
++impl State {
++    pub(super) fn page(&self) -> Option<String> {
++        self.ready.then(|| self.epoch.to_string())
++    }
++
++    pub(super) fn busy(&self) -> bool {
++        self.worker.is_some()
++    }
++
++    pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
++        let item = snapshot.get("detail")?.get("id")?.as_str()?;
++        self.hold(item)
++    }
++
++    fn hold(&self, item: &str) -> Option<&Uncertain> {
++        self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
++    }
++}
++
++#[derive(Clone, PartialEq, Eq, Serialize)]
++struct Request {
++    context: String,
++    item: String,
++    tip: String,
++    request: String,
++    operation: &'static str,
++}
++
++#[derive(Serialize)]
++pub(super) struct Reply {
++    #[serde(flatten)]
++    request: Request,
++    #[serde(flatten)]
++    outcome: Outcome,
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum Outcome {
++    Pending,
++    Ready { review: GoalReviewView, stale: bool },
++    History { closures: Vec<GoalClosure> },
++    Publication { publication: GoalPublication },
++    Stale,
++    Failed { error: String },
++}
++
++enum Completion {
++    Review(GoalReviewCompletion),
++    Confirm(GoalConfirmCompletion),
++    History(Result<Vec<GoalClosure>, String>),
++}
++
++struct Worker {
++    thread: thread::JoinHandle<()>,
++    result: mpsc::Receiver<Completion>,
++    epoch: u64,
++    request: Request,
++}
++
++fn dismiss(state: &mut super::State) {
++    state.work_items.cancel_goal_review(&state.work_items.context());
++    state.work_items_goal.reply = None;
++}
++
++pub(super) fn invalidate(state: &mut super::State) {
++    dismiss(state);
++    state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
++}
++
++pub(super) fn reset(state: &mut super::State, ready: bool) {
++    invalidate(state);
++    state.work_items_goal.ready = ready;
++}
++
++/// Refresh is allowed with a displayed review. Keep its old evidence but
++/// permanently revoke confirmation when Refresh observes a different pin.
++pub(super) fn after_refresh(state: &mut super::State) {
++    let Some(reply) = &state.work_items_goal.reply else { return };
++    if matches!(reply.outcome, Outcome::Publication { .. } | Outcome::Stale | Outcome::Failed { .. })
++        || pin_is_selected(state, &reply.request)
++    {
++        return;
++    }
++    state.work_items.cancel_goal_review(&reply.request.context);
++    let reply = state.work_items_goal.reply.as_mut().expect("observed goal reply");
++    match &mut reply.outcome {
++        Outcome::Ready { stale, .. } => *stale = true,
++        _ => reply.outcome = Outcome::Stale,
++    }
++}
++
++fn visible(app: &SolveApp) -> bool {
++    app.tickets.work_items_goal.visible
++        && app.tickets.web_host == Some(true)
++        && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
++}
++
++fn observe(app: &mut SolveApp) {
++    let checkout = root(app);
++    app.tickets.work_items.observe(checkout.as_deref());
++    let actor = if app.account.is_installed() {
++        pass_host(app);
++        app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| person.account.clone())
++    } else {
++        None
++    };
++    let live = Live { context: app.tickets.work_items.context(), design: app.session.path.clone(), actor };
++    if app.tickets.work_items_goal.live.as_ref() != Some(&live) {
++        invalidate(&mut app.tickets);
++        app.tickets.work_items_goal.live = Some(live);
++        app.tickets.work_items_goal.checkout = checkout.map(|path| path.canonicalize().unwrap_or(path));
++    }
++}
++
++fn live_host(state: &super::State) -> tickets::Host {
++    if state.work_items_goal.live.as_ref().is_some_and(|live| live.actor.is_some()) {
++        state.host.clone()
++    } else {
++        tickets::Host::default()
++    }
++}
++
++// The project Panel exposes its authoritative selected location through its
++// snapshot. Validate the exact local canonical ref and tip, not an arbitrary
++// browser-provided revision expression, before starting historical reads.
++fn pin_is_selected(state: &super::State, request: &Request) -> bool {
++    let Some(snapshot) = state.work_items.snapshot().and_then(|snapshot| serde_json::to_value(snapshot).ok()) else {
++        return false;
++    };
++    let detail = &snapshot["detail"];
++    let reference = format!("refs/heads/task/{}", request.item);
++    snapshot["context"].as_str() == Some(request.context.as_str())
++        && snapshot["comparison"].is_null()
++        && detail["id"].as_str() == Some(request.item.as_str())
++        && detail["definition"]["kind"].as_str() == Some("goal")
++        && detail["error"].is_null()
++        && detail["locations"].as_array().is_some_and(|locations| locations.iter().any(|entry| {
++            entry["reference"].as_str() == Some(reference.as_str()) && entry["tip"].as_str() == Some(request.tip.as_str())
++                && entry["error"].is_null()
++        }))
++}
++
++pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
++    let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
++    if was_visible && !visible(app) {
++        invalidate(&mut app.tickets);
++    }
++}
++
++pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
++    let shown = visible(app);
++    if !shown && app.tickets.work_items_goal.reply.is_some() {
++        invalidate(&mut app.tickets);
++    }
++    if shown || app.tickets.work_items_goal.busy() {
++        observe(app);
++    }
++    let goal = &mut app.tickets.work_items_goal;
++    let Some(worker) = &goal.worker else { return };
++    if !worker.thread.is_finished() {
++        ctx.request_repaint_after(Duration::from_millis(50));
++        return;
++    }
++    let worker = goal.worker.take().expect("observed goal worker");
++    if shown {
++        complete(&mut app.tickets, worker);
++    }
++}
++
++fn complete(state: &mut super::State, worker: Worker) {
++    let goal = &state.work_items_goal;
++    if !goal.ready || goal.epoch != worker.epoch
++        || !goal.reply.as_ref().is_some_and(|reply| reply.request == worker.request && matches!(reply.outcome, Outcome::Pending))
++    {
++        return;
++    }
++    // Only here, on the native owner after observe() has checked the live
++    // checkout and account, may the consumed human decision publish.
++    let host = live_host(state);
++    let Ok(completion) = worker.result.try_recv() else {
++        dismiss(state);
++        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the goal worker stopped".into() } });
++        return;
++    };
++    let outcome = match completion {
++        Completion::Review(result) => match state.work_items.complete_goal_review(&host, result) {
++            Ok(review) => Outcome::Ready { review, stale: false },
++            Err(error) => Outcome::Failed { error },
++        },
++        Completion::Confirm(result) => {
++            let publication = state.work_items.complete_goal_confirmation(&host, result);
++            if let GoalPublication::Uncertain { receipt, error } = &publication
++                && let Some(root) = &state.work_items_goal.checkout
++            {
++                state.work_items_goal.uncertain.insert((root.clone(), worker.request.item.clone()), Uncertain {
++                    receipt: receipt.clone(), error: error.clone(),
++                });
++            }
++            // Refresh is a separate Tickets action. It must never turn
++            // history, reachability, or an uncertain write into a receipt.
++            Outcome::Publication { publication }
++        }
++        Completion::History(_) if !pin_is_selected(state, &worker.request) => Outcome::Stale,
++        Completion::History(result) => match result {
++            Ok(closures) => Outcome::History { closures },
++            Err(error) => Outcome::Failed { error },
++        },
++    };
++    state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
++}
++
++fn spawn(
++    state: &mut super::State, request: Request, ctx: &egui::Context,
++    run: impl FnOnce() -> Completion + Send + 'static,
++) {
++    let (send, result) = mpsc::channel();
++    let repaint = ctx.clone();
++    let thread = thread::Builder::new().name("work-item-goal".into()).spawn(move || {
++        let _ = send.send(run());
++        repaint.request_repaint();
++    });
++    let epoch = state.work_items_goal.epoch;
++    state.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
++    match thread {
++        Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
++        Err(_) => {
++            dismiss(state);
++            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the goal worker could not start".into() } });
++        }
++    }
++}
++
++pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, action: &Value) -> Result<(), String> {
++    let operation = match operation {
++        "review" => "review",
++        "confirm" => "confirm",
++        "history" => "history",
++        "close" => "close",
++        _ => return Err("unknown goal action".into()),
++    };
++    observe(app);
++    let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
++    let page = app.tickets.work_items_goal.page();
++    if !visible(app) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
++        return Ok(()); // The view is no longer authoritative.
++    }
++    let state = &mut app.tickets;
++    let request = Request {
++        context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
++    };
++    if request.request.is_empty() || request.request.len() > 128 {
++        return Err("invalid goal request ID".into());
++    }
++    if operation == "close" {
++        if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
++            reply.request.request == request.request && reply.request.context == request.context
++                && reply.request.item == request.item && reply.request.tip == request.tip
++        }) {
++            dismiss(state);
++        }
++        return Ok(());
++    }
++    if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request.request == request.request) {
++        return Ok(());
++    }
++    if state.work_items_goal.busy() || state.work_items_history.is_some()
++        || state.third_editor.is_some() || state.work_items.has_open_comparison()
++    {
++        if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
++            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed {
++                error: "another Tickets operation is already running".into(),
++            } });
++        }
++        return Ok(());
++    }
++    let host = live_host(state);
++    let held = state.work_items_goal.hold(&request.item).is_some();
++    let outcome = match operation {
++        "review" if !held => {
++            dismiss(state);
++            match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
++                Ok(job) => {
++                    spawn(state, request, ctx, || Completion::Review(job.run()));
++                    return Ok(());
++                }
++                Err(error) => Outcome::Failed { error },
++            }
++        }
++        "confirm" if !held => {
++            let stale = state.work_items_goal.reply.as_ref().and_then(|reply| match &reply.outcome {
++                Outcome::Ready { review, stale } if review.id == field("review") && review.context == request.context
++                    && review.item == request.item && review.tip == request.tip && review.tree == field("tree")
++                    && review.can_confirm => Some(*stale),
++                _ => None,
++            });
++            let Some(stale) = stale else {
++                // An uncorrelated request must not consume the actual open review.
++                return Err("no matching confirmable goal review is open".into());
++            };
++            if stale || !pin_is_selected(state, &request) {
++                dismiss(state);
++                Outcome::Publication { publication: GoalPublication::Stale }
++            } else {
++                match state.work_items.begin_goal_confirmation(&host, &request.context, field("review"), &request.item, &request.tip, field("tree")) {
++                    Ok(job) => {
++                        spawn(state, request, ctx, || Completion::Confirm(job.run()));
++                        return Ok(());
++                    }
++                    Err(publication) => Outcome::Publication { publication },
++                }
++            }
++        }
++        "history" if pin_is_selected(state, &request) => {
++            let root = state.root.clone().ok_or("the local project is unavailable")?;
++            dismiss(state);
++            let (item, tip) = (request.item.clone(), request.tip.clone());
++            spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
++            return Ok(());
++        }
++        "history" => Outcome::Stale,
++        _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
++        _ => Outcome::Failed { error: "this goal action is not available".into() },
++    };
++    state.work_items_goal.reply = Some(Reply { request, outcome });
++    Ok(())
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+new file mode 100644
+index 0000000..0acb9f7
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+@@ -0,0 +1,198 @@
++import { useLayoutEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type {
++  TicketsState, WorkItemDefinitionPin, WorkItemsGoalCheck, WorkItemsGoalClosure, WorkItemsGoalReceipt,
++  WorkItemsGoalReview, WorkItemsGoalUncertain,
++} from '../host';
++
++type Words = TicketsState['strings'];
++type Sheet = {
++  request: string; tip: string; operation: 'review' | 'confirm' | 'history'; review?: WorkItemsGoalReview;
++};
++
++function requestId() {
++  // Unlike the generic ask sequence, this never starts over on WebView reload.
++  return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
++}
++
++export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, blocked, busy, nativeReply, nativeUncertain, setActive, focusDetail }: {
++  page: string; context: string; item: string; pin?: WorkItemDefinitionPin; words: Words;
++  signedIn: boolean; blocked: boolean; busy: boolean; nativeReply: TicketsState['workItemsGoal'];
++  nativeUncertain: TicketsState['workItemsGoalUncertain']; setActive: (active: boolean) => void; focusDetail: () => void;
++}) {
++  const [sheet, setSheet] = useState<Sheet | null>(null);
++  const [localUncertain, setLocalUncertain] = useState<WorkItemsGoalUncertain | null>(null);
++  const [staleRequest, setStaleRequest] = useState<string | null>(null);
++  const heading = useRef<HTMLHeadingElement>(null);
++  const reviewButton = useRef<HTMLButtonElement>(null);
++  const historyButton = useRef<HTMLButtonElement>(null);
++  const focusBack = useRef<'review' | 'history' | null>(null);
++  const focusResult = useRef<HTMLDivElement>(null);
++  const reply = sheet && nativeReply?.request === sheet.request && nativeReply.context === context
++    && nativeReply.item === item && nativeReply.tip === sheet.tip && nativeReply.operation === sheet.operation ? nativeReply : null;
++  const publication = reply?.status === 'publication' ? reply.publication : null;
++  const uncertain = nativeUncertain ?? localUncertain;
++  const history = sheet?.operation === 'history';
++  const shown = sheet !== null && (history || signedIn);
++  const storedReview = reply?.status === 'ready' ? reply.review : sheet?.review;
++  const review = storedReview?.context === context && storedReview.item === item
++    && storedReview.tip === sheet?.tip && storedReview.reference === `refs/heads/task/${item}` ? storedReview : undefined;
++  const pending = shown && (!reply || reply.status === 'pending');
++  const pinChanged = shown && !publication && !pending && sheet.tip !== pin?.tip;
++  const stale = publication?.status === 'stale' || reply?.status === 'stale'
++    || (reply?.status === 'ready' && reply.stale) || pinChanged || (shown && sheet.request === staleRequest);
++
++  useLayoutEffect(() => {
++    if (pinChanged) setStaleRequest(sheet.request);
++  }, [pinChanged, sheet]);
++  useLayoutEffect(() => {
++    if (publication?.status === 'uncertain') setLocalUncertain(publication);
++  }, [publication]);
++  useLayoutEffect(() => {
++    if (!signedIn && sheet && !history) {
++      post({ type: 'ticket_work_items_goal_close', page, context, item, request: sheet.request, tip: sheet.tip });
++      setSheet(null);
++      setActive(false);
++    }
++  }, [signedIn, sheet, history, page, context, item, setActive]);
++  useLayoutEffect(() => {
++    if (shown) heading.current?.focus();
++    else if (focusBack.current) {
++      const trigger = focusBack.current === 'review' ? reviewButton.current : historyButton.current;
++      if (trigger && !trigger.disabled) trigger.focus();
++      else focusDetail();
++      focusBack.current = null;
++    }
++  }, [shown, focusDetail]);
++  const terminal = reply && reply.status !== 'pending';
++  useLayoutEffect(() => {
++    if (shown && terminal) focusResult.current?.focus();
++  }, [shown, terminal]);
++
++  const start = (operation: 'review' | 'history') => {
++    if (!pin || busy || blocked || sheet || (operation === 'review' && (!signedIn || uncertain))) return;
++    const request = requestId();
++    setSheet({ request, tip: pin.tip, operation });
++    setActive(true);
++    post({ type: operation === 'review' ? 'ticket_work_items_goal_review' : 'ticket_work_items_goal_history',
++      page, context, item, request, tip: pin.tip });
++  };
++  const mayConfirm = !!(reply?.status === 'ready' && review?.canConfirm && review.check?.result === 'pass'
++    && signedIn && !uncertain && !stale && !busy);
++  const confirm = () => {
++    if (!mayConfirm || !review) return;
++    const request = requestId();
++    setSheet({ request, tip: review.tip, operation: 'confirm', review });
++    post({ type: 'ticket_work_items_goal_confirm', page, context, item, request, tip: review.tip, tree: review.tree, review: review.id });
++  };
++  const close = () => {
++    if (!sheet) return;
++    post({ type: 'ticket_work_items_goal_close', page, context, item, request: sheet.request, tip: sheet.tip });
++    focusBack.current = history ? 'history' : 'review';
++    setSheet(null);
++    setActive(false);
++  };
++
++  if (!shown) return <div className="space-y-2">
++    <div className="flex flex-wrap gap-1">
++      {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" disabled={!pin || blocked || busy || !!uncertain}
++        onClick={() => start('review')}>{words.workItemsGoalReview}</Button>}
++      <Button ref={historyButton} size="sm" variant="ghost" disabled={!pin || blocked || busy}
++        onClick={() => start('history')}>{words.workItemsGoalHistory}</Button>
++    </div>
++    {uncertain && <Uncertain value={uncertain} words={words} />}
++  </div>;
++
++  const title = history ? words.workItemsGoalHistoryHeading : words.workItemsGoalHeading;
++  return <section aria-label={title} className="space-y-3 rounded-md border border-border p-3 text-sm">
++    <h2 ref={heading} tabIndex={-1} className="font-semibold">{title}</h2>
++    <p>{history ? words.workItemsGoalScope : words.workItemsGoalProcedure}</p>
++    <div ref={focusResult} tabIndex={-1} className="space-y-2">
++      {pending && <p role="status">{history ? words.workItemsGoalHistoryReading
++        : sheet.operation === 'confirm' ? words.workItemsGoalConfirming : words.workItemsGoalReading}</p>}
++      {stale && <div role="alert">
++        <p>{history ? words.workItemsGoalHistoryStale : words.workItemsGoalStale}</p>
++        {pin && pin.tip !== sheet.tip && <Facts entries={[[words.workItemsGoalCurrentTip, pin.tip]]} />}
++      </div>}
++      {reply?.status === 'failed' && <Diagnostic words={words} error={reply.error} history={history} />}
++      {publication?.status === 'refused' && <Diagnostic words={words} error={publication.error} />}
++      {!history && uncertain && <Uncertain value={uncertain} words={words} />}
++      {publication?.status === 'recorded' && <div role="status">
++        <p>{words.workItemsGoalRecorded}</p>
++        <Receipt value={publication.receipt} words={words} />
++        <p>{words.workItemsGoalRefresh}</p>
++      </div>}
++      {review && <>
++        <p role="status">{review.check?.result === 'pass' ? words.workItemsGoalPass
++          : review.check?.result === 'miss' ? words.workItemsGoalMiss : words.workItemsGoalUncovered}</p>
++        <Facts entries={[[words.workItemsGoalReference, review.reference], [words.workItemsGoalTip, review.tip],
++          [words.workItemsGoalTree, review.tree], [words.workItemsGoalActor, review.actor]]} />
++        {review.check && <Evidence check={review.check} max={review.maxMm3} words={words} />}
++        {!!review.reasons.length && <ul className="list-disc pl-4">{review.reasons.map((value, i) => <li key={i}>{value}</li>)}</ul>}
++      </>}
++      {history && <>
++        <Facts entries={[[words.workItemsGoalReference, `refs/heads/task/${item}`], [words.workItemsGoalTip, sheet.tip]]} />
++        {!stale && reply?.status === 'history' && (reply.closures.length
++          ? <ul className="space-y-2">{reply.closures.map(closure => <Closure key={`${closure.commit}/${closure.closurePath}`} closure={closure} words={words} />)}</ul>
++          : <p role="status">{words.workItemsGoalHistoryEmpty}</p>)}
++      </>}
++    </div>
++    <div className="flex flex-wrap gap-2">
++      {review && <Button size="sm" variant="primary" disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
++      <Button size="sm" variant="ghost" onClick={close}>{history ? words.workItemsGoalHistoryClose : words.workItemsGoalClose}</Button>
++    </div>
++  </section>;
++}
++
++function Facts({ entries }: { entries: [string, string | number][] }) {
++  return <dl className="space-y-1 text-xs">{entries.map(([label, value]) => <div key={label}>
++    <dt className="font-medium text-muted-foreground">{label}</dt><dd className="break-all font-mono">{value}</dd>
++  </div>)}</dl>;
++}
++
++function Evidence({ check, max, words }: { check: WorkItemsGoalCheck; max: number | null; words: Words }) {
++  return <>
++    <Facts entries={[
++      [words.workItemsGoalMethod, check.inputs.method], [words.workItemsGoalVersion, check.inputs.version],
++      [words.workItemsGoalUnits, check.inputs.units], [words.workItemsGoalSelection, JSON.stringify(check.inputs.selection)],
++      ...(typeof check.measured === 'number' ? [[words.workItemsGoalMeasured, check.measured] as [string, number]] : []),
++      ...(max !== null ? [[words.workItemsGoalMaximum, max] as [string, number]] : []),
++    ]} />
++    {check.inputs.paths.map(pin => <Facts key={pin.path} entries={[[words.workItemsGoalModel, pin.path], [words.workItemsGoalBlob, pin.blob]]} />)}
++    {check.inputs.requirements.map(pin => <Facts key={pin.id} entries={[[words.workItemsGoalRequirement, pin.id], [words.workItemsGoalBlob, pin.blob]]} />)}
++    {!!check.uncovered.length && <ul className="list-disc pl-4">{check.uncovered.map((value, i) => <li key={i}>{value}</li>)}</ul>}
++  </>;
++}
++
++function Receipt({ value, words }: { value: WorkItemsGoalReceipt; words: Words }) {
++  return <Facts entries={[[words.workItemsGoalReference, value.reference], [words.workItemsGoalCommit, value.commit],
++    [words.workItemsGoalCheckPath, value.checkPath], [words.workItemsGoalClosurePath, value.closurePath]]} />;
++}
++
++function Diagnostic({ words, error, history }: { words: Words; error: string; history?: boolean }) {
++  return <div role="alert">
++    <p>{history ? words.workItemsGoalHistoryFailed : words.workItemsGoalRefused}</p>
++    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {error}</p>
++  </div>;
++}
++
++function Uncertain({ value, words }: { value: WorkItemsGoalUncertain; words: Words }) {
++  return <div role="alert" className="space-y-1 text-sm">
++    <p>{words.workItemsGoalUncertain}</p>
++    <Receipt value={value.receipt} words={words} />
++    <p className="break-words text-xs">{words.workItemsDefNativeDetail}: {value.error}</p>
++  </div>;
++}
++
++function Closure({ closure, words }: { closure: WorkItemsGoalClosure; words: Words }) {
++  return <li className="space-y-2 border-t border-border pt-2">
++    <Facts entries={[[words.workItemsGoalCommit, closure.commit], [words.workItemsGoalTip, closure.candidate],
++      [words.workItemsGoalTree, closure.tree], [words.workItemsGoalActorUnverified, closure.actor],
++      [words.workItemsGoalCheckPath, closure.checkPath], [words.workItemsGoalClosurePath, closure.closurePath]]} />
++    <p>{closure.present ? words.workItemsGoalPresent : words.workItemsGoalAbsent}</p>
++    <p>{closure.applicable ? words.workItemsGoalApplicable : words.workItemsGoalNotApplicable}</p>
++    <p>{words.workItemsGoalHistoricalCheck}</p>
++    <Evidence check={closure.check} max={closure.maxMm3} words={words} />
++  </li>;
++}
+diff --git a/desktop/apps/solidcraft/src/assistant_web.rs b/desktop/apps/solidcraft/src/assistant_web.rs
+index 26f72c9..90c157a 100644
+--- a/desktop/apps/solidcraft/src/assistant_web.rs
++++ b/desktop/apps/solidcraft/src/assistant_web.rs
+@@ -459,6 +459,9 @@ impl AssistantWeb {
+                 Drag::Dropped(paths) => web::dropped(solve, paths),
+             }
+         }
++        if self.page == Page::Tickets {
++            solidcraft_ui_egui::tickets::poll_goal(solve, ctx);
++        }
+         self.tell(solve);
+     }
+ 
+@@ -507,6 +510,9 @@ impl AssistantWeb {
+             ctx.request_repaint();
+         }
+         self.keep_place(solve, ctx, frame);
++        if self.page == Page::Tickets {
++            solidcraft_ui_egui::tickets::goal_visibility(solve, self.shown);
++        }
+         // WebView2 takes the keyboard when it is clicked, and a press on the rest of the window
+         // does not take it back (Windows): the window is given it. The app sees only the presses
+         // that are not on the view. (The answer names the window that had the keyboard, and
+@@ -658,12 +664,19 @@ impl AssistantWeb {
+             // The page (re)started: it knows nothing yet.
+             Some("ready") => {
+                 self.told.clear();
++                if self.page == Page::Tickets {
++                    solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
++                }
+                 #[cfg(target_os = "linux")]
+                 {
+                     self.gtk_shape = None;
+                     self.applied_shape = None;
+                 }
+             }
++            Some("tickets-page-loading") if self.page == Page::Tickets => {
++                solidcraft_ui_egui::tickets::goal_page_reset(solve, false);
++                self.told.clear();
++            }
+             #[cfg(target_os = "linux")]
+             Some("painted-footprint") => {
+                 self.set_gtk_shape(PageShape::decode(value, message.len()), ctx);
+@@ -786,6 +799,16 @@ impl AssistantWeb {
+                 inbox.borrow_mut().push(message.into_body());
+                 repaint.request_repaint();
+             });
++        let builder = if self.page == Page::Tickets {
++            let inbox = self.inbox.clone();
++            let repaint = ctx.clone();
++            builder.with_on_page_load_handler(move |event, _url| {
++                if matches!(event, wry::PageLoadEvent::Started) {
++                    inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
++                    repaint.request_repaint();
++                }
++            })
++        } else { builder };
+         // See-through outside what the page draws, where a view can be: the page rounds its own
+         // corners, and the panel's frame (its border and shadow) shows around them.
+         let builder = if SEE_THROUGH { builder.with_transparent(true) } else { builder.with_background_color(opaque(backing)) };
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index e0cab8c..00b05bc 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1151,6 +1151,8 @@ impl SolveApp {
+     pub fn drain_account_lifecycle(&mut self) {
+         if self.account.take_lifecycle_event().is_some() {
+             self.end_controlled_session();
++            #[cfg(not(target_arch = "wasm32"))]
++            tickets::goal_account_changed(self);
+         }
+     }
+ 

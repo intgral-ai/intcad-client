@@ -1,0 +1,1989 @@
+f238314 Cover missing Git before Save and the pending-files retry
+6354905 Verify the named actions across overlapping New Project states
+46905d9 Give New Project guidance one owner and one read action
+e44d864 Exercise New Project guidance and reachable failure combinations
+ desktop/SOURCES.tsv                                |   2 +-
+ .../src/assistant_web/new_project_tests.rs         | 436 +++++++++++++++++---
+ .../assets/locales/pending/work-items-project.json |  64 +--
+ desktop/crates/ui-egui/src/new_project_baseline.rs | 443 +++++++++++----------
+ 4 files changed, 653 insertions(+), 292 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 4e7d4da..3a80bd2 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1236,21 +1236,21 @@ assets/locales/pending/issue115-account-and-right-rail.json	-	35f2ebb96f5be7a6ef
+ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04	locally-authored	Client #115 Client-authored pending locale overlay; Tickets view and host labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the page and host source and not yet reviewed by native speakers; the held part-tickets.json overlay in LOCALE-ATTRIBUTION.md is not restored; no donor imports
+ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8ceabbcb83aa82db377bfe5b2685628e1a7ec57300	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	59d47e3268eadc07f1fe99e4c44f1e68139adf7e9e36cb77d5d0d2b6fda717d7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-project.json	-	903a8e0a02dfc8ea84de6f27fc20fe179a5f5f853cd62c0520b36a45b51f8187	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	5c17857b3be5c16a5eae63cde635d5a70a9cc857df34aa8dc195514890056a37	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index 7c7d368..685e778 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -179,20 +179,138 @@ fn click_dialog(host: &mut Host, language: &str, size: egui::Vec2, handle: &str)
+     let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} is not laid out in the baseline window"));
+     click_at(host, language, size, at)
+ }
+ 
+ /// One frame after a click, so the next layout is measured rather than the click frame.
+ fn settle_dialog(host: &mut Host, language: &str, size: egui::Vec2) -> egui::FullOutput {
+     host.dialog_frame(language, size, Vec::new());
+     host.dialog_frame(language, size, Vec::new())
+ }
+ 
++fn edit_identity_field(host: &mut Host, language: &str, size: egui::Vec2, label: &str, text: &str) {
++    settle_dialog(host, language, size);
++    click_dialog(host, language, size, &format!("dialog:{label}"));
++    host.dialog_frame(language, size, vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
++    host.dialog_frame(language, size, vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)]);
++    if !text.is_empty() {
++        host.dialog_frame(language, size, vec![egui::Event::Text(text.to_owned())]);
++    }
++    settle_dialog(host, language, size);
++}
++
++fn assert_dialog_step(
++    host: &mut Host,
++    language: &str,
++    size: egui::Vec2,
++    sentence: &str,
++    action: Option<&str>,
++) -> Option<egui::FullOutput> {
++    let output = settle_dialog(host, language, size);
++    let mut steps = 0;
++    for key in [
++        "baseline_error_next",
++        "baseline_install",
++        "baseline_checkout_branch_next",
++        "baseline_identity_fields_next",
++        "baseline_confirm_error_next",
++        "baseline_check_result",
++        "baseline_next",
++    ] {
++        steps += usize::from(ui::scenario::rect_of(&format!("dialog:report:{key}")).is_some());
++    }
++    assert_eq!(steps, 1, "{language}: expected one next step: {:?}", accessible_texts(&output));
++    assert!(says(&output, sentence), "{language}: expected {sentence:?}: {:?}", accessible_texts(&output));
++
++    let check_handles = ["dialog:check_again", "dialog:refresh_preview"];
++    assert!(
++        check_handles.iter().filter(|key| ui::scenario::handle_at(key).is_some()).count() <= 1,
++        "{language}: the two read actions share the same button label"
++    );
++    let details_handles = [
++        "dialog:details:baseline_error",
++        "dialog:details:baseline_confirm_error",
++        "dialog:details:baseline_applied",
++        "dialog:details:baseline_plan",
++    ];
++    assert!(
++        details_handles.iter().filter(|key| ui::scenario::handle_at(key).is_some()).count() <= 1,
++        "{language}: more than one Technical details button"
++    );
++    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
++    let mut labels = BTreeSet::new();
++    for (_, node) in &tree.nodes {
++        if node.role() == egui::accesskit::Role::Button
++            && let Some(label) = node.label().filter(|label| !matches!(*label, "Close" | "关闭"))
++        {
++            assert!(labels.insert(label), "{language}: redundant button {label:?}");
++        }
++    }
++    // The title-bar close control and the footer Close button perform the same action.
++    let raw: Vec<_> = host.app.new_project_baseline.as_ref().unwrap().error.iter()
++        .chain(host.app.new_project_baseline.as_ref().unwrap().confirm_error.iter())
++        .map(|error| error.details().to_owned())
++        .collect();
++    let no_diagnostics = |output: &egui::FullOutput| {
++        no_recover(output);
++        for text in accessible_texts(output) {
++            let lowercase = text.to_ascii_lowercase();
++            assert!(
++                [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse", "detached head",
++                    "injected ", "could not run `git`", "could not lock config file", "filter.layout.smudge", "git config"]
++                    .iter().all(|marker| !lowercase.contains(marker))
++                    && !text.split(|c: char| !c.is_ascii_hexdigit()).any(|token| matches!(token.len(), 40 | 64))
++                    && raw.iter().all(|details| !text.contains(details)),
++                "{language}: raw diagnostic escaped the disclosure: {text:?}"
++            );
++        }
++    };
++    no_diagnostics(&output);
++    for handle in ["dialog:ok", "dialog:cancel", "dialog:close"]
++        .into_iter().chain(check_handles).chain(details_handles)
++    {
++        if let Some(at) = ui::scenario::handle_at(handle).filter(|at| {
++            egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(*at)
++        }) {
++            host.dialog_frame(language, size, vec![egui::Event::PointerMoved(at)]);
++            host.time += 1.0;
++            no_diagnostics(&host.dialog_frame(language, size, Vec::new()));
++        }
++    }
++    let mut named_action = None;
++    for label in sentence.split('“').skip(1).filter_map(|tail| tail.split_once('”').map(|(label, _)| label)) {
++        if !matches!(label, "Name" | "Email" | "姓名" | "邮箱") {
++            assert_eq!(button_enabled(&output, label), Some(true), "{language}: {label:?} must be enabled");
++            let handle = match label {
++                "Close" | "关闭" => "dialog:cancel",
++                "Check again" | "检查" => check_handles.into_iter()
++                    .find(|key| ui::scenario::handle_at(key).is_some()).expect("Check again is laid out"),
++                "Create repository and baseline" | "创建仓库和基线" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
++                _ => panic!("{language}: no action specified for {label:?}"),
++            };
++            assert!(named_action.replace(handle).is_none(), "{language}: one next action is expected");
++        } else {
++            assert!(ui::scenario::rect_of(&format!("dialog:widget:{label}")).is_some(), "{language}: field {label:?} is missing");
++        }
++    }
++    assert_eq!(action, named_action, "{language}: exercise the action named by the step");
++    action.map(|handle| {
++        click_dialog(host, language, size, handle);
++        settle_dialog(host, language, size)
++    })
++}
++
++fn assert_close_step(host: &mut Host, language: &str, size: egui::Vec2) {
++    let next = if language == "zh" { "请选择“关闭”。" } else { "Choose “Close”." };
++    assert_dialog_step(host, language, size, next, Some("dialog:cancel"));
++    assert!(host.app.new_project_baseline.is_none());
++}
++
+ /// Fold the raw text away, open it, prove Enter folds and unfolds it, and prove both copy paths
+ /// put exactly the shown text on egui's clipboard. Returns that text.
+ fn check_folded_details(host: &mut Host, language: &str, key: &str, needle: &str) -> String {
+     let size = egui::vec2(1400.0, 1000.0);
+     let toggle = format!("dialog:details:{key}");
+     let details = format!("dialog:details_text:{key}");
+     let copy = format!("dialog:copy:{key}");
+     let collapsed = settle_dialog(host, language, size);
+     assert!(ui::scenario::handle_at(&toggle).is_some(), "{key}: the Technical details control is laid out");
+     assert!(text_saying(&collapsed, needle).is_none(), "{key}: the raw text is not visible while folded: {:?}", accessible_texts(&collapsed));
+@@ -218,20 +336,22 @@ fn check_folded_details(host: &mut Host, language: &str, key: &str, needle: &str
+     let field = egui::Id::new(("baseline_details_text", key));
+     assert!(host.ctx.memory(|memory| memory.has_focus(field)), "{key}: clicking the raw text gives it the keyboard focus");
+     host.dialog_frame(language, size, vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+     // The windowing backend turns Ctrl+C into egui's Copy event; send that event here.
+     let keys = host.dialog_frame(language, size, vec![egui::Event::Copy]);
+     assert_eq!(copied_text(&keys).as_deref(), Some(raw.as_str()), "{key}: Ctrl+A then Ctrl+C copies the raw text");
+ 
+     // The explicit Copy action, by pointer.
+     let button = click_dialog(host, language, size, &copy);
+     assert_eq!(copied_text(&button).as_deref(), Some(raw.as_str()), "{key}: Copy puts exactly the raw text on the clipboard");
++    click_dialog(host, language, size, &toggle);
++    settle_dialog(host, language, size);
+     raw
+ }
+ 
+ fn init_repository(root: &Path) {
+     std::fs::create_dir_all(root).unwrap();
+     for args in [
+         &["init", "-q", "-b", "main", "."][..],
+         &["config", "user.name", "IntCAD Test"],
+         &["config", "user.email", "test@example.invalid"],
+         &["config", "gc.auto", "0"],
+@@ -754,64 +874,70 @@ fn new_project_identity_write_failure_is_plain_and_retries_once() {
+         "the isolated identity-write test did not run:\n{}",
+         String::from_utf8_lossy(&output.stdout)
+     );
+ }
+ 
+ #[test]
+ fn new_project_identity_write_failure_child() {
+     if std::env::var_os("INTCAD_IDENTITY_WRITE_CHILD").is_none() {
+         return;
+     }
+-    for language in ["en", "zh"] {
++    for (language, explicit_form, edit_during_failure) in [
++        ("en", false, false), ("zh", false, false), ("en", true, true), ("zh", true, true),
++        ("en", false, true), ("zh", false, true), ("en", true, false), ("zh", true, false),
++    ] {
+         let (summary, next, check, not_saved, save, create, name_label, email_label, invalid_note) = if language == "zh" {
+             (
+                 "此操作可能只完成了一部分。",
+                 "请选择“检查”查看已写入的内容，然后再重试。",
+                 "检查",
+                 "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
+                 "保存姓名和邮箱",
+                 "创建仓库和基线",
+                 "姓名",
+                 "邮箱",
+-                "请修正“姓名”和“邮箱”字段，然后选择“创建仓库和基线”。",
++                "请修正“姓名”和“邮箱”字段。",
+             )
+         } else {
+             (
+                 "This may have been only partly done.",
+                 "Choose “Check again” to see what was written before trying again.",
+                 "Check again",
+                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
+                 "Save name and email",
+                 "Create repository and baseline",
+                 "Name",
+                 "Email",
+-                "Correct the “Name” and “Email” fields, then choose “Create repository and baseline”.",
++                "Correct the “Name” and “Email” fields.",
+             )
+         };
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("IdentityWrite{}", if language == "zh" { "Zh" } else { "En" }));
+         assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+         assert!(git(&root, &["add", "--all"]).status.success());
+         assert!(
+             git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"]).status.success()
+         );
+         let head = git_text(&root, &["rev-parse", "HEAD"]);
+-        let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++        if explicit_form {
++            ui::new_project_baseline::open_identity(&mut host.app, &root);
++        } else {
++            ui::new_project_baseline::open(&mut host.app, &root);
++        }
++        let baseline = host.app.new_project_baseline.as_mut().unwrap();
+         assert!(baseline.needs_identity, "{language}: the empty global configuration leaves no identity");
+         assert!(!baseline.has_work(), "{language}: the baseline already exists");
+         baseline.name = "Local Person".into();
+         baseline.email = "local@example.invalid".into();
+         assert!(baseline.ready());
+         std::fs::write(root.join(".git").join("config.lock"), b"blocked\n").unwrap();
+-        host.app.new_project_baseline = Some(baseline);
+-
+         let size = egui::vec2(1400.0, 1000.0);
+         settle_dialog(&mut host, language, size);
+         click_dialog(&mut host, language, size, "dialog:ok");
+         let output = settle_dialog(&mut host, language, size);
+         assert!(says(&output, summary), "{language}: the identity write failure is explained in plain words: {:?}", accessible_texts(&output));
+         assert!(says(&output, next), "{language}: the next step is shown: {:?}", accessible_texts(&output));
+         assert!(says(&output, check), "{language}: the next step names the Check again control");
+         assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: a write-uncertain failure offers a readback");
+         no_recover(&output);
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Save is disabled while the write may have happened");
+@@ -819,65 +945,114 @@ fn new_project_identity_write_failure_child() {
+         let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
+         assert!(failed.confirm_error.is_some(), "{language}: the failure is kept");
+         assert_eq!(failed.name, "Local Person", "{language}: the typed name is kept");
+         assert_eq!(failed.email, "local@example.invalid", "{language}: the typed email is kept");
+         assert_eq!(failed.root, root, "{language}: the chosen folder is kept");
+         assert!(!failed.ready(), "{language}: the stale form cannot be confirmed");
+ 
+         let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "could not lock config file");
+         assert!(raw.contains("could not lock config file"), "{language}: the folded details keep Git's own text: {raw}");
+ 
++        if edit_during_failure {
++            edit_identity_field(&mut host, language, size, name_label, "");
++            assert_eq!(host.app.new_project_baseline.as_ref().unwrap().name, "");
++            assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), save), Some(false));
++        }
++
+         // Checking again reads the current identity: it was not saved, so the form stays and Save
+         // becomes usable. Checking writes nothing.
+         std::fs::remove_file(root.join(".git").join("config.lock")).unwrap();
+         assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: no identity before the check");
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let checked = settle_dialog(&mut host, language, size);
++        let mut checked = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
++        if edit_during_failure {
++            let not_saved_summary = if language == "zh" { "姓名和邮箱未保存。" } else { "Your name and email were not saved." };
++            assert!(says(&checked, not_saved_summary));
++            assert_eq!(button_enabled(&checked, save), Some(false));
++            assert_dialog_step(&mut host, language, size, invalid_note, None);
++            edit_identity_field(&mut host, language, size, name_label, "Local Person");
++            checked = settle_dialog(&mut host, language, size);
++        }
+         assert!(says(&checked, not_saved), "{language}: checking again says the identity was not saved: {:?}", accessible_texts(&checked));
+         no_recover(&checked);
+         assert!(host.app.new_project_baseline.is_some(), "{language}: the form stays for another try");
+         assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
+         assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Save control is on screen");
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Save is usable once");
+         assert_eq!(button_enabled(&checked, save), Some(true), "{language}: the named Save button is enabled after the check");
+         assert!(!git(&root, &["config", "--local", "user.name"]).status.success(), "{language}: checking again wrote no identity");
+ 
+-        click_dialog(&mut host, language, size, "dialog:ok");
+-        settle_dialog(&mut host, language, size);
++        assert_dialog_step(&mut host, language, size, not_saved, Some("dialog:ok"));
+         assert!(host.app.new_project_baseline.is_none(), "{language}: a saved identity closes the form");
+         assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person", "{language}");
+         assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid", "{language}");
+         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "{language}: no duplicate baseline");
+ 
+-        // Invalid name and email before any confirmation: the fields and the primary action are
+-        // the next step. Correcting them enables the named primary, which then applies.
++        if explicit_form || edit_during_failure {
++            continue;
++        }
++        // An incomplete pair before confirmation points to the fields only. Correcting them
++        // enables the primary, which then applies.
+         let invalid_root = host.project(&format!("InvalidIdentity{}", if language == "zh" { "Zh" } else { "En" }));
+         let mut invalid = ui::new_project_baseline::Baseline::new(&invalid_root);
+         assert!(invalid.needs_identity, "{language}: the empty global configuration leaves no identity");
+-        invalid.name = "Bad\nName".into();
+         invalid.email = "bad@example.invalid".into();
+         host.app.new_project_baseline = Some(invalid);
+         let output = settle_dialog(&mut host, language, size);
+-        assert!(says(&output, invalid_note), "{language}: the invalid fields have a plain next step: {:?}", accessible_texts(&output));
++        assert_dialog_step(&mut host, language, size, invalid_note, None);
+         assert!(ui::scenario::rect_of(&format!("dialog:widget:{name_label}")).is_some(), "{language}: the named Name field exists");
+         assert!(ui::scenario::rect_of(&format!("dialog:widget:{email_label}")).is_some(), "{language}: the named Email field exists");
+         assert_eq!(button_enabled(&output, create), Some(false), "{language}: Create is disabled until the fields are valid");
+         no_recover(&output);
+ 
+-        host.app.new_project_baseline.as_mut().unwrap().name = "Local Person".into();
++        edit_identity_field(&mut host, language, size, name_label, "Local Person");
+         let corrected = settle_dialog(&mut host, language, size);
+         assert!(!says(&corrected, invalid_note), "{language}: the note goes away once the fields are valid");
+         assert_eq!(button_enabled(&corrected, create), Some(true), "{language}: correcting enables the named primary");
+         click_dialog(&mut host, language, size, "dialog:ok");
+         settle_dialog(&mut host, language, size);
+         assert!(host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).is_some(),
+             "{language}: the corrected form applies");
++        assert_close_step(&mut host, language, size);
++
++        let branch_root = host.project("DetachedAndInvalid");
++        init_repository(&branch_root);
++        for key in ["user.name", "user.email"] {
++            assert!(git(&branch_root, &["config", "--local", "--unset", key]).status.success());
++        }
++        let head = git_text(&branch_root, &["rev-parse", "HEAD"]);
++        assert!(git(&branch_root, &["checkout", "--detach"]).status.success());
++        ui::new_project_baseline::open(&mut host.app, &branch_root);
++        edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
++        let checkout = if language == "zh" {
++            "请在项目中打开一个分支，然后选择“检查”重新读取。"
++        } else {
++            "Open a branch in the project, then choose “Check again” to re-read it."
++        };
++        assert!(git(&branch_root, &["checkout", "main"]).status.success());
++        assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
++        assert_eq!(git_text(&branch_root, &["rev-parse", "HEAD"]), head);
++        assert_dialog_step(&mut host, language, size, invalid_note, None);
++        edit_identity_field(&mut host, language, size, name_label, "Local Person");
++        click_dialog(&mut host, language, size, "dialog:ok");
++        assert_eq!(git_text(&branch_root, &["rev-list", "--count", "HEAD"]), "2");
++        assert_close_step(&mut host, language, size);
++
++        let no_history = host.project("IdentityWithoutHistory");
++        ui::new_project_baseline::open_identity(&mut host.app, &no_history);
++        let next = if language == "zh" {
++            "请选择“关闭”，然后为此项目设置版本历史。"
++        } else {
++            "Choose “Close”, then set up version history for this project."
++        };
++        assert_dialog_step(&mut host, language, size, next, Some("dialog:cancel"));
++        assert!(host.app.new_project_baseline.is_none());
++        assert!(!no_history.join(".git").exists());
+     }
+ }
+ 
+ #[test]
+ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
+     for language in ["en", "zh"] {
+         let (note, check, create, later) = if language == "zh" {
+             (
+                 "请在项目中打开一个分支，然后选择“检查”重新读取。",
+                 "检查",
+@@ -904,29 +1079,57 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
+         let size = egui::vec2(1400.0, 1000.0);
+         let output = settle_dialog(&mut host, language, size);
+         assert!(says(&output, note), "{language}: the branch note is the next step: {:?}", accessible_texts(&output));
+         assert_eq!(button_enabled(&output, check), Some(true), "{language}: the note names an enabled Check again button");
+         assert_eq!(button_enabled(&output, create), Some(false), "{language}: the primary is disabled in a detached checkout");
+         assert_eq!(button_enabled(&output, later), Some(true), "{language}: Not now is available");
+         no_recover(&output);
+ 
+         // Open a branch outside the dialog, then use the named control to re-read the preview.
+         assert!(git(&root, &["checkout", "-b", "feature"]).status.success());
+-        click_dialog(&mut host, language, size, "dialog:refresh_preview");
+-        let reread = settle_dialog(&mut host, language, size);
++        let reread = assert_dialog_step(&mut host, language, size, note, Some("dialog:refresh_preview")).unwrap();
+         assert!(!says(&reread, note), "{language}: the branch note goes away after the re-read");
+         assert_eq!(button_enabled(&reread, create), Some(true), "{language}: the named re-read enables Create");
++        // The project detaches after a ready preview. The original Create must not write, and
++        // its readback owns the action while the refreshed plan is also detached.
++        let original_head = git_text(&root, &["rev-parse", "HEAD"]);
++        assert!(git(&root, &["checkout", "--detach"]).status.success());
+         click_dialog(&mut host, language, size, "dialog:ok");
++        let uncertain = if language == "zh" {
++            "请选择“检查”查看已写入的内容，然后再重试。"
++        } else {
++            "Choose “Check again” to see what was written before trying again."
++        };
++        assert_dialog_step(&mut host, language, size, uncertain, Some("dialog:check_again"));
++        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original_head);
++        assert_eq!(button_enabled(&settle_dialog(&mut host, language, size), create), Some(false));
++        assert!(git(&root, &["checkout", "feature"]).status.success());
++        assert_dialog_step(&mut host, language, size, note, Some("dialog:refresh_preview"));
++
++        // If the branch is restored before checking the failed write, the fresh preview can be
++        // confirmed. Existing history must not be described as never having been created.
++        assert!(git(&root, &["checkout", "--detach"]).status.success());
++        click_dialog(&mut host, language, size, "dialog:ok");
++        assert!(git(&root, &["checkout", "feature"]).status.success());
++        assert_dialog_step(&mut host, language, size, uncertain, Some("dialog:check_again"));
++        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original_head);
++        let retry = if language == "zh" {
++            "项目文件未保存到版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
++        } else {
++            "The project files were not saved to version history. Review the current preview, then choose “Create repository and baseline”."
++        };
++        assert_dialog_step(&mut host, language, size, retry, Some("dialog:ok"));
+         settle_dialog(&mut host, language, size);
+         let applied = host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).expect("the project files commit applies");
+         assert_eq!(applied.branch, "feature", "{language}");
+         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2", "{language}: prior history plus one project-files commit");
++        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ #[cfg(unix)]
+ fn real_git() -> PathBuf {
+     for directory in std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set")) {
+         for name in ["git", "git.exe"] {
+             let candidate = directory.join(name);
+             if candidate.is_file() {
+                 return candidate;
+@@ -1040,40 +1243,39 @@ fn new_project_read_after_applied_init_child() {
+         let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "detached HEAD");
+         assert!(raw.contains("detached HEAD"), "{language}: the folded details keep the read's own text: {raw}");
+ 
+         // A page failure that was set earlier is cleared through the existing success hand-off.
+         let failure = host.app.new_project_baseline.as_ref().unwrap().confirm_error.clone().unwrap();
+         ui::tickets::work_items_setup_changed(&mut host.app, Some(failure));
+         assert!(host.state()["workItemsSetupError"].is_object(), "{language}: the page starts from a failure");
+ 
+         // While the read still fails, Check again reports that it still could not check and
+         // keeps the control; the page failure remains.
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let still_output = settle_dialog(&mut host, language, size);
++        let still_output = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+         assert!(says(&still_output, still), "{language}: a still-unreadable check says so: {:?}", accessible_texts(&still_output));
+         assert!(says(&still_output, check), "{language}: the still-unreadable step names Check again");
+         assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again stays offered");
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled while unchecked");
+         assert!(host.state()["workItemsSetupError"].is_object(), "{language}: the page still carries the failure");
+         assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no second preview next step competes with the still-unreadable line");
+ 
+         std::fs::remove_file(&marker).unwrap();
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let checked = settle_dialog(&mut host, language, size);
++        let checked = assert_dialog_step(&mut host, language, size, still, Some("dialog:check_again")).unwrap();
+         let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("checking again finds the applied baseline");
+         assert!(!applied.identity_saved, "{language}: the check reports the baseline, not an identity save");
+         assert_eq!(applied.branch, "main", "{language}");
+         assert_eq!(applied.commit.len(), 40, "{language}: the readback names the commit");
+         assert!(says(&checked, applied_text), "{language}: the dialog says version history is ready: {:?}", accessible_texts(&checked));
+         no_recover(&checked);
+         assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: checking again clears the page's setup failure");
+         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: checking again writes nothing and makes no duplicate");
++        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ #[cfg(unix)]
+ #[test]
+ fn new_project_identity_check_found_clears_the_page_failure() {
+     use std::os::unix::fs::PermissionsExt;
+ 
+     let base = std::env::temp_dir().join(format!("intcad-identity-found-{}", std::process::id()));
+     let bin = base.join("bin");
+@@ -1117,66 +1319,81 @@ fn new_project_identity_check_found_clears_the_page_failure() {
+     let _ = std::fs::remove_dir_all(&base);
+ }
+ 
+ #[cfg(unix)]
+ #[test]
+ fn new_project_identity_check_found_child() {
+     if std::env::var_os("INTCAD_IDENTITY_FOUND_CHILD").is_none() {
+         return;
+     }
+     let marker = PathBuf::from(std::env::var_os("INTCAD_FAIL_IDENTITY_AFTER_WRITE").expect("the parent names the failure marker"));
+-    for language in ["en", "zh"] {
++    for (language, explicit_form) in [("en", true), ("zh", true), ("en", false), ("zh", false)] {
+         let (next, saved) = if language == "zh" {
+-            ("请选择“检查”查看已写入的内容，然后再重试。", "Git 姓名和邮箱已保存。")
++            ("请选择“检查”查看已写入的内容，然后再重试。", "姓名和邮箱已保存。")
+         } else {
+-            ("Choose “Check again” to see what was written before trying again.", "Git name and email saved.")
++            ("Choose “Check again” to see what was written before trying again.", "Name and email saved.")
+         };
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("IdentityFound{}", if language == "zh" { "Zh" } else { "En" }));
+         assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+         assert!(git(&root, &["add", "--all"]).status.success());
+         assert!(
+             git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"]).status.success()
+         );
+         let head = git_text(&root, &["rev-parse", "HEAD"]);
+-        ui::new_project_baseline::open_identity(&mut host.app, &root);
++        if explicit_form {
++            ui::new_project_baseline::open_identity(&mut host.app, &root);
++        } else {
++            ui::new_project_baseline::open(&mut host.app, &root);
++        }
+         let baseline = host.app.new_project_baseline.as_mut().expect("the identity form opens");
+         assert!(baseline.needs_identity, "{language}: the empty global configuration leaves no identity");
+-        assert!(baseline.identity_mode, "{language}: the identity-only form is open");
++        assert_eq!(baseline.identity_mode, explicit_form);
++        assert!(baseline.identity_only());
+         baseline.name = "Local Person".into();
+         baseline.email = "local@example.invalid".into();
+         assert!(baseline.ready());
+         std::fs::write(&marker, b"fail\n").unwrap();
+ 
+         let size = egui::vec2(1400.0, 1000.0);
++        let name_label = if language == "zh" { "姓名" } else { "Name" };
++        edit_identity_field(&mut host, language, size, name_label, "");
++        let fields = if language == "zh" {
++            "请修正“姓名”和“邮箱”字段。"
++        } else {
++            "Correct the “Name” and “Email” fields."
++        };
++        assert_dialog_step(&mut host, language, size, fields, None);
++        assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0));
++        edit_identity_field(&mut host, language, size, name_label, "Local Person");
+         settle_dialog(&mut host, language, size);
+         click_dialog(&mut host, language, size, "dialog:ok");
+         let failed = settle_dialog(&mut host, language, size);
+         assert!(says(&failed, next), "{language}: the failed identity write is write-uncertain: {:?}", accessible_texts(&failed));
+         assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again is offered");
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: the primary is disabled while unchecked");
+ 
+         let failure = host.app.new_project_baseline.as_ref().unwrap().confirm_error.clone().unwrap();
+         ui::tickets::work_items_setup_changed(&mut host.app, Some(failure));
+         assert!(host.state()["workItemsSetupError"].is_object(), "{language}: the page starts from a failure");
+ 
+         std::fs::remove_file(&marker).unwrap();
+         assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person", "{language}: the name was written");
+         assert_eq!(git_text(&root, &["config", "--local", "user.email"]), "local@example.invalid", "{language}: the email was written");
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let checked = settle_dialog(&mut host, language, size);
++        let checked = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+         let applied = host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref());
+         assert!(applied.is_some_and(|applied| applied.identity_saved), "{language}: the check finds the saved identity");
+         assert!(says(&checked, saved), "{language}: the dialog says the identity is saved: {:?}", accessible_texts(&checked));
+         assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the check clears the page's setup failure");
+         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "{language}: the identity check writes no baseline");
++        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ #[cfg(unix)]
+ #[test]
+ fn new_project_write_uncertain_then_unreadable_keeps_one_next_step() {
+     use std::os::unix::fs::PermissionsExt;
+ 
+     let base = std::env::temp_dir().join(format!("intcad-unsettled-unreadable-{}", std::process::id()));
+     let bin = base.join("bin");
+@@ -1261,56 +1478,67 @@ fn new_project_write_uncertain_unreadable_child() {
+             assert!(baseline.ready(), "{mode}/{language}: the preview is ready before the write");
+             host.app.new_project_baseline = Some(baseline);
+ 
+             let size = egui::vec2(1400.0, 1000.0);
+             settle_dialog(&mut host, language, size);
+             click_dialog(&mut host, language, size, "dialog:ok");
+             let failed = settle_dialog(&mut host, language, size);
+             assert!(says(&failed, summary), "{mode}/{language}: the failure summary is visible: {:?}", accessible_texts(&failed));
+             assert!(says(&failed, next), "{mode}/{language}: the next step is visible: {:?}", accessible_texts(&failed));
+             let read_failed = if language == "zh" { "此项目无法用于工作项。" } else { "This project cannot be used for Work Items." };
+-            assert!(says(&failed, read_failed), "{mode}/{language}: the failed re-read is also shown");
++            assert!(!says(&failed, read_failed), "{mode}/{language}: only the confirmation summary is shown");
++            assert!(ui::scenario::handle_at("dialog:details:baseline_error").is_none());
++            assert!(ui::scenario::handle_at("dialog:details:baseline_confirm_error").is_some());
+             assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{mode}/{language}: the confirm failure owns the single next step");
+             assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error_next").is_some(), "{mode}/{language}: the confirm next step is shown");
+             assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{mode}/{language}: Check again is offered");
+             assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{mode}/{language}: Create is disabled");
+ 
+             // The immediate re-read failed, and a deliberate Check again still cannot read it.
+-            click_dialog(&mut host, language, size, "dialog:check_again");
+-            let still_output = settle_dialog(&mut host, language, size);
++            let still_output = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+             assert!(says(&still_output, still), "{mode}/{language}: the still-unreadable check says so: {:?}", accessible_texts(&still_output));
+             assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{mode}/{language}: Check again stays offered");
+             assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{mode}/{language}: no preview next step competes");
+             assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{mode}/{language}: Create stays disabled");
++            assert_dialog_step(&mut host, language, size, still, Some("dialog:check_again"));
++            assert_eq!(host.app.new_project_baseline.as_ref().unwrap().check_outcome, ui::new_project_baseline::CheckOutcome::Unreadable);
+         }
+     }
+     let _ = std::fs::remove_file(&mode_file);
+     let _ = std::fs::remove_file(&activation);
+ }
+ 
+ #[cfg(unix)]
+ #[test]
+ fn new_project_check_again_with_missing_git_says_so_and_recovers() {
+     use std::os::unix::fs::PermissionsExt;
+ 
+     let base = std::env::temp_dir().join(format!("intcad-check-git-missing-{}", std::process::id()));
+     let bin = base.join("bin");
+     std::fs::create_dir_all(&bin).unwrap();
+     let git = bin.join("git");
+     std::fs::write(&git, "#!/bin/sh\nexec \"$INTCAD_REAL_GIT\" \"$@\"\n").unwrap();
+     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
++    let global = base.join("gitconfig");
++    std::fs::write(&global, "").unwrap();
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+         .args(["--exact", "assistant_web::new_project_tests::new_project_check_again_git_missing_child", "--nocapture", "--test-threads=1"])
+         .env("INTCAD_CHECK_GIT_MISSING_CHILD", "1")
+         .env("INTCAD_GIT_DIR", &bin)
+         .env("INTCAD_REAL_GIT", real_git())
+         .env("PATH", &bin)
++        .env("GIT_CONFIG_GLOBAL", global)
++        .env("GIT_CONFIG_NOSYSTEM", "1")
++        .env_remove("GIT_AUTHOR_NAME")
++        .env_remove("GIT_AUTHOR_EMAIL")
++        .env_remove("GIT_COMMITTER_NAME")
++        .env_remove("GIT_COMMITTER_EMAIL")
+         .output()
+         .unwrap();
+     assert!(
+         output.status.success(),
+         "the isolated missing-Git check test failed:\n{}\n{}",
+         String::from_utf8_lossy(&output.stdout),
+         String::from_utf8_lossy(&output.stderr)
+     );
+     assert!(
+         String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+@@ -1339,54 +1567,110 @@ fn new_project_check_again_git_missing_child() {
+                 "创建仓库和基线",
+             )
+         } else {
+             (
+                 "Git is not installed or is unavailable.",
+                 "It still could not be checked because Git is not installed. Install Git, then choose “Check again”.",
+                 "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+                 "Create repository and baseline",
+             )
+         };
++        let size = egui::vec2(1400.0, 1000.0);
++        let git_path = git_dir.join("git");
++        let hidden_git = git_dir.join("disabled-git");
++        let mut initial = Host::new();
++        let initial_root = initial.project("GitGoneBeforeCreate");
++        let mut baseline = ui::new_project_baseline::Baseline::new(&initial_root);
++        enter_identity(&mut baseline);
++        assert!(baseline.ready());
++        initial.app.new_project_baseline = Some(baseline);
++        settle_dialog(&mut initial, language, size);
++        std::fs::rename(&git_path, &hidden_git).unwrap();
++        click_dialog(&mut initial, language, size, "dialog:ok");
++        let install = if language == "zh" {
++            "请先安装 Git，然后选择“关闭”并重新打开此步骤。"
++        } else {
++            "Install Git, then choose “Close” and reopen this step."
++        };
++        let output = settle_dialog(&mut initial, language, size);
++        assert!(says(&output, summary));
++        assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
++        assert_dialog_step(&mut initial, language, size, install, Some("dialog:cancel"));
++        assert!(initial.app.new_project_baseline.is_none());
++        assert!(!initial_root.join(".git").exists());
++        std::fs::rename(&hidden_git, &git_path).unwrap();
++
++        for explicit_form in [false, true] {
++            let mut identity = Host::new();
++            let root = identity.project("GitGoneBeforeSave");
++            assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
++            assert!(git(&root, &["add", "--all"]).status.success());
++            assert!(
++                git(&root, &["-c", "user.name=Temp", "-c", "user.email=temp@example.invalid", "commit", "-qm", "baseline"])
++                    .status.success()
++            );
++            if explicit_form {
++                ui::new_project_baseline::open_identity(&mut identity.app, &root);
++            } else {
++                ui::new_project_baseline::open(&mut identity.app, &root);
++            }
++            let baseline = identity.app.new_project_baseline.as_mut().unwrap();
++            assert!(baseline.identity_only());
++            enter_identity(baseline);
++            settle_dialog(&mut identity, language, size);
++            std::fs::rename(&git_path, &hidden_git).unwrap();
++            click_dialog(&mut identity, language, size, "dialog:ok");
++            let output = settle_dialog(&mut identity, language, size);
++            assert!(says(&output, summary));
++            assert!(ui::scenario::rect_of("dialog:report:baseline_confirm_error").is_none());
++            assert_dialog_step(&mut identity, language, size, install, Some("dialog:cancel"));
++            assert!(identity.app.new_project_baseline.is_none());
++            std::fs::rename(&hidden_git, &git_path).unwrap();
++            assert!(!git(&root, &["config", "--local", "user.name"]).status.success());
++        }
++
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("CheckGitMissing{}", if language == "zh" { "Zh" } else { "En" }));
+         assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+         std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+         let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+         enter_identity(&mut baseline);
+         host.app.new_project_baseline = Some(baseline);
+-        let size = egui::vec2(1400.0, 1000.0);
+         settle_dialog(&mut host, language, size);
+         click_dialog(&mut host, language, size, "dialog:ok");
+         settle_dialog(&mut host, language, size);
+ 
+         // Git disappears: the only executable on PATH is removed, so the next read is a real
+         // "not found" rather than a failed Git command.
+         std::fs::remove_file(git_dir.join("git")).unwrap();
+         click_dialog(&mut host, language, size, "dialog:check_again");
+         let output = settle_dialog(&mut host, language, size);
+-        assert!(says(&output, summary), "{language}: the Git-missing summary is shown: {:?}", accessible_texts(&output));
++        assert!(!says(&output, summary), "{language}: the write outcome owns the summary");
+         assert!(says(&output, still), "{language}: the still-unreadable step names the Git cause and Check again: {:?}", accessible_texts(&output));
+         assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again stays offered");
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled");
+         assert!(ui::scenario::rect_of("dialog:report:baseline_install").is_none(), "{language}: the confirm failure owns the single next step");
+         assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no preview next step competes");
+         let git = git_dir.join("git");
+         std::fs::write(&git, format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", real.display())).unwrap();
+         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+ 
+-        click_dialog(&mut host, language, size, "dialog:check_again");
+-        let checked = settle_dialog(&mut host, language, size);
++        let checked = assert_dialog_step(&mut host, language, size, still, Some("dialog:check_again")).unwrap();
+         assert!(says(&checked, not_found), "{language}: restoring Git lets the check report no baseline: {:?}", accessible_texts(&checked));
+         assert!(says(&checked, create), "{language}: the result names the Create control");
+         assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+         assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
++        std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
++        assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
++        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
++        assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+ #[test]
+ fn new_project_missing_git_is_reported_by_error_kind() {
+     let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
+     std::fs::create_dir_all(&empty).unwrap();
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
+         .env("INTCAD_MISSING_GIT_CHILD", "1")
+@@ -1419,41 +1703,42 @@ fn new_project_missing_git_child() {
+     assert!(root.join("NoGit.sc").is_file());
+     let baseline = ui::new_project_baseline::Baseline::new(&root);
+     assert!(baseline.git_missing, "the missing executable is recognised by error kind");
+     assert!(baseline.plan.is_none());
+     assert!(!root.join(".git").exists());
+ 
+     for (language, summary, install, close) in [
+         (
+             "en",
+             "Git is not installed or is unavailable.",
+-            "Git is not installed. Install Git, then choose “Close” and reopen this step to create version history.",
++            "Install Git, then choose “Close” and reopen this step.",
+             "Close",
+         ),
+         (
+             "zh",
+             "未安装 Git 或 Git 不可用。",
+-            "未安装 Git。请先安装 Git，然后选择“关闭”并重新打开此步骤以创建版本历史。",
++            "请先安装 Git，然后选择“关闭”并重新打开此步骤。",
+             "关闭",
+         ),
+     ] {
+         host.app.new_project_baseline = Some(ui::new_project_baseline::Baseline::new(&root));
+         let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
+         assert!(says(&output, summary), "{language}: the failure is explained in plain words: {:?}", accessible_texts(&output));
+         assert!(says(&output, install), "{language}: the dedicated Git install guidance is the one next step: {:?}", accessible_texts(&output));
+         assert!(ui::scenario::rect_of("dialog:report:baseline_error_next").is_none(), "{language}: no second next-step sentence competes with the install guidance");
+         assert!(says(&output, close), "{language}: the next step names the Close control");
+         assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
+         no_recover(&output);
+         let raw = check_folded_details(&mut host, language, "baseline_error", "could not run");
+         assert!(raw.contains("git"), "{language}: the folded details keep Git's own probe text: {raw}");
+-        host.app.new_project_baseline = None;
++        assert_dialog_step(&mut host, language, egui::vec2(1400.0, 1000.0), install, Some("dialog:cancel"));
++        assert!(host.app.new_project_baseline.is_none());
+     }
+ 
+     // Without Git, an IntCAD project marker still makes the target root ambiguous.
+     let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
+     assert!(error.to_string().contains("IntCAD project") || error.to_string().contains("inside another project"), "{error}");
+     assert!(!root.join("Nested").exists(), "no nested project is written");
+ }
+ 
+ fn assert_preview_failure_is_plain(language: &str) {
+     let (summary, next, close) = if language == "zh" {
+@@ -1484,20 +1769,22 @@ fn assert_preview_failure_is_plain(language: &str) {
+     let output = settle_dialog(&mut host, language, egui::vec2(1400.0, 1000.0));
+     assert!(says(&output, summary), "{language}: the preview failure is explained in plain words: {:?}", accessible_texts(&output));
+     assert!(says(&output, next), "{language}: the next step tells the person what to do in this dialog: {:?}", accessible_texts(&output));
+     assert!(says(&output, close), "{language}: the next step names the Close control the dialog offers");
+     assert!(ui::scenario::handle_at("dialog:cancel").is_some(), "{language}: Close is on screen");
+     no_recover(&output);
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled when the preview fails");
+ 
+     let raw = check_folded_details(&mut host, language, "baseline_error", "inside another Git repository");
+     assert!(raw.contains("inside another Git repository"), "{language}: the folded details keep the original reason: {raw}");
++    assert_dialog_step(&mut host, language, egui::vec2(1400.0, 1000.0), next, Some("dialog:cancel"));
++    assert!(host.app.new_project_baseline.is_none());
+ }
+ 
+ #[test]
+ fn new_project_preview_failure_is_plain_in_english_and_chinese() {
+     for language in ["en", "zh"] {
+         assert_preview_failure_is_plain(language);
+     }
+ }
+ 
+ fn assert_failed_init_is_plain_and_retries(language: &str) {
+@@ -1554,37 +1841,36 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
+     assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: Create did not write a baseline");
+     assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: Create did not mark the page unusable");
+ 
+     let raw = check_folded_details(&mut host, language, "baseline_confirm_error", "is not a directory");
+     assert!(raw.contains("intcad-work-items") || raw.contains("lock"), "{language}: the folded details keep the original reason: {raw}");
+ 
+     // Fixing the cause and checking again reports that nothing was written, keeps a fresh preview
+     // and makes Create usable once; checking itself writes nothing.
+     std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
+     let status_before = git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout;
+-    click_dialog(&mut host, language, size, "dialog:check_again");
+-    let checked = settle_dialog(&mut host, language, size);
++    let checked = assert_dialog_step(&mut host, language, size, next, Some("dialog:check_again")).unwrap();
+     assert!(says(&checked, not_found), "{language}: checking again says nothing was written: {:?}", accessible_texts(&checked));
+     assert!(says(&checked, action), "{language}: the result names the Create control");
+     assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Create control is on screen");
+     no_recover(&checked);
+     assert!(host.app.new_project_baseline.as_ref().unwrap().confirm_error.is_none(), "{language}: the failure is cleared");
+     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+     assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: checking again created no baseline");
+     assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: checking again changed no files");
+ 
+-    click_dialog(&mut host, language, size, "dialog:ok");
+-    settle_dialog(&mut host, language, size);
++    assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
+     let applied = host.app.new_project_baseline.as_ref().unwrap().applied.clone().expect("the retry applies the baseline");
+     assert_eq!(applied.branch, "main", "{language}");
+     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "{language}: one baseline commit, no duplicate");
++    assert_close_step(&mut host, language, size);
+ }
+ 
+ #[test]
+ fn new_project_failed_init_is_plain_and_retries_once_in_english_and_chinese() {
+     for language in ["en", "zh"] {
+         assert_failed_init_is_plain_and_retries(language);
+     }
+ }
+ 
+ fn assert_check_again_unreadable(language: &str) {
+@@ -1627,29 +1913,32 @@ fn assert_check_again_unreadable(language: &str) {
+     assert!(says(&output, check), "{language}: the still-unreadable step names Check again");
+     assert!(ui::scenario::handle_at("dialog:check_again").is_some(), "{language}: Check again stays offered");
+     no_recover(&output);
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "{language}: Create stays disabled while unchecked");
+     assert_eq!(host.state()["workItemsSetupError"]["situation"], "busy", "{language}: the page keeps the failure");
+     assert!(!git(&away, &["rev-parse", "--verify", "HEAD"]).status.success(), "{language}: the unreadable check wrote no baseline");
+     assert_eq!(git(&away, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: the unreadable check changed no files");
+ 
+     // The cause goes away and a deliberate retry reports the fresh outcome.
+     std::fs::rename(&away, &root).unwrap();
+-    click_dialog(&mut host, language, size, "dialog:check_again");
+-    let checked = settle_dialog(&mut host, language, size);
++    let checked = assert_dialog_step(&mut host, language, size, still, Some("dialog:check_again")).unwrap();
+     assert!(says(&checked, not_found), "{language}: the next check reports no version history was created: {:?}", accessible_texts(&checked));
+     assert!(says(&checked, action), "{language}: the result names the Create control");
+     assert!(ui::scenario::handle_at("dialog:ok").is_some(), "{language}: the named Create control is on screen");
+     no_recover(&checked);
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "{language}: Create is usable once");
+     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "{language}: the page's setup failure is cleared");
+     assert_eq!(git(&root, &["status", "--porcelain", "--untracked-files=all"]).stdout, status_before, "{language}: checking again changed no files");
++    std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
++    assert_dialog_step(&mut host, language, size, not_found, Some("dialog:ok"));
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
++    assert_close_step(&mut host, language, size);
+ }
+ 
+ #[test]
+ fn new_project_check_again_reports_still_unreadable_and_recovers_in_english_and_chinese() {
+     for language in ["en", "zh"] {
+         assert_check_again_unreadable(language);
+     }
+ }
+ 
+ #[test]
+@@ -1740,60 +2029,49 @@ fn new_project_collapsed_failure_tooltips_do_not_expose_raw_text() {
+         let output = host.dialog_frame("en", size, Vec::new());
+         let texts = accessible_texts(&output);
+         assert!(
+             texts.iter().all(|text| !text.contains("could not be used") && !text.contains("Recover")),
+             "{handle} exposes no technical hover text: {texts:?}"
+         );
+         assert!(ui::scenario::rect_of("kit:tooltip").is_none(), "{handle} has no hover tooltip");
+     }
+ }
+ 
+-#[cfg(unix)]
+ #[test]
+ fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
+     let mut host = Host::new();
+-    // A real long, multi-line state path: the blocked lock's own message carries it into the
+-    // folded diagnostics.
+-    let mut parent = host.root.join("projects");
+-    for index in 0..12 {
+-        let component = if index == 5 {
+-            format!("line\n{}", "x".repeat(170))
+-        } else {
+-            format!("segment-{index:02}-{}", "y".repeat(170))
+-        };
+-        parent.push(component);
+-    }
+-    std::fs::create_dir_all(&parent).unwrap();
+-    let root = PathBuf::from(ui::new_project::create_project(&mut host.app, "LongDetails", &parent.to_string_lossy()).unwrap());
+-    assert!(root.as_os_str().len() >= 2_000, "the real path is long enough: {}", root.as_os_str().len());
++    // Git reports the configuration value in the refusal; no long filesystem path or wrapper
++    // is needed, and Work Items rejects the filter before it could run.
++    let root = host.project("LongDetails");
+     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+-    std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
++    let value = "layout-only diagnostic\n".repeat(120);
++    assert!(git(&root, &["config", "--local", "filter.layout.smudge", &value]).status.success());
+     let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+     enter_identity(&mut baseline);
+     host.app.new_project_baseline = Some(baseline);
+ 
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     settle_dialog(&mut host, "en", screen.size());
+     click_dialog(&mut host, "en", screen.size(), "dialog:ok");
+     settle_dialog(&mut host, "en", screen.size());
+     let raw = host
+         .app
+         .new_project_baseline
+         .as_ref()
+         .and_then(|baseline| baseline.confirm_error.as_ref())
+-        .expect("the real blocked lock leaves a failure")
++        .expect("the real configuration refusal leaves a failure")
+         .details()
+         .to_owned();
+     assert!(raw.chars().count() >= 2_000, "the real diagnostic is long enough: {}", raw.chars().count());
+     assert!(raw.contains('\n'), "the real diagnostic is multi-line");
+     let shown = accessible_texts(&host.dialog_frame("en", screen.size(), Vec::new()));
+-    assert!(shown.iter().any(|text| text == "Another program is using this project. Nothing was lost."), "{shown:?}");
++    assert!(shown.iter().any(|text| text == "This project cannot be used for Work Items."), "{shown:?}");
+     assert!(shown.iter().any(|text| text == "Choose “Check again” to see what was written before trying again."), "{shown:?}");
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(0.0), "Create is disabled while the write is unchecked");
+     for (name, rect) in [
+         ("window", ui::scenario::rect_of("dialog:window")),
+         ("failure text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+         ("next step", ui::scenario::rect_of("dialog:report:baseline_confirm_error_next")),
+     ] {
+         let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
+         assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
+     }
+@@ -1805,20 +2083,54 @@ fn baseline_dialog_at_1024x720_keeps_long_technical_details_scrollable() {
+     click_dialog(&mut host, "en", screen.size(), "dialog:details:baseline_confirm_error");
+     settle_dialog(&mut host, "en", screen.size());
+     let viewport = ui::scenario::rect_of("dialog:details:baseline_confirm_error:viewport").expect("the details scroll area is laid out");
+     assert!(screen.contains_rect(viewport), "the details viewport fits the 1024x720 screen: {viewport:?}");
+     let content = ui::scenario::count_of("dialog:details:baseline_confirm_error:content_height").expect("the details content is measured");
+     assert!(content > f64::from(viewport.height()), "the long raw text scrolls inside its bounded area: {content} in {viewport:?}");
+     for handle in ["dialog:ok", "dialog:cancel", "dialog:check_again", "dialog:details:baseline_confirm_error"] {
+         let at = ui::scenario::handle_at(handle).unwrap_or_else(|| panic!("{handle} has no handle with the details open"));
+         assert!(screen.contains(at), "{handle} stays clickable at 1024x720: {at:?}");
+     }
++    click_dialog(&mut host, "en", screen.size(), "dialog:details:baseline_confirm_error");
++    assert_dialog_step(
++        &mut host, "en", screen.size(), "Choose “Check again” to see what was written before trying again.",
++        Some("dialog:check_again"),
++    );
++    assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
++}
++
++#[test]
++fn new_project_direct_confirm_refuses_a_stale_plan_after_a_real_failure() {
++    let mut host = Host::new();
++    let root = host.project("StaleDirectConfirm");
++    assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
++    let blocker = root.join(".git").join("intcad-work-items");
++    std::fs::write(&blocker, b"blocked").unwrap();
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    enter_identity(&mut baseline);
++    host.app.new_project_baseline = Some(baseline);
++    let size = egui::vec2(1400.0, 1000.0);
++    settle_dialog(&mut host, "en", size);
++    click_dialog(&mut host, "en", size, "dialog:ok");
++    settle_dialog(&mut host, "en", size);
++
++    // Once the blocker is gone the plan could write again. The API guard itself must refuse,
++    // independently of the disabled dialog button.
++    std::fs::remove_file(blocker).unwrap();
++    let baseline = host.app.new_project_baseline.as_mut().unwrap();
++    assert!(baseline.plan.is_some());
++    assert!(baseline.confirm().unwrap_err().details().contains("check again"));
++    // The guard also applies when the write was known to land. This assignment isolates the
++    // direct API guard; the separate, real applied-unread dialog fixture needs a Git wrapper.
++    baseline.confirm_state = ui::new_project_baseline::ConfirmState::AppliedUnread;
++    assert!(baseline.confirm().unwrap_err().details().contains("check again"));
++    assert!(!git(&root, &["rev-parse", "--verify", "HEAD"]).status.success());
+ }
+ 
+ #[test]
+ fn new_project_not_now_keeps_the_project_and_the_view_can_start_history_later() {
+     let mut host = Host::new();
+     let root = host.project("Later");
+     let baseline = ui::new_project_baseline::Baseline::new(&root);
+     host.app.new_project_baseline = Some(baseline);
+     // Not now closes the step without confirming.
+     host.app.new_project_baseline = None;
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index c734480..cd2fadd 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -1,90 +1,98 @@
+ {
+   "en": {
+     "ui.work_items_baseline_title": "Version history",
+     "ui.work_items_baseline_intro": "Review what version history will create in this project. Nothing is written until you confirm.",
+-    "ui.work_items_baseline_install": "Git is not installed. Install Git, then choose “{cancel}” and reopen this step to create version history.",
++    "ui.work_items_baseline_install": "Install Git, then choose “{cancel}” and reopen this step.",
+     "ui.work_items_baseline_git_missing_summary": "Git is not installed or is unavailable.",
+     "ui.work_items_baseline_repository": "Repository",
+     "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
+-    "ui.work_items_baseline_repository_existing": "This project is already a Git repository",
++    "ui.work_items_baseline_repository_existing": "This project already has a place to store version history",
+     "ui.work_items_baseline_commit_label": "First baseline",
+-    "ui.work_items_baseline_create": "Create one root commit with the files below",
+-    "ui.work_items_baseline_commit_project": "Commit the project files below on top of the current branch",
+-    "ui.work_items_baseline_existing": "The project already has a baseline commit",
++    "ui.work_items_baseline_create": "Save the files below as the first version",
++    "ui.work_items_baseline_commit_project": "Save the project files below as a new version",
++    "ui.work_items_baseline_existing": "The project already has a first version",
+     "ui.work_items_baseline_identity_save": "Save name and email",
+-    "ui.work_items_baseline_identity_title": "Set Git name and email",
+-    "ui.work_items_baseline_identity_intro": "Set the name and email this repository uses for commits. This action never creates a repository or commits project files.",
+-    "ui.work_items_baseline_identity_needs_history": "This project has no Git repository yet. Set up version history first.",
+-    "ui.work_items_baseline_identity_applied": "Git name and email saved.",
++    "ui.work_items_baseline_identity_title": "Set name and email",
++    "ui.work_items_baseline_identity_intro": "Set the name and email shown with changes in this project’s version history.",
++    "ui.work_items_baseline_identity_needs_history": "This project does not have a place to save your name and email yet.",
++    "ui.work_items_baseline_identity_applied": "Name and email saved.",
+     "ui.work_items_baseline_checkout_branch": "Open a branch in the project, then choose “{check}” to re-read it.",
+-    "ui.work_items_baseline_target": "Branch",
+     "ui.work_items_baseline_files": "Baseline files",
+     "ui.work_items_baseline_no_files": "No files will be added to the baseline",
+     "ui.work_items_baseline_pending": "Changes that must be reviewed first",
+     "ui.work_items_baseline_exclusions": "Excluded from the baseline",
+-    "ui.work_items_baseline_identity": "Git needs a name and email to author commits. They are written to this repository only, never to your global Git configuration.",
++    "ui.work_items_baseline_exclusions_note": "Local caches, work in progress, and files not listed above are excluded.",
++    "ui.work_items_baseline_identity": "Your name and email will be saved for this project only.",
+     "ui.work_items_baseline_name": "Name",
+     "ui.work_items_baseline_email": "Email",
+     "ui.work_items_baseline_confirm": "Create repository and baseline",
+     "ui.work_items_baseline_later": "Not now",
+     "ui.work_items_baseline_applied": "Version history is ready.",
+-    "ui.work_items_baseline_branch": "Branch",
+-    "ui.work_items_baseline_commit": "Commit",
+     "ui.work_items_baseline_check_again": "Check again",
+     "ui.work_items_baseline_preview_next": "Fix the cause, then choose “{cancel}” and reopen this step to check again.",
+-    "ui.work_items_baseline_identity_fields_next": "Correct the “{name}” and “{email}” fields, then choose “{action}”.",
++    "ui.work_items_baseline_identity_fields_next": "Correct the “{name}” and “{email}” fields.",
+     "ui.work_items_baseline_applied_unread_summary": "Version history was created, but it could not be confirmed.",
+     "ui.work_items_baseline_applied_unread_next": "Choose “{check}” to confirm it. Nothing else will be written.",
+     "ui.work_items_baseline_maybe_written_next": "Choose “{check}” to see what was written before trying again.",
+     "ui.work_items_baseline_still_unreadable": "It still could not be checked. Choose “{check}” after fixing the cause.",
+     "ui.work_items_baseline_still_unreadable_git": "It still could not be checked because Git is not installed. Install Git, then choose “{check}”.",
+     "ui.work_items_baseline_not_found": "No version history was created. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_not_saved": "Your name and email were not saved. Review the form, then choose “{action}”.",
++    "ui.work_items_baseline_history_not_created": "No version history was created.",
++    "ui.work_items_baseline_project_files_not_saved": "The project files were not saved to version history.",
++    "ui.work_items_baseline_retry_project_files": "The project files were not saved to version history. Review the current preview, then choose “{action}”.",
++    "ui.work_items_baseline_identity_not_saved": "Your name and email were not saved.",
++    "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
++    "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
+     "ui.work_items_setup_action": "Set up version history",
+     "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes."
+   },
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
+-    "ui.work_items_baseline_install": "未安装 Git。请先安装 Git，然后选择“{cancel}”并重新打开此步骤以创建版本历史。",
++    "ui.work_items_baseline_install": "请先安装 Git，然后选择“{cancel}”并重新打开此步骤。",
+     "ui.work_items_baseline_git_missing_summary": "未安装 Git 或 Git 不可用。",
+     "ui.work_items_baseline_repository": "仓库",
+     "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
+-    "ui.work_items_baseline_repository_existing": "此项目已经是 Git 仓库",
++    "ui.work_items_baseline_repository_existing": "此项目已有保存版本历史的位置",
+     "ui.work_items_baseline_commit_label": "初始基线",
+-    "ui.work_items_baseline_create": "用下列文件创建一个根提交",
+-    "ui.work_items_baseline_commit_project": "在当前分支上提交下列项目文件",
+-    "ui.work_items_baseline_existing": "项目已有基线提交",
++    "ui.work_items_baseline_create": "将下列文件保存为初始版本",
++    "ui.work_items_baseline_commit_project": "将下列项目文件保存为新版本",
++    "ui.work_items_baseline_existing": "项目已有初始版本",
+     "ui.work_items_baseline_identity_save": "保存姓名和邮箱",
+-    "ui.work_items_baseline_identity_title": "设置 Git 姓名和邮箱",
+-    "ui.work_items_baseline_identity_intro": "设置此仓库用于创建提交的姓名和邮箱。此操作不会创建仓库，也不会提交项目文件。",
+-    "ui.work_items_baseline_identity_needs_history": "此项目还没有 Git 仓库。请先设置版本历史。",
+-    "ui.work_items_baseline_identity_applied": "Git 姓名和邮箱已保存。",
++    "ui.work_items_baseline_identity_title": "设置姓名和邮箱",
++    "ui.work_items_baseline_identity_intro": "设置此项目的版本历史中随更改显示的姓名和邮箱。",
++    "ui.work_items_baseline_identity_needs_history": "此项目还没有保存姓名和邮箱的位置。",
++    "ui.work_items_baseline_identity_applied": "姓名和邮箱已保存。",
+     "ui.work_items_baseline_checkout_branch": "请在项目中打开一个分支，然后选择“{check}”重新读取。",
+-    "ui.work_items_baseline_target": "分支",
+     "ui.work_items_baseline_files": "基线文件",
+     "ui.work_items_baseline_no_files": "不会向基线添加文件",
+     "ui.work_items_baseline_pending": "需要先检查的更改",
+     "ui.work_items_baseline_exclusions": "不纳入基线",
+-    "ui.work_items_baseline_identity": "Git 需要姓名和邮箱来创建提交。它们只会写入此仓库，不会修改全局 Git 配置。",
++    "ui.work_items_baseline_exclusions_note": "本地缓存、进行中的工作和上方未列出的文件不纳入基线。",
++    "ui.work_items_baseline_identity": "姓名和邮箱仅为此项目保存。",
+     "ui.work_items_baseline_name": "姓名",
+     "ui.work_items_baseline_email": "邮箱",
+     "ui.work_items_baseline_confirm": "创建仓库和基线",
+     "ui.work_items_baseline_later": "暂不创建",
+     "ui.work_items_baseline_applied": "版本历史已就绪。",
+-    "ui.work_items_baseline_branch": "分支",
+-    "ui.work_items_baseline_commit": "提交",
+     "ui.work_items_baseline_check_again": "检查",
+     "ui.work_items_baseline_preview_next": "请解决问题，然后选择“{cancel}”并重新打开此步骤以重新检查。",
+-    "ui.work_items_baseline_identity_fields_next": "请修正“{name}”和“{email}”字段，然后选择“{action}”。",
++    "ui.work_items_baseline_identity_fields_next": "请修正“{name}”和“{email}”字段。",
+     "ui.work_items_baseline_applied_unread_summary": "版本历史已创建，但无法确认。",
+     "ui.work_items_baseline_applied_unread_next": "请选择“{check}”以确认；不会写入其他内容。",
+     "ui.work_items_baseline_maybe_written_next": "请选择“{check}”查看已写入的内容，然后再重试。",
+     "ui.work_items_baseline_still_unreadable": "仍然无法检查。请解决问题后再次选择“{check}”。",
+     "ui.work_items_baseline_still_unreadable_git": "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“{check}”。",
+     "ui.work_items_baseline_not_found": "尚未创建版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_not_saved": "姓名和邮箱未保存。请检查表单，然后选择“{action}”。",
++    "ui.work_items_baseline_history_not_created": "尚未创建版本历史。",
++    "ui.work_items_baseline_project_files_not_saved": "项目文件未保存到版本历史。",
++    "ui.work_items_baseline_retry_project_files": "项目文件未保存到版本历史。请查看当前预览，然后选择“{action}”。",
++    "ui.work_items_baseline_identity_not_saved": "姓名和邮箱未保存。",
++    "ui.work_items_baseline_close_next": "请选择“{cancel}”。",
++    "ui.work_items_baseline_set_up_history_next": "请选择“{cancel}”，然后为此项目设置版本历史。",
+     "ui.work_items_setup_action": "设置版本历史",
+     "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。"
+   }
+ }
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 6d62c7a..5a2dcc9 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -1,23 +1,24 @@
+ //! The Work Items baseline step after a project is made.
+ //!
+ //! It shows exactly what `WorkItems::plan_init` would create: the repository, the baseline files
+ //! and the exclusions, or the project files that need one commit when the repository already has
+ //! history. Nothing is written until the person confirms. When Git has no identity, the name and
+ //! email typed here are written into the repository's own configuration only; the same form is
+ //! opened as "Set Git name and email" from the Work Items view, including when a baseline exists.
+ 
+ use std::path::{Path, PathBuf};
+ 
+-use intcad_project::work_items::{PageError, WorkItems, store::InitPlan};
++use intcad_project::work_items::{PageError, StoreError, WorkItems, store::InitPlan};
+ 
+ use crate::{SolveApp, ui_kit};
++use crate::i18n::{format as localize, tr};
+ 
+ /// How far a confirmation attempt got before it failed.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum ConfirmState {
+     /// No failed attempt is waiting to be checked.
+     #[default]
+     None,
+     /// A write may have happened or been partly done; the preview may be stale.
+     MayHaveWritten,
+     /// The write is known to have landed, but its branch or commit could not be read back.
+@@ -82,20 +83,22 @@ pub struct Baseline {
+     /// `work_items_setup_changed(app, None)` once this frame is laid out.
+     pub setup_success_pending: bool,
+     /// A check found a saved identity; the page's identity refusal and record state must be
+     /// notified through the same hand-off a direct identity save uses.
+     pub identity_saved_pending: bool,
+     /// A confirm just failed: scroll its error into view once the body is laid out.
+     pub scroll_to_confirm_error: bool,
+     /// This form was opened as "Set Git name and email" and may never create a repository or
+     /// commit project files, even when the preview finds pending files.
+     pub identity_mode: bool,
++    // The refreshed preview cannot tell whether the failed action was an identity save.
++    attempted_identity: bool,
+ }
+ 
+ impl Baseline {
+     /// Preview `root` without writing anything.
+     pub fn new(root: &Path) -> Self {
+         let mut baseline = Self {
+             root: root.to_path_buf(),
+             plan: None,
+             error: None,
+             preview_details_open: false,
+@@ -105,56 +108,67 @@ impl Baseline {
+             email: String::new(),
+             applied: None,
+             confirm_error: None,
+             confirm_details_open: false,
+             confirm_state: ConfirmState::None,
+             check_outcome: CheckOutcome::NotRun,
+             setup_success_pending: false,
+             identity_saved_pending: false,
+             scroll_to_confirm_error: false,
+             identity_mode: false,
++            attempted_identity: false,
+         };
+         baseline.reload();
+         baseline
+     }
+ 
+     fn new_identity(root: &Path) -> Self {
+         let mut baseline = Self::new(root);
+         baseline.identity_mode = true;
+         baseline
+     }
+ 
+     /// Read the plan again after a failed apply or a changed project, keeping what was typed.
+     fn reload(&mut self) {
+         self.plan = None;
+         self.error = None;
+         self.git_missing = false;
+         self.needs_identity = false;
++        self.preview_details_open = false;
+         match WorkItems::plan_init(&self.root) {
+             Ok(plan) => {
+                 // Offer the identity form whenever Git has no author, even when the repository
+                 // already has a baseline: a missing identity later blocks every Work Items write
+                 // and the desktop needs one place to set it.
+                 self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
+                 self.plan = Some(plan);
+                 self.error = None;
+             }
+             Err(error) => {
+-                self.git_missing = matches!(error, intcad_project::work_items::StoreError::GitMissing(_));
++                self.git_missing = matches!(error, StoreError::GitMissing(_));
+                 // A failed preview is a read that wrote nothing; its typed situation never claims
+                 // recovery, and the original text waits behind Technical details.
+                 self.error = Some(PageError::of_store_read(&error));
+-                self.preview_details_open = false;
+             }
+         }
+     }
+ 
++    fn git_missing_before_write(&mut self, error: &StoreError) -> PageError {
++        self.plan = None;
++        self.needs_identity = false;
++        self.git_missing = true;
++        self.preview_details_open = false;
++        let error = PageError::of_store_read(error);
++        self.error = Some(error.clone());
++        error
++    }
++
+     /// Whether the plan itself would create a repository or a baseline commit.
+     fn plan_has_work(&self) -> bool {
+         self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline)
+     }
+ 
+     /// Whether confirming would create a repository or a baseline commit. The identity-only
+     /// form never does, even when the plan finds pending project files.
+     pub fn has_work(&self) -> bool {
+         !self.identity_mode && self.plan_has_work()
+     }
+@@ -219,27 +233,31 @@ impl Baseline {
+                     "the baseline preview is unavailable",
+                 )
+             }));
+         };
+         if !self.identity_valid() && self.needs_identity {
+             return Err(intcad_project::work_items::PageError::refused(
+                 intcad_project::work_items::RefusalReason::InvalidInput,
+                 "a Git name and email must not contain control characters or line breaks",
+             ));
+         }
+-        if self.identity_only() {
++        self.attempted_identity = self.identity_only();
++        if self.attempted_identity {
+             if plan.create_repository {
+                 return Err(intcad_project::work_items::PageError::refused(
+                     intcad_project::work_items::RefusalReason::ProjectUnavailable,
+                     "this project has no Git repository yet; set up version history first",
+                 ));
+             }
++            if let Err(error @ StoreError::GitMissing(_)) = WorkItems::identity_available(&self.root) {
++                return Err(self.git_missing_before_write(&error));
++            }
+             // An identity save never reads HEAD or the current branch, so it works on a detached
+             // HEAD. The normal and identity-only forms share this path.
+             let name = self.name.trim().to_string();
+             let email = self.email.trim().to_string();
+             WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
+                 self.confirm_state = ConfirmState::MayHaveWritten;
+                 self.reload();
+                 intcad_project::work_items::PageError::of_store(&error)
+             })?;
+             self.needs_identity = false;
+@@ -275,20 +293,24 @@ impl Baseline {
+         let identity = if self.needs_identity {
+             Some((self.name.trim().to_string(), self.email.trim().to_string()))
+         } else {
+             None
+         };
+         let store = WorkItems::apply_init_with_identity(
+             &plan,
+             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
+         )
+         .map_err(|error| {
++            // This variant is produced by apply's initial plan revalidation, before any writes.
++            if matches!(error, StoreError::GitMissing(_)) {
++                return self.git_missing_before_write(&error);
++            }
+             // The repository may now exist with no baseline; show its current state so a retry
+             // works instead of repeating the stale preview.
+             self.confirm_state = ConfirmState::MayHaveWritten;
+             self.reload();
+             intcad_project::work_items::PageError::of_store(&error)
+         })?;
+         // The initialization was applied. From here a failure is about reading the result, not
+         // about whether it happened; never let the preview be confirmed again until it is checked.
+         self.confirm_state = ConfirmState::AppliedUnread;
+         let branch = store.git().branch().map_err(|error| {
+@@ -298,40 +320,46 @@ impl Baseline {
+             PageError::incomplete(format!("the initialization was applied, but reading its branch failed: {error}"))
+         })?;
+         let commit = store.git().resolve("HEAD").map_err(|error| {
+             self.reload();
+             PageError::incomplete(format!("the initialization was applied, but reading its commit failed: {error}"))
+         })?;
+         self.needs_identity = false;
+         self.confirm_error = None;
+         self.confirm_state = ConfirmState::None;
+         self.check_outcome = CheckOutcome::NotRun;
++        self.preview_details_open = false;
+         let applied = Applied { branch, commit, identity_saved: false };
+         self.applied = Some(applied.clone());
+         Ok(applied)
+     }
+ 
+     /// Read the project after a failure whose write may have happened. This only reads: it never
+     /// writes again. The three outcomes are distinct: the write was found, the read succeeded and
+     /// found no write, or the project still could not be read.
+     fn check_again(&mut self) {
+-        let identity_check = self.identity_mode || self.identity_only();
+         self.reload();
+         self.scroll_to_confirm_error = false;
+         if self.error.is_some() {
+             self.check_outcome = CheckOutcome::Unreadable;
+             return;
+         }
+-        if identity_check {
++        if self.attempted_identity {
+             self.confirm_error = None;
+             self.confirm_state = ConfirmState::None;
+-            if self.needs_identity {
++            if self.plan.as_ref().is_some_and(|plan| plan.create_repository) {
++                self.check_outcome = if self.identity_mode {
++                    CheckOutcome::NotFoundIdentity
++                } else {
++                    CheckOutcome::NotFoundBaseline
++                };
++            } else if self.needs_identity {
+                 self.check_outcome = CheckOutcome::NotFoundIdentity;
+             } else {
+                 self.check_outcome = CheckOutcome::Found;
+                 self.applied = Some(Applied { branch: String::new(), commit: String::new(), identity_saved: true });
+                 self.identity_saved_pending = true;
+             }
+             self.setup_success_pending = true;
+             return;
+         }
+         if self.plan.as_ref().is_some_and(|plan| plan.create_repository || plan.create_baseline) {
+@@ -373,369 +401,382 @@ pub fn open(app: &mut SolveApp, root: &Path) {
+ /// baseline, it shows only the identity fields and writes `user.name` / `user.email` locally.
+ ///
+ /// This is what the Work Items view calls through the `ticket_work_items_identity` IPC after a
+ /// write or record is refused for a missing identity. It is the same form as the baseline step,
+ /// so there is one place where a person learns what the values are used for. When it was opened
+ /// for a failed save record, the record is tried again after the identity is written.
+ pub fn open_identity(app: &mut SolveApp, root: &Path) {
+     app.new_project_baseline = Some(Baseline::new_identity(root));
+ }
+ 
++#[derive(Clone, Copy)]
++enum ReadAction {
++    CheckWrite,
++    RefreshPreview,
++}
++
++impl ReadAction {
++    fn label(self) -> &'static str {
++        tr("ui.work_items_baseline_check_again")
++    }
++
++    fn handle(self) -> &'static str {
++        match self {
++            Self::CheckWrite => "dialog:check_again",
++            Self::RefreshPreview => "dialog:refresh_preview",
++        }
++    }
++}
++
++struct DialogStep {
++    // The footer slots are Confirm and Close. There is at most one in-body action.
++    primary: &'static str,
++    primary_enabled: bool,
++    cancel: &'static str,
++    read: Option<ReadAction>,
++    summary: Option<(&'static str, String)>,
++    next: Option<(&'static str, String)>,
++    name: &'static str,
++    email: &'static str,
++}
++
++/// Select the one instruction and all its controls from the same snapshot. An unresolved
++/// write owns the step, then missing Git, then the preview/branch, then field validation.
++fn dialog_step(baseline: &Baseline) -> DialogStep {
++    let unresolved = baseline.confirm_state != ConfirmState::None;
++    let identity_without_history = baseline.identity_mode
++        && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository);
++    let mut step = DialogStep {
++        primary: "",
++        primary_enabled: baseline.ready(),
++        cancel: tr("ui.close"),
++        read: None,
++        summary: None,
++        next: None,
++        name: tr("ui.work_items_baseline_name"),
++        email: tr("ui.work_items_baseline_email"),
++    };
++    if baseline.applied.is_none() && !identity_without_history
++        && (unresolved || baseline.has_work() || baseline.needs_identity)
++    {
++        let identity = if unresolved { baseline.attempted_identity } else { baseline.identity_only() };
++        step.primary = if identity {
++            tr("ui.work_items_baseline_identity_save")
++        } else {
++            tr("ui.work_items_baseline_confirm")
++        };
++        step.cancel = tr("ui.work_items_baseline_later");
++    }
++
++    if let Some(error) = baseline.confirm_error.as_ref().filter(|_| unresolved) {
++        let summary = if baseline.confirm_state == ConfirmState::AppliedUnread {
++            tr("ui.work_items_baseline_applied_unread_summary").to_owned()
++        } else {
++            error.localized(language_is_zh()).0
++        };
++        let key = if baseline.git_missing {
++            "ui.work_items_baseline_still_unreadable_git"
++        } else if baseline.check_outcome == CheckOutcome::Unreadable {
++            "ui.work_items_baseline_still_unreadable"
++        } else if baseline.confirm_state == ConfirmState::AppliedUnread {
++            "ui.work_items_baseline_applied_unread_next"
++        } else {
++            "ui.work_items_baseline_maybe_written_next"
++        };
++        let read = ReadAction::CheckWrite;
++        step.summary = Some(("baseline_confirm_error", summary));
++        step.next = Some(("baseline_confirm_error_next", localize(key, &[("check", read.label())])));
++        step.read = Some(read);
++    } else if baseline.git_missing {
++        step.summary = Some(("baseline_error", tr("ui.work_items_baseline_git_missing_summary").to_owned()));
++        step.next = Some(("baseline_install", localize("ui.work_items_baseline_install", &[("cancel", step.cancel)])));
++    } else if let Some(error) = &baseline.error {
++        step.summary = Some(("baseline_error", error.localized(language_is_zh()).0));
++        step.next = Some(("baseline_error_next", localize("ui.work_items_baseline_preview_next", &[("cancel", step.cancel)])));
++    } else if let Some(applied) = &baseline.applied {
++        let (key, label) = if applied.identity_saved {
++            ("baseline_identity_applied", "ui.work_items_baseline_identity_applied")
++        } else {
++            ("baseline_applied", "ui.work_items_baseline_applied")
++        };
++        step.summary = Some((key, tr(label).to_owned()));
++        step.next = Some(("baseline_next", localize("ui.work_items_baseline_close_next", &[("cancel", step.cancel)])));
++    } else if identity_without_history {
++        step.summary = Some(("identity_needs_history", tr("ui.work_items_baseline_identity_needs_history").to_owned()));
++        step.next = Some(("baseline_next", localize("ui.work_items_baseline_set_up_history_next", &[("cancel", step.cancel)])));
++    } else {
++        let not_found = match baseline.check_outcome {
++            CheckOutcome::NotFoundBaseline => Some(if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
++                ("ui.work_items_baseline_project_files_not_saved", "ui.work_items_baseline_retry_project_files")
++            } else {
++                ("ui.work_items_baseline_history_not_created", "ui.work_items_baseline_not_found")
++            }),
++            CheckOutcome::NotFoundIdentity => Some(("ui.work_items_baseline_identity_not_saved", "ui.work_items_baseline_not_saved")),
++            _ => None,
++        };
++        if baseline.branch_required() {
++            let read = ReadAction::RefreshPreview;
++            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_checkout_branch", &[("check", read.label())])));
++            step.read = Some(read);
++        } else if baseline.needs_identity && !baseline.identity_valid() {
++            step.next = Some(("baseline_identity_fields_next", localize(
++                "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
++            )));
++        } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
++            step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
++            return step;
++        }
++        if let Some((summary, _)) = not_found {
++            step.summary = Some(("baseline_check_summary", tr(summary).to_owned()));
++        }
++    }
++    step
++}
++
+ /// Draw the step when it is open. Called once per frame.
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     let Some(mut baseline) = app.new_project_baseline.take() else { return };
+-    let applied = baseline.applied.is_some();
+-    // While a write may have happened, keep the primary action on screen but disabled: it must
+-    // not replay a stale plan, and the person can still see what would be offered once checked.
+-    let unsettled = matches!(baseline.confirm_state, ConfirmState::MayHaveWritten | ConfirmState::AppliedUnread);
+-    let actionable = unsettled
+-        || if baseline.identity_mode {
+-            baseline.needs_identity
+-        } else {
+-            baseline.has_work() || baseline.needs_identity
+-        };
++    let step = dialog_step(&baseline);
+     let title = if baseline.identity_mode {
+         crate::i18n::tr("ui.work_items_baseline_identity_title")
+     } else {
+         crate::i18n::tr("ui.work_items_baseline_title")
+     };
+-    let (ok, cancel) = if applied || !actionable {
+-        ("", crate::i18n::tr("ui.close"))
+-    } else if baseline.identity_only() || baseline.identity_mode {
+-        (crate::i18n::tr("ui.work_items_baseline_identity_save"), crate::i18n::tr("ui.work_items_baseline_later"))
+-    } else {
+-        (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
+-    };
++    let mut read = None;
+     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
+         .cards(2.0)
+-        .actions(ok, cancel, None)
++        .actions(step.primary, step.cancel, None)
+         .fields()
+-        .show(ctx, baseline.ready(), |ui| draw(&mut baseline, ui, ok, cancel));
++        .show(ctx, step.primary_enabled, |ui| read = draw(&mut baseline, ui, &step));
++    if closed || action == ui_kit::Action::Cancel {
++        return;
++    }
++    match read {
++        Some(ReadAction::CheckWrite) => baseline.check_again(),
++        Some(ReadAction::RefreshPreview) => {
++            baseline.check_outcome = CheckOutcome::NotRun;
++            baseline.reload();
++        }
++        None => {}
++    }
+     // A check found the write landed or found nothing written: the page's setup failure is no
+     // longer current, so clear it through the existing public hand-off.
+     if baseline.setup_success_pending {
+         baseline.setup_success_pending = false;
+         crate::tickets::work_items_setup_changed(app, None);
+     }
+     if baseline.identity_saved_pending {
+         baseline.identity_saved_pending = false;
+         crate::tickets::work_items_identity_saved(app, &baseline.root);
+         crate::save_job::after_identity(app);
+         crate::tickets::work_items_record_changed(app);
+     }
+-    if closed || action == ui_kit::Action::Cancel {
+-        return;
+-    }
+-    if action == ui_kit::Action::Ok && baseline.ready() {
++    if read.is_none() && action == ui_kit::Action::Ok && step.primary_enabled && baseline.ready() {
+         match baseline.confirm() {
+             Ok(applied) => {
+                 if applied.identity_saved {
+                     // The form's OK wrote the repository's own identity. A save record that was
+                     // refused only for that identity retries now, without another click, and the
+                     // page's record status is refreshed. Nothing about the repository or its
+                     // baseline changed, so the panel keeps an open comparison, goal review,
+                     // contribution or delivery.
+                     crate::tickets::work_items_identity_saved(app, &baseline.root);
+                     crate::save_job::after_identity(app);
+                     crate::tickets::work_items_record_changed(app);
+                     return;
+                 }
+                 crate::tickets::work_items_setup_changed(app, None);
+             }
+             Err(error) => {
+-                baseline.confirm_error = Some(error.clone());
++                if baseline.confirm_state != ConfirmState::None {
++                    baseline.confirm_error = Some(error.clone());
++                }
+                 baseline.confirm_details_open = false;
+                 baseline.scroll_to_confirm_error = true;
+                 match baseline.confirm_state {
+                     // The baseline is written: the page is not failed, only the dialog's read of
+                     // it still has to be confirmed.
+                     ConfirmState::AppliedUnread => crate::tickets::work_items_setup_changed(app, None),
+                     // A write may have happened. Re-read the page state so it keeps its setup
+                     // banner and shows a disabled New Work Item instead of the pre-attempt view.
+                     // An identity-only failure wrote no repository or baseline state.
+                     ConfirmState::MayHaveWritten
+-                        if !baseline.identity_mode && !baseline.identity_only() =>
++                        if !baseline.attempted_identity =>
+                     {
+                         crate::tickets::work_items_setup_changed(app, Some(error));
+                     }
+                     _ => {}
+                 }
+             }
+         }
+     }
+     app.new_project_baseline = Some(baseline);
+ }
+ 
+ /// The preview body: what would be created, the exact files and exclusions, and the identity
+ /// fields when Git has none.
+-fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str, cancel_label: &str) {
+-    let intro = if baseline.identity_mode {
+-        crate::i18n::tr("ui.work_items_baseline_identity_intro")
+-    } else {
+-        crate::i18n::tr("ui.work_items_baseline_intro")
+-    };
+-    ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+-    draw_preview_failure(baseline, ui, cancel_label);
+-    draw_confirm_failure(baseline, ui, action_label);
+-    if baseline.identity_mode
+-        && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
+-    {
+-        let note = crate::i18n::tr("ui.work_items_baseline_identity_needs_history");
+-        ui_kit::text(ui, note, ui_kit::Text::Report("identity_needs_history", true));
+-    }
+-    if baseline.branch_required() {
+-        let check = crate::i18n::tr("ui.work_items_baseline_check_again");
+-        let note = crate::i18n::format("ui.work_items_baseline_checkout_branch", &[("check", check)]);
+-        failure_note(ui, &note, "baseline_checkout_branch_next");
+-        let reread = ui_kit::button(ui, check, ui_kit::Button::Normal);
+-        crate::scenario::publish_handle("dialog:refresh_preview", reread.rect.center());
+-        if reread.clicked() {
+-            baseline.reload();
++fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option<ReadAction> {
++    if step.next.is_none() {
++        let intro = if baseline.identity_mode {
++            tr("ui.work_items_baseline_identity_intro")
++        } else {
++            tr("ui.work_items_baseline_intro")
++        };
++        ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
++    }
++    if let Some((key, summary)) = &step.summary {
++        let response = ui_kit::text(ui, summary, ui_kit::Text::Report(key, baseline.applied.is_none()));
++        if baseline.scroll_to_confirm_error {
++            response.scroll_to_me(Some(egui::Align::TOP));
++            baseline.scroll_to_confirm_error = false;
+         }
+     }
++    if let Some((key, sentence)) = &step.next {
++        failure_note(ui, sentence, key);
++    }
++    let read = step.read.and_then(|read| {
++        let button = ui_kit::button(ui, read.label(), ui_kit::Button::Normal);
++        crate::scenario::publish_handle(read.handle(), button.rect.center());
++        button.clicked().then_some(read)
++    });
++    if let Some(error) = &baseline.confirm_error {
++        let raw = match &baseline.error {
++            Some(preview) if preview.details() != error.details() => {
++                format!("{}\n\n{}", error.details(), preview.details())
++            }
++            _ => error.details().to_owned(),
++        };
++        draw_details(ui, &raw, "baseline_confirm_error", &mut baseline.confirm_details_open);
++    } else if let Some(error) = &baseline.error {
++        draw_details(ui, error.details(), "baseline_error", &mut baseline.preview_details_open);
++    } else if let Some(applied) = &baseline.applied
++        && !applied.identity_saved
++    {
++        let raw = format!("{}\n{}", applied.branch, applied.commit);
++        draw_details(ui, &raw, "baseline_applied", &mut baseline.preview_details_open);
++    }
+     // The identity fields come before the plan's file list: they are what Confirm needs, and a
+     // window at 1024x720 must show them without scrolling past every baseline file.
+-    if baseline.needs_identity {
++    if baseline.needs_identity && !step.primary.is_empty() {
+         ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_identity"), ui_kit::Text::Note("baseline_identity"));
+-        let name_label = crate::i18n::tr("ui.work_items_baseline_name");
+-        ui_kit::row(ui, name_label, |ui| {
++        ui_kit::row(ui, step.name, |ui| {
+             let _ = ui_kit::text_field(ui, &mut baseline.name, "");
+         });
+-        let email_label = crate::i18n::tr("ui.work_items_baseline_email");
+-        ui_kit::row(ui, email_label, |ui| {
++        ui_kit::row(ui, step.email, |ui| {
+             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
+         });
+-        // Once something is typed but the pair is not valid, the fields and the primary action
+-        // are the next step. The sentence takes both field labels and the action label from the
+-        // same place their controls take them.
+-        if (!baseline.name.is_empty() || !baseline.email.is_empty()) && !baseline.identity_valid() {
+-            let note = crate::i18n::format(
+-                "ui.work_items_baseline_identity_fields_next",
+-                &[("name", name_label), ("email", email_label), ("action", action_label)],
+-            );
+-            failure_note(ui, &note, "baseline_identity_fields_next");
+-        }
+     }
+-    if !baseline.identity_mode
++    if !baseline.identity_mode && baseline.confirm_state == ConfirmState::None && baseline.applied.is_none()
+         && let Some(plan) = &baseline.plan
+     {
+         let repository = if plan.create_repository {
+             crate::i18n::format("ui.work_items_baseline_repository_create", &[("root", &plan.root.display().to_string())])
+         } else {
+             crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
+         };
+         let baseline_line = if plan.project_files_commit() {
+             crate::i18n::tr("ui.work_items_baseline_commit_project").to_string()
+         } else if plan.create_baseline {
+             crate::i18n::tr("ui.work_items_baseline_create").to_string()
+         } else {
+             crate::i18n::tr("ui.work_items_baseline_existing").to_string()
+         };
+         ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
+             ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
+         });
+         ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit_label"), |ui| {
+             ui_kit::text(ui, &baseline_line, ui_kit::Text::Note("baseline_commit"));
+         });
+-        if let Some(target) = &plan.target_ref {
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_target"), |ui| {
+-                ui_kit::text(ui, target, ui_kit::Text::MonoNote("baseline_target"));
+-            });
+-        }
+         if plan.create_baseline {
+             ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_files"), ui_kit::Text::Heading("baseline_files"));
+             if plan.baseline_files.is_empty() {
+                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_no_files"), ui_kit::Text::Note("baseline_no_files"));
+             }
+-            for (path, file) in &plan.baseline_files {
+-                let digests = match &file.old_sha256 {
+-                    Some(old) => format!("{old} -> {}", file.sha256),
+-                    None => file.sha256.clone(),
+-                };
+-                let line = format!("{path}  {digests}  {}", file.mode);
+-                ui_kit::text(ui, &line, ui_kit::Text::MonoNote("baseline_file"));
++            for path in plan.baseline_files.keys() {
++                ui_kit::text(ui, path, ui_kit::Text::MonoNote("baseline_file"));
+             }
+             if !plan.pending.is_empty() {
+                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_pending"), ui_kit::Text::Heading("baseline_pending"));
+                 for entry in &plan.pending {
+-                    ui_kit::text(ui, entry, ui_kit::Text::MonoNote("baseline_pending_entry"));
++                    let path = entry.get(3..).unwrap_or(entry);
++                    ui_kit::text(ui, path, ui_kit::Text::MonoNote("baseline_pending_entry"));
+                 }
+             }
+             ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_exclusions"), ui_kit::Text::Heading("baseline_exclusions"));
+-            for exclusion in &plan.exclusions {
+-                ui_kit::text(ui, exclusion, ui_kit::Text::Note("baseline_exclusion"));
+-            }
+-        }
+-    }
+-    if let Some(applied) = &baseline.applied {
+-        if applied.identity_saved {
+-            ui_kit::text(
+-                ui,
+-                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
+-                ui_kit::Text::Report("baseline_identity_applied", false),
+-            );
+-        } else {
+-            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
+-                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
+-            });
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
+-                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
+-            });
+-        }
+-    }
+-}
+-
+-/// The preview failure: the typed summary, the dedicated Git guidance when Git is missing, and a
+-/// next step that names the actual cancel control for this state. The original probe is folded.
+-/// A confirmation failure owns the next step, so this only shows the preview summary then.
+-fn draw_preview_failure(baseline: &mut Baseline, ui: &mut egui::Ui, cancel_label: &str) {
+-    let Some(error) = baseline.error.clone() else { return };
+-    let (typed_summary, _) = error.localized(language_is_zh());
+-    // A missing Git executable is a known cause: do not show the generic read-failure summary
+-    // that `of_store_read` gives this store error.
+-    let summary = if baseline.git_missing {
+-        crate::i18n::tr("ui.work_items_baseline_git_missing_summary").to_owned()
+-    } else {
+-        typed_summary
+-    };
+-    ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_error", true));
+-    if baseline.confirm_error.is_some() {
+-        // One next-step sentence at a time: the confirmation failure below owns it.
+-        draw_details(ui, &error, "baseline_error", &mut baseline.preview_details_open);
+-        return;
+-    }
+-    if baseline.git_missing {
+-        let install = crate::i18n::format("ui.work_items_baseline_install", &[("cancel", cancel_label)]);
+-        ui_kit::text(ui, &install, ui_kit::Text::Report("baseline_install", true));
+-    } else {
+-        let next = crate::i18n::format("ui.work_items_baseline_preview_next", &[("cancel", cancel_label)]);
+-        failure_note(ui, &next, "baseline_error_next");
+-    }
+-    draw_details(ui, &error, "baseline_error", &mut baseline.preview_details_open);
+-}
+-
+-/// The confirmation failure: what is known and what to do next. Every next step is formatted
+-/// with the labels of the controls this state actually shows: Check again, the primary action,
+-/// or the cancel action. The original text stays folded.
+-fn draw_confirm_failure(baseline: &mut Baseline, ui: &mut egui::Ui, action_label: &str) {
+-    let check_label = crate::i18n::tr("ui.work_items_baseline_check_again");
+-    if let Some(error) = baseline.confirm_error.clone() {
+-        // `show` calls `confirm()` only when `ready()` is true, so a stored confirmation error
+-        // can only be a write-uncertain attempt. Pre-write refusals never reach this function.
+-        let state = match baseline.confirm_state {
+-            ConfirmState::MayHaveWritten => ConfirmState::MayHaveWritten,
+-            ConfirmState::AppliedUnread => ConfirmState::AppliedUnread,
+-            ConfirmState::None => return,
+-        };
+-        let (typed_summary, _) = error.localized(language_is_zh());
+-        let summary = match state {
+-            ConfirmState::AppliedUnread => crate::i18n::tr("ui.work_items_baseline_applied_unread_summary").to_owned(),
+-            _ => typed_summary,
+-        };
+-        // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom of
+-        // a long baseline list is out of view, and a person who pressed Confirm must see why
+-        // nothing happened. A fresh failure scrolls this first line into view.
+-        let response = ui_kit::text(ui, &summary, ui_kit::Text::Report("baseline_confirm_error", true));
+-        if baseline.scroll_to_confirm_error {
+-            response.scroll_to_me(Some(egui::Align::TOP));
+-            baseline.scroll_to_confirm_error = false;
+-        }
+-        let next = if baseline.check_outcome == CheckOutcome::Unreadable {
+-            if baseline.git_missing {
+-                crate::i18n::format("ui.work_items_baseline_still_unreadable_git", &[("check", check_label)])
+-            } else {
+-                crate::i18n::format("ui.work_items_baseline_still_unreadable", &[("check", check_label)])
+-            }
+-        } else {
+-            match state {
+-                ConfirmState::AppliedUnread => {
+-                    crate::i18n::format("ui.work_items_baseline_applied_unread_next", &[("check", check_label)])
+-                }
+-                _ => crate::i18n::format("ui.work_items_baseline_maybe_written_next", &[("check", check_label)]),
+-            }
+-        };
+-        failure_note(ui, &next, "baseline_confirm_error_next");
+-        // A write may have happened. This reads the project again and moves to a distinct
+-        // outcome when it can; it never writes.
+-        let retry = ui_kit::button(ui, check_label, ui_kit::Button::Normal);
+-        crate::scenario::publish_handle("dialog:check_again", retry.rect.center());
+-        if retry.clicked() {
+-            baseline.check_again();
+-        }
+-        draw_details(ui, &error, "baseline_confirm_error", &mut baseline.confirm_details_open);
+-    } else if !action_label.is_empty() {
+-        let note = match baseline.check_outcome {
+-            CheckOutcome::NotFoundBaseline => {
+-                Some(crate::i18n::format("ui.work_items_baseline_not_found", &[("action", action_label)]))
+-            }
+-            CheckOutcome::NotFoundIdentity => {
+-                Some(crate::i18n::format("ui.work_items_baseline_not_saved", &[("action", action_label)]))
+-            }
+-            _ => None,
+-        };
+-        if let Some(note) = note {
+-            failure_note(ui, &note, "baseline_check_result");
++            ui_kit::text(ui, tr("ui.work_items_baseline_exclusions_note"), ui_kit::Text::Note("baseline_exclusion"));
++            let mut technical = Vec::new();
++            technical.extend(plan.target_ref.iter().cloned());
++            technical.extend(plan.baseline_files.iter().map(|(path, file)| {
++                let digest = match &file.old_sha256 {
++                    Some(old) => format!("{old} -> {}", file.sha256),
++                    None => file.sha256.clone(),
++                };
++                format!("{path}  {digest}  {}", file.mode)
++            }));
++            technical.extend(plan.pending.iter().cloned());
++            technical.extend(plan.exclusions.iter().cloned());
++            draw_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
+         }
+     }
++    read
+ }
+ 
+ fn language_is_zh() -> bool {
+     crate::i18n::language().starts_with("zh")
+ }
+ 
+ /// The next-step line in the kit's note typography, published as an accessible label so a
+ /// screen reader hears the same words.
+ fn failure_note(ui: &mut egui::Ui, text: &str, key: &str) {
+     let t = crate::theme::Tokens::get();
+     let response = ui.add(
+         egui::Label::new(egui::RichText::new(text).font(egui::FontId::proportional(t.font_small)).color(t.form_dim)).wrap(),
+     );
+     crate::scenario::publish_rect(&format!("dialog:report:{key}"), response.rect);
+ }
+ 
+ /// The folded Technical details control: its label is the only text while folded, opening it
+ /// shows the original text in a selectable read-only field, and Copy puts exactly that text on
+ /// the clipboard. Enter and Space work the disclosure and the Copy action like a pointer.
+-fn draw_details(ui: &mut egui::Ui, error: &PageError, key: &'static str, open: &mut bool) {
++fn draw_details(ui: &mut egui::Ui, raw: &str, key: &'static str, open: &mut bool) {
+     let toggle = ui_kit::disclosure_label_button(ui, crate::i18n::tr("ui.work_items_technical_details"), *open);
+     crate::scenario::publish_handle(&format!("dialog:details:{key}"), toggle.rect.center());
+     if toggle.clicked() {
+         *open = !*open;
+     }
+     if !*open {
+         return;
+     }
+     let t = crate::theme::Tokens::get();
+     let scroll = egui::ScrollArea::vertical()
+         .id_salt(("baseline_details", key))
+         .max_height(t.control_height * 5.0)
+         .auto_shrink([false, true])
+         .show(ui, |ui| {
+-            let mut text = ReadOnlyText::new(error.details());
++            let mut text = ReadOnlyText::new(raw);
+             let response = ui.add(
+                 egui::TextEdit::multiline(&mut text)
+                     .id(egui::Id::new(("baseline_details_text", key)))
+                     .frame(egui::Frame::NONE)
+                     .desired_rows(3)
+                     .desired_width(ui.available_width().max(0.0))
+                     .font(egui::FontId::monospace(t.font_small))
+                     .text_color(t.form_dim),
+             );
+             crate::scenario::publish_rect(&format!("dialog:details_text:{key}"), response.rect);
+         });
+     crate::scenario::publish_rect(&format!("dialog:details:{key}:viewport"), scroll.inner_rect);
+     crate::scenario::publish_count(&format!("dialog:details:{key}:content_height"), f64::from(scroll.content_size.y));
+     let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_technical_copy"), ui_kit::Button::Normal);
+     crate::scenario::publish_handle(&format!("dialog:copy:{key}"), copy.rect.center());
+     if copy.clicked() {
+-        ui.ctx().copy_text(error.details().to_owned());
++        ui.ctx().copy_text(raw.to_owned());
+     }
+ }
+ 
+ /// Selectable, read-only text for the original diagnostics: it accepts selection and keyboard
+ /// copy, and ignores edits. The caller owns the source text and rebuilds it each frame.
+ #[derive(Debug)]
+ struct ReadOnlyText(String);
+ 
+ impl ReadOnlyText {
+     fn new(text: &str) -> Self {

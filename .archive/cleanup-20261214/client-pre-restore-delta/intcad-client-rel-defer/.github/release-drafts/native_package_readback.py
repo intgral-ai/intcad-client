@@ -1,0 +1,276 @@
+"""Native packaging byte handoff and installer readback, without a rebuild."""
+
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import tempfile
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
+
+from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
+from linux_format_readback import copy_pinned_tool
+from msi_database_readback import read_tables
+from verify_release_bytes import Blocked, check_zip_members
+
+
+BINARY_LAYOUTS = {
+    "msi": {"intcad.exe": "intcad.exe", "intcad-cli.exe": "intcad-cli.exe"},
+    "dmg": {"intcad": "Intcad.app/Contents/MacOS/Intcad",
+            "intcad-cli": "Intcad.app/Contents/MacOS/intcad-cli"},
+}
+MAX_NATIVE_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
+MSI_UPGRADE_CODE = "984E28EB-86EB-46BE-908D-738A48FE6432"
+MSI_RECIPE_INPUTS = {
+    "WixToolset.UI.wixext.dll", "WixToolset.Util.wixext.dll",
+    "solidcraft.en-us.wxl", "solidcraft.ico", "INTCAD-LICENSE.rtf",
+}
+
+
+def stage_native_payload(kind, path, digest, pins, stage):
+    """Stage only the exact archive and binary pins from the native build."""
+    _require(kind in BINARY_LAYOUTS and _matches(SHA, digest), "invalid native payload identity")
+    layout = BINARY_LAYOUTS[kind]
+    _require(set(pins) == set(layout), "invalid native binary pins")
+    expected = {name: (pin["sha256"], pin["bytes"]) for name, pin in pins.items()}
+    _require(all(_matches(SHA, digest) and type(size) is int and
+                 0 < size <= MAX_NATIVE_ARCHIVE_BYTES // 2 for digest, size in expected.values()),
+             "invalid native member pin")
+    try:
+        with _regular(path) as stream:
+            _require(_measure(stream, byte_limit=MAX_NATIVE_ARCHIVE_BYTES)[1] == digest,
+                     "native payload archive digest mismatch")
+            stream.seek(0)
+            check_zip_members(stream, expected)
+            stream.seek(0)
+            with ZipFile(stream) as archive:
+                for name, relative in layout.items():
+                    destination = stage / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with (archive.open(name) as source, destination.open("xb") as output):
+                        size, measured = _measure(source, output, expected[name][1])
+                    _require((measured, size) == expected[name], "staged native binary digest mismatch")
+                    destination.chmod(0o755)
+    except (Blocked, BadZipFile, OSError) as error:
+        raise Refused("invalid native packaging payload") from error
+
+
+def verify_installer_tree(root, inventory):
+    """Verify every expected file in a private native install readback."""
+    _require(stat.S_ISDIR(root.lstat().st_mode), "invalid installer readback directory")
+    directories = {str(parent) for name in inventory for parent in PurePosixPath(name).parents} - {"."}
+    observed = set()
+    for current, dirs, files in os.walk(root):
+        current = Path(current)
+        for name in dirs:
+            path = current / name
+            key = path.relative_to(root).as_posix()
+            _require(key in directories and stat.S_ISDIR(path.lstat().st_mode),
+                     "unexpected installer directory")
+        for name in files:
+            path = current / name
+            key = path.relative_to(root).as_posix()
+            _require(key in inventory, "unexpected installer member")
+            facts = inventory[key]
+            with _regular(path) as stream:
+                info = os.fstat(stream.fileno())
+                _require(info.st_nlink == 1 and info.st_size == facts["size"] and
+                         (os.name == "nt" or stat.S_IMODE(info.st_mode) == int(facts["mode"], 8)),
+                         "installer member size, mode or link mismatch")
+                _require(_measure(stream, byte_limit=facts["size"])[1] == facts["sha256"],
+                         "installer member digest mismatch")
+            observed.add(key)
+    _require(observed == inventory.keys(), "missing installer members")
+
+
+def _run_dmg_tool(argv, *, work):
+    subprocess.run(argv, cwd=work, env={"HOME": str(work), "LC_ALL": "C", "TZ": "UTC"},
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=180, check=True)
+
+
+def produce_dmg(stage, inventory, hdiutil, digest, output):
+    """Create an unsigned private disk image, then mount it read-only and verify."""
+    _require(output.is_absolute() and not os.path.lexists(output), "need new absolute DMG output")
+    verify_installer_tree(stage, inventory)
+    try:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            work = Path(temporary)
+            tool = copy_pinned_tool(hdiutil, work / "hdiutil", digest, executable=True)
+            image, mounted = work / output.name, work / "mounted"
+            mounted.mkdir()
+            _run_dmg_tool([tool, "create", "-format", "UDZO", "-fs", "HFS+",
+                           "-volname", "Intcad", "-srcfolder", stage, image], work=work)
+            _run_dmg_tool([tool, "attach", "-readonly", "-nobrowse", "-mountpoint", mounted, image],
+                          work=work)
+            try:
+                # Check the bundle, not system-managed volume metadata.
+                bundle = "Intcad.app"
+                package_files = {name.removeprefix(f"{bundle}/"): facts
+                                 for name, facts in inventory.items() if name.startswith(f"{bundle}/")}
+                _require(len(package_files) == len(inventory), "DMG layout is not an Intcad app bundle")
+                verify_installer_tree(mounted / bundle, package_files)
+            finally:
+                _run_dmg_tool([tool, "detach", mounted], work=work)
+            os.link(image, output)
+        return output
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused("DMG production or readback failed") from error
+
+
+def verify_msi_cabinet(extracted, inventory, file_ids):
+    """Bind WiX's extracted cabinet file IDs to the approved install paths."""
+    _require(type(file_ids) is dict and len(file_ids) == len(inventory) and
+             set(file_ids.values()) == set(inventory) and
+             len({name.casefold() for name in file_ids}) == len(file_ids) and
+             all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,71}", name) for name in file_ids),
+             "invalid MSI member mapping")
+    verify_installer_tree(extracted, {key: inventory[name] for key, name in file_ids.items()})
+
+
+def msi_recipe_arguments(tools, stage, inventory, version):
+    return [
+        "-ext", str(tools / "WixToolset.UI.wixext.dll"),
+        "-ext", str(tools / "WixToolset.Util.wixext.dll"),
+        "-culture", "en-US", "-loc", str(tools / "solidcraft.en-us.wxl"),
+        "-d", f"Version={version}", "-d", f"DisplayVersion={version}", "-d", f"BinDir={stage}",
+        "-d", f"IconPath={tools / 'solidcraft.ico'}",
+        "-d", f"HasMastra={int('mastra/runtime.json' in inventory)}",
+        "-d", f"HasMastraAgent={int('mastra-agent/agent.json' in inventory)}",
+        "-d", f"LicenseRtf={tools / 'INTCAD-LICENSE.rtf'}",
+        "-d", f"AssentPath={stage / 'vc-runtime-accepted.json'}",
+    ]
+
+
+def verify_msi_identity(raw, file_ids):
+    """Read decompiled MSI metadata, never run an installation/custom action."""
+    _require(b"<!DOCTYPE" not in raw and b"<!ENTITY" not in raw, "unexpected MSI XML declaration")
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as error:
+        raise Refused("invalid MSI metadata") from error
+    ns = "{http://wixtoolset.org/schemas/v4/wxs}"
+    package = root.find(f"{ns}Package")
+    _require(package is not None and package.get("UpgradeCode", "").strip("{}").upper() ==
+             MSI_UPGRADE_CODE, "MSI upgrade identity mismatch")
+    folders = {entry.get("Id"): entry for entry in root.iter(f"{ns}Directory")}
+    parents = {child: parent for parent in root.iter() for child in parent}
+    install = folders.get("INSTALLFOLDER")
+    _require(install is not None and install.get("Name") == "Intcad" and
+             parents.get(install) is not None and
+             parents[install].get("Id") in {"ProgramFiles64Folder", "ProgramFiles6432Folder"},
+             "MSI install mapping mismatch")
+    found = {}
+    def destination(directory):
+        parts, seen = [], set()
+        while directory is not install:
+            _require(directory is not None and directory not in seen, "MSI install mapping mismatch")
+            seen.add(directory)
+            if directory.tag == f"{ns}DirectoryRef":
+                directory = folders.get(directory.get("Id"))
+                continue
+            if directory.tag == f"{ns}Directory":
+                name = directory.get("Name")
+                _require(bool(name), "MSI install mapping mismatch")
+                parts.append(name)
+            directory = parents.get(directory)
+        return list(reversed(parts))
+
+    for item in root.iter(f"{ns}File"):
+        identity = item.get("Id")
+        _require(identity not in found and identity in file_ids, "MSI file mapping mismatch")
+        name = item.get("Name")
+        _require(bool(name), "MSI install mapping mismatch")
+        component = parents.get(item)
+        directory = folders.get(component.get("Directory")) if component is not None else None
+        if directory is None:
+            directory = parents.get(component)
+        found[identity] = "/".join([*destination(directory), name])
+    _require(found == file_ids, "MSI install mapping mismatch")
+
+
+def verify_msi_tables(tables, version):
+    """Enforce the frozen install/upgrade behavior from the produced database."""
+    upgrades = tables["Upgrade"]
+    _require(any(code.strip("{}").upper() == MSI_UPGRADE_CODE and minimum == "" and maximum == version and
+                 flags.isdecimal() and int(flags) & 512 and not int(flags) & 2 and
+                 action == "WIX_UPGRADE_DETECTED"
+                 for code, minimum, maximum, flags, action in upgrades),
+             "MSI same-version upgrade removal is missing")
+    _require(("INSTALLFOLDER", "PreviousInstallFolder") in tables["AppSearch"] and
+             ("PreviousInstallFolder", "2", r"Software\Intcad", "InstallDir", "18") in tables["RegLocator"],
+             "MSI install-directory registry lookup is missing")
+    # WiX MajorUpgrade's default is afterInstallValidate. The frozen
+    # recipe does not narrow these actions with conditions.
+    sequence = {action: int(value) for action, condition, value in tables["InstallExecuteSequence"]
+                if condition == "" and value.isdecimal()}
+    _require(0 < sequence.get("FindRelatedProducts", 0) < sequence.get("InstallValidate", 0) <
+             sequence.get("RemoveExistingProducts", 0) < sequence.get("InstallInitialize", 0) and
+             0 < sequence.get("AppSearch", 0) < sequence.get("CostFinalize", 0) <
+             sequence.get("InstallValidate", 0),
+             "MSI upgrade or install-directory search is not scheduled")
+    files = dict(tables["File"])
+    _require(("Main", "1") in tables["Feature"] and all(
+             name in files and ("Main", files[name]) in tables["FeatureComponents"]
+             for name in ("SolidcraftExe", "SolidcraftCliExe")), "MSI main feature omits an executable")
+
+
+def _run_wix(argv, *, work):
+    # The executable and its tool tree are explicitly pinned. Do not inherit
+    # a global WiX extension home, runner tokens or workflow command files.
+    system_root = os.environ.get("SystemRoot")
+    _require(system_root and Path(system_root).is_absolute(), "missing Windows system root")
+    env = {"SystemRoot": system_root, "WINDIR": system_root, "TEMP": str(work),
+           "TMP": str(work), "USERPROFILE": str(work), "LOCALAPPDATA": str(work),
+           "APPDATA": str(work), "WIX_EXTENSIONS": str(work / "extensions")}
+    subprocess.run(argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=300, check=True)
+
+
+def produce_msi(stage, inventory, file_ids, kit, kit_inventory, version, output):
+    """Build from a separately approved WiX kit and read back without installation.
+
+    The kit must contain wix.exe, package.wxs and every private tool or recipe
+    dependency in its exact inventory. The caller supplies independent pins
+    and separately authenticates the native build and material approval.
+    """
+    _require(output.is_absolute() and not os.path.lexists(output), "need new absolute MSI output")
+    _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "invalid stable MSI version")
+    _require({"wix.exe", "package.wxs"} <= set(kit_inventory), "missing pinned WiX kit files")
+    verify_installer_tree(stage, inventory)
+    verify_installer_tree(kit, kit_inventory)
+    _require(MSI_RECIPE_INPUTS <= set(kit_inventory), "missing frozen MSI recipe inputs")
+    if "mastra-agent/agent.json" in inventory:
+        _require("vc-runtime-accepted.json" in inventory, "missing approved runtime assent")
+    try:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            work = Path(temporary)
+            tools = work / "wix"
+            tools.mkdir()
+            for name, facts in kit_inventory.items():
+                relative = PurePosixPath(name)
+                _require(not relative.is_absolute() and not {"..", "."} & set(relative.parts)
+                         and "\\" not in name and ":" not in name, "invalid WiX kit path")
+                destination = tools / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                copy_pinned_tool(kit / relative, destination, facts["sha256"], executable=name == "wix.exe")
+            wix, msi, extracted = tools / "wix.exe", work / output.name, work / "readback"
+            _run_wix([wix, "build", tools / "package.wxs", "-arch", "x64",
+                      *msi_recipe_arguments(tools, stage, inventory, version), "-o", msi], work=work)
+            with _regular(msi) as stream:
+                _require(stream.read(8) == bytes.fromhex("d0cf11e0a1b11ae1"), "invalid MSI database header")
+            verify_msi_tables(read_tables(msi), version)
+            decompiled = work / "readback.wxs"
+            _run_wix([wix, "msi", "decompile", "-x", extracted, "-o", decompiled, msi],
+                     work=work)
+            with _regular(decompiled) as stream:
+                raw = stream.read(16 * 1024 * 1024 + 1)
+            _require(len(raw) <= 16 * 1024 * 1024, "MSI metadata exceeds byte limit")
+            verify_msi_identity(raw, file_ids)
+            verify_msi_cabinet(extracted / "File", inventory, file_ids)
+            os.link(msi, output)
+        return output
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused("MSI production or readback failed") from error

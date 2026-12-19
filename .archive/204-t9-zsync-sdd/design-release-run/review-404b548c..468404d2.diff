@@ -1,0 +1,528 @@
+# Review package: 404b548c..468404d2
+
+## Commits
+468404d2 Verify executable load structure in same-run intake
+
+## Files changed
+ .github/release-drafts/linux_build_payload.py     | 19 +++--
+ .github/release-drafts/native_package_readback.py | 90 ++++++++++++++++++++---
+ .github/release-drafts/test_package_inputs.py     | 74 +++++++++++++++++++
+ .github/scripts/build_info_fixture.py             | 42 +++++++++--
+ .github/scripts/build_info_record.py              | 12 ++-
+ .github/scripts/test_build_info_record.py         | 19 +++++
+ 6 files changed, 231 insertions(+), 25 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/linux_build_payload.py b/.github/release-drafts/linux_build_payload.py
+index ce09066e..33f30888 100644
+--- a/.github/release-drafts/linux_build_payload.py
++++ b/.github/release-drafts/linux_build_payload.py
+@@ -573,27 +573,36 @@ def _require_elf_x86_64_executable(raw, name):
+     _require(e_type in (2, 3), f"{name} is not an executable ELF image")
+     _require(e_machine == 62, f"{name} is not an x86_64 ELF image")
+     _require(e_version == 1, f"{name} has an invalid ELF version")
+     _require(e_entry != 0, f"{name} has no ELF entry point")
+     _require(e_ehsize == 64, f"{name} has an invalid ELF header size")
+     _require(e_phentsize == 56 and e_phnum > 0,
+              f"{name} has no valid ELF program headers")
+     end = e_phoff + e_phnum * e_phentsize
+     _require(e_phoff >= 64 and end <= len(raw),
+              f"{name} has truncated ELF program headers")
++    executable_loads = []
+     for index in range(e_phnum):
+-        p_type, p_flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = \
++        p_type, p_flags, p_offset, p_vaddr, _paddr, p_filesz, p_memsz, _align = \
+             struct.unpack_from("<IIQQQQQQ", raw, e_phoff + index * e_phentsize)
+-        if p_type == 1 and (p_flags & 1) and p_filesz > 0 \
+-                and p_offset + p_filesz <= len(raw):
+-            return
+-    raise LinuxBuildPayloadError(f"{name} has no executable ELF program segment")
++        if p_type != 1:
++            continue
++        _require(p_memsz >= p_filesz and p_offset <= len(raw)
++                 and p_filesz <= len(raw) - p_offset,
++                 f"{name} has a truncated ELF load segment")
++        if (p_flags & 1) and p_filesz > 0:
++            executable_loads.append((p_vaddr, p_filesz))
++    _require(bool(executable_loads),
++             f"{name} has no executable ELF program segment")
++    _require(any(address <= e_entry < address + filesz
++                 for address, filesz in executable_loads),
++             f"{name} has an ELF entry point outside its executable load segment")
+ 
+ 
+ def verify_linux_binary_formats(*, raw_archive, pins):
+     """Require both pinned Linux programs to be x86_64 ELF executables."""
+     by_name = _validated_binaries(pins)
+     _require_bounded_archive(raw_archive, pins)
+     for name in BINARIES:
+         program = _pinned_program(
+             raw_archive, name, by_name[name], f"Linux {name} program")
+         _require_elf_x86_64_executable(program, name)
+diff --git a/.github/release-drafts/native_package_readback.py b/.github/release-drafts/native_package_readback.py
+index 944cfce0..7dfec7ea 100644
+--- a/.github/release-drafts/native_package_readback.py
++++ b/.github/release-drafts/native_package_readback.py
+@@ -94,20 +94,29 @@ def _require_static_crt(path):
+     _require(not found, f"{path.name} loads {', '.join(found)}; the static C runtime is required")
+ 
+ 
+ _PE_MACHINE_AMD64 = 0x8664
+ _PE32_PLUS_MAGIC = 0x20B
+ _IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002
+ _IMAGE_FILE_DLL = 0x2000
+ _MACHO_64 = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
+ _ARM64_CPU_TYPE = 0x0100000C
+ _MH_EXECUTE = 2
++_MACHO_HEADER_64 = 32
++_MACHO_SEGMENT_64 = 72
++_MACHO_SECTION_64 = 80
++_MACHO_LC_SEGMENT_64 = 0x19
++_MACHO_MAIN = 24
++_MACHO_LC_MAIN = 0x80000028
++_MACHO_VM_PROT_EXECUTE = 0x4
++_MACHO_MAX_LOAD_COMMANDS = 4096
++_UINT64 = 1 << 64
+ 
+ 
+ def _require_pe_executable(path, name):
+     try:
+         with _regular(path) as stream:
+             info = os.fstat(stream.fileno())
+             _require(info.st_size >= 0x40 and info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
+                      f"{name} is not a Windows PE executable")
+             header = stream.read(0x40)
+             _require(len(header) == 0x40 and header[:2] == b"MZ",
+@@ -129,44 +138,105 @@ def _require_pe_executable(path, name):
+             _require(optional_size >= 2 and pe + 24 + optional_size <= info.st_size,
+                      f"{name} is not a PE32+ executable")
+             stream.seek(pe + 24)
+             magic = struct.unpack("<H", stream.read(2))[0]
+             _require(magic == _PE32_PLUS_MAGIC,
+                      f"{name} is not a PE32+ x64 executable")
+     except OSError:
+         raise Refused(f"{name} is not a Windows PE executable") from None
+ 
+ 
++def _require_macho_executable_slice(view, start, end, name):
++    size = end - start
++    _require(size >= _MACHO_HEADER_64,
++             f"{name} is not a 64-bit ARM64 Mach-O executable")
++    magic = bytes(view[start:start + 4])
++    order = _MACHO_64.get(magic)
++    _require(order is not None,
++             f"{name} is not a 64-bit ARM64 Mach-O executable")
++    (cputype, _cpusubtype, filetype, ncmds, sizeofcmds, _flags,
++     _reserved) = struct.unpack_from(order + "iiIIIII", view, start + 4)
++    _require(cputype == _ARM64_CPU_TYPE,
++             f"{name} is not an ARM64 Mach-O executable")
++    _require(filetype == _MH_EXECUTE,
++             f"{name} is not an executable Mach-O image")
++    _require(0 < ncmds <= _MACHO_MAX_LOAD_COMMANDS and sizeofcmds >= 8,
++             f"{name} has no valid Mach-O load commands")
++    commands_start = start + _MACHO_HEADER_64
++    commands_end = commands_start + sizeofcmds
++    _require(commands_end <= end,
++             f"{name} has truncated Mach-O load commands")
++    segments, main_entries = [], []
++    cursor = commands_start
++    for _ in range(ncmds):
++        _require(cursor + 8 <= commands_end,
++                 f"{name} has unbounded Mach-O load commands")
++        cmd, cmdsize = struct.unpack_from(order + "II", view, cursor)
++        _require(cmdsize >= 8 and cmdsize % 4 == 0
++                 and cursor + cmdsize <= commands_end,
++                 f"{name} has an invalid Mach-O load command size")
++        if cmd == _MACHO_LC_SEGMENT_64:
++            _require(cmdsize >= _MACHO_SEGMENT_64,
++                     f"{name} has an invalid Mach-O segment command")
++            (vmaddr, vmsize, fileoff, filesize, maxprot, initprot,
++             nsects, _segflags) = struct.unpack_from(
++                 order + "QQQQiiII", view, cursor + 24)
++            _require(cmdsize >= _MACHO_SEGMENT_64
++                     + nsects * _MACHO_SECTION_64,
++                     f"{name} has Mach-O sections outside its segment command")
++            _require(vmaddr + vmsize <= _UINT64 and fileoff <= size
++                     and filesize <= size - fileoff and filesize <= vmsize,
++                     f"{name} has a Mach-O segment outside the slice")
++            segments.append((vmaddr, vmsize, fileoff, filesize,
++                             maxprot, initprot))
++        elif cmd == _MACHO_LC_MAIN:
++            _require(cmdsize == _MACHO_MAIN,
++                     f"{name} has an invalid Mach-O LC_MAIN command")
++            entryoff, _stacksize = struct.unpack_from(
++                order + "QQ", view, cursor + 8)
++            main_entries.append(entryoff)
++        cursor += cmdsize
++    _require(cursor == commands_end,
++             f"{name} has unbounded Mach-O load commands")
++    _require(len(main_entries) == 1,
++             f"{name} has no unique Mach-O LC_MAIN entry point")
++    entryoff = main_entries[0]
++    _require(entryoff >= _MACHO_HEADER_64 + sizeofcmds,
++             f"{name} has an LC_MAIN entry point inside the Mach-O headers")
++    executable = [
++        segment for segment in segments
++        if segment[4] & _MACHO_VM_PROT_EXECUTE
++        and segment[5] & _MACHO_VM_PROT_EXECUTE and segment[3] > 0
++    ]
++    _require(bool(executable),
++             f"{name} has no executable Mach-O segment")
++    _require(any(segment[2] <= entryoff < segment[2] + segment[3]
++                 and entryoff - segment[2] < segment[1]
++                 for segment in executable),
++             f"{name} has an LC_MAIN entry outside its executable mapping")
++
++
+ def _require_macho_arm64_executable(path, name):
+     try:
+         with _regular(path) as stream:
+             info = os.fstat(stream.fileno())
+             _require(0 < info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
+                      f"{name} is not an ARM64 Mach-O executable")
+             with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                 try:
+                     parts = build_info_record.slices(view, "macho")
+                 except build_info_record.BuildInfoError as error:
+                     raise Refused(
+                         f"{name} is not an ARM64 Mach-O executable: {error}"
+                     ) from None
+                 for _label, start, end in parts:
+-                    magic = bytes(view[start:start + 4])
+-                    order = _MACHO_64.get(magic)
+-                    _require(order is not None and end - start >= 32,
+-                             f"{name} is not a 64-bit ARM64 Mach-O executable")
+-                    cputype = struct.unpack_from(order + "i", view, start + 4)[0]
+-                    filetype = struct.unpack_from(order + "I", view, start + 12)[0]
+-                    _require(cputype == _ARM64_CPU_TYPE,
+-                             f"{name} is not an ARM64 Mach-O executable")
+-                    _require(filetype == _MH_EXECUTE,
+-                             f"{name} is not an executable Mach-O image")
++                    _require_macho_executable_slice(view, start, end, name)
+     except OSError:
+         raise Refused(f"{name} is not an ARM64 Mach-O executable") from None
+ 
+ 
+ def verify_native_binary_formats(kind, stage):
+     """Require both staged native programs to be the lane's target executables."""
+     _require(kind in BINARY_LAYOUTS, "invalid native package kind")
+     for name, relative in BINARY_LAYOUTS[kind].items():
+         path = stage / relative
+         if kind == "msi":
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index b7914480..1922cbbd 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -1967,33 +1967,107 @@ class LoadInputsTests(SameRunFixture):
+             self.load_inputs("linux")
+ 
+ 
+     def test_linux_binary_formats_are_static_x86_64_elf_executables(self):
+         cases = (
+             ("wrong machine", lambda raw: _patch(raw, "<H", 18, 183),
+              "x86_64"),
+             ("short header", lambda raw: raw[:64], "ELF|program header"),
+             ("non-executable type", lambda raw: _patch(raw, "<H", 16, 1),
+              "executable ELF"),
++            ("entry outside load segment", lambda raw: _patch(raw, "<Q", 24, 0x10000),
++             "entry"),
++            ("non-executable load segment",
++             lambda raw: _patch(raw, "<I", 64 + 4, 4),
++             "executable ELF program segment"),
+             ("ELF32", lambda raw: _patch(raw, "<B", 4, 1), "ELF64"),
+             ("not ELF", lambda raw: b"#!/bin/sh\nexit 0\n", "ELF"),
+         )
+         for name in ("intcad", "intcad-cli"):
+             base = (info.elf_executable(self.record_bytes) if name == "intcad"
+                     else info.elf_executable(filler=b"synthetic cli bytes\n"))
+             for label, mutate, reason in cases:
+                 with self.subTest(name=name, label=label):
+                     self.setUp()
+                     self.replace_linux_binary(name, mutate(base))
+                     with self.assertRaisesRegex(package_inputs.Refused, reason):
+                         self.load_inputs("linux")
+ 
++    def test_linux_pie_entrypoint_inside_executable_load_segment_is_accepted(self):
++        for name, content in (
++            ("intcad", info.elf_executable(self.record_bytes)),
++            ("intcad-cli", info.elf_executable(filler=b"pie cli bytes\n")),
++        ):
++            with self.subTest(name=name):
++                raw = content
++                self.assertEqual(struct.unpack_from("<H", raw, 16)[0], 3)
++                self.assertEqual(struct.unpack_from("<H", raw, 18)[0], 62)
++        result = self.load_inputs("linux")
++        self.assertEqual(result.facts["target"], payload.TARGET)
++
++    def test_macho_load_commands_and_entry_are_bounded_and_executable(self):
++        for name in ("intcad", "intcad-cli"):
++            base = (info.macho(self.record_bytes) if name == "intcad"
++                    else info.macho(filler=b"synthetic cli bytes\n"))
++            main_at = base.find(struct.pack("<I", 0x80000028))
++            self.assertGreater(main_at, 0)
++            cases = (
++                ("zero load commands",
++                 lambda raw: _patch(_patch(raw, "<I", 16, 0), "<I", 20, 0),
++                 "load command|LC_MAIN"),
++                ("missing LC_MAIN",
++                 lambda raw: _patch(raw, "<I", raw.find(
++                     struct.pack("<I", 0x80000028)), 0x1B),
++                 "LC_MAIN"),
++                ("entry outside executable mapping",
++                 lambda raw: _patch(raw, "<Q", raw.find(
++                     struct.pack("<I", 0x80000028)) + 8, 0x100000),
++                 "entry"),
++                ("entry inside header",
++                 lambda raw: _patch(raw, "<Q", raw.find(
++                     struct.pack("<I", 0x80000028)) + 8, 16),
++                 "entry"),
++                ("unbounded load commands",
++                 lambda raw: _patch(raw, "<I", 20, len(raw) + 1),
++                 "load command"),
++                ("invalid command size",
++                 lambda raw: _patch(raw, "<I", 32 + 4, 0),
++                 "load command"),
++                ("non-executable mapping",
++                 lambda raw: _patch(_patch(raw, "<i", 32 + 56, 1),
++                                     "<i", 32 + 60, 1),
++                 "executable Mach-O segment"),
++                ("segment outside slice",
++                 lambda raw: _patch(raw, "<Q", 32 + 48, len(raw) + 1),
++                 "segment"),
++            )
++            for label, mutate, reason in cases:
++                with self.subTest(name=name, label=label):
++                    self.setUp()
++                    base = (info.macho(self.record_bytes) if name == "intcad"
++                            else info.macho(filler=b"synthetic cli bytes\n"))
++                    self.replace_native_member("dmg", name, mutate(base))
++                    with self.assertRaisesRegex(package_inputs.Refused, reason):
++                        self.load_inputs("dmg")
++
++    def test_macho_truncated_fat_header_is_refused_without_struct_error(self):
++        for name in ("intcad", "intcad-cli"):
++            for magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
++                for length in (4, 7):
++                    with self.subTest(name=name, magic=magic, length=length):
++                        self.setUp()
++                        raw = magic + bytes(length - 4)
++                        self.replace_native_member("dmg", name, raw)
++                        with self.assertRaisesRegex(package_inputs.Refused,
++                                                    "Mach-O|truncated"):
++                            self.load_inputs("dmg")
++
+     def test_native_binary_formats_are_static_target_executables(self):
+         for lane in ("msi", "dmg"):
+             for name in native.BINARY_LAYOUTS[lane]:
+                 with self.subTest(lane=lane, name=name, label="wrong machine"):
+                     self.setUp()
+                     if lane == "msi":
+                         base = (info.pe(self.record_bytes) if name == "intcad.exe"
+                                 else info.pe())
+                         raw = _patch(base, "<H", pe_fixture.PE_OFFSET + 4, 0xAA64)
+                         reason = "AMD64|x64"
+diff --git a/.github/scripts/build_info_fixture.py b/.github/scripts/build_info_fixture.py
+index 01a2699d..2c03414c 100644
+--- a/.github/scripts/build_info_fixture.py
++++ b/.github/scripts/build_info_fixture.py
+@@ -37,46 +37,74 @@ def record(*, release="1", version=VERSION, commit=COMMIT, date=DATE,
+     return b"INTCAD_BUILD_INFO_V1\0" + body + end
+ 
+ 
+ def elf(*records, filler=b"synthetic ELF section bytes\n"):
+     """An ELF64 header followed by data that holds ``records``."""
+     header = b"\x7fELF\x02\x01\x01" + bytes(57)
+     return header + filler + b"".join(raw + filler for raw in records)
+ 
+ 
+ def elf_executable(*records, filler=b"synthetic ELF64 x86_64 section bytes\n"):
+-    """A structurally valid x86_64 ELF64 executable holding ``records``."""
++    """A loadable PIE ELF64 x86_64 executable holding ``records``.
++
++    Its entry point maps into the file-backed executable PT_LOAD segment.
++    """
+     phoff, phentsize = 64, 56
+     payload = filler + b"".join(raw + filler for raw in records)
+-    total = phoff + phentsize + len(payload)
++    if not payload:
++        payload = bytes(8)
++    entry = phoff + phentsize
++    total = entry + len(payload)
+     header = bytearray(64)
+     header[:4] = b"\x7fELF"
+     header[4], header[5], header[6] = 2, 1, 1
+     struct.pack_into(
+         "<HHIQQQIHHHHHH", header, 16,
+-        2, 62, 1, 0x401000, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
++        3, 62, 1, entry, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
+     )
+     program = struct.pack(
+-        "<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, total, total, 0x1000,
++        "<IIQQQQQQ", 1, 5, 0, 0, 0, total, total, 0x1000,
+     )
+     return bytes(header) + program + payload
+ 
+ 
+ def pe(*records):
+     """A PE32+ AMD64 image whose .rdata section holds ``records``."""
+     return pe_image(marker=b"".join(records))
+ 
+ 
+ def macho(*records, cputype=CPU_ARM64, filler=b"synthetic __const bytes\n"):
+-    """A thin 64-bit Mach-O shell (a 32-byte header) whose data holds ``records``."""
+-    return MH_MAGIC_64 + struct.pack("<iiIIIII", cputype, 0, 2, 0, 0, 0, 0) + filler + \
+-        b"".join(raw + filler for raw in records)
++    """A loadable thin 64-bit Mach-O executable holding ``records``.
++
++    The image has a bounded __TEXT executable segment with one __text section
++    and an LC_MAIN entry point inside the file-backed __TEXT payload.
++    """
++    payload = filler + b"".join(raw + filler for raw in records)
++    if not payload:
++        payload = bytes(8)
++    segment_size = 72 + 80
++    main_size = 24
++    commands_size = segment_size + main_size
++    entryoff = 32 + commands_size
++    total = entryoff + len(payload)
++    vmaddr = 0x100000000
++    header = MH_MAGIC_64 + struct.pack(
++        "<iiIIIII", cputype, 0, 2, 2, commands_size, 0, 0)
++    segment = struct.pack(
++        "<II16sQQQQiiII", 0x19, segment_size, b"__TEXT".ljust(16, b"\0"),
++        vmaddr, total, 0, total, 5, 5, 1, 0)
++    section = struct.pack(
++        "<16s16sQQIIIIIIII", b"__text".ljust(16, b"\0"),
++        b"__TEXT".ljust(16, b"\0"), vmaddr + entryoff, len(payload),
++        entryoff, 2, 0, 0, 0x80000400, 0, 0, 0)
++    main = struct.pack("<IIQQ", 0x80000028, main_size, entryoff, 0)
++    return header + segment + section + main + payload
+ 
+ 
+ def fat(*slices, magic64=False, align=0x1000, gap=b""):
+     """A universal Mach-O of ``slices``: ``(cputype, thin image bytes)`` pairs.
+ 
+     Each slice starts on an ``align`` boundary; ``gap`` is written between the
+     fat header and the first slice, outside every slice.
+     """
+     entry = 32 if magic64 else 20
+     header_end = 8 + entry * len(slices)
+diff --git a/.github/scripts/build_info_record.py b/.github/scripts/build_info_record.py
+index f2b8a1bc..bae866c0 100644
+--- a/.github/scripts/build_info_record.py
++++ b/.github/scripts/build_info_record.py
+@@ -53,20 +53,21 @@ MAX_FAT_SLICES = 8
+ LAST_FOUR_DIGIT_YEAR = 253_402_300_799
+ KINDS = ("elf", "pe", "macho")
+ 
+ _COMMIT = re.compile(r"[0-9a-f]{40}")
+ _VERSION = re.compile(r"[0-9A-Za-z.+-]{1,64}")
+ _ACCOUNT = re.compile(r"none|sha256:[0-9a-f]{64}")
+ _THIN_MACHO = {
+     b"\xcf\xfa\xed\xfe": "<", b"\xce\xfa\xed\xfe": "<",
+     b"\xfe\xed\xfa\xcf": ">", b"\xfe\xed\xfa\xce": ">",
+ }
++_THIN_MACHO_64 = frozenset({b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"})
+ _CPU_NAMES = {0x01000007: "x86_64", 0x0100000C: "arm64", 7: "i386", 12: "arm",
+               0x0200000C: "arm64_32"}
+ 
+ 
+ class BuildInfoError(ValueError):
+     """The program does not carry the expected build-info record."""
+ 
+ 
+ def _require(condition, message):
+     if not condition:
+@@ -177,40 +178,45 @@ def slices(data, kind):
+         _require(size >= 64 and bytes(data[:4]) == b"\x7fELF", "not an ELF image")
+         return [("elf", 0, size)]
+     if kind == "pe":
+         _require(size >= 0x40 and bytes(data[:2]) == b"MZ", "not a PE image")
+         header = struct.unpack_from("<I", data, 0x3c)[0]
+         _require(0x40 <= header <= size - 4 and bytes(data[header:header + 4]) == b"PE\0\0",
+                  "not a PE image")
+         return [("pe", 0, size)]
+     magic = bytes(data[:4])
+     if magic in _THIN_MACHO:
+-        _require(size >= 28, "not a Mach-O image")
++        minimum = 32 if magic in _THIN_MACHO_64 else 28
++        _require(size >= minimum, "not a Mach-O image")
+         return [("macho", 0, size)]
+     _require(magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"), "not a Mach-O image")
++    _require(size >= 8, "truncated universal Mach-O header")
+     wide = magic == b"\xca\xfe\xba\xbf"
+     count = struct.unpack_from(">I", data, 4)[0]
+     _require(1 <= count <= MAX_FAT_SLICES, "invalid universal Mach-O slice count")
+     entry = 32 if wide else 20
+     table_end = 8 + count * entry
+     _require(table_end <= size, "truncated universal Mach-O header")
+     found = []
+     for index in range(count):
+         if wide:
+             cputype, _, offset, length, _, _ = struct.unpack_from(">iiQQII", data, 8 + index * entry)
+         else:
+             cputype, _, offset, length, _ = struct.unpack_from(">iiIII", data, 8 + index * entry)
+         label = _CPU_NAMES.get(cputype & 0xFFFFFFFF, f"cpu-{cputype & 0xFFFFFFFF:#x}")
+         _require(length >= 28 and table_end <= offset and offset + length <= size,
+                  f"universal Mach-O slice {label} lies outside the file")
+-        order = _THIN_MACHO.get(bytes(data[offset:offset + 4]))
+-        _require(order is not None, f"universal Mach-O slice {label} is not a Mach-O image")
++        inner_magic = bytes(data[offset:offset + 4])
++        order = _THIN_MACHO.get(inner_magic)
++        minimum = 32 if inner_magic in _THIN_MACHO_64 else 28
++        _require(order is not None and length >= minimum,
++                 f"universal Mach-O slice {label} is not a Mach-O image")
+         inner = struct.unpack_from(order + "i", data, offset + 4)[0]
+         _require(inner == cputype, f"universal Mach-O slice {label} names another CPU in its header")
+         found.append((label, offset, offset + length))
+     _require(len({label for label, _, _ in found}) == len(found),
+              "universal Mach-O names one architecture twice")
+     ordered = sorted(found, key=lambda item: item[1])
+     _require(all(left[2] <= right[1] for left, right in zip(ordered, ordered[1:])),
+              "universal Mach-O slices overlap")
+     return found
+ 
+diff --git a/.github/scripts/test_build_info_record.py b/.github/scripts/test_build_info_record.py
+index 26ed3157..b6d0d18c 100644
+--- a/.github/scripts/test_build_info_record.py
++++ b/.github/scripts/test_build_info_record.py
+@@ -199,20 +199,39 @@ class FatMachOTests(unittest.TestCase):
+         image = fixture.fat((fixture.CPU_X86_64, fixture.macho(fixture.record(), cputype=fixture.CPU_X86_64)),
+                             (fixture.CPU_ARM64, fixture.macho(fixture.record(release="0"))))
+         with self.assertRaisesRegex(reader.BuildInfoError, "arm64.*field release"):
+             self.check(image)
+ 
+     def test_a_record_outside_every_slice_is_refused(self):
+         image = fixture.fat((fixture.CPU_ARM64, fixture.macho(fixture.record())), gap=fixture.record())
+         with self.assertRaisesRegex(reader.BuildInfoError, "outside"):
+             self.check(image)
+ 
++    def test_truncated_universal_macho_headers_are_refused_not_struct_errors(self):
++        for magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
++            for length in range(4, 8):
++                with self.subTest(magic=magic, length=length), \
++                        self.assertRaisesRegex(reader.BuildInfoError,
++                                               "truncated|Mach-O"):
++                    reader.slices(magic + bytes(length - 4), "macho")
++
++    def test_truncated_thin_macho_headers_are_refused(self):
++        for magic, minimum in ((b"\xcf\xfa\xed\xfe", 32),
++                               (b"\xfe\xed\xfa\xcf", 32),
++                               (b"\xce\xfa\xed\xfe", 28),
++                               (b"\xfe\xed\xfa\xce", 28)):
++            for length in (4, minimum - 1):
++                with self.subTest(magic=magic, length=length), \
++                        self.assertRaisesRegex(reader.BuildInfoError,
++                                               "not a Mach-O image"):
++                    reader.slices(magic + bytes(max(0, length - 4)), "macho")
++
+     def test_malformed_universal_headers_are_refused(self):
+         good = fixture.fat((fixture.CPU_ARM64, fixture.macho(fixture.record())))
+         mismatched = fixture.fat((fixture.CPU_X86_64, fixture.macho(fixture.record())))
+         duplicate = fixture.fat((fixture.CPU_ARM64, fixture.macho(fixture.record())),
+                                 (fixture.CPU_ARM64, fixture.macho(fixture.record())))
+         cases = {
+             "no slices": good[:4] + bytes(4) + good[8:],
+             "slice beyond the end": good[:good.index(fixture.MH_MAGIC_64)] + fixture.MH_MAGIC_64,
+             "slice that is not Mach-O": good.replace(fixture.MH_MAGIC_64, b"\0\0\0\0"),
+             "slice CPU differs from its header": mismatched,

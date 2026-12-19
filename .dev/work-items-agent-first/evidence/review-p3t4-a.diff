@@ -1,0 +1,136 @@
+commit a0744c7bfe182c9b358e9804b957c649d22126f4
+Author: OpenCode <opencode@localhost>
+Date:   Sun Dec 13 13:06:29 2026 -0600
+
+    test: pin goal delegation and retries
+
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 31a96a9c..b09dcc15 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -12,6 +12,74 @@ use super::{AssistantWeb, SolveApp};
+ 
+ const GOAL_REF: &str = "refs/heads/task/goal";
+ 
++fn delegate(fixture: &mut Goal) -> Value {
++    let state = fixture.state();
++    let context = &state["workItemsContext"];
++    if state["workItemsDelegationDesigns"].is_null() {
++        fixture.send(json!({"type":"ticket_work_items_create","context":context,"request":"delegate",
++            "draft":{"base":state["workItems"]["createBase"],"kind":"goal","title":"Improve the bracket"}})).unwrap();
++        return fixture.state()["workItems"]["definitionReceipt"].clone();
++    }
++    fixture.send(json!({"type":"ticket_work_items_delegate_goal","context":context,"request":"delegate",
++        "description":"Improve the bracket","design":"Box.sc","requirements":["Keep the mounting holes","Check the finish"],"extract":true})).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(15);
++    loop {
++        fixture.app.logic(&fixture.ctx);
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        let receipt = fixture.state()["workItemsDelegation"].clone();
++        if receipt["request"] == "delegate" && receipt["status"] != "recording" { return receipt; }
++        assert!(Instant::now() < deadline, "{receipt}");
++        std::thread::yield_now();
++    }
++}
++
++#[test]
++fn panel_delegate_records_two_requirements_before_chat() {
++    use intcad_project::work_items::{WorkItems, kinds};
++    let mut fixture = Goal::bare();
++    let receipt = delegate(&mut fixture);
++    let id = receipt["goal"].as_str().or_else(|| receipt["item"].as_str()).unwrap();
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let found = store.load(id).unwrap();
++    let item = found.item.unwrap();
++    assert_eq!(item.links.len(), 2, "{item:?}");
++    let goal = store.git().blob(&found.tip, &Item::path(id)).unwrap().unwrap();
++    assert_eq!(kinds::goal(&goal).unwrap().delivery_target.as_deref(), Some("refs/heads/main"));
++    for link in item.links {
++        let requirement = store.load(&link.id).unwrap();
++        let path = Item::path(&link.id);
++        let carried = store.git().blob(&found.tip, &path).unwrap().unwrap();
++        assert_eq!(store.git().blob(&requirement.tip, &path).unwrap().unwrap(), carried);
++        assert_eq!(kinds::requirement(&carried).unwrap().state, kinds::RequirementState::Confirmed);
++    }
++    assert_eq!(fixture.app.agent_chat.items.iter().filter(|item| matches!(item, ui::agent_chat::Item::User { .. })).count(), 1);
++    assert_eq!(receipt["status"], "started");
++}
++
++#[test]
++fn panel_delegate_retry_does_not_duplicate_goal() {
++    let mut fixture = Goal::bare();
++    let unrelated = ui::work_items_session::bind(&mut fixture.app, "unrelated").unwrap();
++    let first = delegate(&mut fixture);
++    assert_eq!(first["status"], "recorded", "{first}");
++    let refs = fixture.git.text(&["show-ref"]).unwrap();
++    ui::work_items_session::end(&mut fixture.app, &unrelated).unwrap();
++    let second = delegate(&mut fixture);
++    assert_eq!(second["goal"], first["goal"]);
++    assert_eq!(second["status"], "started");
++    assert_eq!(delegate(&mut fixture)["status"], "started");
++    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
++}
++
++#[test]
++fn panel_delegate_closing_the_owning_tab_releases_the_binding() {
++    let mut fixture = Goal::bare();
++    ui::work_items_session::bind(&mut fixture.app, "goal").unwrap();
++    open_other_work_design(&mut fixture);
++    ui::documents::close(&mut fixture.app, 0, true);
++    ui::work_items_session::bind(&mut fixture.app, "next-goal").expect("closing the owner frees the binding");
++}
++
+ struct Account {
+     label: &'static str,
+     event: Option<ui::account::LifecycleEvent>,
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 647e0d17..b46459ad 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -17,6 +17,18 @@ use intcad_project::project::tickets::Host;
+ use serde_json::json;
+ use solidcraft_engine::Session;
+ 
++#[test]
++fn panel_delegate_rejects_an_unlisted_design_before_writing() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
++    let (root, _) = project();
++    let store = WorkItems::open(&root).unwrap();
++    let before = store.git().text(&["show-ref"]).unwrap();
++    let mut draft = CreateDraft { kind: "goal".into(), title: "Improve the design".into(), ..Default::default() };
++    draft.extra.insert("design_path".into(), json!("Unlisted.sc"));
++    assert!(store.create_as(&Actor::human("alice").unwrap(), draft).is_err());
++    assert_eq!(store.git().text(&["show-ref"]).unwrap(), before);
++}
++
+ #[test]
+ #[ignore = "subprocess fixture owned by the editor exit regression"]
+ fn third_editor_child_waits_for_eof() {
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+new file mode 100644
+index 00000000..087339b9
+--- /dev/null
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+@@ -0,0 +1,22 @@
++import assert from 'node:assert/strict';
++import { fixture } from './fixture.mjs';
++
++await fixture(async function newGoalHasNoKindPicker(page, push, language) {
++  const zh = language === 'zh';
++  await push({
++    workItems: { context: '1', items: [], detail: null, error: null, createBase: { reference: 'refs/heads/main', tip: 'private' } },
++    workItemsInbox: { loaded: true, goals: [], requests: [] },
++    workItemsDelegationDesigns: [{ path: 'Box.sc', name: 'Box' }],
++  });
++  await page.getByRole('button', { name: zh ? '新目标' : 'New goal', exact: true }).click();
++  assert.equal(await page.locator('#work-item-kind').count(), 0);
++  const handoff = page.getByRole('button', { name: zh ? '交给助手' : 'Hand to the assistant', exact: true });
++  assert.equal(await handoff.count(), 1, `newGoalHasNoKindPicker (${language}): the goal form hands off to the Assistant`);
++  await page.locator('#work-item-title').fill('Improve the bracket');
++  await page.locator('#work-item-goal-requirements').fill('Keep the mounting holes\nCheck the finish');
++  await handoff.click();
++  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_delegate_goal'));
++  assert.equal(sent.design, 'Box.sc');
++  assert.deepEqual(sent.requirements, ['Keep the mounting holes', 'Check the finish']);
++  console.log(`newGoalHasNoKindPicker (${language}): passed`);
++});

@@ -1,0 +1,17 @@
+removed	.worktrees/doc-l3-forming	f470566e813e8b5f4ba6c09caca8dda842940e67	refs/heads/docs/l3-forming-trace
+removed	.worktrees/doc-maintenance-standard	f2ff8c7fad693b40f09fdde158cfcb983994372c	refs/heads/docs/maintenance-standard
+removed	.worktrees/doc-nav-standard	4f6aae5722f7ec7f6f7f181b7a1cd82e8f75de47	refs/heads/docs/navigability-standard
+removed	.worktrees/doc-runtime-batch	2ff44088dc2c058a9251373568a74daa8cf4bb6b	refs/heads/docs/runtime-partial-batch
+removed	.worktrees/platform-int1452-prewarm	1b164ae09a86e43d941c6684630dfaf408021613	refs/heads/int1452/platform-prewarm
+moved	intcad-server/.review-ci-docker.log	.archive/cleanup-20261214/server-ci/.review-ci-docker.log	446e93ef698a0118a4e6735eb1ff3cbf568c886645dd918df744213dfa1cc10b
+moved	intcad-server/.review-ci-checks.log	.archive/cleanup-20261214/server-ci/.review-ci-checks.log	c4c82536ea39be6df87d0dbea0583e567bd0dcc8fa55c649a810e78f8103a2c9
+moved	intcad-server/.review-ci-diff.txt	.archive/cleanup-20261214/server-ci/.review-ci-diff.txt	ff230a1d6bb820bcc718b83a96ddd44cb62b3a924ef2f148a245de8e0dc48d1e
+moved	intcad-server/.review-ci-commit.txt	.archive/cleanup-20261214/server-ci/.review-ci-commit.txt	264f42df7054e0c92907f030a53da7c8a9c8531617193d049125d28f1efcc61e
+moved	intcad-server/.review-ci-evidence.md	.archive/cleanup-20261214/server-ci/.review-ci-evidence.md	a7dd65ff41897f6c6decd67e024dc6a36c2259068b7f2072330c5e3c58254f74
+moved	intcad-server/.review-ci-docker-final.log	.archive/cleanup-20261214/server-ci/.review-ci-docker-final.log	94519ef5bc5e4b973c00654a35018c90ff2490d48e3cd2b836394f364906fda0
+moved	intcad-server/.review-ci-pr-body.md	.archive/cleanup-20261214/server-ci/.review-ci-pr-body.md	479bd0d187b5b6b545711b0110a93c1174677cec1dee705650971e4c02a1f365
+moved	intcad-server/.release-ci-fix-body.md	.archive/cleanup-20261214/server-ci/.release-ci-fix-body.md	cfaa62695112f3f1d4920dd1a6012a099c7343986e21051ffe8d99f5e5c1bf7d
+cargo-clean	/home/hyjing/Code/intgral/.dev/work-items-botfix-target	49195171840	Removed 30899 files, 48.1GiB total
+cargo-clean	/home/hyjing/Code/intgral/.dev/work-items-r22-target	46337937408	Removed 29520 files, 45.3GiB total
+verified-delta	.intcad-audit-20261214/client/pre-restore	.archive/cleanup-20261214/client-pre-restore-delta	17 shared subtrees, restored rsync 0 differences, isolated Git fsck passed
+replaced-with-delta	.intcad-audit-20261214/client/pre-restore	.archive/cleanup-20261214/client-pre-restore-delta

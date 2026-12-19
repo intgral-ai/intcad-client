@@ -1,0 +1,2053 @@
+ desktop/crates/project/Cargo.toml                  |   2 +-
+ desktop/crates/project/src/work_items/action.rs    |   8 +-
+ desktop/crates/project/src/work_items/git.rs       | 229 ++++++++++++++--
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ desktop/crates/project/src/work_items/panel.rs     | 165 +++++++++++-
+ .../crates/project/tests/work_items_commands.rs    | 297 +++++++++++++++++++++
+ desktop/crates/ui-egui/src/tickets.rs              |  46 ++++
+ desktop/packages/assistant-web/dist/assistant.js   | 210 +++++++--------
+ desktop/packages/assistant-web/inventory.json      |   6 +-
+ desktop/packages/assistant-web/src/host.ts         |  35 ++-
+ .../packages/assistant-web/src/tickets/View.tsx    |   4 +-
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |  66 ++++-
+ 12 files changed, 918 insertions(+), 151 deletions(-)
+diff --git a/desktop/crates/project/Cargo.toml b/desktop/crates/project/Cargo.toml
+index 94216e2..45aeeac 100644
+--- a/desktop/crates/project/Cargo.toml
++++ b/desktop/crates/project/Cargo.toml
+@@ -8,7 +8,7 @@ publish = false
+ [dependencies]
+ schemars = "1.2"
+ serde.workspace = true
+-serde_json.workspace = true
++serde_json = { workspace = true, features = ["raw_value"] }
+ sha2.workspace = true
+ solidcraft-dfm-rules = { path = "../dfm-rules" }
+ solidcraft-doc.workspace = true
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 162d2eb..d071993 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -482,7 +482,7 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
+     Ok(false)
+ }
+ 
+-fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
++pub(super) fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
+     let configured = git.output(&["config", "--get", "core.hooksPath"])?;
+     if configured.status.code() != Some(1) {
+         return Err(ActionError::Verification("Git hook configuration prevents Work Items publication".into()));
+@@ -542,7 +542,7 @@ pub(super) fn publish_import(
+     publish_checkout(git, base, &[], Some(tasks), || Ok(()))
+ }
+ 
+-fn import_operation_active(git: &Git) -> Result<bool, ActionError> {
++pub(super) fn checkout_operation_active(git: &Git) -> Result<bool, ActionError> {
+     for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+         "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
+         let path = git.root().join(git.text(&["rev-parse", "--git-path", marker])?);
+@@ -556,7 +556,7 @@ fn import_operation_active(git: &Git) -> Result<bool, ActionError> {
+ }
+ 
+ fn require_no_import_operation(git: &Git) -> Result<(), ActionError> {
+-    if import_operation_active(git)? {
++    if checkout_operation_active(git)? {
+         return Err(ActionError::Verification("finish the in-progress Git operation before importing".into()));
+     }
+     Ok(())
+@@ -911,7 +911,7 @@ fn rollback_unpublished_import(git: &Git, journal: &Journal, backups: &Path) ->
+     let branch = format!("refs/heads/{}", journal.branch);
+     if git.text(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(branch.as_str())
+         || git.ref_target(&branch)?.as_ref() != Some(&journal.base)
+-        || import_operation_active(git)?
++        || checkout_operation_active(git)?
+         || !checkout_status_is_safe(git)?
+         || git.parents(commit)?.as_slice() != [journal.base.as_str()]
+         || journal.tree.as_deref() != Some(git.commit_tree(commit)?.as_str())
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index ebd5ba0..12e884b 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -6,7 +6,7 @@
+ 
+ use std::ffi::{OsStr, OsString};
+ use std::fmt;
+-use std::io::Write;
++use std::io::{BufRead, BufReader, Write};
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Output, Stdio};
+ 
+@@ -80,6 +80,14 @@ pub struct RefUpdate {
+     pub old: String,
+ }
+ 
++/// Once we attempt to send `commit`, even a failed write, missing response or
++/// abnormal child exit cannot prove that publication did not happen.
++#[derive(Debug)]
++pub(super) enum DefinitionRefError {
++    BeforeCommit(GitError),
++    PossiblyCommitted(GitError),
++}
++
+ /// An open project repository. `index` is an override used by tree-only operations.
+ #[derive(Clone, Debug)]
+ pub struct Git {
+@@ -433,6 +441,17 @@ impl Git {
+         self.with_temporary_index(|scoped| scoped.apply_changes(base, changes))
+     }
+ 
++    /// Build a definition tree without running hooks, using a private index.
++    pub(super) fn definition_tree(&self, base: &str, path: &str, bytes: &[u8]) -> Result<String, GitError> {
++        self.with_temporary_index(|scoped| {
++            let tree = scoped.commit_tree(base)?;
++            let blob = scoped.write_blob(bytes)?;
++            scoped.text_without_hooks(&["read-tree", &tree])?;
++            scoped.text_without_hooks(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
++            scoped.text_without_hooks(&["write-tree"])
++        })
++    }
++
+     /// Create a tree from the exact regular files selected for a baseline.
+     pub(super) fn baseline_tree(&self, entries: &[(String, String, String)]) -> Result<String, GitError> {
+         self.with_temporary_index(|scoped| {
+@@ -555,8 +574,20 @@ impl Git {
+         tree: &str,
+         parents: &[String],
+         message: &str,
++    ) -> Result<String, GitError> {
++        self.commit_object_with_options(tree, parents, message, &[])
++    }
++
++    /// Do not invoke an external signer configured in the project.
++    pub(super) fn definition_commit(&self, tree: &str, parent: &str, message: &str) -> Result<String, GitError> {
++        self.commit_object_with_options(tree, &[parent.into()], message, &["--no-gpg-sign"])
++    }
++
++    fn commit_object_with_options(
++        &self, tree: &str, parents: &[String], message: &str, options: &[&str],
+     ) -> Result<String, GitError> {
+         let mut args: Vec<OsString> = vec!["commit-tree".into(), tree.into()];
++        args.extend(options.iter().map(OsString::from));
+         for parent in parents {
+             args.push("-p".into());
+             args.push(parent.into());
+@@ -627,6 +658,47 @@ impl Git {
+         Ok(())
+     }
+ 
++    /// Lock the expected-old target and this checkout's HEAD (and its referent).
++    /// The caller checks exact ref shape *while locked*: Git's OID comparisons
++    /// alone accept symbolic aliases at the same OID.
++    pub(super) fn publish_definition_ref(
++        &self, update: &RefUpdate, head: &str, check: impl FnOnce() -> Result<(), GitError>,
++    ) -> Result<(), DefinitionRefError> {
++        use DefinitionRefError::{BeforeCommit, PossiblyCommitted};
++        self.text(&["check-ref-format", &update.name]).map_err(BeforeCommit)?;
++        if ![update.new.as_str(), update.old.as_str(), head].into_iter().all(|oid| {
++            matches!(oid.len(), 40 | 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
++        }) {
++            return Err(BeforeCommit(GitError::Repository("expected pinned object ids for definition publication".into())));
++        }
++        // Deliberately dereference HEAD: Git holds HEAD and the branch whose
++        // OID it verifies. Creation also checks the branch name in the callback.
++        let mut script = format!("start\nverify HEAD {head}\n");
++        script.push_str("option no-deref\n");
++        if update.old.bytes().all(|byte| byte == b'0') {
++            script.push_str(&format!("create {} {}\n", update.name, update.new));
++        } else {
++            script.push_str(&format!("update {} {} {}\n", update.name, update.new, update.old));
++        }
++        script.push_str("prepare\n");
++        let hook = self.no_hooks_option();
++        let mut child = git_command(&self.toplevel, None, self.exact_local_objects)
++            .args([OsStr::new("-c"), hook.as_os_str(), OsStr::new("update-ref"), OsStr::new("--stdin")])
++            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
++            .spawn().map_err(|error| BeforeCommit(GitError::Unavailable(format!("could not run `git`: {error}"))))?;
++        let mut input = child.stdin.take().expect("piped Git stdin");
++        let mut output = BufReader::new(child.stdout.take().expect("piped Git stdout"));
++        let result = run_definition_protocol(&mut input, &mut output, script.as_bytes(), check);
++        // EOF aborts an explicit transaction that has not received commit.
++        drop(input);
++        let phase = if matches!(result, Err(BeforeCommit(_))) { BeforeCommit } else { PossiblyCommitted };
++        let output = child.wait_with_output().map_err(|error| phase(definition_io(error)))?;
++        if !output.status.success() {
++            return Err(phase(git_failed("update-ref --stdin", &output)));
++        }
++        result
++    }
++
+     pub(super) fn no_hooks_option(&self) -> OsString {
+         // HEAD is a file, so no hook path beneath it can resolve. Use an absolute path
+         // rather than an empty hooksPath, which some Git versions resolve at the root.
+@@ -696,6 +768,32 @@ impl Git {
+     }
+ }
+ 
++fn definition_io(error: std::io::Error) -> GitError {
++    GitError::Repository(format!("could not communicate with Git's definition ref transaction: {error}"))
++}
++
++fn run_definition_protocol(
++    input: &mut impl Write, output: &mut impl BufRead, script: &[u8],
++    check: impl FnOnce() -> Result<(), GitError>,
++) -> Result<(), DefinitionRefError> {
++    use DefinitionRefError::{BeforeCommit, PossiblyCommitted};
++    let mut ready = String::new();
++    let mut expect = |line| {
++        ready.clear();
++        output.read_line(&mut ready).map_err(definition_io)?;
++        if ready.trim_end_matches(['\r', '\n']) != line {
++            return Err(GitError::Repository(format!("Git did not acknowledge `{line}` in the definition ref transaction")));
++        }
++        Ok(())
++    };
++    input.write_all(script).map_err(|error| BeforeCommit(definition_io(error)))?;
++    expect("start: ok").map_err(BeforeCommit)?;
++    expect("prepare: ok").map_err(BeforeCommit)?;
++    check().map_err(BeforeCommit)?;
++    input.write_all(b"commit\n").map_err(|error| PossiblyCommitted(definition_io(error)))?;
++    expect("commit: ok").map_err(PossiblyCommitted)
++}
++
+ /// The installed Git version.
+ pub fn version() -> Result<Version, GitError> {
+     let output = Command::new("git")
+@@ -751,24 +849,8 @@ fn run_git_with<S: AsRef<OsStr>>(
+     index: Option<&Path>,
+     exact_local_objects: bool,
+ ) -> Result<Output, GitError> {
+-    let mut command = Command::new("git");
+-    command
+-        .current_dir(directory)
+-        .args(["-c", "core.quotepath=false", "--no-pager"]);
+-    if exact_local_objects {
+-        command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
+-    }
+-    command
+-        .args(args)
+-        .env_remove("GIT_DIR")
+-        .env_remove("GIT_COMMON_DIR")
+-        .env_remove("GIT_WORK_TREE")
+-        .env_remove("GIT_INDEX_FILE")
+-        .env("LC_ALL", "C")
+-        .env("GIT_TERMINAL_PROMPT", "0");
+-    if let Some(index) = index {
+-        command.env("GIT_INDEX_FILE", index);
+-    }
++    let mut command = git_command(directory, index, exact_local_objects);
++    command.args(args);
+     if input.is_some() {
+         command.stdin(Stdio::piped());
+     }
+@@ -790,6 +872,27 @@ fn run_git_with<S: AsRef<OsStr>>(
+         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
+ }
+ 
++fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
++    let mut command = Command::new("git");
++    command
++        .current_dir(directory)
++        .args(["-c", "core.quotepath=false", "--no-pager"]);
++    if exact_local_objects {
++        command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1");
++    }
++    command
++        .env_remove("GIT_DIR")
++        .env_remove("GIT_COMMON_DIR")
++        .env_remove("GIT_WORK_TREE")
++        .env_remove("GIT_INDEX_FILE")
++        .env("LC_ALL", "C")
++        .env("GIT_TERMINAL_PROMPT", "0");
++    if let Some(index) = index {
++        command.env("GIT_INDEX_FILE", index);
++    }
++    command
++}
++
+ fn git_failed(command: impl Into<String>, output: &Output) -> GitError {
+     GitError::Failed {
+         command: command.into(),
+@@ -830,6 +933,94 @@ mod tests {
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn prepared_definition_transaction_holds_the_head_and_base_locks() {
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let reference = "refs/heads/main";
++        let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
++        git.text(&["branch", "other"]).unwrap();
++        let update = RefUpdate { name: "refs/heads/task/new".into(), new: next.clone(), old: "0".repeat(base.len()) };
++        let external_result = git.publish_definition_ref(&update, &base, || {
++            assert!(git.text(&["symbolic-ref", "HEAD", "refs/heads/other"]).is_err());
++            assert!(git.text(&["update-ref", reference, &next, &base]).is_err());
++            // Refuse after prepare: closing without commit must discard the update.
++            Err(GitError::Repository("simulated refusal before commit".into()))
++        });
++        assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
++        assert_eq!(git.ref_target(&update.name).unwrap(), None);
++        assert_eq!(git.resolve(reference).unwrap(), base);
++        git.text(&["update-ref", reference, &next, &base]).unwrap();
++        assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
++            Err(DefinitionRefError::BeforeCommit(_))));
++        assert_eq!(git.ref_target(&update.name).unwrap(), None);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn prepared_definition_edit_prevents_a_current_worktree_switch() {
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let name = "refs/heads/task/edit";
++        git.text(&["branch", "task/edit"]).unwrap();
++        let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
++        let update = RefUpdate { name: name.into(), new: next.clone(), old: base.clone() };
++        let mut switch = None;
++        let result = git.publish_definition_ref(&update, &base, || {
++            switch = Some(git.output(&["switch", "task/edit"])?);
++            Ok(())
++        });
++        let switch = switch.expect("the transaction prepared");
++        assert!(!switch.status.success(), "Git switched to the edit target during prepare");
++        assert!(String::from_utf8_lossy(&switch.stderr).contains("HEAD.lock"),
++            "Git must refuse because of the prepared HEAD lock: {}", String::from_utf8_lossy(&switch.stderr));
++        result.unwrap();
++        assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
++        assert_eq!(git.resolve("HEAD").unwrap(), base);
++        assert_eq!(git.resolve(name).unwrap(), next);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn definition_transaction_lost_ack_is_not_a_pre_commit_refusal() {
++        use std::io::Read;
++        struct DropCommitAck<R> { inner: R, lines: usize }
++        impl<R: BufRead> Read for DropCommitAck<R> {
++            fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> { self.inner.read(dst) }
++        }
++        impl<R: BufRead> BufRead for DropCommitAck<R> {
++            fn fill_buf(&mut self) -> std::io::Result<&[u8]> { self.inner.fill_buf() }
++            fn consume(&mut self, size: usize) { self.inner.consume(size); }
++            fn read_line(&mut self, line: &mut String) -> std::io::Result<usize> {
++                let count = self.inner.read_line(line)?;
++                self.lines += 1;
++                if self.lines == 3 {
++                    assert_eq!(line.trim_end(), "commit: ok");
++                    line.clear();
++                    return Ok(0);
++                }
++                Ok(count)
++            }
++        }
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let name = "refs/heads/task/ack";
++        let script = format!("start\nverify HEAD {base}\ncreate {name} {base}\nprepare\n");
++        let mut child = git_command(&root, None, true).args(["update-ref", "--stdin"])
++            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
++        let mut input = child.stdin.take().unwrap();
++        let mut output = DropCommitAck { inner: BufReader::new(child.stdout.take().unwrap()), lines: 0 };
++        let result = run_definition_protocol(&mut input, &mut output, script.as_bytes(), || Ok(()));
++        drop(input);
++        assert!(child.wait().unwrap().success());
++        assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
++        assert_eq!(git.ref_target(name).unwrap(), Some(base));
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn status_entries_parse_renames_and_spaces() {
+         let root = crate::work_items::test_support::scratch_repo();
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index eb6160b..db7833c 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -15,6 +15,7 @@ pub mod lock;
+ pub mod migrate;
+ pub mod panel;
+ mod panel_compare;
++mod panel_definition;
+ mod panel_delivery;
+ mod panel_editor;
+ mod panel_preview;
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 41546c3..2bcf4e7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1,4 +1,4 @@
+-//! Local, read-only snapshots for the existing Tickets view.
++//! Local snapshots and native actions for the existing Tickets view.
+ 
+ use std::{collections::{BTreeMap, VecDeque}, path::{Path, PathBuf}};
+ 
+@@ -8,7 +8,9 @@ use crate::project::tickets::{Host, MAX_COMMENT};
+ 
+ use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
+ use super::panel_compare::{Branch, Comparison, contributions};
++use super::panel_definition::{self, Request as DefinitionRequest};
+ use super::deliver::is_panel_destination;
++pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+ 
+@@ -19,6 +21,9 @@ pub struct Snapshot {
+     items: Vec<Row>,
+     detail: Option<Detail>,
+     error: Option<String>,
++    create_base: Option<DefinitionPin>,
++    definition_admission_error: Option<String>,
++    definition_receipt: Option<DefinitionReceipt>,
+     comment: Option<CommentReply>,
+     comparison: Option<Comparison>,
+     comparison_error: Option<String>,
+@@ -75,6 +80,8 @@ struct Location {
+ struct Detail {
+     id: String,
+     definition: Option<Item>,
++    #[serde(rename = "editTarget")]
++    edit_target: Option<DefinitionPin>,
+     events: Vec<Event>,
+     locations: Vec<Location>,
+     contributions: Vec<Branch>,
+@@ -93,8 +100,12 @@ pub struct Panel {
+     store: Option<WorkItems>,
+     comment_receipts: VecDeque<CommentReply>,
+     uncertain_items: BTreeMap<String, CommentReply>,
++    definition_receipts: BTreeMap<String, ([u8; 32], DefinitionReceipt)>,
+ }
+ 
++// Do not evict a request that may be redelivered with the same checkout context.
++const MAX_DEFINITION_REQUESTS: usize = 512;
++
+ impl Panel {
+     /// Create a private writable copy of one pinned stage for the native editor.
+     pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
+@@ -264,6 +275,65 @@ impl Panel {
+             .ok_or_else(|| "the comparison is no longer open in this checkout".into())
+     }
+ 
++    /// Record a new definition from the named base shown in this checkout.
++    /// Like task publication/delivery, this requires exclusive editing access:
++    /// independent Git operations in other worktrees are not serialized here.
++    pub fn submit_create(&mut self, host: &Host, context: &str, request: &str, draft: CreateDefinition) {
++        self.submit_definition(host, context, request, DefinitionRequest::Create(draft));
++    }
++
++    /// Replace only the selected definition's title and description under the
++    /// same exclusive-access requirement as creation.
++    pub fn submit_edit(&mut self, host: &Host, context: &str, request: &str, draft: EditDefinition) {
++        self.submit_definition(host, context, request, DefinitionRequest::Edit(draft));
++    }
++
++    fn submit_definition(&mut self, host: &Host, context: &str, request: &str, draft: DefinitionRequest) {
++        let Some(view) = self.snapshot.as_ref().filter(|view| view.context == context) else { return };
++        if request.len() > 128 || format::safe_id(request).is_err() {
++            return;
++        }
++        let mut receipt = DefinitionReceipt {
++            request: request.into(), operation: draft.operation(), result: DefinitionResult::Stale,
++        };
++        let identity = panel_definition::actor(host).map_err(str::to_owned)
++            .and_then(|actor| draft.fingerprint(actor).map(|digest| (actor, digest)));
++        match identity {
++            Err(error) => receipt.result = DefinitionResult::refused(error),
++            Ok((actor, fingerprint)) => {
++                if let Some((original, cached)) = self.definition_receipts.get(request) {
++                    if original == &fingerprint {
++                        receipt = cached.clone();
++                    } else {
++                        receipt.result = DefinitionResult::refused("this definition request ID is already in use");
++                    }
++                } else if self.definition_receipts.len() == MAX_DEFINITION_REQUESTS {
++                    receipt.result = DefinitionResult::refused("reopen the project before recording more definitions");
++                } else {
++                    let displayed = match &draft {
++                        DefinitionRequest::Create(_) => view.create_base.as_ref(),
++                        DefinitionRequest::Edit(draft) => view.detail.as_ref().filter(|detail| detail.id == draft.item)
++                            .and_then(|detail| detail.edit_target.as_ref()),
++                    };
++                    receipt.result = match (&self.store, displayed) {
++                        _ if view.comparison.is_some() => DefinitionResult::refused("close the open comparison before recording a definition"),
++                        (Some(store), Some(pin)) if pin == draft.pin() => panel_definition::record(store, actor, &draft)
++                            .unwrap_or_else(|error| DefinitionResult::refused(error.to_string())),
++                        (Some(_), Some(_)) => DefinitionResult::Stale,
++                        _ => DefinitionResult::refused("choose a writable local base or Work Item in this checkout"),
++                    };
++                    self.definition_receipts.insert(request.into(), (fingerprint, receipt.clone()));
++                    if let DefinitionResult::Recorded { item, .. } = &receipt.result {
++                        self.read(Some(item));
++                    }
++                }
++            }
++        }
++        if let Some(view) = self.snapshot.as_mut() {
++            view.definition_receipt = Some(receipt);
++        }
++    }
++
+     /// This port is for the trusted native Tickets host only. The request
+     /// cannot choose an actor, a repository, a branch, or an event path.
+     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+@@ -323,6 +393,7 @@ impl Panel {
+         self.snapshot = None;
+         self.comment_receipts.clear();
+         self.uncertain_items.clear();
++        self.definition_receipts.clear();
+         self.read(None);
+     }
+ 
+@@ -351,7 +422,7 @@ impl Panel {
+         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
+             return false;
+         };
+-        view.detail = Some(detail(store, item));
++        view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+         true
+     }
+ 
+@@ -363,6 +434,17 @@ impl Panel {
+         let active = view.comment.as_ref().filter(|reply| matches!(reply.result, CommentResult::Uncertain { .. })).cloned();
+         let item_to_recheck = active.as_ref().map(|reply| reply.item.clone()).or_else(|| selected.clone());
+         self.read(selected.as_deref());
++        if let Some(store) = &self.store {
++            for (_, receipt) in self.definition_receipts.values_mut() {
++                receipt.result.reconcile(store.git());
++            }
++            if let Some(reply) = self.snapshot.as_mut().and_then(|view| view.definition_receipt.as_mut())
++                && matches!(reply.result, DefinitionResult::Uncertain { .. })
++                && let Some((_, reconciled)) = self.definition_receipts.get(&reply.request)
++            {
++                *reply = reconciled.clone();
++            }
++        }
+         if let Some(id) = item_to_recheck
+             && let Some(mut reply) = self.uncertain_items.get(&id).cloned()
+         {
+@@ -411,6 +493,8 @@ impl Panel {
+         };
+         let mut view = Snapshot {
+             context: self.context.to_string(), items: Vec::new(), detail: None, error: None, comment: None,
++            create_base: None, definition_admission_error: None,
++            definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
+             comparison: None, comparison_error: None,
+         };
+         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
+@@ -426,9 +510,14 @@ impl Panel {
+             Ok(None) => return,
+             Ok(Some(store)) => match store.discover() {
+                 Ok(items) => {
++                    view.definition_admission_error = panel_definition::available(store.git()).err().map(|error| error.to_string());
++                    let writable = view.definition_admission_error.is_none();
++                    if writable {
++                        view.create_base = panel_definition::create_base(store.git()).ok().flatten();
++                    }
+                     view.items = items.iter().map(Row::from).collect();
+                     view.detail = id.and_then(|id| items.iter().find(|item| item.id == id))
+-                        .map(|item| detail(&store, item));
++                        .map(|item| detail(&store, item, writable));
+                     self.store = Some(store);
+                     self.discovered = items;
+                 }
+@@ -541,6 +630,69 @@ mod tests {
+     use super::*;
+     use crate::work_items::{Git, test_support::scratch_repo};
+ 
++    #[test]
++    fn definition_refresh_requires_the_exact_commit_after_ack_loss() {
++        use super::panel_definition::{PublicationEvidence, finish_publication};
++        use crate::work_items::{GitError, git::DefinitionRefError};
++        let root = scratch_repo();
++        let design = root.join("Bracket.sc");
++        std::fs::write(&design, b"").unwrap();
++        crate::project::attach(&design).unwrap();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let reference = "refs/heads/task/t01";
++        let path = Item::path("t01");
++        let bytes = format::item_bytes(&Item::new("t01".into(), "ticket", "Bracket".into())).unwrap();
++        let tree = git.tree_from(Some(&base), &[(path.clone(), Some(bytes.clone()))]).unwrap();
++        let commit = git.commit_object(&tree, std::slice::from_ref(&base), "candidate\n").unwrap();
++        let other = git.commit_object(&tree, std::slice::from_ref(&base), "different commit, same bytes\n").unwrap();
++        git.text(&["update-ref", reference, &commit]).unwrap();
++        git.text(&["update-ref", reference, &other, &commit]).unwrap();
++        let evidence = PublicationEvidence {
++            item: "t01".into(), reference: reference.into(), commit: commit.clone(),
++            parent: base.clone(), blob: git.hash_blob(&bytes).unwrap(),
++        };
++        let result = finish_publication(&git, evidence,
++            Err(DefinitionRefError::PossiblyCommitted(GitError::Repository("lost commit acknowledgement".into()))));
++        assert!(matches!(result, DefinitionResult::Uncertain { .. }));
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        let draft = CreateDefinition {
++            base: DefinitionPin { reference: "refs/heads/main".into(), tip: base },
++            kind: DefinitionKind::Ticket, title: "Bracket".into(), description: "".into(),
++        };
++        let host = Host { enabled: true, account: Some(crate::project::tickets::Person {
++            account: "native-account".into(), name: "Pat".into(),
++        }), ..Default::default() };
++        let fingerprint = DefinitionRequest::Create(draft.clone()).fingerprint("native-account").unwrap();
++        let pending = DefinitionReceipt { request: "original".into(), operation: DefinitionOperation::Create, result };
++        panel.definition_receipts.insert("original".into(), (fingerprint, pending.clone()));
++        panel.snapshot.as_mut().unwrap().definition_receipt = Some(pending);
++        panel.submit_create(&host, &context, "original", draft.clone());
++        assert!(panel.refresh(&context));
++        let receipt = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap()["definitionReceipt"].clone();
++        assert_eq!(receipt(&panel)["status"], "uncertain");
++        assert_eq!(receipt(&panel)["commit"], commit);
++        assert_eq!(receipt(&panel)["reference"], reference);
++        assert!(receipt(&panel).get("blob").is_none());
++        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), other.clone())]);
++        git.text(&["update-ref", "refs/heads/same-candidate", &commit]).unwrap();
++        git.text(&["update-ref", "-d", reference, &other]).unwrap();
++        git.text(&["symbolic-ref", reference, "refs/heads/same-candidate"]).unwrap();
++        assert!(panel.refresh(&context));
++        assert_eq!(receipt(&panel)["status"], "uncertain", "an alias resolving to the exact OID is not publication evidence");
++        git.text(&["symbolic-ref", "--delete", reference]).unwrap();
++        git.text(&["update-ref", reference, &commit]).unwrap();
++        assert!(panel.refresh(&context));
++        assert_eq!(receipt(&panel)["status"], "recorded");
++        assert_eq!(receipt(&panel)["commit"], commit);
++        panel.submit_create(&host, &context, "original", draft);
++        assert_eq!(receipt(&panel)["status"], "recorded");
++        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), commit)]);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn comment_published_before_cleanup_failure_gets_a_recovery_receipt() {
+         let root = scratch_repo();
+@@ -627,9 +779,9 @@ impl From<&Discovery> for Row {
+     }
+ }
+ 
+-fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
++fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+     let mut view = Detail {
+-        id: discovery.id.clone(), definition: None, events: Vec::new(),
++        id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
+         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
+     };
+     if !discovery.divergent() && discovery.errors().is_empty()
+@@ -647,6 +799,9 @@ fn detail(store: &WorkItems, discovery: &Discovery) -> Detail {
+             }
+         }
+         view.definition = found.item.clone();
++        if writable {
++            view.edit_target = panel_definition::edit_target(store.git(), discovery).ok().flatten();
++        }
+         view.contributions = contributions(store, &discovery.id).unwrap_or_default();
+         view.delivery_targets = store.git().refs(&["refs/heads"]).unwrap_or_default().into_iter()
+             .filter(|(reference, _)| is_panel_destination(reference))
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 216309e..0b36043 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -582,6 +582,303 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
++#[test]
++fn panel_empty_list_exposes_the_named_create_base() {
++    use intcad_project::work_items::{Git, panel::Panel};
++    let (root, _) = project();
++    let git = Git::open(&root).unwrap();
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    assert_eq!(view["items"], json!([]));
++    assert_eq!(view["createBase"], json!({
++        "reference": "refs/heads/main", "tip": git.resolve("HEAD").unwrap()
++    }));
++    std::fs::remove_dir_all(root).unwrap();
++}
++
++mod panel_definitions {
++    use super::*;
++    use intcad_project::{project::tickets::Person, work_items::{
++        Git, Item, WorkItems, panel::{CreateDefinition, DefinitionKind, DefinitionPin, EditDefinition, Panel},
++    }};
++    use serde_json::Value;
++
++    fn host() -> Host {
++        Host {
++            enabled: true,
++            account: Some(Person { account: "native-account".into(), name: "Pat".into() }),
++            ..Default::default()
++        }
++    }
++
++    fn view(panel: &Panel) -> Value {
++        serde_json::to_value(panel.snapshot().unwrap()).unwrap()
++    }
++
++    fn create(panel: &Panel) -> CreateDefinition {
++        CreateDefinition {
++            base: serde_json::from_value(view(panel)["createBase"].clone()).unwrap(),
++            kind: DefinitionKind::Ticket,
++            title: "Backlog bracket".into(),
++            description: "First line\nSecond line".into(),
++        }
++    }
++
++    fn edit(panel: &Panel, id: &str) -> EditDefinition {
++        EditDefinition {
++            item: id.into(),
++            target: serde_json::from_value(view(panel)["detail"]["editTarget"].clone()).unwrap(),
++            title: "Revised requirement".into(),
++            description: "Updated constraint".into(),
++        }
++    }
++
++    #[test]
++    fn create_records_one_definition_on_an_absent_task_without_touching_checkout() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let index = std::fs::read(git.git_dir().join("index")).unwrap();
++        std::fs::write(root.join("Bracket.sc"), b"unsaved worktree bytes").unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        let draft = create(&panel);
++        panel.submit_create(&host(), &context, "first-create", draft.clone());
++        let receipt = view(&panel)["definitionReceipt"].clone();
++        assert_eq!(receipt["status"], "recorded", "{receipt}");
++        assert_eq!(receipt["operation"], "create");
++        assert_eq!(receipt["request"], "first-create");
++        let id = receipt["item"].as_str().unwrap();
++        assert_eq!(id.len(), 36);
++        let reference = format!("refs/heads/task/{id}");
++        assert_eq!(receipt["reference"], reference);
++        let commit = git.resolve(&reference).unwrap();
++        assert_eq!(receipt["commit"], commit);
++        assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
++        assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]).unwrap(), Item::path(id));
++        let item = WorkItems::open(&root).unwrap().load_at(id, &commit).unwrap();
++        assert_eq!((item.title.as_str(), item.description.as_str(), item.key.as_deref()), ("Backlog bracket", "First line\nSecond line", Some("T01")));
++        assert_eq!(git.text(&["show", "-s", "--format=%B", &commit]).unwrap(),
++            "Work Items: create definition\n\nWork-Items-Actor: native-account");
++        assert_eq!(view(&panel)["detail"]["id"], id);
++        assert!(panel.refresh(&context));
++        panel.submit_create(&host(), &context, "first-create", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"], receipt);
++        let mut different = draft;
++        different.title = "Another draft".into();
++        panel.submit_create(&host(), &context, "first-create", different);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference, commit)]);
++        assert_eq!(git.resolve("HEAD").unwrap(), base);
++        assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
++        assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"unsaved worktree bytes");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn create_rejects_another_named_head_at_the_same_commit_and_a_moved_base() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        let draft = create(&panel);
++        git.text(&["switch", "-c", "other"]).unwrap();
++        assert_eq!(git.resolve("HEAD").unwrap(), base);
++        panel.submit_create(&host(), &context, "old-name", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
++        git.text(&["switch", "main"]).unwrap();
++        git.text(&["commit", "--allow-empty", "-m", "new base"]).unwrap();
++        panel.submit_create(&host(), &context, "old-tip", draft);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
++        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
++        git.text(&["switch", "--detach"]).unwrap();
++        assert!(panel.refresh(&context));
++        assert!(view(&panel)["createBase"].is_null());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn create_has_no_success_receipt_if_git_cannot_lock_the_base() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        let draft = create(&panel);
++        let lock = git.git_dir().join("refs/heads/main.lock");
++        std::fs::write(&lock, b"external Git writer").unwrap();
++        panel.submit_create(&host(), &context, "blocked", draft.clone());
++        let receipt = view(&panel)["definitionReceipt"].clone();
++        assert_eq!(receipt["status"], "refused", "{receipt}");
++        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
++        std::fs::remove_file(lock).unwrap();
++        panel.submit_create(&host(), &context, "blocked", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"], receipt);
++        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
++        panel.submit_create(&host(), &context, "explicit-retry", draft);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "recorded");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn edit_preserves_the_pinned_definition_fields_and_rejects_stale_and_noop() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let id = "req-1";
++        let path = Item::path(id);
++        let reference = "refs/heads/task/req-1";
++        let mut original = json!({"v":1, "id":id, "kind":"requirement", "title":"Old",
++            "key":null, "description":"Old description", "links":[{"rel":"parent", "id":"goal-1", "custom":[1,2]}],
++            "extension":{"nested":true}});
++        // A newer writer can store numeric fields beyond this reader's
++        // precision. Do not corrupt them just because the title changed.
++        let mut original_bytes = serde_json::to_vec(&original).unwrap();
++        assert_eq!(original_bytes.pop(), Some(b'}'));
++        original_bytes.extend_from_slice(br#","largeExtension":1234567890123456789012345678901234567890}"#);
++        let tree = git.tree_from(Some(&base), &[(path.clone(), Some(original_bytes))]).unwrap();
++        let initial = git.commit_object(&tree, &[base.clone()], "initial").unwrap();
++        git.text(&["update-ref", reference, &initial]).unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        assert!(panel.open(&context, id));
++        let draft = edit(&panel, id);
++        let moved = git.commit_object(&tree, &[initial.clone()], "someone else").unwrap();
++        git.text(&["update-ref", reference, &moved, &initial]).unwrap();
++        panel.submit_edit(&host(), &context, "old-edit", draft);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
++        assert_eq!(git.resolve(reference).unwrap(), moved);
++        assert!(panel.refresh(&context));
++        let draft = edit(&panel, id);
++        panel.submit_edit(&host(), &context, "edit", draft.clone());
++        let receipt = view(&panel)["definitionReceipt"].clone();
++        assert_eq!(receipt["status"], "recorded", "{receipt}");
++        assert_eq!(receipt["operation"], "edit");
++        assert_eq!(receipt["item"], id);
++        assert_eq!(receipt["reference"], reference);
++        let commit = git.resolve(reference).unwrap();
++        assert_eq!(receipt["commit"], commit);
++        assert_eq!(git.parents(&commit).unwrap(), [moved]);
++        original["title"] = json!("Revised requirement");
++        original["description"] = json!("Updated constraint");
++        let edited = String::from_utf8(git.blob(&commit, &path).unwrap().unwrap()).unwrap();
++        assert!(edited.contains("1234567890123456789012345678901234567890"), "{edited}");
++        let mut edited: Value = serde_json::from_str(&edited).unwrap();
++        edited.as_object_mut().unwrap().remove("largeExtension").unwrap();
++        assert_eq!(edited, original);
++        assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]).unwrap(), path);
++        let same = edit(&panel, id);
++        panel.submit_edit(&host(), &context, "noop", same);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert_eq!(git.resolve(reference).unwrap(), commit);
++        assert_eq!(git.resolve("HEAD").unwrap(), base);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn definitions_refuse_unauthorized_invalid_or_unsafe_contexts() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        let draft = create(&panel);
++        for (request, person) in [("signed-out", Host { enabled: true, ..Host::default() }),
++            ("disabled", Host { enabled: false, ..host() })] {
++            panel.submit_create(&person, &context, request, draft.clone());
++            assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        }
++        let mut invalid = draft.clone();
++        invalid.title = " ".repeat(201) + "title";
++        panel.submit_create(&host(), &context, "oversize", invalid);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        let mut invalid = draft.clone();
++        invalid.description = "no\0".into();
++        panel.submit_create(&host(), &context, "nul", invalid);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        git.text(&["config", "filter.fixture.smudge", "cat"]).unwrap();
++        panel.submit_create(&host(), &context, "unsafe-config", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert!(panel.refresh(&context));
++        let blocked = view(&panel);
++        assert!(blocked["createBase"].is_null());
++        assert!(blocked["definitionAdmissionError"].as_str().unwrap_or_default().contains("filter.fixture.smudge"));
++        git.text(&["config", "--unset", "filter.fixture.smudge"]).unwrap();
++        assert!(panel.refresh(&context));
++        assert!(view(&panel)["definitionAdmissionError"].is_null());
++        git.text(&["config", "remote.test.promisor", "true"]).unwrap();
++        panel.submit_create(&host(), &context, "partial-clone", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        git.text(&["config", "--unset", "remote.test.promisor"]).unwrap();
++        std::fs::write(git.git_dir().join("MERGE_HEAD"), git.resolve("HEAD").unwrap()).unwrap();
++        panel.submit_create(&host(), &context, "merge-in-progress", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        std::fs::remove_file(git.git_dir().join("MERGE_HEAD")).unwrap();
++        panel.observe(None);
++        panel.observe(Some(&root));
++        panel.submit_create(&host(), &context, "former-panel", draft);
++        assert!(view(&panel)["definitionReceipt"].is_null());
++        assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn edit_refuses_checked_out_symbolic_divergent_and_fetched_only_targets() {
++        let (root, _) = project();
++        let git = Git::open(&root).unwrap();
++        let mut panel = Panel::default();
++        panel.observe(Some(&root));
++        let context = panel.context();
++        panel.submit_create(&host(), &context, "create", create(&panel));
++        let receipt = view(&panel)["definitionReceipt"].clone();
++        assert_eq!(receipt["status"], "recorded");
++        let id = receipt["item"].as_str().unwrap();
++        let reference = receipt["reference"].as_str().unwrap();
++        let tip = receipt["commit"].as_str().unwrap();
++        let draft = edit(&panel, id);
++        let linked = root.with_extension("definition-owner");
++        git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), reference.trim_start_matches("refs/heads/")]).unwrap();
++        panel.submit_edit(&host(), &context, "linked", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert_eq!(git.resolve(reference).unwrap(), tip);
++        git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
++        git.text(&["switch", reference.trim_start_matches("refs/heads/")]).unwrap();
++        panel.submit_edit(&host(), &context, "current", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert_eq!(git.resolve(reference).unwrap(), tip);
++        git.text(&["switch", "main"]).unwrap();
++        let fetched = format!("refs/remotes/fixture/task/{id}");
++        let other = git.commit_object(&git.commit_tree(tip).unwrap(), &[tip.into()], "remote move").unwrap();
++        git.text(&["update-ref", &fetched, &other]).unwrap();
++        panel.submit_edit(&host(), &context, "divergent", draft.clone());
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert_eq!(git.resolve(reference).unwrap(), tip);
++        assert!(panel.refresh(&context));
++        assert!(view(&panel)["detail"]["editTarget"].is_null());
++        git.text(&["update-ref", &fetched, tip, &other]).unwrap();
++        assert!(panel.refresh(&context));
++        assert_eq!(view(&panel)["detail"]["editTarget"], json!(DefinitionPin { reference: reference.into(), tip: tip.into() }));
++        git.text(&["update-ref", "-d", reference, tip]).unwrap();
++        git.text(&["symbolic-ref", reference, &fetched]).unwrap();
++        panel.submit_edit(&host(), &context, "alias", draft);
++        assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
++        assert!(panel.refresh(&context));
++        assert!(view(&panel)["detail"]["editTarget"].is_null());
++        assert_eq!(git.text(&["symbolic-ref", reference]).unwrap(), fetched);
++        git.text(&["symbolic-ref", "--delete", reference]).unwrap();
++        assert!(panel.refresh(&context));
++        assert!(view(&panel)["detail"]["editTarget"].is_null());
++        assert!(view(&panel)["detail"]["definition"].is_object());
++        assert_eq!(git.resolve(&fetched).unwrap(), tip);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
++
+ #[test]
+ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 44b8ceb..f3afc59 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -1169,6 +1169,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
++            "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+     }
+@@ -1531,6 +1532,27 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+             }
+             result
+         }
++        "ticket_work_items_create" | "ticket_work_items_edit" => {
++            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
++            let context = field("context");
++            if app.tickets.work_items.snapshot().is_none() || app.tickets.work_items.context() != context {
++                return Ok(()); // Delayed IPC from a different activation.
++            }
++            let signed_in_host = app.account.is_installed();
++            if signed_in_host {
++                pass_host(app);
++            }
++            // The browser/test host must never substitute an identity for an absent native port.
++            let unavailable = tickets::Host::default();
++            let host = if signed_in_host { &app.tickets.host } else { &unavailable };
++            let panel = &mut app.tickets.work_items;
++            let draft = action.get("draft").cloned().unwrap_or_default();
++            if kind == "ticket_work_items_create" {
++                serde_json::from_value(draft).map(|draft| panel.submit_create(host, context, field("request"), draft))
++            } else {
++                serde_json::from_value(draft).map(|draft| panel.submit_edit(host, context, field("request"), draft))
++            }.map_err(|error| format!("invalid Work Item definition draft: {error}"))
++        }
+         "ticket_work_items_comment" if app.account.is_installed() => {
+             // Re-read the native signed-in identity at dispatch. No account,
+             // ref, or file path is accepted from the embedded page.
+@@ -2006,6 +2028,30 @@ fn show_parts(app: &mut SolveApp, id: &str) {
+ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+     [
+         ("workItemsTitle", "ui.work_items_title"),
++        ("workItemsNew", "ui.work_items_new"),
++        ("workItemsEdit", "ui.work_items_edit"),
++        ("workItemsCreate", "ui.work_items_create"),
++        ("workItemsSave", "ui.work_items_save"),
++        ("workItemsKind", "ui.work_items_kind"),
++        ("workItemsKindGoal", "ui.work_items_kind_goal"),
++        ("workItemsKindTicket", "ui.work_items_kind_ticket"),
++        ("workItemsKindRequirement", "ui.work_items_kind_requirement"),
++        ("workItemsKindDecision", "ui.work_items_kind_decision"),
++        ("workItemsDescription", "ui.work_items_description"),
++        ("workItemsBase", "ui.work_items_base"),
++        ("workItemsEditTarget", "ui.work_items_edit_target"),
++        ("workItemsUpdatedPin", "ui.work_items_updated_pin"),
++        ("workItemsUseUpdated", "ui.work_items_use_updated"),
++        ("workItemsDefStale", "ui.work_items_def_stale"),
++        ("workItemsDefExclusive", "ui.work_items_def_exclusive"),
++        ("workItemsDefRecording", "ui.work_items_def_recording"),
++        ("workItemsDefRecorded", "ui.work_items_def_recorded"),
++        ("workItemsDefAdmission", "ui.work_items_def_admission"),
++        ("workItemsDefRefused", "ui.work_items_def_refused"),
++        ("workItemsDefUncertain", "ui.work_items_def_uncertain"),
++        ("workItemsDefMissingReceipt", "ui.work_items_def_missing_receipt"),
++        ("workItemsDefNativeDetail", "ui.work_items_def_native_detail"),
++        ("workItemsDefRetainedDraft", "ui.work_items_def_retained_draft"),
+         ("workItemsRefresh", "ui.work_items_refresh"),
+         ("workItemsReadOnly", "ui.work_items_read_only"),
+         ("workItemsEmpty", "ui.work_items_empty"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 0a4e59d..7e983cf 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -257,6 +257,8 @@
+     "src/tickets/GoalView.tsx",
+     "src/tickets/TicketView.tsx",
+     "src/tickets/View.tsx",
++    "src/tickets/WorkItemDefinitionForm.tsx",
++    "src/tickets/WorkItemDefinitionMessages.tsx",
+     "src/tickets/WorkItemsComparisonView.tsx",
+     "src/tickets/WorkItemsView.tsx",
+     "src/tickets/icons.tsx",
+@@ -1534,8 +1536,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1887372,
+-      "sha256": "78856e2f1d0003b79fcd75ba1cb5621c15332ac1e203d8eca4892936c7045817"
++      "bytes": 1895978,
++      "sha256": "14b4828274cc20f3c0f5b4888380a1aa71ef7994a4ca5c30af61a3fbfa5ae17a"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index fd8b8f7..d24e155 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -490,6 +490,12 @@ export type TicketStringKey =
+   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
+   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
+   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty'
++  | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
++  | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
++  | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
++  | 'workItemsDefStale' | 'workItemsDefExclusive' | 'workItemsDefRecording' | 'workItemsDefRecorded'
++  | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
++  | 'workItemsDefNativeDetail' | 'workItemsDefRetainedDraft'
+   | 'workItemsRepair' | 'workItemsDivergent' | 'workItemsLocations' | 'workItemsUnverified'
+   | 'workItemsSubmitComment' | 'workItemsCommentStale' | 'workItemsCommentRecorded' | 'workItemsCommentRecording'
+   | 'workItemsCommentRecovery' | 'workItemsCommentUncertain' | 'workItemsOrphanDraft' | 'workItemsCopyDraft'
+@@ -509,11 +515,23 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ 
+ interface WorkItemLocation { reference: string; tip: string; error: string | null }
+ 
++export interface WorkItemDefinitionPin { reference: string; tip: string }
++export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
++interface WorkItemDefinitionText { title: string; description: string }
++interface WorkItemPublication { item: string; reference: string; commit: string }
++export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
++  | ({ status: 'recorded' } & WorkItemPublication)
++  | ({ status: 'uncertain'; error: string } & WorkItemPublication)
++  | { status: 'stale' }
++  | { status: 'refused'; error: string }
++);
++
+ export interface WorkItemsSnapshot {
+   context: string;
+   items: { id: string; key: string | null; title: string | null; kind: string | null; divergent: boolean; locations: WorkItemLocation[] }[];
+   detail: {
+     id: string;
++    editTarget?: WorkItemDefinitionPin | null;
+     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
+     events: { type: string; actor: string; text?: string; provenance?: string }[];
+     locations: WorkItemLocation[];
+@@ -522,6 +540,9 @@ export interface WorkItemsSnapshot {
+     error: string | null;
+   } | null;
+   error: string | null;
++  createBase?: WorkItemDefinitionPin | null;
++  definitionAdmissionError?: string | null;
++  definitionReceipt?: WorkItemDefinitionReceipt | null;
+   comparison?: WorkItemsComparison | null;
+   comparisonError?: string | null;
+   comment?: ({ request: string; item?: string } & (
+@@ -557,7 +578,9 @@ interface WorkItemsReviewFile { path: string; mode: string; object: string | nul
+ 
+ type WorkItemsPanelAction =
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
++  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string; ask?: number }
++  | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
++  | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
+   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
+   | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
+@@ -685,7 +708,7 @@ let latest: TicketsState | null = null;
+ const ANSWER_WAIT_MS = 10_000;
+ 
+ /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
+-export function ask(action: TicketAction, then?: (ok: boolean) => void) {
++export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+   asked += 1;
+   const number = asked;
+   if (then) {
+@@ -717,9 +740,11 @@ export function useAssistant(): PageState | null {
+   const [state, setState] = useState<PageState | null>(null);
+   useEffect(() => {
+     window.__assistantHost = { state: next => setState(current => {
+-      if (current?.view === 'tickets' && next.view === 'tickets'
+-        && current.workItemsContext && next.workItemsContext
+-        && BigInt(next.workItemsContext) < BigInt(current.workItemsContext)) return current;
++      if (current && 'view' in current && 'view' in next) {
++        const active = current.workItemsContext ?? current.workItems?.context;
++        const incoming = next.workItemsContext ?? next.workItems?.context;
++        if (active && incoming && BigInt(incoming) < BigInt(active)) return current;
++      }
+       return next;
+     }) };
+     post({ type: 'ready' });
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 50e90cd..99d7b2d 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -111,6 +111,8 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
+ }
+ 
+ export function Tickets({ state }: { state: TicketsState }) {
++  // Each state the host pushes answers the requests it was pushed for.
++  useEffect(() => hear(state), [state]);
+   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+@@ -123,8 +125,6 @@ function LegacyTickets({ state }: { state: TicketsState }) {
+   const ticket = state.selected ? tickets.find(candidate => candidate.id === state.selected) : undefined;
+   const goal = !ticket && state.goal ? state.goals?.find(candidate => candidate.id === state.goal) : undefined;
+   const large = Boolean((ticket || goal) && state.expanded);
+-  // Each state the host pushes answers the requests it was pushed for.
+-  useEffect(() => hear(state), [state]);
+   return (
+     // Large, the page lies over the app's own window, which the dimmed surround lets through.
+     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 69b0c72..9f81b20 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -1,12 +1,15 @@
+-import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+-import { useEffect, useRef, useState } from 'react';
++import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
++import { useCallback, useEffect, useRef, useState } from 'react';
+ import { post } from '../host';
+-import type { TicketsState, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
++import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { WorkItemsComparisonView } from './WorkItemsComparisonView';
++import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
++import type { DefinitionEditor } from './WorkItemDefinitionForm';
++import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+@@ -33,11 +36,30 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
+   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
+   const [refreshing, setRefreshing] = useState(false);
++  const [editor, setEditor] = useState<DefinitionEditor | null>(null);
++  const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
++  const newDefinition = useRef<HTMLElement>(null);
++  const editDefinition = useRef<HTMLElement>(null);
++  const refreshButton = useRef<HTMLElement>(null);
++  const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
++  const canWrite = canComment && !view.definitionAdmissionError;
++  const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
++    returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
++    setRecorded(receipt ?? null);
++    setEditor(null);
++  }, [editor]);
+   const reply = submitted?.request === view.comment?.request ? view.comment : null;
+   const waiting = submitted !== null && !reply;
+   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
+   const draft = detailId ? drafts.get(detailId) ?? '' : '';
+   const updateDraft = (id: string, text: string) => setDrafts(current => new Map(current).set(id, text));
++  useEffect(() => {
++    const target = returnFromDefinition.current;
++    if (editor || !target) return;
++    const preferred = target === 'recorded' ? heading.current : target === 'create' ? newDefinition.current : editDefinition.current;
++    (preferred && !preferred.matches(':disabled') ? preferred : refreshButton.current)?.focus();
++    returnFromDefinition.current = null;
++  }, [editor]);
+   useEffect(() => {
+     if (submitted && reply?.status === 'recorded') {
+       setDrafts(current => current.get(submitted.id) === submitted.text
+@@ -79,24 +101,32 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+       returnToComparison.current = null;
+     }
+   }, [view.comparison?.id]);
+-  if (view.comparison) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
++  if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+   const error = view.error ?? detail?.error;
+   const links = detail?.definition?.links ?? [];
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+-        {detail ? (
++        {detail && !editor ? (
+           <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+-        <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
++        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
+           {words.workItemsRefresh}
+-        </Button>
++        </Button>}
+       </header>
+       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+         {error && <Notice variant="destructive"><Notice.Message>{error}</Notice.Message></Notice>}
++        {view.definitionAdmissionError && <DefinitionNotice words={words} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
++        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite} onClose={closeDefinition} /> : <>
++        {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
++          <p>{words.workItemsDefRecorded}</p>
++          <p className="break-all font-mono text-xs">{recorded.item}</p>
++          <p className="break-all font-mono text-xs">{recorded.reference}</p>
++          <p className="break-all font-mono text-xs">{recorded.commit}</p>
++        </div>}
+         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
+         {view.comparisonError && <Notice variant="destructive"><Notice.Message>{view.comparisonError}</Notice.Message></Notice>}
+         {reply?.status === 'recorded' && (
+@@ -115,6 +145,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+           </section>
+         ))}
+         {!detail ? (
++          <>
++          {canWrite && view.createBase && (
++            <Button ref={newDefinition} className="mb-3" size="sm" variant="primary" icon={<Plus />}
++              disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
++                if (!view.createBase) return;
++                setRecorded(null);
++                setEditor({ operation: 'create', pin: view.createBase });
++              }}>{words.workItemsNew}</Button>
++          )}
+           <ul className="divide-y divide-border">
+             {!items.length && !error && <li className="text-sm text-muted-foreground">{words.workItemsEmpty}</li>}
+             {items.map(row => {
+@@ -136,14 +175,24 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+               );
+             })}
+           </ul>
++          </>
+         ) : (
+           <article className="space-y-4">
+-            <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>
++            {(!canWrite || !detail.editTarget || !detail.definition) &&
++              <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
+             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
+             </h1>
+             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
++            {canWrite && detail.editTarget && detail.definition && (
++              <Button ref={editDefinition} size="sm" variant="ghost" disabled={waiting || reply?.status === 'uncertain'} onClick={() => {
++                if (!detail.editTarget || !detail.definition) return;
++                setRecorded(null);
++                setEditor({ operation: 'edit', item: detail.id, pin: detail.editTarget,
++                  title: detail.definition.title, description: detail.definition.description ?? '' });
++              }}>{words.workItemsEdit}</Button>
++            )}
+             {canComment && !!detail.deliveryTargets?.length && (
+               <div className="space-y-2 rounded-md border border-border p-2">
+                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
+@@ -211,6 +260,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+             </form>}
+           </article>
+         )}
++        </>}
+       </div>
+     </div>
+   );
+diff --git a/desktop/assets/locales/pending/work-items-definition.json b/desktop/assets/locales/pending/work-items-definition.json
+new file mode 100644
+index 0000000..7ce704b
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-definition.json
+@@ -0,0 +1,54 @@
++{
++  "en": {
++    "ui.work_items_new": "New Work Item",
++    "ui.work_items_edit": "Edit definition",
++    "ui.work_items_create": "Create Work Item",
++    "ui.work_items_save": "Save definition",
++    "ui.work_items_kind": "Kind",
++    "ui.work_items_kind_goal": "Goal",
++    "ui.work_items_kind_ticket": "Ticket",
++    "ui.work_items_kind_requirement": "Requirement",
++    "ui.work_items_kind_decision": "Decision",
++    "ui.work_items_description": "Description",
++    "ui.work_items_base": "Draft base",
++    "ui.work_items_edit_target": "Draft target",
++    "ui.work_items_updated_pin": "Version from Refresh",
++    "ui.work_items_use_updated": "Use updated version",
++    "ui.work_items_def_stale": "The draft’s version is no longer current. Refresh locally, review the versions, then choose whether to use the updated version. Your draft is unchanged.",
++    "ui.work_items_def_exclusive": "Only write with exclusive editing access to this repository. Stop other Git operations, including those in other worktrees, before submitting.",
++    "ui.work_items_def_recording": "Recording definition…",
++    "ui.work_items_def_recorded": "Work Item definition recorded locally.",
++    "ui.work_items_def_admission": "Definition changes are unavailable. Resolve the issue below, then use Refresh to check again.",
++    "ui.work_items_def_refused": "The definition was not recorded. Resolve the issue, then submit again when ready. Your draft is unchanged.",
++    "ui.work_items_def_uncertain": "Could not verify whether the definition was recorded. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.",
++    "ui.work_items_def_missing_receipt": "No recording result was received. Use Refresh to check the local branch, or copy your draft for safekeeping. Do not submit again.",
++    "ui.work_items_def_native_detail": "Native detail",
++    "ui.work_items_def_retained_draft": "Retained draft"
++  },
++  "zh": {
++    "ui.work_items_new": "新建工作项",
++    "ui.work_items_edit": "编辑定义",
++    "ui.work_items_create": "创建工作项",
++    "ui.work_items_save": "保存定义",
++    "ui.work_items_kind": "类型",
++    "ui.work_items_kind_goal": "目标",
++    "ui.work_items_kind_ticket": "任务",
++    "ui.work_items_kind_requirement": "需求",
++    "ui.work_items_kind_decision": "决策",
++    "ui.work_items_description": "描述",
++    "ui.work_items_base": "草稿基准",
++    "ui.work_items_edit_target": "草稿目标",
++    "ui.work_items_updated_pin": "刷新后读取的版本",
++    "ui.work_items_use_updated": "使用更新后的版本",
++    "ui.work_items_def_stale": "草稿所用的版本已不是当前版本。请先刷新本地数据，对比版本，再决定是否使用更新后的版本。草稿内容未变。",
++    "ui.work_items_def_exclusive": "请仅在独占此仓库的编辑权时写入。提交前请停止其他 Git 操作，包括其他工作树中的操作。",
++    "ui.work_items_def_recording": "正在记录定义…",
++    "ui.work_items_def_recorded": "工作项定义已记录到本地。",
++    "ui.work_items_def_admission": "暂时无法修改定义。请解决下方问题，再点击“刷新”重新检查。",
++    "ui.work_items_def_refused": "定义未记录。请解决下方问题，准备好后再提交。草稿内容未变。",
++    "ui.work_items_def_uncertain": "无法确认定义是否已记录。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。",
++    "ui.work_items_def_missing_receipt": "未收到记录结果。请点击“刷新”检查本地分支，或复制草稿以便保留。不要再次提交。",
++    "ui.work_items_def_native_detail": "本机诊断详情",
++    "ui.work_items_def_retained_draft": "保留的草稿"
++  }
++}
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+new file mode 100644
+index 0000000..99740b6
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -0,0 +1,446 @@
++//! Definition writes dedicated to the native Tickets host.
++
++use std::collections::BTreeMap;
++
++use serde::{Deserialize, Serialize};
++use serde_json::value::{RawValue, to_raw_value};
++use sha2::{Digest, Sha256};
++
++use crate::project::tickets::{Host, MAX_TEXT, MAX_TITLE};
++
++use super::{
++    ActionError, Discovery, Git, GitError, Item, Lock, WorkItems, WorkItemsError, action, format,
++    git::{DefinitionRefError, RefUpdate, Version},
++};
++
++// We read each acknowledgement while stdin is still open. Git 2.34.0's
++// release notes record the update-ref --stdin flush/deadlock fix. One-shot
++// writers and readers don't need this feature-specific floor.
++const MIN_TRANSACTION_GIT: Version = Version(2, 34, 0);
++
++#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct DefinitionPin {
++    pub reference: String,
++    pub tip: String,
++}
++
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum DefinitionKind {
++    Goal,
++    Ticket,
++    Requirement,
++    Decision,
++}
++
++impl DefinitionKind {
++    fn as_str(self) -> &'static str {
++        match self {
++            Self::Goal => "goal",
++            Self::Ticket => "ticket",
++            Self::Requirement => "requirement",
++            Self::Decision => "decision",
++        }
++    }
++}
++
++#[derive(Clone, Debug, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct CreateDefinition {
++    pub base: DefinitionPin,
++    pub kind: DefinitionKind,
++    pub title: String,
++    pub description: String,
++}
++
++#[derive(Clone, Debug, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct EditDefinition {
++    pub item: String,
++    pub target: DefinitionPin,
++    pub title: String,
++    pub description: String,
++}
++
++#[derive(Clone, Serialize)]
++pub struct DefinitionReceipt {
++    pub request: String,
++    pub operation: DefinitionOperation,
++    #[serde(flatten)]
++    pub result: DefinitionResult,
++}
++
++#[derive(Clone, Copy, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum DefinitionOperation {
++    Create,
++    Edit,
++}
++
++#[derive(Clone, Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum DefinitionResult {
++    Recorded { item: String, reference: String, commit: String },
++    Stale,
++    Refused { error: String },
++    Uncertain {
++        #[serde(flatten)]
++        publication: PublicationEvidence,
++        error: String,
++    },
++}
++
++impl DefinitionResult {
++    pub(super) fn refused(error: impl Into<String>) -> Self {
++        Self::Refused { error: error.into() }
++    }
++
++    pub(super) fn reconcile(&mut self, git: &Git) {
++        if let Self::Uncertain { publication, .. } = self
++            && publication.is_exact_tip(git)
++        {
++            *self = publication.recorded();
++        }
++    }
++}
++
++/// A candidate prepared and verified before Git was asked to publish it.
++#[derive(Clone, Serialize)]
++pub struct PublicationEvidence {
++    pub(super) item: String,
++    pub(super) reference: String,
++    pub(super) commit: String,
++    #[serde(skip)]
++    pub(super) parent: String,
++    #[serde(skip)]
++    pub(super) blob: String,
++}
++
++impl PublicationEvidence {
++    fn is_exact_tip(&self, git: &Git) -> bool {
++        // The candidate's sole change was verified before sending commit.
++        // Verify the exact direct ref, not just an equivalent tree or blob
++        // on another commit (nor an alias that now resolves to this commit).
++        let expected = format!("{}\0{}\0", self.reference, self.commit);
++        git.text(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", &self.reference])
++            .is_ok_and(|target| target == expected)
++            && git.parents(&self.commit).is_ok_and(|parents| parents == [self.parent.as_str()])
++            && git.tree_entry(&self.commit, &Item::path(&self.item))
++                .is_ok_and(|entry| entry.is_some_and(|(mode, blob)| mode == "100644" && blob == self.blob))
++    }
++
++    fn recorded(&self) -> DefinitionResult {
++        DefinitionResult::Recorded { item: self.item.clone(), reference: self.reference.clone(), commit: self.commit.clone() }
++    }
++}
++
++pub(super) fn finish_publication(
++    git: &Git, publication: PublicationEvidence, result: Result<(), DefinitionRefError>,
++) -> DefinitionResult {
++    let error = match result {
++        Err(DefinitionRefError::BeforeCommit(error)) => return DefinitionResult::refused(error.to_string()),
++        Err(DefinitionRefError::PossiblyCommitted(error)) => format!("{error}; refresh to verify the local branch before retrying"),
++        Ok(()) if publication.is_exact_tip(git) => return publication.recorded(),
++        Ok(()) => "Git acknowledged publication, but the exact local definition could not be verified; refresh before retrying".into(),
++    };
++    DefinitionResult::Uncertain { publication, error }
++}
++
++#[derive(Serialize)]
++#[serde(tag = "operation", rename_all = "snake_case")]
++pub(super) enum Request {
++    Create(CreateDefinition),
++    Edit(EditDefinition),
++}
++
++impl Request {
++    pub(super) fn operation(&self) -> DefinitionOperation {
++        match self {
++            Self::Create(_) => DefinitionOperation::Create,
++            Self::Edit(_) => DefinitionOperation::Edit,
++        }
++    }
++
++    pub(super) fn pin(&self) -> &DefinitionPin {
++        match self {
++            Self::Create(draft) => &draft.base,
++            Self::Edit(draft) => &draft.target,
++        }
++    }
++
++    fn text(&self) -> (&str, &str) {
++        match self {
++            Self::Create(draft) => (&draft.title, &draft.description),
++            Self::Edit(draft) => (&draft.title, &draft.description),
++        }
++    }
++
++    pub(super) fn fingerprint(&self, actor: &str) -> Result<[u8; 32], String> {
++        let (title, description) = self.text();
++        if title.len() > MAX_TITLE * 4 || title.chars().count() > MAX_TITLE
++            || title.trim().is_empty() || title.chars().any(char::is_control)
++        {
++            return Err(format!("a title must be one nonempty line of up to {MAX_TITLE} characters"));
++        }
++        if description.len() > MAX_TEXT * 4 || description.chars().count() > MAX_TEXT
++            || description.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
++        {
++            return Err(format!("a description can contain up to {MAX_TEXT} characters and no control codes"));
++        }
++        let pin = self.pin();
++        if pin.reference.len() > 1024 || !pin.reference.starts_with("refs/heads/")
++            || !matches!(pin.tip.len(), 40 | 64) || !pin.tip.bytes().all(|byte| byte.is_ascii_hexdigit())
++        {
++            return Err("a local branch and full commit ID are required".into());
++        }
++        if let Self::Edit(draft) = self
++            && (draft.item.len() > 128 || format::safe_id(&draft.item).is_err())
++        {
++            return Err("a valid Work Item ID is required".into());
++        }
++        let bytes = serde_json::to_vec(&(actor, self)).map_err(|error| error.to_string())?;
++        Ok(Sha256::digest(bytes).into())
++    }
++}
++
++pub(super) fn actor(host: &Host) -> Result<&str, &'static str> {
++    let actor = host.account.as_ref().filter(|_| host.enabled).map(|person| person.account.trim());
++    actor.filter(|actor| !actor.is_empty() && actor.len() <= 1024 && !actor.chars().any(char::is_control))
++        .ok_or("sign in to record a Work Item definition")
++}
++
++fn refused(error: impl Into<String>) -> WorkItemsError {
++    ActionError::Verification(error.into()).into()
++}
++
++fn symbolic_target(git: &Git, name: &str) -> Result<Option<String>, GitError> {
++    let output = git.output(&["symbolic-ref", "--quiet", "--no-recurse", name])?;
++    match output.status.code() {
++        Some(0) => String::from_utf8(output.stdout).map(|value| Some(value.trim_end_matches(['\r', '\n']).into()))
++            .map_err(|_| GitError::Repository("the symbolic Git reference is not UTF-8".into())),
++        Some(1) => Ok(None),
++        _ => Err(GitError::Repository(format!("could not inspect Git reference `{name}`"))),
++    }
++}
++
++fn require_transaction_git(version: Version) -> Result<(), WorkItemsError> {
++    if version < MIN_TRANSACTION_GIT {
++        return Err(refused(format!("recording definitions requires Git {MIN_TRANSACTION_GIT} or newer")));
++    }
++    Ok(())
++}
++
++pub(super) fn available(git: &Git) -> Result<(), WorkItemsError> {
++    require_transaction_git(git.version())?;
++    if git.is_partial_clone()? {
++        return Err(refused("recording definitions requires a complete local repository, not a partial clone"));
++    }
++    let unsafe_config = git.unsafe_configuration()?;
++    if !unsafe_config.is_empty() {
++        return Err(ActionError::UnsafeConfiguration(unsafe_config).into());
++    }
++    action::require_no_publication_hooks(git)?;
++    if action::checkout_operation_active(git)? {
++        return Err(refused("finish the in-progress Git operation before recording a definition"));
++    }
++    Ok(())
++}
++
++pub(super) fn create_base(git: &Git) -> Result<Option<DefinitionPin>, GitError> {
++    let Some(reference) = symbolic_target(git, "HEAD")? else { return Ok(None) };
++    if !reference.starts_with("refs/heads/") || symbolic_target(git, &reference)?.is_some() {
++        return Ok(None);
++    }
++    let Some(tip) = git.ref_target(&reference)? else { return Ok(None) };
++    if git.object_kind(&tip)?.as_deref() != Some("commit") {
++        return Ok(None);
++    }
++    Ok(Some(DefinitionPin { reference, tip }))
++}
++
++pub(super) fn edit_target(git: &Git, discovery: &Discovery) -> Result<Option<DefinitionPin>, WorkItemsError> {
++    let reference = WorkItems::task_ref_for(&discovery.id);
++    let Some(local) = discovery.found.iter().find(|found| found.ref_name == reference
++        && found.item.as_ref().is_some_and(Item::editable)) else { return Ok(None) };
++    if discovery.divergent() || discovery.found.iter().any(|found| found.error.is_some()) {
++        return Ok(None);
++    }
++    for found in &discovery.found {
++        if symbolic_target(git, &found.ref_name)?.is_some() {
++            return Ok(None);
++        }
++    }
++    if git.object_kind(&local.tip)?.as_deref() != Some("commit")
++        || !git.tree_entry(&local.tip, &Item::path(&discovery.id))?.is_some_and(|(mode, _)| mode == "100644")
++        || action::current_ref(git, &reference)
++    {
++        return Ok(None);
++    }
++    action::ensure_target_checkout(git, &reference)?;
++    Ok(Some(DefinitionPin { reference, tip: local.tip.clone() }))
++}
++
++fn verify_candidate(git: &Git, commit: &str, parent: &str, path: &str, bytes: &[u8]) -> Result<(), WorkItemsError> {
++    let changed = git.output(&["diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "-z", parent, commit])?;
++    if git.parents(commit)? != [parent]
++        || !changed.status.success() || changed.stdout.strip_suffix(b"\0") != Some(path.as_bytes())
++        || !git.tree_entry(commit, path)?.is_some_and(|(mode, _)| mode == "100644")
++        || git.blob(commit, path)?.as_deref() != Some(bytes)
++    {
++        return Err(refused("the prepared commit did not contain exactly the requested definition change"));
++    }
++    Ok(())
++}
++
++fn edit_bytes(git: &Git, id: &str, parent: &str, path: &str, title: &str, description: &str) -> Result<Vec<u8>, WorkItemsError> {
++    let original = git.blob(parent, path)?.ok_or_else(|| refused("no definition at the pinned revision"))?;
++    let item = format::parse_item(&original)?;
++    if item.id != id || !item.editable() {
++        return Err(refused("the pinned definition is not editable"));
++    }
++    if item.title == title && item.description == description {
++        return Err(refused("the title and description have not changed"));
++    }
++    // Patch the original document, not a reserialized Item: optional members
++    // can be explicitly present, and unrelated members must stay intact.
++    let mut document: BTreeMap<String, Box<RawValue>> =
++        serde_json::from_slice(&original).map_err(format::FormatError::from)?;
++    if item.title != title {
++        document.insert("title".into(), to_raw_value(title).map_err(format::FormatError::from)?);
++    }
++    if item.description != description {
++        document.insert("description".into(), to_raw_value(description).map_err(format::FormatError::from)?);
++    }
++    let mut bytes = serde_json::to_vec_pretty(&document).map_err(format::FormatError::from)?;
++    bytes.push(b'\n');
++    Ok(bytes)
++}
++
++pub(super) fn record(store: &WorkItems, actor: &str, request: &Request) -> Result<DefinitionResult, WorkItemsError> {
++    let git = store.git();
++    let _lock = Lock::acquire(git)?;
++    available(git)?;
++    action::require_no_unfinished_action(git)?;
++    let head = git.resolve("HEAD")?;
++    let pin = request.pin();
++    let parent = pin.tip.as_str();
++    let (title, description) = request.text();
++    let title = title.trim();
++    let (id, bytes, creates, message) = match request {
++        Request::Create(draft) => {
++            if head != parent || create_base(git)?.as_ref() != Some(pin) {
++                return Ok(DefinitionResult::Stale);
++            }
++            let id = format::new_id();
++            let discovered = store.discover()?;
++            if discovered.iter().any(|entry| entry.id == id) || git.tree_entry(parent, &Item::path(&id))?.is_some() {
++                return Err(refused("the new Work Item ID already exists"));
++            }
++            let keys = discovered.iter().flat_map(|entry| &entry.found)
++                .filter_map(|found| found.item.as_ref()?.key.clone()).collect::<Vec<_>>();
++            let kind = draft.kind.as_str();
++            let mut item = Item::new(id.clone(), kind, title.into());
++            item.key = Some(format::next_key(kind, &keys));
++            item.description = description.into();
++            (id, format::item_bytes(&item)?, true, "create")
++        }
++        Request::Edit(draft) => {
++            let canonical = WorkItems::task_ref_for(&draft.item);
++            if canonical != pin.reference || symbolic_target(git, &canonical)?.is_some() {
++                return Err(refused("only the canonical local task branch can be edited"));
++            }
++            match git.ref_target(&canonical)?.as_deref() {
++                Some(tip) if tip == parent => {},
++                Some(_) => return Ok(DefinitionResult::Stale),
++                None => return Err(refused("the local task branch does not exist")),
++            }
++            let discoveries = store.discover()?;
++            let target = discoveries.iter().find(|item| item.id == draft.item)
++                .map(|discovery| edit_target(git, discovery)).transpose()?.flatten();
++            if target.as_ref() != Some(pin) {
++                return Err(refused("select an unchecked-out local Work Item without conflicting versions or aliases"));
++            }
++            let bytes = edit_bytes(git, &draft.item, parent, &Item::path(&draft.item), title, description)?;
++            (draft.item.clone(), bytes, false, "edit")
++        }
++    };
++    let path = Item::path(&id);
++    let reference = WorkItems::task_ref_for(&id);
++    let tree = git.definition_tree(parent, &path, &bytes)?;
++    let message = format!("Work Items: {message} definition\n\nWork-Items-Actor: {actor}\n");
++    let commit = git.definition_commit(&tree, parent, &message)?;
++    verify_candidate(git, &commit, parent, &path, &bytes)?;
++    let blob = git.hash_blob(&bytes)?;
++    let update = RefUpdate {
++        name: reference.clone(), new: commit.clone(),
++        old: if creates { "0".repeat(parent.len()) } else { parent.into() },
++    };
++    let publish = publish_prepared(git, &update, &head, creates.then_some(pin));
++    if matches!(&publish, Err(DefinitionRefError::BeforeCommit(_)))
++        && ((creates && create_base(git).is_ok_and(|base| base.as_ref() != Some(pin)))
++            || (!creates && git.ref_target(&reference).is_ok_and(|tip| tip.as_deref().is_some_and(|tip| tip != parent))))
++    {
++        return Ok(DefinitionResult::Stale);
++    }
++    let evidence = PublicationEvidence { item: id, reference, commit, parent: parent.into(), blob };
++    Ok(finish_publication(git, evidence, publish))
++}
++
++fn publish_prepared(
++    git: &Git, update: &RefUpdate, head: &str, create_base: Option<&DefinitionPin>,
++) -> Result<(), DefinitionRefError> {
++    let reference = &update.name;
++    git.publish_definition_ref(update, head, || {
++        let refuse = |message: &str| GitError::Repository(message.into());
++        if symbolic_target(git, reference)?.is_some() {
++            return Err(refuse("the task ref is a symbolic alias"));
++        }
++        if let Some(pin) = create_base
++            && (symbolic_target(git, "HEAD")?.as_deref() != Some(&pin.reference)
++                || symbolic_target(git, &pin.reference)?.is_some())
++        {
++            return Err(refuse("the named base checkout changed before publication"));
++        }
++        available(git).map_err(|error| GitError::Repository(error.to_string()))?;
++        // As for task publish/deliver, require exclusive editing access:
++        // recheck registered worktrees now, but other Git clients can create
++        // or switch a linked checkout without taking our worktree's HEAD lock.
++        action::ensure_target_checkout(git, reference).map_err(|error| GitError::Repository(error.to_string()))?;
++        if action::current_ref(git, reference) {
++            return Err(refuse("switch off the task branch before editing its definition"));
++        }
++        Ok(())
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn definition_transaction_floor_is_independent_of_repository_read_support() {
++        let error = require_transaction_git(Version(2, 33, 9)).unwrap_err();
++        assert!(error.to_string().contains("requires Git 2.34.0 or newer"));
++        assert!(require_transaction_git(Version(2, 34, 0)).is_ok());
++    }
++
++    #[test]
++    fn prepared_definition_publication_rechecks_a_linked_owner_after_candidate_creation() {
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let name = "refs/heads/task/edit";
++        git.text(&["branch", "task/edit"]).unwrap();
++        action::ensure_target_checkout(&git, name).unwrap();
++        let candidate = git.commit_object(&git.commit_tree(&head).unwrap(), std::slice::from_ref(&head), "candidate").unwrap();
++        let update = RefUpdate { name: name.into(), new: candidate, old: head.clone() };
++        let linked = root.with_extension("late-linked");
++        git.text(&["worktree", "add", linked.to_str().unwrap(), "task/edit"]).unwrap();
++        let result = publish_prepared(&git, &update, &head, None);
++        assert!(matches!(result, Err(DefinitionRefError::BeforeCommit(error)) if error.to_string().contains("checked out in another worktree")));
++        assert_eq!(git.resolve(name).unwrap(), head);
++        git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+new file mode 100644
+index 0000000..4322e5e
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+@@ -0,0 +1,194 @@
++import { RefreshCw } from 'lucide-react';
++import { useEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { Notice } from '@/ds/components/Notice';
++import { Textarea } from '@/ds/components/Textarea';
++import { ask, lastTickets, post } from '../host';
++import type { TicketsState, WorkItemDefinitionKind, WorkItemDefinitionPin, WorkItemDefinitionReceipt, WorkItemsSnapshot } from '../host';
++import { DefinitionNotice } from './WorkItemDefinitionMessages';
++
++type Recorded = Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>;
++export type DefinitionEditor = { pin: WorkItemDefinitionPin } & (
++  | { operation: 'create' }
++  | { operation: 'edit'; item: string; title: string; description: string }
++);
++
++type Version = {
++  pin: WorkItemDefinitionPin;
++  definition?: { item: string; title: string; description: string };
++};
++
++function currentVersion(view: WorkItemsSnapshot, editor: DefinitionEditor): Version | null {
++  if (editor.operation === 'create') return view.createBase ? { pin: view.createBase } : null;
++  const detail = view.detail;
++  if (detail?.id !== editor.item || !detail.editTarget || detail.definition?.id !== editor.item) return null;
++  return { pin: detail.editTarget, definition: {
++    item: detail.id, title: detail.definition.title, description: detail.definition.description ?? '',
++  } };
++}
++
++function samePin(a: WorkItemDefinitionPin, b?: WorkItemDefinitionPin | null) {
++  return a.reference === b?.reference && a.tip === b?.tip;
++}
++
++function sameVersion(a: Version, b: Version | null) {
++  return samePin(a.pin, b?.pin) && a.definition?.item === b?.definition?.item
++    && a.definition?.title === b?.definition?.title && a.definition?.description === b?.definition?.description;
++}
++
++function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
++  return <dl className="space-y-1 rounded-md border border-border p-2">
++    <dt className="text-xs font-medium">{label}</dt>
++    <dd className="break-all font-mono text-xs">{pin.reference}</dd>
++    <dd className="break-all font-mono text-xs text-muted-foreground">{pin.tip}</dd>
++  </dl>;
++}
++
++export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose }: {
++  editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
++  onClose: (receipt?: Recorded) => void;
++}) {
++  const { context } = view;
++  const { operation } = editor;
++  const [pin, setPin] = useState(editor.pin);
++  const [title, setTitle] = useState(editor.operation === 'edit' ? editor.title : '');
++  const [description, setDescription] = useState(editor.operation === 'edit' ? editor.description : '');
++  const [kind, setKind] = useState<WorkItemDefinitionKind>('ticket');
++  const [reviewRequired, requireReview] = useState(false);
++  const [reviewed, setReviewed] = useState<Version | null>(null);
++  const [refreshing, setRefreshing] = useState(false);
++  const [request, setRequest] = useState<string | null>(null);
++  const [timedOut, setTimedOut] = useState(false);
++  const [lastReply, setLastReply] = useState<WorkItemDefinitionReceipt | null>(null);
++  const titleInput = useRef<HTMLInputElement>(null);
++  const live = currentVersion(view, editor);
++  const received = view.definitionReceipt;
++  const matched = received?.request === request && received.operation === operation ? received : null;
++  const reply = matched ?? lastReply;
++  const waiting = request !== null && !reply && !timedOut;
++  const missingReceipt = request !== null && !reply && timedOut;
++  const uncertain = reply?.status === 'uncertain' || missingReceipt;
++  const locked = waiting || uncertain;
++  const pinMoved = !samePin(pin, live?.pin);
++  const stale = reviewRequired || pinMoved || reply?.status === 'stale';
++  const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
++  const baseline = live?.definition;
++  const changed = operation === 'create' || !baseline || title.trim() !== baseline.title || description !== baseline.description;
++  const ready = writable && !locked && !refreshing && !stale && changed && !!title.trim();
++  const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
++  const candidate = stale && !reviewOutdated ? reviewed : null;
++
++  useEffect(() => { titleInput.current?.focus(); }, []);
++  useEffect(() => {
++    if (matched) setLastReply(matched);
++  }, [matched]);
++  useEffect(() => {
++    if (reply?.status === 'recorded') onClose(reply);
++  }, [reply, onClose]);
++  useEffect(() => {
++    if (pinMoved || reply?.status === 'stale') requireReview(true);
++    if (reviewOutdated) setReviewed(null);
++  }, [pinMoved, reply?.status, reviewOutdated]);
++  useEffect(() => {
++    if (!request) return;
++    const timer = window.setTimeout(() => setTimedOut(true), 10_000);
++    return () => window.clearTimeout(timer);
++  }, [request]);
++
++  const refresh = () => {
++    setRefreshing(true);
++    setReviewed(null);
++    ask({ type: 'ticket_work_items_refresh', context }, ok => {
++      setRefreshing(false);
++      const refreshed = lastTickets()?.workItems;
++      if (ok && refreshed?.context === context && !refreshed.comparison) {
++        setReviewed(currentVersion(refreshed, editor));
++      }
++    });
++  };
++  const useUpdated = () => {
++    if (!candidate || locked || refreshing || !writable) return;
++    setPin(candidate.pin);
++    setReviewed(null);
++    requireReview(false);
++    setRequest(null);
++    setLastReply(null);
++    titleInput.current?.focus();
++  };
++  const submit = () => {
++    if (!ready) return;
++    const next = `definition-${Date.now()}-${Math.random().toString(36).slice(2)}`;
++    setReviewed(null);
++    setRequest(next);
++    setLastReply(null);
++    setTimedOut(false);
++    const text = { title, description };
++    if (editor.operation === 'create') {
++      post({ type: 'ticket_work_items_create', context, request: next, draft: { base: pin, kind, ...text } });
++    } else {
++      post({ type: 'ticket_work_items_edit', context, request: next, draft: { item: editor.item, target: pin, ...text } });
++    }
++  };
++  const kinds = {
++    goal: words.workItemsKindGoal, ticket: words.workItemsKindTicket,
++    requirement: words.workItemsKindRequirement, decision: words.workItemsKindDecision,
++  };
++  return (
++    <form className="space-y-3 rounded-lg border border-border bg-card p-3" aria-labelledby="work-item-definition-heading"
++      onSubmit={event => { event.preventDefault(); submit(); }}>
++      <div className="flex flex-wrap items-center justify-between gap-2">
++        <h2 id="work-item-definition-heading" className="text-sm font-semibold">{operation === 'create' ? words.workItemsNew : words.workItemsEdit}</h2>
++        <Button type="button" size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || refreshing || !!view.comparison} onClick={refresh}>{words.workItemsRefresh}</Button>
++      </div>
++      <Notice variant="warning"><Notice.Message>{words.workItemsDefExclusive}</Notice.Message></Notice>
++      {editor.operation === 'edit' && <p className="break-all font-mono text-xs">{editor.item}</p>}
++      <Pin pin={pin} label={operation === 'create' ? words.workItemsBase : words.workItemsEditTarget} />
++      {stale && !locked && <p role="alert" className="text-sm">{words.workItemsDefStale}</p>}
++      {!locked && candidate && <section aria-label={words.workItemsUpdatedPin} className="space-y-2">
++        <Pin pin={candidate.pin} label={words.workItemsUpdatedPin} />
++        {candidate.definition && <dl className="space-y-1 rounded-md border border-border p-2 text-sm">
++          <dt className="font-medium">{words.fieldTitle}</dt>
++          <dd className="whitespace-pre-wrap break-words">{candidate.definition.title}</dd>
++          <dt className="font-medium">{words.workItemsDescription}</dt>
++          <dd className="whitespace-pre-wrap break-words">{candidate.definition.description || '—'}</dd>
++        </dl>}
++      </section>}
++      {waiting && <p role="status" className="text-sm">{words.workItemsDefRecording}</p>}
++      {missingReceipt && <DefinitionNotice words={words} summary="workItemsDefMissingReceipt" />}
++      {reply?.status === 'uncertain' && <DefinitionNotice words={words} summary="workItemsDefUncertain" detail={reply.error} />}
++      {reply?.status === 'refused' && <DefinitionNotice words={words} summary="workItemsDefRefused" detail={reply.error} />}
++      {operation === 'create' && <div className="space-y-1">
++        <label htmlFor="work-item-kind" className="block text-sm font-medium">{words.workItemsKind}</label>
++        <select id="work-item-kind" value={kind} disabled={locked}
++          className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
++          onChange={event => { const value = event.target.value as WorkItemDefinitionKind; if (Object.hasOwn(kinds, value)) setKind(value); }}>
++          {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
++        </select>
++      </div>}
++      <fieldset className="min-w-0 space-y-2">
++        <legend className="text-sm font-semibold">{words.workItemsDefRetainedDraft}</legend>
++        <div className="space-y-1">
++          <label htmlFor="work-item-title" className="block text-sm font-medium">{words.fieldTitle}</label>
++          <input ref={titleInput} id="work-item-title" value={title} readOnly={locked} maxLength={200} required
++            className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
++            onChange={event => setTitle(event.target.value)} />
++        </div>
++        <div className="space-y-1">
++          <label htmlFor="work-item-description" className="block text-sm font-medium">{words.workItemsDescription}</label>
++          <Textarea id="work-item-description" value={description} readOnly={locked} rows={4} maxLength={8000}
++            onChange={event => setDescription(event.target.value)} />
++        </div>
++      </fieldset>
++      <div className="flex flex-wrap gap-2">
++        {uncertain && <Button type="button" size="sm" variant="ghost" onClick={() => post({ type: 'copy', text: `${title}\n\n${description}` })}>
++          {words.workItemsCopyDraft}
++        </Button>}
++        {!locked && candidate && <Button type="button" size="sm" variant="ghost" disabled={!writable || refreshing} onClick={useUpdated}>
++          {words.workItemsUseUpdated}
++        </Button>}
++        <Button type="submit" size="sm" variant="primary" disabled={!ready}>{operation === 'create' ? words.workItemsCreate : words.workItemsSave}</Button>
++        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onClose()}>{words.cancel}</Button>
++      </div>
++    </form>
++  );
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionMessages.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionMessages.tsx
+new file mode 100644
+index 0000000..709048e
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionMessages.tsx
+@@ -0,0 +1,19 @@
++import { Notice } from '@/ds/components/Notice';
++import type { TicketsState } from '../host';
++
++// Use the native host's resolved catalog for guidance, not the raw language preference.
++export function DefinitionNotice({ words, summary, detail }: {
++  words: TicketsState['strings'];
++  summary: 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt';
++  detail?: string;
++}) {
++  return <Notice variant="destructive" role="alert">
++    <Notice.Message>
++      <p>{words[summary]}</p>
++      {detail && <dl className="space-y-1">
++        <dt className="text-xs font-medium">{words.workItemsDefNativeDetail}</dt>
++        <dd className="whitespace-pre-wrap break-words text-xs">{detail}</dd>
++      </dl>}
++    </Notice.Message>
++  </Notice>;
++}
+diff --git a/docs/superpowers/plans/2026-12-08-work-items-panel-definition.md b/docs/superpowers/plans/2026-12-08-work-items-panel-definition.md
+new file mode 100644
+index 0000000..50fb48d
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-08-work-items-panel-definition.md
+@@ -0,0 +1,12 @@
++# Native Work Item definitions implementation plan
++
++> For agentic workers: use subagent-driven development and test-driven development. Track each task independently.
++
++**Goal:** Wire local Work Item creation and basic definition editing into the existing Tickets panel (#98), following the accepted Docs `c84f637` task-list/detail contract.
++
++**Approach:** Use typed Tickets-only commands and the existing project Git writer primitives rather than opening Assistant/MCP dispatch or changing the persistence format. Create the definition on a new task ref from the explicitly displayed current local base. Edit only title and description in the pinned local definition, preserving stable ID, kind, key, links and extension fields. Keep checkout untouched in this slice; an already checked-out edit target is refused. No authorization mock in production; tests inject the existing project host fixture.
++
++- [x] **Transaction safeguards from review:** Require a Git version with the interactive transaction flush fix, show the reason when unavailable, lock the current checkout's `HEAD` during both writes, and recheck ownership under the prepared transaction. As with other local publication, require exclusive editing access to the repository; this does not reserve checkout state globally against external Git in another worktree. Treat a lost post-send acknowledgment as uncertain until explicit local Refresh verifies the exact commit; never retry it automatically.
++- [x] **Native:** Add red/green Git-facing tests for empty-list create, stable ID/ref and sole definition change, head/base movement rejection, edit preserving other fields, stale edit and authorization/context refusal. Use an expected-base ref transaction for create and expected-old transaction for edit under the writer lock. Use request/receipt handling that cannot replay a successful create or report success without verifying the intended bytes. Expose a pinned writable base and typed definition receipt on the panel snapshot, and do not resolve by ambiguous/fetched definitions for edits. Native review passed; 142 project tests passed and 6 were ignored on Linux with Git 2.55.0. The Git 2.34.0 floor was not exercised.
++- [ ] **Tickets:** Add dedicated native IPC and form; show kind on create (four existing kinds), title and description, displayed base/tip, explicit submission, and text result from the native receipt only. Refusal and refresh retain draft; no automatic retry, submit to another project/selection, or silent rebase. Keep create available with an empty list. Regenerate `dist` from the pin and cover browser fixture interactions.
++- [ ] **Delivery:** Run full project checks, MCP write holds, desktop check, bundle reproduction, browser fixture, attribution, and diff checks. Independent task and final diff reviews before pushing the draft; post exact evidence to #98. Real-window signed-in acceptance, history UI, goal closure, and final Docs pin are separate.

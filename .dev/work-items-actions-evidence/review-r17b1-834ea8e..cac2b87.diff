@@ -1,0 +1,2627 @@
+cac2b87f Update indexed working hashes
+2d1d6b74 Cover the undone delivery review refusal
+df7f214a Regenerate the Work Items page bundle
+c97a43d8 Lead the page Sign in action to the title-bar account panel
+29b40a88 Test the page Sign in action opening the account entry
+3c4e22d9 Refuse a review of a task whose delivery was undone
+551be858 Test refusing a review whose delivery was undone
+909dcd5f Say saved changes are not recorded when a write is refused
+439943b9 Test saved-changes refusals as unrecorded project changes
+7c0c4385 Say version history, not repository, in New Project
+6721be90 Test plain New Project plan rows without Git words
+ desktop/SOURCES.tsv                                |  14 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 104 ++++++++++++++
+ .../src/assistant_web/new_project_tests.rs         | 144 +++++++++++++++----
+ .../src/assistant_web/work_items_record_tests.rs   |  53 ++++++-
+ .../assets/locales/pending/work-items-project.json |  20 +--
+ .../assets/locales/pending/work-items-record.json  |   6 +-
+ desktop/crates/project/src/work_items/deliver.rs   | 152 +++++++++++++++++++--
+ desktop/crates/project/src/work_items/git.rs       |   4 +
+ desktop/crates/project/src/work_items/integrate.rs |  36 +++++
+ .../crates/project/src/work_items/panel_compare.rs |  11 ++
+ .../crates/project/src/work_items/panel_goal.rs    |  39 +++++-
+ .../project/src/work_items/panel_history_change.rs |  10 +-
+ desktop/crates/project/src/work_items/situation.rs |  51 ++++++-
+ desktop/crates/project/src/work_items/store.rs     |   6 +
+ desktop/crates/project/tests/page_error_summary.rs |  19 +--
+ desktop/crates/project/tests/work_items_git.rs     |  19 +--
+ desktop/crates/ui-egui/src/account/mod.rs          |   5 +-
+ desktop/crates/ui-egui/src/account/panel.rs        |  19 +++
+ desktop/crates/ui-egui/src/new_project_baseline.rs |  15 +-
+ desktop/crates/ui-egui/src/tickets.rs              |   8 +-
+ desktop/packages/assistant-web/dist/assistant.js   |  88 ++++++------
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   8 +-
+ .../assistant-web/src/tickets/ErrorNotice.tsx      |  24 ++--
+ .../packages/assistant-web/src/tickets/View.tsx    |  32 +++--
+ 25 files changed, 714 insertions(+), 177 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 20410cc5..382e8b36 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -315,21 +315,21 @@ assets/render/starter/materials/exports/SURF-048/normal_open_gl.png	608c68bac694
+ assets/render/starter/materials/exports/SURF-048/roughness.png	f4a2da8787a375b8fd2f68920fd9fb9b57cffa45938b57f3f9bc93891f13ffd9	f4a2da8787a375b8fd2f68920fd9fb9b57cffa45938b57f3f9bc93891f13ffd9	verbatim-private-asset	ATTRIBUTION.md row: MIT OR Apache-2.0; rights register D5 notice-only
+ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acbd0cfaeaf7374f5ac9acc64fb954bece13499	d71a4bb9a809d547c899800a5acbd0cfaeaf7374f5ac9acc64fb954bece13499	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original clean-room English appearance authoring data
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	f2e97374c8e314c37b977ee1eb01e0dc868a6fb28298b821a8e26e828fbb913c	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	2f8586afbf8a5a6d04702521a2f199ef8c0e271378a190d82866fd852d7674b8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+ crates/account-native/src/http.rs	bf1ebb166140137530c31bf7dce6174a2e20efe25defaae52f8fbf220f8609eb	83870b34093fd355e40ea71523b4c3040c5393427a46dafb68479edd05df6890	derived	Private desktop account migration: crates/account-native/src/http.rs; no Server or contract-vector payload
+ crates/account-native/src/identity.rs	d69fc85d8c674ccb3278dbfb36692624b9860d9bd658538131c6a0f53621d216	42c5045d45a042ea59df6079c50f6d5f382cbc4876ea54feb4377c70275fa220	derived	Private desktop account migration: crates/account-native/src/identity.rs; no Server or contract-vector payload
+@@ -356,22 +356,22 @@ crates/entitlement/src/budget.rs	83b7baa327afa6a78b691a4c4263e519777de067d030fc7
+ crates/entitlement/src/clock.rs	212f0ca9cebde608af893c4893e8c98fa8bb5dfcab2cc2c186259facb54f5d9b	212f0ca9cebde608af893c4893e8c98fa8bb5dfcab2cc2c186259facb54f5d9b	verbatim	Private desktop account migration: crates/engine/src/entitlement/clock.rs; no Server or contract-vector payload
+ crates/entitlement/src/gate.rs	b0a79b8a91c4af5c40064791005c7b5846c3e9c364614acf606901b6e5922bd8	57315eca71b0e745d82c8d58c59be1a8e338f3d8a7fe3449cb4a1b8f54babbfe	derived	Private desktop account migration: crates/engine/src/entitlement/gate.rs; no Server or contract-vector payload
+ crates/entitlement/src/lib.rs	ae17426b0f795346219e066c73be7fa1dbe3d7c01489245cfd086b29bc50e387	ae17426b0f795346219e066c73be7fa1dbe3d7c01489245cfd086b29bc50e387	verbatim	Private desktop account migration: crates/engine/src/entitlement/mod.rs; no Server or contract-vector payload
+ crates/entitlement/src/ports.rs	9cff2214c485d409fcef9617f769cbd28d1748541eb94041945bbb2cae6930e0	d1c57825011cddda7c9c4353029dc41809f55ff47b6f708d5e81759a51e5df9a	derived	Private desktop account migration: crates/engine/src/entitlement/ports.rs; no Server or contract-vector payload
+ crates/entitlement/src/tests.rs	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	verbatim	Private desktop account migration: crates/engine/src/entitlement/tests.rs; no Server or contract-vector payload
+ crates/entitlement/src/types.rs	fb465de8a6720800db334d9e68af699483c7730425be4a02c165cbd03a4463f8	f1784887475e92ac74ece96828c75e87fad1ae1d54cfd17ffb9dd141db9e693e	derived	Private desktop account migration: crates/engine/src/entitlement/types.rs; no Server or contract-vector payload
+ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec240300fe00fde4cc31	locally-authored	Private entitlement crate manifest; no frozen source counterpart
+ crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	b1cfca26854bfad059dc87b03260fe3d0b279a7d58cd78e07144bdb806598e18	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	7ec245ca76aedee0eccbf2c3238b2ab13d4e478abbd7982c0a1f431cbfa1be27	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	a8e8008ce2a5dc85c76f3a6a8e8c970cfaa21d21a3fb458dc529dbf8feeb5896	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	cfdea905157d18166c0e979686db19adb72246cecf07cd8a8653d2c7d4654288	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	5d705fbb830db29e97a0b8745e31f54f7dcabd1ded6ac37c408d2dfa8c9db240	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/acp.rs	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	9dd7a107ecf412c9b3733cbea39b839967b18af7d769159b65c4d17f3dbc8e81	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/agents.rs	5f54cd3438515aa97e4391016ff78ce7339dfe6160ed63b49a39149900def584	33bca39087051883c08e16b742ae3f5e0923ecb757c83b12516f68d4906d876f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/api_client.rs	c44c732380e9566bdea598eff52367156e4da491213e7690310b3c2917ee34ca	f47dd9df73cf167605315a45e04aa63399dcce814d5cc7730294f100ad0aa8f9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/ask_here.rs	9905666274850694385ce45392df14e1264bc0314343b807996974d3ad2ae2e1	8d111e29b1b78d4087bcad3b12a3f09518083a72dcee4440e0d4835e535a3ca2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/attach.rs	8db57008300beb3195ae1bc01471dbd82ce7ab753be78a268960f440b5f9c4f7	f624c18bd711b19f31959ae499ae4b7b4b29c5ea2242e5c2f9698653e18fc02d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/backend.rs	eb4a27f836ea806058eddf569e671ad14a2094fa74db67076e88e547e7b4d9ce	7dbdb73e1d3fefa8dcf05ee5ee6a96e2686188b6d50e6515a32295a81680d5c4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/connections.rs	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/context.rs	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/dfm_runtime.rs	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -629,21 +629,21 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	3668dd72792215f73eb5b741dc10493f6c406249bd894b33c2756f6a90fd7078	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d908d9145578eafcb7af5c001095e1ec22922dfb1525c1697b0e14e57d0a97f9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	e6488c8543b1a9e13631223fca39745e39eda9151aec13939c82b32421fc6ef9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	4f87863d5b5d216fa5e5a71a9a0f5403139f0bc9489f8d758ee6c65132608f88	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1237,23 +1237,23 @@ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476
+ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8ceabbcb83aa82db377bfe5b2685628e1a7ec57300	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	98cb6ec738ee8d046093ae87901a251aa69896bf2d350bbfc879c8f7321aca46	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	903a8e0a02dfc8ea84de6f27fc20fe179a5f5f853cd62c0520b36a45b51f8187	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-project.json	-	e784683696b04ba90a580d1df6b46f4866e65fd472e931f247954497ab75599d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	302db2f3038d13435fb11c21160321a35cffa1dfa766b645c47ca6fdc0967f32	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+@@ -1279,21 +1279,21 @@ assets/platforms/windows/solidcraft.en-us.wxl	9c3d28af73906d8166886cb74c150e0395
+ assets/icons/app/windows/exports/solidcraft.ico	a44030eba65bb79bca1fcbf49f75e6bd32e296454cee4d9637dd9df398f5160e	a44030eba65bb79bca1fcbf49f75e6bd32e296454cee4d9637dd9df398f5160e	verbatim	Private MSI source intake; SolidCraft artwork (MIT OR Apache-2.0); see packaging/windows/SOURCE-INTAKE.md
+ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9b99b101753c	d7af4b320430bc282d1559b36006487807cbac0db6a5eee0188e6fb33b6a1c96	derived	Historical PhotoCraft / SolidCraft contributors, Apache-2.0; replaced by local unconditional source-only hold; see packaging/macos/PROVENANCE.md
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	79ea7a6361a3faaa0a13cdfd5faf1c381b6f08bacc1470d19cd0dd616ae5d9ef	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	a45e23cd94d3c4096b9f69b0f6cc632a9584bf09ce380677733460fa94ca203e	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/plan.mjs	82a78411b69d61e4a57147ad916d1168098a849918fb1177c4a27cc27313cd36	82a78411b69d61e4a57147ad916d1168098a849918fb1177c4a27cc27313cd36	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/problems.mjs	23e6a58ee32512767162cf7cf6c05eae14ad01d846cc736a57b756719c8f1449	23e6a58ee32512767162cf7cf6c05eae14ad01d846cc736a57b756719c8f1449	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index b5bbcec0..1b1f3528 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -1550,20 +1550,77 @@ fn tickets_goal_publication_runs_off_the_owner_after_admission_and_survives_clos
+     publish.send(()).unwrap();
+     let deadline = Instant::now() + Duration::from_secs(15);
+     while ui::tickets::goal_busy(&goal.app) {
+         ui::tickets::poll_goal(&mut goal.app, &goal.ctx);
+         assert!(Instant::now() < deadline, "the admitted publication did not reconcile after the view closed");
+         std::thread::yield_now();
+     }
+     assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "the admitted publication was lost");
+ }
+ 
++#[test]
++fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
++    for language in ["en", "zh"] {
++        let (summary, next, record) = if language == "zh" {
++            (
++                "项目中存在已保存但尚未记录的更改。",
++                "请使用“立即记录”记录这些已保存的更改，然后重试。",
++                "立即记录",
++            )
++        } else {
++            (
++                "The project has saved changes that are not recorded yet.",
++                "Use Record now to record the saved changes, then try again.",
++                "Record now",
++            )
++        };
++        let mut goal = Goal::new();
++        goal.app.preferences.language = language.into();
++        let review = goal.request("review", "review");
++        goal.post(review);
++        goal.settle();
++        let reply = goal.state()["workItemsGoal"]["review"].clone();
++        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
++        assert_eq!(goal.state()["strings"]["workItemsRecordNow"], record, "{language}");
++
++        // The person saved a changed design in the open checkout. The project is usable; the
++        // change only has to be recorded before another write may start.
++        let mut changed = Session::default();
++        changed.execute("solid.box", &json!({"length": 9, "width": 4, "height": 3})).unwrap();
++        std::fs::write(goal.root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
++
++        let mut confirm = goal.request("confirm", "confirm");
++        confirm["review"] = reply["id"].clone();
++        confirm["tree"] = reply["tree"].clone();
++        goal.post(confirm);
++        goal.settle();
++        let state = goal.state();
++        let failure = &state["workItemsGoal"]["publication"];
++        assert_eq!(failure["status"], "refused", "{language}: {state}");
++        let error = &failure["error"];
++        assert_eq!(error["situation"], "unrecorded_changes", "{language}: {state}");
++        assert_eq!(error["action"], "record_now", "{language}: {state}");
++        assert_eq!(error["summary"], summary, "{language}: {state}");
++        assert_eq!(error["next"], next, "{language}: {state}");
++        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
++        assert!(details.contains("save or recover checkout changes"), "{language}: {details}");
++        assert!(details.contains("Box.sc"), "{language}: {details}");
++        let unrecorded = &state["workItemsUnrecorded"];
++        assert_eq!(state["workItemsCanComment"], true, "{language}: {state}");
++        assert!(
++            unrecorded["paths"].as_array().is_some_and(|paths| paths.iter().any(|path| path == "Box.sc")),
++            "{language}: the Record now control is offered for the saved design: {state}"
++        );
++        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
++    }
++}
++
+ #[test]
+ fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
+     let mut goal = Goal::new();
+     let first = goal.request("history", "first");
+     goal.post(first.clone());
+     goal.settle();
+     let mut close = first.clone();
+     close["type"] = "ticket_work_items_goal_close".into();
+     goal.post(close);
+     for i in 1..512 {
+@@ -3782,20 +3839,67 @@ fn tickets_undo_notice_replaces_the_delivery_notice_after_the_reload() {
+     assert_design_matches(&fixture, &head_design_bytes(&fixture));
+     let state = fixture.state();
+     let notice = &state["workItemsNotice"];
+     assert_eq!(notice["outcome"], "recorded", "{state}");
+     assert_eq!(notice["operation"], "delivery_undone", "the undoing write did not replace the delivery notice: {state}");
+     assert_eq!(notice["commit"], undo, "{state}");
+     assert_eq!(notice["receiptPath"], receipt, "{state}");
+     assert_eq!(notice["paths"], json!(["Box.sc"]), "{state}");
+ }
+ 
++#[test]
++fn tickets_delivery_review_after_undo_names_the_real_remedies() {
++    for language in ["en", "zh"] {
++        let (summary, next) = if language == "zh" {
++            (
++                "此任务的交付已被撤销，且任务此后没有更改。",
++                "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
++            )
++        } else {
++            (
++                "This task's delivery was undone and the task has not changed since.",
++                "Change the task and review it again, or restore the delivered files from the task's history.",
++            )
++        };
++        let mut fixture = Goal::with_branches(&[]);
++        fixture.app.preferences.language = language.into();
++        let (delivery, _receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
++        settle_delivery_reload(&mut fixture);
++        let history = open_goal_history(&mut fixture, &delivery);
++        let preview = delivery_preview(&mut fixture, &history);
++        confirm_delivery_change(&mut fixture, preview);
++        settle_delivery_reload(&mut fixture);
++        let undo_tip = fixture.git.resolve(DELIVERY_REF).unwrap();
++        assert_ne!(undo_tip, delivery, "{language}: the delivery was not undone");
++
++        // The same unchanged task cannot be reviewed and delivered again. The refusal names
++        // the two routes that exist; it offers no action the host would reject.
++        open_goal_page(&mut fixture);
++        let context = fixture.state()["workItemsContext"].as_str().unwrap().to_string();
++        let error = fixture.send(json!({
++            "type": "ticket_work_items_delivery_open", "context": context,
++            "target": DELIVERY_REF, "targetTip": undo_tip,
++        })).unwrap_err();
++        assert!(error.contains("delivery was undone"), "{language}: {error}");
++        let state = fixture.state();
++        assert!(state["workItems"]["comparison"].is_null(), "{language}: a refused review was opened: {state}");
++        let error = &state["workItems"]["comparisonError"];
++        assert_eq!(error["situation"], "delivery_undone", "{language}: {state}");
++        assert_eq!(error["action"], "none", "{language}: {state}");
++        assert_eq!(error["summary"], summary, "{language}: {state}");
++        assert_eq!(error["next"], next, "{language}: {state}");
++        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
++        assert!(details.contains("delivery was undone"), "{language}: {details}");
++        assert!(details.contains(&fixture.tip), "{language}: the refused source is in details: {details}");
++    }
++}
++
+ #[test]
+ fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice() {
+     let mut fixture = Goal::with_branches(&[]);
+     let uid = fixture.app.session.uid;
+     let (delivery, receipt, _base, _delivered) = deliver_checked_out_change(&mut fixture);
+     settle_delivery_reload(&mut fixture);
+     assert_eq!(fixture.state()["workItemsNotice"]["operation"], "delivered");
+ 
+     let history = open_goal_history(&mut fixture, &delivery);
+     let preview = restore_preview(&mut fixture, &history);
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index 685e7789..b333a16e 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -190,20 +190,103 @@ fn edit_identity_field(host: &mut Host, language: &str, size: egui::Vec2, label:
+     settle_dialog(host, language, size);
+     click_dialog(host, language, size, &format!("dialog:{label}"));
+     host.dialog_frame(language, size, vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+     host.dialog_frame(language, size, vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)]);
+     if !text.is_empty() {
+         host.dialog_frame(language, size, vec![egui::Event::Text(text.to_owned())]);
+     }
+     settle_dialog(host, language, size);
+ }
+ 
++/// Git words a plain New Project window never shows outside its folded Technical details.
++fn forbidden_visible_word(text: &str) -> Option<&'static str> {
++    let lowercase = text.to_ascii_lowercase();
++    for word in ["repository", "branch", "checkout", "head"] {
++        if lowercase.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
++            return Some(word);
++        }
++    }
++    for word in ["仓库", "分支", "检出"] {
++        if text.contains(word) {
++            return Some(word);
++        }
++    }
++    text.contains("HEAD").then_some("HEAD")
++}
++
++/// The plan rows that are on screen state their visible summary: what happens to the folder and
++/// what the first version holds. The helper runs for every step, so a reworded row cannot pass
++/// unnoticed because one test only asserted the step under it.
++fn assert_plan_rows(host: &Host, language: &str, output: &egui::FullOutput) {
++    let Some(baseline) = host.app.new_project_baseline.as_ref() else { return };
++    let Some(plan) = baseline.plan.as_ref() else { return };
++    if baseline.identity_mode
++        || baseline.confirm_state != ui::new_project_baseline::ConfirmState::None
++        || baseline.applied.is_some()
++    {
++        return;
++    }
++    let root = plan.root.display().to_string();
++    let (history_label, history, first) = match (language, plan.create_repository, plan.project_files_commit(), plan.create_baseline) {
++        ("zh", true, _, _) => (
++            "版本历史",
++            format!("将在 {root} 为此项目开始版本历史"),
++            "将下列文件保存为初始版本".to_owned(),
++        ),
++        ("zh", false, true, _) => (
++            "版本历史",
++            "此项目的版本历史已存在".to_owned(),
++            "将下列项目文件保存为新版本".to_owned(),
++        ),
++        ("zh", false, false, true) => (
++            "版本历史",
++            "此项目的版本历史已存在".to_owned(),
++            "将下列文件保存为初始版本".to_owned(),
++        ),
++        ("zh", false, false, false) => (
++            "版本历史",
++            "此项目的版本历史已存在".to_owned(),
++            "项目已有初始版本".to_owned(),
++        ),
++        (_, true, _, _) => (
++            "Version history",
++            format!("Version history will be started for this project in {root}"),
++            "Save the files below as the first version".to_owned(),
++        ),
++        (_, false, true, _) => (
++            "Version history",
++            "This project's version history is already set up".to_owned(),
++            "Save the project files below as a new version".to_owned(),
++        ),
++        (_, false, false, true) => (
++            "Version history",
++            "This project's version history is already set up".to_owned(),
++            "Save the files below as the first version".to_owned(),
++        ),
++        _ => (
++            "Version history",
++            "This project's version history is already set up".to_owned(),
++            "The project already has a first version".to_owned(),
++        ),
++    };
++    assert!(
++        ui::scenario::rect_of(&format!("dialog:row:{history_label}")).is_some(),
++        "{language}: the version-history row is laid out"
++    );
++    assert!(says(output, &history), "{language}: the version-history row shows {history:?}: {:?}", accessible_texts(output));
++    assert!(
++        ui::scenario::rect_of(&format!("dialog:row:{}", if language == "zh" { "初始基线" } else { "First baseline" })).is_some(),
++        "{language}: the first-version row is laid out"
++    );
++    assert!(says(output, &first), "{language}: the first-version row shows {first:?}: {:?}", accessible_texts(output));
++}
++
+ fn assert_dialog_step(
+     host: &mut Host,
+     language: &str,
+     size: egui::Vec2,
+     sentence: &str,
+     action: Option<&str>,
+ ) -> Option<egui::FullOutput> {
+     let output = settle_dialog(host, language, size);
+     let mut steps = 0;
+     for key in [
+@@ -212,20 +295,21 @@ fn assert_dialog_step(
+         "baseline_checkout_branch_next",
+         "baseline_identity_fields_next",
+         "baseline_confirm_error_next",
+         "baseline_check_result",
+         "baseline_next",
+     ] {
+         steps += usize::from(ui::scenario::rect_of(&format!("dialog:report:{key}")).is_some());
+     }
+     assert_eq!(steps, 1, "{language}: expected one next step: {:?}", accessible_texts(&output));
+     assert!(says(&output, sentence), "{language}: expected {sentence:?}: {:?}", accessible_texts(&output));
++    assert_plan_rows(host, language, &output);
+ 
+     let check_handles = ["dialog:check_again", "dialog:refresh_preview"];
+     assert!(
+         check_handles.iter().filter(|key| ui::scenario::handle_at(key).is_some()).count() <= 1,
+         "{language}: the two read actions share the same button label"
+     );
+     let details_handles = [
+         "dialog:details:baseline_error",
+         "dialog:details:baseline_confirm_error",
+         "dialog:details:baseline_applied",
+@@ -247,26 +331,27 @@ fn assert_dialog_step(
+     // The title-bar close control and the footer Close button perform the same action.
+     let raw: Vec<_> = host.app.new_project_baseline.as_ref().unwrap().error.iter()
+         .chain(host.app.new_project_baseline.as_ref().unwrap().confirm_error.iter())
+         .map(|error| error.details().to_owned())
+         .collect();
+     let no_diagnostics = |output: &egui::FullOutput| {
+         no_recover(output);
+         for text in accessible_texts(output) {
+             let lowercase = text.to_ascii_lowercase();
+             assert!(
+-                [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse", "detached head",
++                [".git/", ".git\\", "refs/heads/", "symbolic-ref", "rev-parse",
+                     "injected ", "could not run `git`", "could not lock config file", "filter.layout.smudge", "git config"]
+                     .iter().all(|marker| !lowercase.contains(marker))
+                     && !text.split(|c: char| !c.is_ascii_hexdigit()).any(|token| matches!(token.len(), 40 | 64))
+-                    && raw.iter().all(|details| !text.contains(details)),
+-                "{language}: raw diagnostic escaped the disclosure: {text:?}"
++                    && raw.iter().all(|details| !text.contains(details))
++                    && forbidden_visible_word(&text).is_none(),
++                "{language}: raw diagnostic or Git word escaped the disclosure: {text:?}"
+             );
+         }
+     };
+     no_diagnostics(&output);
+     for handle in ["dialog:ok", "dialog:cancel", "dialog:close"]
+         .into_iter().chain(check_handles).chain(details_handles)
+     {
+         if let Some(at) = ui::scenario::handle_at(handle).filter(|at| {
+             egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(*at)
+         }) {
+@@ -276,21 +361,21 @@ fn assert_dialog_step(
+         }
+     }
+     let mut named_action = None;
+     for label in sentence.split('“').skip(1).filter_map(|tail| tail.split_once('”').map(|(label, _)| label)) {
+         if !matches!(label, "Name" | "Email" | "姓名" | "邮箱") {
+             assert_eq!(button_enabled(&output, label), Some(true), "{language}: {label:?} must be enabled");
+             let handle = match label {
+                 "Close" | "关闭" => "dialog:cancel",
+                 "Check again" | "检查" => check_handles.into_iter()
+                     .find(|key| ui::scenario::handle_at(key).is_some()).expect("Check again is laid out"),
+-                "Create repository and baseline" | "创建仓库和基线" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
++                "Start version history" | "开始版本历史" | "Save name and email" | "保存姓名和邮箱" => "dialog:ok",
+                 _ => panic!("{language}: no action specified for {label:?}"),
+             };
+             assert!(named_action.replace(handle).is_none(), "{language}: one next action is expected");
+         } else {
+             assert!(ui::scenario::rect_of(&format!("dialog:widget:{label}")).is_some(), "{language}: field {label:?} is missing");
+         }
+     }
+     assert_eq!(action, named_action, "{language}: exercise the action named by the step");
+     action.map(|handle| {
+         click_dialog(host, language, size, handle);
+@@ -885,33 +970,33 @@ fn new_project_identity_write_failure_child() {
+         ("en", false, false), ("zh", false, false), ("en", true, true), ("zh", true, true),
+         ("en", false, true), ("zh", false, true), ("en", true, false), ("zh", true, false),
+     ] {
+         let (summary, next, check, not_saved, save, create, name_label, email_label, invalid_note) = if language == "zh" {
+             (
+                 "此操作可能只完成了一部分。",
+                 "请选择“检查”查看已写入的内容，然后再重试。",
+                 "检查",
+                 "姓名和邮箱未保存。请检查表单，然后选择“保存姓名和邮箱”。",
+                 "保存姓名和邮箱",
+-                "创建仓库和基线",
++                "开始版本历史",
+                 "姓名",
+                 "邮箱",
+                 "请修正“姓名”和“邮箱”字段。",
+             )
+         } else {
+             (
+                 "This may have been only partly done.",
+                 "Choose “Check again” to see what was written before trying again.",
+                 "Check again",
+                 "Your name and email were not saved. Review the form, then choose “Save name and email”.",
+                 "Save name and email",
+-                "Create repository and baseline",
++                "Start version history",
+                 "Name",
+                 "Email",
+                 "Correct the “Name” and “Email” fields.",
+             )
+         };
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("IdentityWrite{}", if language == "zh" { "Zh" } else { "En" }));
+         assert!(git(&root, &["init", "-q", "-b", "main", "."]).status.success());
+         assert!(git(&root, &["add", "--all"]).status.success());
+@@ -1016,23 +1101,23 @@ fn new_project_identity_write_failure_child() {
+         let branch_root = host.project("DetachedAndInvalid");
+         init_repository(&branch_root);
+         for key in ["user.name", "user.email"] {
+             assert!(git(&branch_root, &["config", "--local", "--unset", key]).status.success());
+         }
+         let head = git_text(&branch_root, &["rev-parse", "HEAD"]);
+         assert!(git(&branch_root, &["checkout", "--detach"]).status.success());
+         ui::new_project_baseline::open(&mut host.app, &branch_root);
+         edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
+         let checkout = if language == "zh" {
+-            "请在项目中打开一个分支，然后选择“检查”重新读取。"
++            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。"
+         } else {
+-            "Open a branch in the project, then choose “Check again” to re-read it."
++            "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again."
+         };
+         assert!(git(&branch_root, &["checkout", "main"]).status.success());
+         assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
+         assert_eq!(git_text(&branch_root, &["rev-parse", "HEAD"]), head);
+         assert_dialog_step(&mut host, language, size, invalid_note, None);
+         edit_identity_field(&mut host, language, size, name_label, "Local Person");
+         click_dialog(&mut host, language, size, "dialog:ok");
+         assert_eq!(git_text(&branch_root, &["rev-list", "--count", "HEAD"]), "2");
+         assert_close_step(&mut host, language, size);
+ 
+@@ -1047,49 +1132,52 @@ fn new_project_identity_write_failure_child() {
+         assert!(host.app.new_project_baseline.is_none());
+         assert!(!no_history.join(".git").exists());
+     }
+ }
+ 
+ #[test]
+ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
+     for language in ["en", "zh"] {
+         let (note, check, create, later) = if language == "zh" {
+             (
+-                "请在项目中打开一个分支，然后选择“检查”重新读取。",
++                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。",
+                 "检查",
+-                "创建仓库和基线",
++                "开始版本历史",
+                 "暂不创建",
+             )
+         } else {
+             (
+-                "Open a branch in the project, then choose “Check again” to re-read it.",
++                "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again.",
+                 "Check again",
+-                "Create repository and baseline",
++                "Start version history",
+                 "Not now",
+             )
+         };
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("DetachedChoice{}", if language == "zh" { "Zh" } else { "En" }));
+         init_repository(&root);
+         assert!(git(&root, &["checkout", "--detach"]).status.success());
+         let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+         enter_identity(&mut baseline);
+         assert!(baseline.branch_required(), "{language}: the project-files commit needs a branch");
+         host.app.new_project_baseline = Some(baseline);
+         let size = egui::vec2(1400.0, 1000.0);
+         let output = settle_dialog(&mut host, language, size);
+         assert!(says(&output, note), "{language}: the branch note is the next step: {:?}", accessible_texts(&output));
+         assert_eq!(button_enabled(&output, check), Some(true), "{language}: the note names an enabled Check again button");
+         assert_eq!(button_enabled(&output, create), Some(false), "{language}: the primary is disabled in a detached checkout");
+         assert_eq!(button_enabled(&output, later), Some(true), "{language}: Not now is available");
+         no_recover(&output);
++        let detached = git_text(&root, &["rev-parse", "HEAD"]);
++        let raw = check_folded_details(&mut host, language, "baseline_plan", &format!("HEAD {detached}"));
++        assert!(raw.contains(&format!("HEAD {detached}")), "{language}: the folded details keep the raw saved version: {raw}");
+ 
+         // Open a branch outside the dialog, then use the named control to re-read the preview.
+         assert!(git(&root, &["checkout", "-b", "feature"]).status.success());
+         let reread = assert_dialog_step(&mut host, language, size, note, Some("dialog:refresh_preview")).unwrap();
+         assert!(!says(&reread, note), "{language}: the branch note goes away after the re-read");
+         assert_eq!(button_enabled(&reread, create), Some(true), "{language}: the named re-read enables Create");
+         // The project detaches after a ready preview. The original Create must not write, and
+         // its readback owns the action while the refreshed plan is also detached.
+         let original_head = git_text(&root, &["rev-parse", "HEAD"]);
+         assert!(git(&root, &["checkout", "--detach"]).status.success());
+@@ -1106,23 +1194,23 @@ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
+         assert_dialog_step(&mut host, language, size, note, Some("dialog:refresh_preview"));
+ 
+         // If the branch is restored before checking the failed write, the fresh preview can be
+         // confirmed. Existing history must not be described as never having been created.
+         assert!(git(&root, &["checkout", "--detach"]).status.success());
+         click_dialog(&mut host, language, size, "dialog:ok");
+         assert!(git(&root, &["checkout", "feature"]).status.success());
+         assert_dialog_step(&mut host, language, size, uncertain, Some("dialog:check_again"));
+         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original_head);
+         let retry = if language == "zh" {
+-            "项目文件未保存到版本历史。请查看当前预览，然后选择“创建仓库和基线”。"
++            "项目文件未保存到版本历史。请查看当前预览，然后选择“开始版本历史”。"
+         } else {
+-            "The project files were not saved to version history. Review the current preview, then choose “Create repository and baseline”."
++            "The project files were not saved to version history. Review the current preview, then choose “Start version history”."
+         };
+         assert_dialog_step(&mut host, language, size, retry, Some("dialog:ok"));
+         settle_dialog(&mut host, language, size);
+         let applied = host.app.new_project_baseline.as_ref().and_then(|baseline| baseline.applied.as_ref()).expect("the project files commit applies");
+         assert_eq!(applied.branch, "feature", "{language}");
+         assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2", "{language}: prior history plus one project-files commit");
+         assert_close_step(&mut host, language, size);
+     }
+ }
+ 
+@@ -1556,29 +1644,29 @@ fn new_project_check_again_git_missing_child() {
+     }
+     use std::os::unix::fs::PermissionsExt;
+ 
+     let git_dir = PathBuf::from(std::env::var_os("INTCAD_GIT_DIR").expect("the parent names the fake Git directory"));
+     let real = PathBuf::from(std::env::var_os("INTCAD_REAL_GIT").expect("the parent names the real Git"));
+     for language in ["en", "zh"] {
+         let (summary, still, not_found, create) = if language == "zh" {
+             (
+                 "未安装 Git 或 Git 不可用。",
+                 "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“检查”。",
+-                "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+-                "创建仓库和基线",
++                "尚未创建版本历史。请查看当前预览，然后选择“开始版本历史”。",
++                "开始版本历史",
+             )
+         } else {
+             (
+                 "Git is not installed or is unavailable.",
+                 "It still could not be checked because Git is not installed. Install Git, then choose “Check again”.",
+-                "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+-                "Create repository and baseline",
++                "No version history was created. Review the current preview, then choose “Start version history”.",
++                "Start version history",
+             )
+         };
+         let size = egui::vec2(1400.0, 1000.0);
+         let git_path = git_dir.join("git");
+         let hidden_git = git_dir.join("disabled-git");
+         let mut initial = Host::new();
+         let initial_root = initial.project("GitGoneBeforeCreate");
+         let mut baseline = ui::new_project_baseline::Baseline::new(&initial_root);
+         enter_identity(&mut baseline);
+         assert!(baseline.ready());
+@@ -1786,30 +1874,30 @@ fn new_project_preview_failure_is_plain_in_english_and_chinese() {
+         assert_preview_failure_is_plain(language);
+     }
+ }
+ 
+ fn assert_failed_init_is_plain_and_retries(language: &str) {
+     let (summary, next, check, not_found, action) = if language == "zh" {
+         (
+             "另一个程序正在使用此项目。没有丢失任何内容。",
+             "请选择“检查”查看已写入的内容，然后再重试。",
+             "检查",
+-            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
+-            "创建仓库和基线",
++            "尚未创建版本历史。请查看当前预览，然后选择“开始版本历史”。",
++            "开始版本历史",
+         )
+     } else {
+         (
+             "Another program is using this project. Nothing was lost.",
+             "Choose “Check again” to see what was written before trying again.",
+             "Check again",
+-            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
+-            "Create repository and baseline",
++            "No version history was created. Review the current preview, then choose “Start version history”.",
++            "Start version history",
+         )
+     };
+     let mut host = Host::new();
+     host.app.preferences.language = language.into();
+     let root = host.project("FailedInit");
+     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+     std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+     let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+     enter_identity(&mut baseline);
+     baseline.name = "Kept Person".into();
+@@ -1870,30 +1958,30 @@ fn assert_failed_init_is_plain_and_retries(language: &str) {
+ fn new_project_failed_init_is_plain_and_retries_once_in_english_and_chinese() {
+     for language in ["en", "zh"] {
+         assert_failed_init_is_plain_and_retries(language);
+     }
+ }
+ 
+ fn assert_check_again_unreadable(language: &str) {
+     let (still, not_found, check, action) = if language == "zh" {
+         (
+             "仍然无法检查。请解决问题后再次选择“检查”。",
+-            "尚未创建版本历史。请查看当前预览，然后选择“创建仓库和基线”。",
++            "尚未创建版本历史。请查看当前预览，然后选择“开始版本历史”。",
+             "检查",
+-            "创建仓库和基线",
++            "开始版本历史",
+         )
+     } else {
+         (
+             "It still could not be checked. Choose “Check again” after fixing the cause.",
+-            "No version history was created. Review the current preview, then choose “Create repository and baseline”.",
++            "No version history was created. Review the current preview, then choose “Start version history”.",
+             "Check again",
+-            "Create repository and baseline",
++            "Start version history",
+         )
+     };
+     let mut host = Host::new();
+     host.app.preferences.language = language.into();
+     let root = host.project("UnreadableCheck");
+     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+     std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+     let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+     enter_identity(&mut baseline);
+     host.app.new_project_baseline = Some(baseline);
+@@ -1970,21 +2058,21 @@ fn new_project_failure_controls_work_from_the_keyboard_only() {
+     let copied = activate(&mut host, language, size);
+     let raw = text_saying(&opened, "is not a directory").unwrap();
+     assert_eq!(copied_text(&copied).as_deref(), Some(raw.as_str()), "Enter on Copy copies the raw text");
+ 
+     // Fix the cause, then Tab to Check again and read the real outcome with Enter.
+     std::fs::remove_file(root.join(".git").join("intcad-work-items")).unwrap();
+     tab_until(&mut host, language, size, "Check again");
+     activate(&mut host, language, size);
+     let checked = settle_dialog(&mut host, language, size);
+     assert!(
+-        says(&checked, "No version history was created. Review the current preview, then choose “Create repository and baseline”."),
++        says(&checked, "No version history was created. Review the current preview, then choose “Start version history”."),
+         "Enter on Check again reports the readback: {:?}",
+         accessible_texts(&checked)
+     );
+     assert_eq!(ui::scenario::count_of("dialog:ok:enabled"), Some(1.0), "Create is usable after the keyboard readback");
+ }
+ 
+ #[test]
+ fn new_project_collapsed_failure_tooltips_do_not_expose_raw_text() {
+     let mut host = Host::new();
+     let root = host.project("Tooltip");
+@@ -2279,21 +2367,21 @@ fn new_project_identity_mode_child() {
+ 
+     // Identity mode in a project without a repository refuses before writing: the form may not
+     // create a repository or global configuration behind the baseline step's back.
+     let no_repo = host.project("NoRepoIdentity");
+     assert!(!no_repo.join(".git").exists());
+     ui::tickets::project_changed(&mut host.app);
+     ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
+     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
+     assert!(baseline.needs_identity);
+     assert!(!baseline.ready(), "the form cannot confirm without a repository");
+-    baseline.name = "No Repository".into();
++    baseline.name = "No History".into();
+     baseline.email = "no-repo@example.invalid".into();
+     let error = baseline.confirm().unwrap_err();
+     assert!(error.contains("no Git repository") || error.contains("version history"), "{error}");
+     assert!(!no_repo.join(".git").exists(), "identity mode never creates a repository");
+     assert!(!git(&no_repo, &["config", "--local", "user.name"]).status.success(), "no identity is written without a repository");
+     assert_eq!(std::fs::read(&global).unwrap(), before, "the global configuration is untouched");
+ }
+ 
+ #[test]
+ fn new_project_detached_identity_is_saved_without_a_branch_result() {
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 0cb44550..5d159379 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -498,24 +498,69 @@ fn a_forged_page_summary_action_and_file_are_overwritten_from_typed_codes() {
+     assert!(!error["summary"].as_str().unwrap().contains("forged"), "{error}");
+ }
+ 
+ #[test]
+ fn tickets_notice_actions_reach_the_native_recovery_and_sign_in_routes() {
+     let mut host = Host::new("notice-actions");
+     let context = host.context();
+     host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+     host.wait_recovery();
+     assert!(host.state()["workItemsUnrecorded"].is_object(), "recovery ran and the banner was reread");
+-    let mut app = ui::SolveApp::new(Session::default(), Default::default());
+-    app.agent_chat.open = false;
+-    ui::tickets::receive(&mut app, &egui::Context::default(), r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
+-    assert!(app.agent_chat.open, "the notice Sign in action opens the Assistant account entry");
++}
++
++/// A signed-out build that still offers the title-bar account entry and its sign-in panel.
++struct SignedOutAccount;
++impl AccountPort for SignedOutAccount {
++    fn view(&self) -> AccountView { AccountView::signed_out() }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
++    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
++    fn own_model_view(&self) -> Option<OwnModelView> { None }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
++    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { None }
++}
++
++#[test]
++fn the_notice_sign_in_action_opens_the_visible_account_entry() {
++    for (label, ai_features, ticket_large) in [("sign-in-ai-off", false, false), ("sign-in-large", true, true)] {
++        let mut host = Host::signed_out(label);
++        host.app.account = ui::account::State::with_port(Box::new(SignedOutAccount));
++        host.app.preferences.ai_features = ai_features;
++        host.app.tickets.expanded = ticket_large;
++        host.app.tickets.selected = ticket_large.then(|| "ticket".to_string());
++        // A page-originated message is synthetic input: it may open the account entry, never
++        // start sign-in on the person's behalf.
++        ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_sign_in"}"#).unwrap();
++        assert!(
++            !matches!(
++                host.app.account.pending_action(),
++                Some(ui::account::Action::SignIn | ui::account::Action::SignInWithBrowser { .. }
++                    | ui::account::Action::RetrySignIn { .. })
++            ),
++            "{label}: a page message started sign-in"
++        );
++        assert!(!host.app.agent_chat.open, "{label}: the hidden Assistant is not the account entry");
++        host.frame(vec![]);
++        host.frame(vec![]);
++        assert!(ui::scenario::handle_at("titlebar:account").is_some(), "{label}: the account entry is visible");
++        assert!(ui::scenario::rect_of("dialog:report:account_panel_title").is_some(),
++            "{label}: the account panel is open");
++        assert!(ui::scenario::handle_at("account:sign_in").is_some(),
++            "{label}: the panel shows the sign-in control the person can press");
++    }
++
++    // Without a title-bar account entry, the page is told so and withholds its Sign in button.
++    let mut no_entry = Host::new("sign-in-no-entry");
++    no_entry.app.account = ui::account::State::default();
++    assert_eq!(no_entry.state()["workItemsAccountEntry"], false);
+ }
+ 
+ #[test]
+ fn tickets_copy_message_reaches_the_clipboard() {
+     let mut app = ui::SolveApp::new(Session::default(), Default::default());
+     let ctx = egui::Context::default();
+     ui::tickets::receive(&mut app, &ctx, r#"{"type":"copy","text":"Technical details: git add failed"}"#).unwrap();
+     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+     let copied = output.platform_output.commands.iter().any(|command| matches!(
+         command,
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index cd2faddf..cc00e704 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -1,38 +1,38 @@
+ {
+   "en": {
+     "ui.work_items_baseline_title": "Version history",
+     "ui.work_items_baseline_intro": "Review what version history will create in this project. Nothing is written until you confirm.",
+     "ui.work_items_baseline_install": "Install Git, then choose “{cancel}” and reopen this step.",
+     "ui.work_items_baseline_git_missing_summary": "Git is not installed or is unavailable.",
+-    "ui.work_items_baseline_repository": "Repository",
+-    "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
+-    "ui.work_items_baseline_repository_existing": "This project already has a place to store version history",
++    "ui.work_items_baseline_history": "Version history",
++    "ui.work_items_baseline_history_create": "Version history will be started for this project in {root}",
++    "ui.work_items_baseline_history_existing": "This project's version history is already set up",
+     "ui.work_items_baseline_commit_label": "First baseline",
+     "ui.work_items_baseline_create": "Save the files below as the first version",
+     "ui.work_items_baseline_commit_project": "Save the project files below as a new version",
+     "ui.work_items_baseline_existing": "The project already has a first version",
+     "ui.work_items_baseline_identity_save": "Save name and email",
+     "ui.work_items_baseline_identity_title": "Set name and email",
+     "ui.work_items_baseline_identity_intro": "Set the name and email shown with changes in this project’s version history.",
+     "ui.work_items_baseline_identity_needs_history": "This project does not have a place to save your name and email yet.",
+     "ui.work_items_baseline_identity_applied": "Name and email saved.",
+-    "ui.work_items_baseline_checkout_branch": "Open a branch in the project, then choose “{check}” to re-read it.",
++    "ui.work_items_baseline_earlier_version": "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “{check}” to check again.",
+     "ui.work_items_baseline_files": "Baseline files",
+     "ui.work_items_baseline_no_files": "No files will be added to the baseline",
+     "ui.work_items_baseline_pending": "Changes that must be reviewed first",
+     "ui.work_items_baseline_exclusions": "Excluded from the baseline",
+     "ui.work_items_baseline_exclusions_note": "Local caches, work in progress, and files not listed above are excluded.",
+     "ui.work_items_baseline_identity": "Your name and email will be saved for this project only.",
+     "ui.work_items_baseline_name": "Name",
+     "ui.work_items_baseline_email": "Email",
+-    "ui.work_items_baseline_confirm": "Create repository and baseline",
++    "ui.work_items_baseline_start": "Start version history",
+     "ui.work_items_baseline_later": "Not now",
+     "ui.work_items_baseline_applied": "Version history is ready.",
+     "ui.work_items_baseline_check_again": "Check again",
+     "ui.work_items_baseline_preview_next": "Fix the cause, then choose “{cancel}” and reopen this step to check again.",
+     "ui.work_items_baseline_identity_fields_next": "Correct the “{name}” and “{email}” fields.",
+     "ui.work_items_baseline_applied_unread_summary": "Version history was created, but it could not be confirmed.",
+     "ui.work_items_baseline_applied_unread_next": "Choose “{check}” to confirm it. Nothing else will be written.",
+     "ui.work_items_baseline_maybe_written_next": "Choose “{check}” to see what was written before trying again.",
+     "ui.work_items_baseline_still_unreadable": "It still could not be checked. Choose “{check}” after fixing the cause.",
+     "ui.work_items_baseline_still_unreadable_git": "It still could not be checked because Git is not installed. Install Git, then choose “{check}”.",
+@@ -45,42 +45,42 @@
+     "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
+     "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
+     "ui.work_items_setup_action": "Set up version history",
+     "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes."
+   },
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
+     "ui.work_items_baseline_install": "请先安装 Git，然后选择“{cancel}”并重新打开此步骤。",
+     "ui.work_items_baseline_git_missing_summary": "未安装 Git 或 Git 不可用。",
+-    "ui.work_items_baseline_repository": "仓库",
+-    "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
+-    "ui.work_items_baseline_repository_existing": "此项目已有保存版本历史的位置",
++    "ui.work_items_baseline_history": "版本历史",
++    "ui.work_items_baseline_history_create": "将在 {root} 为此项目开始版本历史",
++    "ui.work_items_baseline_history_existing": "此项目的版本历史已存在",
+     "ui.work_items_baseline_commit_label": "初始基线",
+     "ui.work_items_baseline_create": "将下列文件保存为初始版本",
+     "ui.work_items_baseline_commit_project": "将下列项目文件保存为新版本",
+     "ui.work_items_baseline_existing": "项目已有初始版本",
+     "ui.work_items_baseline_identity_save": "保存姓名和邮箱",
+     "ui.work_items_baseline_identity_title": "设置姓名和邮箱",
+     "ui.work_items_baseline_identity_intro": "设置此项目的版本历史中随更改显示的姓名和邮箱。",
+     "ui.work_items_baseline_identity_needs_history": "此项目还没有保存姓名和邮箱的位置。",
+     "ui.work_items_baseline_identity_applied": "姓名和邮箱已保存。",
+-    "ui.work_items_baseline_checkout_branch": "请在项目中打开一个分支，然后选择“{check}”重新读取。",
++    "ui.work_items_baseline_earlier_version": "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“{check}”再次检查。",
+     "ui.work_items_baseline_files": "基线文件",
+     "ui.work_items_baseline_no_files": "不会向基线添加文件",
+     "ui.work_items_baseline_pending": "需要先检查的更改",
+     "ui.work_items_baseline_exclusions": "不纳入基线",
+     "ui.work_items_baseline_exclusions_note": "本地缓存、进行中的工作和上方未列出的文件不纳入基线。",
+     "ui.work_items_baseline_identity": "姓名和邮箱仅为此项目保存。",
+     "ui.work_items_baseline_name": "姓名",
+     "ui.work_items_baseline_email": "邮箱",
+-    "ui.work_items_baseline_confirm": "创建仓库和基线",
++    "ui.work_items_baseline_start": "开始版本历史",
+     "ui.work_items_baseline_later": "暂不创建",
+     "ui.work_items_baseline_applied": "版本历史已就绪。",
+     "ui.work_items_baseline_check_again": "检查",
+     "ui.work_items_baseline_preview_next": "请解决问题，然后选择“{cancel}”并重新打开此步骤以重新检查。",
+     "ui.work_items_baseline_identity_fields_next": "请修正“{name}”和“{email}”字段。",
+     "ui.work_items_baseline_applied_unread_summary": "版本历史已创建，但无法确认。",
+     "ui.work_items_baseline_applied_unread_next": "请选择“{check}”以确认；不会写入其他内容。",
+     "ui.work_items_baseline_maybe_written_next": "请选择“{check}”查看已写入的内容，然后再重试。",
+     "ui.work_items_baseline_still_unreadable": "仍然无法检查。请解决问题后再次选择“{check}”。",
+     "ui.work_items_baseline_still_unreadable_git": "仍然无法检查，因为未安装 Git。请先安装 Git，然后选择“{check}”。",
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index 9e00ce04..75190412 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -20,21 +20,22 @@
+     "ui.work_items_lock_notice": "Another Work Items write is running or was interrupted.",
+     "ui.work_items_lock_recover": "Recover",
+     "ui.work_items_record_sign_in_summary": "You are not signed in.",
+     "ui.work_items_record_sign_in_next": "Sign in to record this saved change.",
+     "ui.work_items_recovery_running": "Checking unfinished work…",
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
+     "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
+-    "ui.work_items_reload_retrying": "The installed change did not load; trying again…"
++    "ui.work_items_reload_retrying": "The installed change did not load; trying again…",
++    "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account."
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+     "ui.work_items_record_recorded": "已在本地记录 {commit}",
+     "ui.work_items_record_no_change": "没有需要记录的更改",
+     "ui.work_items_record_superseded": "已被较新的保存取代",
+     "ui.work_items_record_not_recorded": "已保存，但未记录：{reason}",
+     "ui.work_items_record_retry": "重试",
+     "ui.work_items_record_identity": "设置 Git 姓名和邮箱",
+     "ui.work_items_record_unrecorded_title": "已保存的更改尚未记录",
+@@ -50,13 +51,14 @@
+     "ui.work_items_lock_notice": "另一个工作项写入正在进行或已中断。",
+     "ui.work_items_lock_recover": "恢复",
+     "ui.work_items_record_sign_in_summary": "当前未登录。",
+     "ui.work_items_record_sign_in_next": "请登录以记录此已保存的更改。",
+     "ui.work_items_recovery_running": "正在检查未完成的工作…",
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
+     "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
+-    "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…"
++    "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…",
++    "ui.work_items_sign_in_unavailable": "此应用无法登录。请让安装此应用的人启用账户。"
+   }
+ }
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 44280fff..d299ce52 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -22,39 +22,45 @@ pub enum DeliveryError {
+     /// The item id, ref or candidate is not usable.
+     Invalid(String),
+     /// A reviewed ref moved after the reviewer saw it.
+     Stale {
+         reference: String,
+         expected: String,
+         found: String,
+     },
+     /// The local frozen review no longer exists.
+     MissingCandidate(String),
++    /// The same source's earlier delivery to this target is still undone.
++    Undone { source: String, target: String },
+     /// A path could not be restored.
+     Unresolved(Vec<String>),
+     Io(String),
+ }
+ 
+ impl fmt::Display for DeliveryError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+             Self::Git(error) => write!(f, "{error}"),
+             Self::Lock(error) => write!(f, "{error}"),
+             Self::Invalid(message) => write!(f, "{message}"),
+             Self::Stale { reference, expected, found } => write!(
+                 f,
+                 "`{reference}` moved from {expected} to {found}; review the updated candidate before confirming again"
+             ),
+             Self::MissingCandidate(candidate) => write!(
+                 f,
+                 "frozen review `{candidate}` is not in this repository"
+             ),
++            Self::Undone { source, target } => write!(
++                f,
++                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
++            ),
+             Self::Unresolved(paths) => write!(
+                 f,
+                 "the operation still has unresolved paths: {}",
+                 paths.join(", ")
+             ),
+             Self::Io(message) => write!(f, "{message}"),
+         }
+     }
+ }
+ 
+@@ -75,20 +81,24 @@ impl From<GitError> for DeliveryError {
+         Self::Git(error)
+     }
+ }
+ impl From<LockError> for DeliveryError {
+     fn from(error: LockError) -> Self {
+         Self::Lock(error)
+     }
+ }
+ impl From<ActionError> for DeliveryError {
+     fn from(error: ActionError) -> Self {
++        // A checkout with saved changes is a refusal before any write, not an I/O failure.
++        if matches!(error, ActionError::Dirty(_)) {
++            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
++        }
+         match error {
+             ActionError::Git(error) => Self::Git(error),
+             ActionError::Identity(message) => Self::Git(GitError::Identity(message)),
+             ActionError::Lock(error) => Self::Lock(error),
+             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+             other => Self::Io(other.to_string()),
+         }
+     }
+ }
+ 
+@@ -132,20 +142,56 @@ pub struct Receipt {
+     /// A recorded undo is still in effect, regardless of whether the receipt file was restored.
+     pub undone: bool,
+ }
+ 
+ /// Read a delivery receipt and its containing commit.
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct History {
+     pub receipts: Vec<Receipt>,
+ }
+ 
++/// The earlier delivery of this exact source to a target, when history still holds it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum PriorDelivery {
++    /// A recorded undo is still in effect.
++    Undone,
++    /// The receipt file is no longer present at the target tip.
++    ReceiptMissing,
++    /// A current receipt exists.
++    Present,
++}
++
++/// The one typed check behind both re-delivery and reopening a delivery review: the same source
++/// at the same target tip may not be delivered again while its earlier delivery is undone.
++pub(super) fn prior_delivery(
++    git: &Git,
++    item: &str,
++    target_ref: &str,
++    target_tip: &str,
++    source: &str,
++) -> Result<Option<PriorDelivery>, DeliveryError> {
++    let mut present = false;
++    for receipt in history_at(git, item, target_ref, target_tip)?.receipts {
++        if receipt.event.extra.get("source").and_then(Value::as_str) != Some(source) {
++            continue;
++        }
++        if receipt.undone {
++            return Ok(Some(PriorDelivery::Undone));
++        }
++        if !receipt.present {
++            return Ok(Some(PriorDelivery::ReceiptMissing));
++        }
++        present = true;
++    }
++    Ok(present.then_some(PriorDelivery::Present))
++}
++
+ /// Publish the confirmed candidate on the target, with a receipt that can be removed to prove
+ /// the candidate's exact content.
+ pub fn deliver(
+     root: &Path,
+     confirm: &Confirm,
+     actor: &str,
+     decision: &str,
+ ) -> Result<Delivery, DeliveryError> {
+     deliver_with_review(root, confirm, actor, decision, None)
+ }
+@@ -224,32 +270,36 @@ fn deliver_with_review_tracked(
+         }
+     }
+     let current_source = git.ref_target(&frozen.source_ref)?;
+     if current_source.as_deref() != Some(frozen.source.as_str()) {
+         return Err(DeliveryError::Stale {
+             reference: frozen.source_ref.clone(),
+             expected: frozen.source.clone(),
+             found: current_source.unwrap_or_else(|| "missing source ref".into()),
+         });
+     }
+-    for receipt in history_at(&git, &confirm.item, &target_ref, &target_tip)?.receipts {
+-        if receipt.event.extra.get("source").and_then(Value::as_str) == Some(frozen.source.as_str()) {
+-            if receipt.undone || !receipt.present {
+-                let reason = if receipt.undone { "an undo is still in effect" } else { "its receipt is no longer present" };
+-                return Err(DeliveryError::Invalid(format!(
+-                    "this source was delivered before but {reason}; revert the undo or review a new change"
+-                )));
+-            }
+-            if shown.is_some() {
+-                return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
+-            }
++    match prior_delivery(&git, &confirm.item, &target_ref, &target_tip, &frozen.source)? {
++        Some(PriorDelivery::Undone) => {
++            return Err(DeliveryError::Undone {
++                source: frozen.source.clone(),
++                target: target_ref.clone(),
++            });
+         }
++        Some(PriorDelivery::ReceiptMissing) => {
++            return Err(DeliveryError::Invalid(
++                "this source was delivered before but its receipt is no longer present; revert the undo or review a new change".into(),
++            ));
++        }
++        Some(PriorDelivery::Present) if shown.is_some() => {
++            return Err(DeliveryError::Invalid("this source already has a delivery receipt on the selected target".into()));
++        }
++        _ => {}
+     }
+     let event_id = format::new_id();
+     let path = ItemEvent::delivery_path(&confirm.item, &event_id);
+     if git.blob(&confirm.candidate, &path)?.is_some() {
+         return Err(DeliveryError::Invalid(format!(
+             "the candidate already has a receipt at `{path}`"
+         )));
+     }
+     let mut event = Event::new("delivery", actor.into(), None);
+     let mut extra = Map::new();
+@@ -978,20 +1028,100 @@ mod delivery_tests {
+         git.text(&["update-ref", &reference, &source]).unwrap();
+         let candidate = integrate::Integration::start(&root, &reference, "main").unwrap()
+             .finish_review(Some(&item), "review\n").unwrap();
+         let confirm = Confirm {
+             item, source, target_ref: "refs/heads/main".into(), target: base,
+             candidate: candidate.tree, review: candidate.review,
+         };
+         (root, git, confirm, parent)
+     }
+ 
++    #[test]
++    fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
++        let (root, git, confirm, parent) = fixture();
++        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
++        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
++        let candidates = git.refs(&["refs/intcad/candidates"]).unwrap();
++        let task = WorkItems::task_ref_for(&confirm.item);
++
++        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
++        let error = integration.finish_review(Some(&confirm.item), "review\n").unwrap_err();
++        assert_eq!(
++            crate::work_items::Situation::from(&error).code(),
++            "delivery_undone",
++            "{error:?}"
++        );
++        assert!(error.to_string().contains("delivery was undone"), "{error}");
++        assert_eq!(git.refs(&["refs/intcad/candidates"]).unwrap(), candidates, "the refused review wrote a candidate");
++        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused review moved the target");
++        integration.cancel().unwrap();
++
++        // Changing the task makes the journey work again: its definition now differs from the
++        // undone delivery's base, so the comparison can restore it from the task and deliver.
++        let definition_path = Item::path(&confirm.item);
++        let bytes = git.blob(&task, &definition_path).unwrap().unwrap();
++        let mut changed_item = format::parse_item(&bytes).unwrap();
++        changed_item.title = "Changed after the undo".into();
++        let definition_tree = git.tree_from(Some(task.as_str()), &[(
++            definition_path.clone(),
++            Some(format::item_bytes(&changed_item).unwrap()),
++        )]).unwrap();
++        let definition_commit = git.commit_object(&definition_tree, &[task.clone()], "change the task\n").unwrap();
++        let mut changed = solidcraft_engine::Session::default();
++        changed.execute("solid.box", &serde_json::json!({"length": 8, "width": 5, "height": 2})).unwrap();
++        let design = solidcraft_engine::io::write_design(&changed.doc);
++        let tree = git.tree_from(Some(definition_commit.as_str()), &[("Box.sc".into(), Some(design))]).unwrap();
++        let source = git.commit_object(&tree, &[definition_commit], "change the design\n").unwrap();
++        git.text(&["update-ref", &task, &source]).unwrap();
++
++        let mut integration = integrate::Integration::start(&root, &task, "main").unwrap();
++        assert!(
++            integration.conflicts().unwrap().iter().any(|conflict| conflict.path == definition_path),
++            "changing the definition after an undo is a modify/delete conflict"
++        );
++        integration.resolve(&definition_path, integrate::Choice::Incoming).unwrap();
++        integration.resolve("Box.sc", integrate::Choice::Incoming).unwrap();
++        let candidate = integration.finish_review(Some(&confirm.item), "review\n").unwrap();
++        assert!(
++            git.tree_entry(&candidate.commit, &definition_path).unwrap().is_some(),
++            "the changed task carries its definition into the new candidate"
++        );
++        drop(integration);
++        let again = deliver(&root, &Confirm {
++            item: confirm.item.clone(),
++            source,
++            target_ref: "refs/heads/main".into(),
++            target: undo,
++            candidate: candidate.tree,
++            review: candidate.review,
++        }, "reported-actor", "approved").unwrap();
++        assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
++        let _ = std::fs::remove_dir_all(parent);
++    }
++
++    #[test]
++    fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
++        let (root, git, confirm, parent) = fixture();
++        let base = git.resolve("refs/heads/main").unwrap();
++        let mut changed = solidcraft_engine::Session::default();
++        changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
++        std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
++
++        let error = deliver(&root, &confirm, "reported-actor", "approved").unwrap_err();
++        let situation = crate::work_items::Situation::from(&error);
++        assert_eq!(situation.code(), "unrecorded_changes", "{error:?}");
++        assert_eq!(situation.summary().0, "The project has saved changes that are not recorded yet.");
++        assert_eq!(situation.next().0, "Use Record now to record the saved changes, then try again.");
++        assert_eq!(git.resolve("refs/heads/main").unwrap(), base, "the refused delivery moved the target");
++        let _ = std::fs::remove_dir_all(parent);
++    }
++
+     #[test]
+     #[ignore = "launched by delivery_recovery_at_each_checked_out_publication_step"]
+     fn checked_out_delivery_crash_child() {
+         let env = |name: &str| std::env::var(name).unwrap();
+         let confirm = Confirm {
+             item: env("INTCAD_TEST_DELIVERY_ITEM"),
+             source: env("INTCAD_TEST_DELIVERY_SOURCE"),
+             target_ref: env("INTCAD_TEST_DELIVERY_TARGET_REF"),
+             target: env("INTCAD_TEST_DELIVERY_TARGET"),
+             candidate: env("INTCAD_TEST_DELIVERY_CANDIDATE"),
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index a56d80d0..21fb3cd0 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -26,20 +26,23 @@ pub enum GitError {
+         stderr: String,
+     },
+     /// A command failed because another process holds Git's index or HEAD lock.
+     Busy {
+         command: String,
+         status: Option<i32>,
+         stderr: String,
+     },
+     /// Git has no author or committer identity to create a commit.
+     Identity(String),
++    /// The checkout has saved changes that are not recorded; a write admission refused before
++    /// anything was written.
++    UnrecordedChanges(String),
+     /// The repository does not have the shape Work Items requires.
+     Repository(String),
+     /// The requested path is not inside this repository.
+     OutsideRepository(String),
+     /// The panel's read-only history budget was exhausted.
+     ReadLimited,
+ }
+ 
+ impl fmt::Display for GitError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+@@ -60,20 +63,21 @@ impl fmt::Display for GitError {
+                 let code = status
+                     .map(|code| code.to_string())
+                     .unwrap_or_else(|| "signal".into());
+                 if stderr.trim().is_empty() {
+                     write!(f, "`git {command}` failed ({code})")
+                 } else {
+                     write!(f, "`git {command}` failed ({code}): {}", stderr.trim())
+                 }
+             }
+             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
++            Self::UnrecordedChanges(message) => write!(f, "{message}"),
+             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
+             Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for GitError {}
+ 
+ impl GitError {
+     /// Whether Git refused only because the repository has no author identity. This is the one
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 9a3a48b0..309b4f76 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -20,40 +20,46 @@ pub enum IntegrationError {
+     /// Another writer holds the lock.
+     Lock(LockError),
+     /// A ref does not exist.
+     Missing(String),
+     /// The two tips have no common ancestor.
+     Unrelated { source: String, target: String },
+     /// A path remains unresolved.
+     Unresolved(Vec<String>),
+     /// The choice or path is not valid for this integration.
+     Invalid(String),
++    /// This exact task was delivered to the target and that delivery is still undone.
++    DeliveryUndone { source: String, target: String },
+     /// Files could not be read or written.
+     Io(String),
+ }
+ 
+ impl fmt::Display for IntegrationError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
+             Self::Git(error) => write!(f, "{error}"),
+             Self::Lock(error) => write!(f, "{error}"),
+             Self::Missing(name) => write!(f, "`{name}` does not exist"),
+             Self::Unrelated { source, target } => write!(
+                 f,
+                 "`{source}` and `{target}` have no common ancestor; integration needs shared history"
+             ),
+             Self::Unresolved(paths) => write!(
+                 f,
+                 "integration still has unresolved paths: {}",
+                 paths.join(", ")
+             ),
+             Self::Invalid(message) => write!(f, "{message}"),
++            Self::DeliveryUndone { source, target } => write!(
++                f,
++                "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
++            ),
+             Self::Io(message) => write!(f, "{message}"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for IntegrationError {}
+ 
+ impl IntegrationError {
+     /// Whether the refusal is Git having no author identity, through any wrapping layer.
+     pub fn is_identity(&self) -> bool {
+@@ -69,29 +75,50 @@ impl From<GitError> for IntegrationError {
+         Self::Git(error)
+     }
+ }
+ impl From<LockError> for IntegrationError {
+     fn from(error: LockError) -> Self {
+         Self::Lock(error)
+     }
+ }
+ impl From<ActionError> for IntegrationError {
+     fn from(error: ActionError) -> Self {
++        // A checkout with saved changes is a refusal before any write, not an I/O failure.
++        if matches!(error, ActionError::Dirty(_)) {
++            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
++        }
+         match error {
+             ActionError::Git(error) => Self::Git(error),
+             ActionError::Lock(error) => Self::Lock(error),
+             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+             other => Self::Io(other.to_string()),
+         }
+     }
+ }
+ 
++impl From<super::deliver::DeliveryError> for IntegrationError {
++    fn from(error: super::deliver::DeliveryError) -> Self {
++        use super::deliver::DeliveryError;
++        match error {
++            DeliveryError::Git(error) => Self::Git(error),
++            DeliveryError::Lock(error) => Self::Lock(error),
++            DeliveryError::Invalid(message) => Self::Invalid(message),
++            DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
++            DeliveryError::Io(message) => Self::Io(message),
++            DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
++            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
++                Self::Invalid(other.to_string())
++            }
++        }
++    }
++}
++
+ /// A file choice during integration.
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Choice {
+     /// Keep the target's version.
+     Current,
+     /// Take the contribution's version.
+     Incoming,
+     /// Use bytes assembled in the scratch editor.
+     Third(Vec<u8>),
+ }
+@@ -629,20 +656,29 @@ impl Integration {
+ 
+     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
+     pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
+         self.finish_review(None, message)
+     }
+ 
+     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
+     pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
+         self.bind_review_item(item)?;
+         let admin = self.verify_before_edit()?;
++        if let Some(item) = item
++            && super::deliver::prior_delivery(&self.git, item, &self.target, &self.target_tip, &self.source_tip)?
++                == Some(super::deliver::PriorDelivery::Undone)
++        {
++            return Err(IntegrationError::DeliveryUndone {
++                source: self.source_tip.clone(),
++                target: self.target.clone(),
++            });
++        }
+         let item = self.item.as_deref();
+         if let Some(item) = item {
+             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+         }
+         let conflicts = self.conflicts()?;
+         if !conflicts.is_empty() {
+             return Err(IntegrationError::Unresolved(
+                 conflicts
+                     .iter()
+                     .map(|conflict| conflict.path.clone())
+diff --git a/desktop/crates/project/src/work_items/panel_compare.rs b/desktop/crates/project/src/work_items/panel_compare.rs
+index 1e77114e..06102912 100644
+--- a/desktop/crates/project/src/work_items/panel_compare.rs
++++ b/desktop/crates/project/src/work_items/panel_compare.rs
+@@ -325,20 +325,31 @@ struct Frozen {
+     #[serde(skip)]
+     parents: Vec<String>,
+     #[serde(skip)]
+     reviewer: String,
+ }
+ 
+ impl Comparison {
+     pub(super) fn start(
+         store: &WorkItems, item: &str, source: &Branch, target: (&str, &str), formal_delivery: bool,
+     ) -> Result<Self, IntegrationError> {
++        // A review of the same unchanged task whose delivery was undone is refused before any
++        // scratch worktree exists, so the page offers no freeze control the host would reject.
++        if formal_delivery
++            && super::deliver::prior_delivery(store.git(), item, target.0, target.1, &source.tip)?
++                == Some(super::deliver::PriorDelivery::Undone)
++        {
++            return Err(IntegrationError::DeliveryUndone {
++                source: source.tip.clone(),
++                target: target.0.to_string(),
++            });
++        }
+         let mut integration = Integration::start_pinned(store.root(), (&source.reference, &source.tip), target)?;
+         if !formal_delivery && integration.base_commit() == integration.source_tip() {
+             return Err(IntegrationError::Invalid("the contribution is already part of this task".into()));
+         }
+         integration.bind_review_item(Some(item))?;
+         let author = |tip| store.git().text(&["show", "-s", "--no-show-signature", "--format=%an", tip])
+             .ok().filter(|name| !name.is_empty());
+         let base = integration.base_commit().to_owned();
+         let git = store.git().operation().exact_local_objects();
+         let conflicts = integration.conflicts()?.into_iter().map(|conflict| {
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index b2d61b86..063d5b9b 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -898,24 +898,27 @@ fn publish_inner(
+                 "Git acknowledged publication but its exact goal ref could not be verified",
+             ),
+         },
+     })
+ }
+ 
+ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
+     panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
+     action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
+     require_unchecked(git, reference)?;
+-    if !git.blocking_status()?.is_empty() {
+-        return Err(invalid(
+-            "save or recover checkout changes before confirming goal closure",
+-        ));
++    let dirty = git.blocking_status()?;
++    if !dirty.is_empty() {
++        let paths: Vec<_> = dirty.iter().take(8).map(|entry| format!("{} {}", entry.code, entry.path)).collect();
++        return Err(GitError::UnrecordedChanges(format!(
++            "save or recover checkout changes before confirming goal closure ({})",
++            paths.join(", ")
++        )));
+     }
+     Ok(())
+ }
+ 
+ fn exact_file(git: &Git, commit: &str, path: &str, bytes: &[u8]) -> Result<bool, GitError> {
+     Ok(git.tree_entry(commit, path)?.is_some_and(|(mode, _)| mode == "100644")
+         && git.blob(commit, path)?.as_deref() == Some(bytes))
+ }
+ 
+ fn exact_additions(git: &Git, parent: &str, commit: &str, mut paths: [&str; 2]) -> Result<bool, CheckError> {
+@@ -1266,20 +1269,48 @@ mod tests {
+ 
+         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+         assert!(write_admission(&git, goal).is_err(), "a lock without a sibling design must still block");
+         std::fs::remove_file(root.join(".~other.lock")).unwrap();
+ 
+         std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
+         assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn goal_closure_admission_names_saved_changes_that_are_not_recorded() {
++        let root = super::super::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let goal = "refs/heads/task/goal";
++        git.text(&["update-ref", goal, &head]).unwrap();
++        std::fs::write(root.join("Bracket.sc"), b"saved design bytes").unwrap();
++
++        let error = write_admission(&git, goal).unwrap_err();
++        let page = super::super::PageError::of_git(&error);
++        assert_eq!(page.situation().code(), "unrecorded_changes", "{page:?}");
++        assert_eq!(page.action(), super::super::Action::RecordNow);
++        let (summary, next) = page.localized(false);
++        assert_eq!(summary, "The project has saved changes that are not recorded yet.");
++        assert_eq!(next, "Use Record now to record the saved changes, then try again.");
++        let (summary_zh, next_zh) = page.localized(true);
++        assert_eq!(summary_zh, "项目中存在已保存但尚未记录的更改。");
++        assert_eq!(next_zh, "请使用“立即记录”记录这些已保存的更改，然后重试。");
++        assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
++        assert!(page.details().contains("Bracket.sc"), "{page:?}");
++        assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn panel_delivery_result_goal_closure_recomputes_then_stales() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let head = git.resolve("HEAD").unwrap();
+         let mut engine = solidcraft_engine::Session::default();
+         engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+         let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+         requirement.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
+         let mut goal = Item::new("goal".into(), "goal", "Close bracket work".into());
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 7bb88157..0cd1517a 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -995,23 +995,27 @@ fn publish_with_ack(
+         old: request.tip.clone(),
+     };
+     // A target checked out in this window is installed through the publication journal; another
+     // checkout was already refused by `write_admission`. Other Git clients do not honor the
+     // Work Items lock, so confirmation requires exclusive repository editing access.
+     let checked_out = action::current_ref(&read, &request.target);
+     let (ack, paths) = if checked_out {
+         match action::publish_target_outcome(git, update.clone(), &[]) {
+             Ok(publication) => (receive(Ok(())), publication.paths),
+             Err(error) => {
+-                let error = match error {
+-                    action::ActionError::Git(error) => error,
+-                    other => GitError::Repository(other.to_string()),
++                let error = if matches!(error, action::ActionError::Dirty(_)) {
++                    GitError::UnrecordedChanges(error.to_string())
++                } else {
++                    match error {
++                        action::ActionError::Git(error) => error,
++                        other => GitError::Repository(other.to_string()),
++                    }
+                 };
+                 let error = if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                     DefinitionRefError::PossiblyCommitted(error)
+                 } else {
+                     DefinitionRefError::BeforeCommit(error)
+                 };
+                 (receive(Err(error)), Vec::new())
+             }
+         }
+     } else {
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index 0039b337..c5c59279 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -29,20 +29,24 @@ use super::{
+ #[serde(rename_all = "snake_case")]
+ pub enum Situation {
+     /// Another program is using the project's Git index or writer lock.
+     Busy,
+     /// The project has changes Intcad did not make.
+     ForeignChanges,
+     /// Git is not installed, or older than Work Items requires.
+     GitMissing,
+     /// The design was saved but not recorded as a version.
+     NotRecorded,
++    /// The checkout has saved changes that would not be part of this write.
++    UnrecordedChanges,
++    /// This task's delivery was undone and the task has not changed since.
++    DeliveryUndone,
+     /// Something changed since the page looked.
+     Changed,
+     /// The project is not a usable Work Items repository.
+     ProjectUnusable,
+     /// Git has no author name and email for version records.
+     Identity,
+     /// Reading the project history took too long.
+     Slow,
+     /// An earlier write did not finish; the outcome must be checked before retrying.
+     Interrupted,
+@@ -56,38 +60,42 @@ pub enum Situation {
+ }
+ 
+ impl Situation {
+     /// The stable code the page reads.
+     pub fn code(self) -> &'static str {
+         match self {
+             Self::Busy => "busy",
+             Self::ForeignChanges => "foreign_changes",
+             Self::GitMissing => "git_missing",
+             Self::NotRecorded => "not_recorded",
++            Self::UnrecordedChanges => "unrecorded_changes",
++            Self::DeliveryUndone => "delivery_undone",
+             Self::Changed => "changed",
+             Self::ProjectUnusable => "project_unusable",
+             Self::Identity => "identity",
+             Self::Slow => "slow",
+             Self::Interrupted => "interrupted",
+             Self::Incomplete => "incomplete",
+             Self::Refused => "refused",
+             Self::Unknown => "unknown",
+         }
+     }
+ 
+     /// The stable code, read back without matching message text.
+     pub fn from_code(code: &str) -> Option<Self> {
+         Some(match code {
+             "busy" => Self::Busy,
+             "foreign_changes" => Self::ForeignChanges,
+             "git_missing" => Self::GitMissing,
+             "not_recorded" => Self::NotRecorded,
++            "unrecorded_changes" => Self::UnrecordedChanges,
++            "delivery_undone" => Self::DeliveryUndone,
+             "changed" => Self::Changed,
+             "project_unusable" => Self::ProjectUnusable,
+             "identity" => Self::Identity,
+             "slow" => Self::Slow,
+             "interrupted" => Self::Interrupted,
+             "incomplete" => Self::Incomplete,
+             "refused" => Self::Refused,
+             "unknown" => Self::Unknown,
+             _ => return None,
+         })
+@@ -105,20 +113,28 @@ impl Situation {
+                 "项目中存在并非 Intcad 所做的更改。",
+             ),
+             Self::GitMissing => (
+                 "Git is not installed or is too old for Work Items.",
+                 "未安装 Git，或 Git 版本过旧，无法使用工作项。",
+             ),
+             Self::NotRecorded => (
+                 "Your file is saved. It has not been recorded as a version yet.",
+                 "文件已保存，但尚未记录为版本。",
+             ),
++            Self::UnrecordedChanges => (
++                "The project has saved changes that are not recorded yet.",
++                "项目中存在已保存但尚未记录的更改。",
++            ),
++            Self::DeliveryUndone => (
++                "This task's delivery was undone and the task has not changed since.",
++                "此任务的交付已被撤销，且任务此后没有更改。",
++            ),
+             Self::Changed => (
+                 "Something changed since you looked.",
+                 "自你上次查看后，内容已发生变化。",
+             ),
+             Self::ProjectUnusable => (
+                 "This project cannot be used for Work Items.",
+                 "此项目无法用于工作项。",
+             ),
+             Self::Identity => (
+                 "Your name and email for version records are missing.",
+@@ -159,20 +175,28 @@ impl Situation {
+                 "请使用“恢复”，或检查这些文件，然后重试。",
+             ),
+             Self::GitMissing => (
+                 "Install Git 2.26 or later. Work Items is unavailable until it is installed.",
+                 "请安装 Git 2.26 或更高版本。安装前无法使用工作项。",
+             ),
+             Self::NotRecorded => (
+                 "Use Recover or Record now to record the saved file.",
+                 "请使用“恢复”或“立即记录”来记录已保存的文件。",
+             ),
++            Self::UnrecordedChanges => (
++                "Use Record now to record the saved changes, then try again.",
++                "请使用“立即记录”记录这些已保存的更改，然后重试。",
++            ),
++            Self::DeliveryUndone => (
++                "Change the task and review it again, or restore the delivered files from the task's history.",
++                "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
++            ),
+             Self::Changed => (
+                 "Refresh, then review it again.",
+                 "请刷新，然后重新查看。",
+             ),
+             Self::ProjectUnusable => (
+                 "Check the project's version setup or settings, then try again.",
+                 "请检查项目的版本设置或配置，然后重试。",
+             ),
+             Self::Identity => (
+                 "Enter your name and email, then try again.",
+@@ -668,32 +692,34 @@ impl RefusalReason {
+             ),
+             Self::Unspecified => (
+                 "Refresh and try again.",
+                 "请刷新后重试。",
+             ),
+         }
+     }
+ }
+ 
+ impl Situation {
+-    pub const ALL: [Self; 12] = [
+-        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::Changed,
++    pub const ALL: [Self; 14] = [
++        Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::UnrecordedChanges,
++        Self::DeliveryUndone, Self::Changed,
+         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
+         Self::Refused, Self::Unknown,
+     ];
+ 
+     pub fn action(self) -> Action {
+         match self {
+             Self::Busy => Action::RetryRead,
+             Self::ForeignChanges => Action::Recover,
+             Self::GitMissing => Action::None,
+-            Self::NotRecorded => Action::RecordNow,
++            Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
++            Self::DeliveryUndone => Action::None,
+             Self::Changed => Action::Refresh,
+             Self::ProjectUnusable => Action::Refresh,
+             Self::Identity => Action::Identity,
+             Self::Slow => Action::RetryRead,
+             Self::Interrupted => Action::Recover,
+             Self::Incomplete => Action::Recover,
+             Self::Refused => Action::Refresh,
+             Self::Unknown => Action::RetryRead,
+         }
+     }
+@@ -1059,20 +1085,21 @@ impl PageError {
+ }
+ 
+ impl Situation {
+     pub(crate) fn of_git(error: &GitError) -> Self {
+         match error {
+             GitError::Unavailable(_) => Self::GitMissing,
+             GitError::Busy { .. } => Self::Busy,
+             // A failed Git command may follow a write whose position is unknown.
+             GitError::Failed { .. } => Self::Incomplete,
+             GitError::Identity(_) => Self::Identity,
++            GitError::UnrecordedChanges(_) => Self::UnrecordedChanges,
+             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
+             GitError::ReadLimited => Self::Slow,
+         }
+     }
+ 
+     pub(crate) fn of_git_read(error: &GitError) -> Self {
+         match error {
+             // A failed read command may follow a read whose position is unknown, but nothing
+             // in the project was written: the notice retries the read, never recovery.
+             GitError::Failed { .. } => Self::Unknown,
+@@ -1147,21 +1174,21 @@ impl Situation {
+             StoreError::GitMissing(_) => Self::GitMissing,
+         }
+     }
+ 
+     pub(crate) fn of_action(error: &ActionError) -> Self {
+         match error {
+             ActionError::Git(error) => Self::of_git(error),
+             ActionError::Lock(error) => Self::of_lock(error),
+             ActionError::UnsafeConfiguration(_) => Self::ProjectUnusable,
+             ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
+-            ActionError::Dirty(_) => Self::ForeignChanges,
++            ActionError::Dirty(_) => Self::UnrecordedChanges,
+             ActionError::Identity(_) => Self::Identity,
+             // Path validation happens before a write.
+             ActionError::Path(_) => Self::Unknown,
+             // These can follow a partial write.
+             ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
+             ActionError::Refused { .. } => Self::Refused,
+             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
+             ActionError::Format(_) => Self::ProjectUnusable,
+         }
+     }
+@@ -1184,20 +1211,21 @@ impl Situation {
+     }
+ 
+     pub(crate) fn of_integration(error: &IntegrationError) -> Self {
+         match error {
+             IntegrationError::Git(error) => Self::of_git(error),
+             IntegrationError::Lock(error) => Self::of_lock(error),
+             IntegrationError::Missing(_) => Self::Changed,
+             IntegrationError::Unrelated { .. } => Self::ProjectUnusable,
+             IntegrationError::Unresolved(_) => Self::ForeignChanges,
+             IntegrationError::Invalid(_) => Self::Unknown,
++            IntegrationError::DeliveryUndone { .. } => Self::DeliveryUndone,
+             IntegrationError::Io(_) => Self::Incomplete,
+         }
+     }
+ 
+     fn of_contribution(error: &ContributionError) -> Self {
+         match error {
+             ContributionError::Store(error) => Self::of_store(error),
+             ContributionError::Git(error) => Self::of_git(error),
+             ContributionError::Action(error) => Self::of_action(error),
+             ContributionError::Stale(_) => Self::Changed,
+@@ -1241,32 +1269,34 @@ impl DeliverySnapshotError {
+ /// Classify a delivery refusal that has a typed Git origin.
+ impl From<&IntegrationError> for Situation {
+     fn from(error: &IntegrationError) -> Self {
+         match error {
+             IntegrationError::Git(error) => Situation::of_git(error),
+             IntegrationError::Lock(error) => Situation::of_lock(error),
+             IntegrationError::Missing(_) => Situation::Changed,
+             IntegrationError::Unrelated { .. } => Situation::ProjectUnusable,
+             IntegrationError::Unresolved(_) => Situation::ForeignChanges,
+             IntegrationError::Invalid(_) => Situation::Unknown,
++            IntegrationError::DeliveryUndone { .. } => Situation::DeliveryUndone,
+             IntegrationError::Io(_) => Situation::Incomplete,
+         }
+     }
+ }
+ 
+ /// Classify a delivery refusal that has a typed Git origin.
+ impl From<&DeliveryError> for Situation {
+     fn from(error: &DeliveryError) -> Self {
+         match error {
+             DeliveryError::Git(error) => Situation::of_git(error),
+             DeliveryError::Lock(error) => Situation::of_lock(error),
+             DeliveryError::Invalid(_) => Situation::Unknown,
++            DeliveryError::Undone { .. } => Situation::DeliveryUndone,
+             DeliveryError::Io(_) => Situation::Incomplete,
+             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
+             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
+         }
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1277,20 +1307,22 @@ mod tests {
+         GitError::Failed { command: "add -- Box.sc".into(), status: Some(128), stderr: stderr.into() }
+     }
+ 
+     #[test]
+     fn every_situation_has_a_stable_code_and_words_in_both_languages() {
+         let all = [
+             Situation::Busy,
+             Situation::ForeignChanges,
+             Situation::GitMissing,
+             Situation::NotRecorded,
++            Situation::UnrecordedChanges,
++            Situation::DeliveryUndone,
+             Situation::Changed,
+             Situation::ProjectUnusable,
+             Situation::Identity,
+             Situation::Slow,
+             Situation::Interrupted,
+             Situation::Incomplete,
+             Situation::Refused,
+             Situation::Unknown,
+         ];
+         for situation in all {
+@@ -1303,21 +1335,30 @@ mod tests {
+     #[test]
+     fn error_variants_map_to_their_typed_situation() {
+         assert_eq!(
+             Situation::of_git(&GitError::Busy {
+                 command: "add -- Box.sc".into(),
+                 status: Some(128),
+                 stderr: "fatal: Unable to create 'x/.git/index.lock': File exists".into(),
+             }),
+             Situation::Busy,
+         );
+-        assert_eq!(Situation::of_action(&ActionError::Dirty(Vec::new())), Situation::ForeignChanges);
++        let dirty = Situation::of_action(&ActionError::Dirty(Vec::new()));
++        assert_eq!(
++            dirty.summary(),
++            (
++                "The project has saved changes that are not recorded yet.",
++                "项目中存在已保存但尚未记录的更改。",
++            )
++        );
++        assert_eq!(dirty.next(), ("Use Record now to record the saved changes, then try again.", "请使用“立即记录”记录这些已保存的更改，然后重试。"));
++        assert_eq!(dirty.action(), Action::RecordNow);
+         assert_eq!(Situation::of_git(&GitError::Unavailable("not found".into())), Situation::GitMissing);
+         assert_eq!(Situation::of_store(&StoreError::GitMissing("not found".into())), Situation::GitMissing);
+         assert_eq!(PageError::of_record(&ActionError::Verification("the commit did not contain the file".into())).situation, Situation::NotRecorded);
+         assert_eq!(
+             Situation::of_store(&StoreError::Conflict { ref_name: "refs/heads/task/x".into(), expected: "a".into(), found: "b".into() }),
+             Situation::Changed
+         );
+         assert_eq!(
+             Situation::of_action(&ActionError::UnsafeConfiguration(vec!["filter=x".into()])),
+             Situation::ProjectUnusable
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index a47f742f..c18ff4f9 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -195,20 +195,26 @@ pub struct InitPlan {
+     pub target_ref: Option<String>,
+     additional_paths: Vec<String>,
+     observed_head: Option<String>,
+ }
+ 
+ impl InitPlan {
+     /// Whether the baseline commit goes on top of an existing HEAD instead of being rootless.
+     pub fn project_files_commit(&self) -> bool {
+         self.create_baseline && self.observed_head.is_some()
+     }
++
++    /// The commit the preview read HEAD at, for the folded Technical details. `None` in an
++    /// unborn repository.
++    pub fn observed_head(&self) -> Option<&str> {
++        self.observed_head.as_deref()
++    }
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+ pub struct BaselineFile {
+     pub sha256: String,
+     pub mode: String,
+     /// For a tracked file that differs from HEAD, the digest of the bytes HEAD holds. `None` for
+     /// a new file or an unborn baseline.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub old_sha256: Option<String>,
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index 1c86b07c..da752551 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -260,29 +260,29 @@ fn incomplete_and_unknown_words_state_the_right_write_position() {
+ fn every_of_mapping_is_driven_over_every_source_variant() {
+     use intcad_project::work_items::deliver::DeliveryError;
+     use intcad_project::work_items::format::FormatError;
+     use intcad_project::work_items::integrate::IntegrationError;
+     use intcad_project::work_items::lock::LockError;
+ 
+     let text = dynamic();
+     let git_all = vec![
+         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
+-        GitError::Identity(text.clone()), GitError::Repository(text.clone()),
+-        GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
++        GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
++        GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+     ];
+     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+     fn git_exhaustive(error: &GitError) {
+         match error {
+             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
+-            | GitError::Identity(_) | GitError::Repository(_) | GitError::OutsideRepository(_)
+-            | GitError::ReadLimited => {}
++            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::Repository(_)
++            | GitError::OutsideRepository(_) | GitError::ReadLimited => {}
+         }
+     }
+     for error in &git_all { git_exhaustive(error); }
+ 
+     let lock_all = vec![
+         LockError::Busy { pid: Some(1), path: text.clone().into() },
+         LockError::Io { path: text.clone().into(), message: text.clone() },
+     ];
+     for error in &lock_all {
+         assert_closed(&PageError::of_store(&StoreError::Lock(match error {
+@@ -347,42 +347,45 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
+             | ActionError::Refused { .. } | ActionError::Format(_) => {}
+         }
+     }
+     for error in &action_all { action_exhaustive(error); }
+ 
+     let integration_all = vec![
+         IntegrationError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         IntegrationError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+         IntegrationError::Missing(text.clone()), IntegrationError::Unrelated { source: text.clone(), target: text.clone() },
+-        IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()), IntegrationError::Io(text.clone()),
++        IntegrationError::Unresolved(vec![text.clone()]), IntegrationError::Invalid(text.clone()),
++        IntegrationError::DeliveryUndone { source: text.clone(), target: text.clone() }, IntegrationError::Io(text.clone()),
+     ];
+     for error in &integration_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "integration"); }
+     fn integration_exhaustive(error: &IntegrationError) {
+         match error {
+             IntegrationError::Git(_) | IntegrationError::Lock(_) | IntegrationError::Missing(_)
+             | IntegrationError::Unrelated { .. } | IntegrationError::Unresolved(_) | IntegrationError::Invalid(_)
+-            | IntegrationError::Io(_) => {}
++            | IntegrationError::DeliveryUndone { .. } | IntegrationError::Io(_) => {}
+         }
+     }
+     for error in &integration_all { integration_exhaustive(error); }
+ 
+     let delivery_all = vec![
+         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+-        DeliveryError::Invalid(text.clone()), DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
++        DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
++        DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
+         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
+     ];
+     for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
+     fn delivery_exhaustive(error: &DeliveryError) {
+         match error {
+-            DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_) | DeliveryError::Stale { .. }
++            DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
++            | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
+             | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
+         }
+     }
+     for error in &delivery_all { delivery_exhaustive(error); }
+ 
+     let contribution_all = vec![
+         ContributionError::Store(StoreError::Io(text.clone())),
+         ContributionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         ContributionError::Action(ActionError::Io(text.clone())),
+         ContributionError::Stale(text.clone()),
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 3d9f1b3b..3f1ed3a7 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1292,34 +1292,25 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
+     let fake_undo = git.commit_object(&wrong_tree, &git.parents(&reverted).unwrap(), &claimed).unwrap();
+     let forged = deliver::history(&repo.path, item, "refs/heads/main", &fake_undo).unwrap();
+     assert!(!forged.receipts[0].undone, "the right paths with the wrong content do not prove an undo");
+     assert!(deliver::history(&repo.path, item, "refs/heads/another", &reverted).unwrap().receipts.is_empty());
+     let restored = deliver::restore(
+         &repo.path, "main", &delivery.commit, &[Item::path(item), delivery.receipt.clone()],
+         "restore only the work record and receipt",
+     ).unwrap();
+     let receipt_only = deliver::history(&repo.path, item, "refs/heads/main", &restored.commit).unwrap();
+     assert!(receipt_only.receipts[0].present && receipt_only.receipts[0].undone);
+-    let candidate = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
+-        .finish_review(Some(item), "review an already reachable source\n").unwrap();
+-    assert_eq!(candidate.parents, std::slice::from_ref(&restored.commit));
+-    let repeated = Confirm {
+-        review: candidate.review,
+-        item: item.into(),
+-        source: stale.source,
+-        target_ref: "refs/heads/main".into(),
+-        target: restored.commit.clone(),
+-        candidate: candidate.tree,
+-    };
+-    let error = deliver::deliver(&repo.path, &repeated, "alice", "approved").unwrap_err();
+-    assert!(error.to_string().contains("delivered before"), "{error}");
+-    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
++    let error = integrate::Integration::start(&repo.path, "work/alice", "main").unwrap()
++        .finish_review(Some(item), "review an already reachable source\n").unwrap_err();
++    assert_eq!(work_items::Situation::from(&error).code(), "delivery_undone", "{error}");
++    assert!(error.to_string().contains("delivery was undone"), "{error}");
++    assert_eq!(git.resolve("HEAD").unwrap(), restored.commit, "the refused review wrote nothing");
+     let _ = (repo, json!({}));
+ }
+ 
+ #[test]
+ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
+     let temp = std::env::temp_dir().join(format!("intcad-wi-init-{}", std::process::id()));
+     let _ = std::fs::remove_dir_all(&temp);
+     std::fs::create_dir_all(&temp).unwrap();
+     let made = project::create(&temp, "Bracket", "Bracket").unwrap();
+     let root = made.project.root().to_path_buf();
+diff --git a/desktop/crates/ui-egui/src/account/mod.rs b/desktop/crates/ui-egui/src/account/mod.rs
+index 8f4cc26b..474d72a4 100644
+--- a/desktop/crates/ui-egui/src/account/mod.rs
++++ b/desktop/crates/ui-egui/src/account/mod.rs
+@@ -10,21 +10,24 @@ mod panel;
+ 
+ #[cfg(test)]
+ pub(crate) mod tests;
+ 
+ use intcad_entitlement::{AccountService, AuthenticatedHostScope, MonotonicClock, Refusal, RefusalCode};
+ use web_time::Instant;
+ 
+ pub use panel::{PromptContext, show_product_prompt};
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) use panel::has_product_prompt;
+-pub(crate) use panel::{account_button, account_button_width, account_panel_open, close_account_panel, take_prompt_focus_return};
++pub(crate) use panel::{
++    account_button, account_button_width, account_entry_shown, account_panel_open, close_account_panel,
++    request_account_panel, take_prompt_focus_return,
++};
+ // The Assistant page, on desktop only, says a refusal when it shows it (#122).
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) use panel::refusal_id;
+ 
+ /// A point in time for a device-code login, in seconds since the Unix epoch.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ pub struct Timestamp(pub u64);
+ 
+ /// The time left for a device code as `m:ss`, clamped to `"0:00"` at or after expiry. The waiting
+ /// panel shows it beside the code so the person knows how long the comparison stays valid.
+diff --git a/desktop/crates/ui-egui/src/account/panel.rs b/desktop/crates/ui-egui/src/account/panel.rs
+index 523a22e9..f7f5b21c 100644
+--- a/desktop/crates/ui-egui/src/account/panel.rs
++++ b/desktop/crates/ui-egui/src/account/panel.rs
+@@ -395,20 +395,39 @@ fn finish_panel_focus(ui: &Ui, request: FocusRequest) {
+     } else {
+         ui.data_mut(|data| {
+             let entry = Id::new(ENTER_FOCUS);
+             if data.get_temp::<FocusRequest>(entry).is_none() {
+                 data.insert_temp(entry, request);
+             }
+         });
+     }
+ }
+ 
++/// Whether this build shows the permanent account entry in the title bar. A page-originated
++/// Sign in action may lead there only when it exists.
++pub(crate) fn account_entry_shown(app: &SolveApp) -> bool {
++    account_state(app, &app.account.view()).is_some()
++}
++
++/// Bring the permanent account entry into view for a page-originated action. This opens the
++/// same panel the title-bar control opens and starts no sign-in: only the panel's own trusted
++/// press may do that.
++pub(crate) fn request_account_panel(ctx: &egui::Context) {
++    if let Some(response) = ctx.read_response(Id::new(ACCOUNT_BUTTON)) {
++        response.request_focus();
++    }
++    ctx.data_mut(|data| {
++        data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin: None, trusted: false });
++    });
++    ctx.request_repaint();
++}
++
+ pub(crate) fn account_panel_open(ctx: &egui::Context) -> bool {
+     ctx.read_response(Id::new(ACCOUNT_BUTTON))
+         .is_some_and(|response| egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(&response)))
+ }
+ 
+ /// Close the sensitive account popup before an issue-report screenshot is queued.
+ pub(crate) fn close_account_panel(ctx: &egui::Context) {
+     if let Some(response) = ctx.read_response(Id::new(ACCOUNT_BUTTON)) {
+         egui::Popup::close_id(ctx, egui::Popup::default_response_id(&response));
+     }
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index eeaf5a4d..88f7f294 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -455,21 +455,21 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
+         name: tr("ui.work_items_baseline_name"),
+         email: tr("ui.work_items_baseline_email"),
+     };
+     if baseline.applied.is_none() && !identity_without_history
+         && (unresolved || baseline.has_work() || baseline.needs_identity)
+     {
+         let identity = if unresolved { baseline.attempted_identity } else { baseline.identity_only() };
+         step.primary = if identity {
+             tr("ui.work_items_baseline_identity_save")
+         } else {
+-            tr("ui.work_items_baseline_confirm")
++            tr("ui.work_items_baseline_start")
+         };
+         step.cancel = tr("ui.work_items_baseline_later");
+     }
+ 
+     if let Some(error) = baseline.confirm_error.as_ref().filter(|_| unresolved) {
+         let summary = if baseline.confirm_state == ConfirmState::AppliedUnread {
+             tr("ui.work_items_baseline_applied_unread_summary").to_owned()
+         } else {
+             error.localized(language_is_zh()).0
+         };
+@@ -508,21 +508,21 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
+             CheckOutcome::NotFoundBaseline => Some(if baseline.plan.as_ref().is_some_and(InitPlan::project_files_commit) {
+                 ("ui.work_items_baseline_project_files_not_saved", "ui.work_items_baseline_retry_project_files")
+             } else {
+                 ("ui.work_items_baseline_history_not_created", "ui.work_items_baseline_not_found")
+             }),
+             CheckOutcome::NotFoundIdentity => Some(("ui.work_items_baseline_identity_not_saved", "ui.work_items_baseline_not_saved")),
+             _ => None,
+         };
+         if baseline.branch_required() {
+             let read = ReadAction::RefreshPreview;
+-            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_checkout_branch", &[("check", read.label())])));
++            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_earlier_version", &[("check", read.label())])));
+             step.read = Some(read);
+         } else if baseline.needs_identity && !baseline.identity_valid() {
+             step.next = Some(("baseline_identity_fields_next", localize(
+                 "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
+             )));
+         } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
+             step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
+             return step;
+         }
+         if let Some((summary, _)) = not_found {
+@@ -662,32 +662,32 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
+             let _ = ui_kit::text_field(ui, &mut baseline.name, "");
+         });
+         ui_kit::row(ui, step.email, |ui| {
+             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
+         });
+     }
+     if !baseline.identity_mode && baseline.confirm_state == ConfirmState::None && baseline.applied.is_none()
+         && let Some(plan) = &baseline.plan
+     {
+         let repository = if plan.create_repository {
+-            crate::i18n::format("ui.work_items_baseline_repository_create", &[("root", &plan.root.display().to_string())])
++            crate::i18n::format("ui.work_items_baseline_history_create", &[("root", &plan.root.display().to_string())])
+         } else {
+-            crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
++            crate::i18n::tr("ui.work_items_baseline_history_existing").to_string()
+         };
+         let baseline_line = if plan.project_files_commit() {
+             crate::i18n::tr("ui.work_items_baseline_commit_project").to_string()
+         } else if plan.create_baseline {
+             crate::i18n::tr("ui.work_items_baseline_create").to_string()
+         } else {
+             crate::i18n::tr("ui.work_items_baseline_existing").to_string()
+         };
+-        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
++        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_history"), |ui| {
+             ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
+         });
+         ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit_label"), |ui| {
+             ui_kit::text(ui, &baseline_line, ui_kit::Text::Note("baseline_commit"));
+         });
+         if plan.create_baseline {
+             ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_files"), ui_kit::Text::Heading("baseline_files"));
+             if plan.baseline_files.is_empty() {
+                 ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_no_files"), ui_kit::Text::Note("baseline_no_files"));
+             }
+@@ -707,20 +707,25 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui, step: &DialogStep) -> Option
+             technical.extend(plan.target_ref.iter().cloned());
+             technical.extend(plan.baseline_files.iter().map(|(path, file)| {
+                 let digest = match &file.old_sha256 {
+                     Some(old) => format!("{old} -> {}", file.sha256),
+                     None => file.sha256.clone(),
+                 };
+                 format!("{path}  {digest}  {}", file.mode)
+             }));
+             technical.extend(plan.pending.iter().cloned());
+             technical.extend(plan.exclusions.iter().cloned());
++            if baseline.branch_required()
++                && let Some(head) = plan.observed_head()
++            {
++                technical.push(format!("HEAD {head}"));
++            }
+             draw_details(ui, &technical.join("\n"), "baseline_plan", &mut baseline.preview_details_open);
+         }
+     }
+     read
+ }
+ 
+ fn language_is_zh() -> bool {
+     crate::i18n::language().starts_with("zh")
+ }
+ 
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 0997b5a4..5103fe0a 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -2421,20 +2421,21 @@ pub fn page_state(app: &mut SolveApp) -> String {
+     if let Some(work_items) = app.tickets.work_items.snapshot() {
+         let work_items = serde_json::to_value(work_items).expect("serializable Work Items snapshot");
+         let goal = &app.tickets.work_items_goal;
+         let contribution = &app.tickets.work_items_contribution;
+         let state = serde_json::json!({
+             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
+             "language": app.preferences.language, "strings": page_strings(),
+             "workItemsContext": app.tickets.work_items.context(),
+             "workItemsSetupError": app.tickets.work_items_setup_error,
+             "workItemsCanComment": app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
++            "workItemsAccountEntry": crate::account::account_entry_shown(app),
+             "workItemsRecord": crate::save_job::record_page(app),
+             "workItemsUnrecorded": work_items_record::page(app),
+             "workItemsNotice": notice,
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "workItemsGoalPage": goal.page(),
+             "workItemsGoalBusy": goal.busy(),
+             "workItemsGoal": goal.reply(false),
+@@ -2789,24 +2790,24 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     let _words = crate::i18n::reading_order();
+     let _language = crate::i18n::scope(&app.preferences.language);
+     let n = app.tickets.answered.last().map_or(1, |(n, _, _)| n.saturating_add(1));
+     if message.len() > MAX_MESSAGE_BYTES {
+         answer(app, (n, None, false));
+         return Err("message too long".into());
+     }
+     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
+     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
+-    // The notice's Sign in action opens the Assistant's account entry.
++    // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
++    // starts sign-in from a page-originated message; only the panel's own trusted press may.
+     if kind == "ticket_work_items_sign_in" {
+-        app.agent_chat.open = true;
+-        app.preferences.agent_chat_minimized = false;
++        crate::account::request_account_panel(ctx);
+         return Ok(());
+     }
+     // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
+     if kind == "copy" {
+         let body = action.get("text").and_then(serde_json::Value::as_str).ok_or("copy: no text")?;
+         let body: String = body.chars().take(MAX_COPY_CHARS).collect();
+         ctx.copy_text(body);
+         return Ok(());
+     }
+     // The terminal write notice is local text; dismissing it is not a write or a recovery, so
+@@ -3738,20 +3739,21 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsRecoveryDiffer", "ui.work_items_recovery_differ"),
+         ("workItemsRecoveryManualOnly", "ui.work_items_recovery_manual_only"),
+         ("workItemsRecoveryRunning", "ui.work_items_recovery_running"),
+         ("workItemsRecoveryDiscard", "ui.work_items_recovery_discard"),
+         ("workItemsRecoveryDiscardConfirm", "ui.work_items_recovery_discard_confirm"),
+         ("workItemsRecoveryDiscardAction", "ui.work_items_recovery_discard_action"),
+         ("workItemsRecoveryDiscardCancel", "ui.work_items_recovery_discard_cancel"),
+         ("workItemsRecordSignIn", "ui.work_items_record_sign_in"),
+         ("workItemsRecordSignInSummary", "ui.work_items_record_sign_in_summary"),
+         ("workItemsRecordSignInNext", "ui.work_items_record_sign_in_next"),
++        ("workItemsSignInUnavailable", "ui.work_items_sign_in_unavailable"),
+         ("workItemsLockNotice", "ui.work_items_lock_notice"),
+         ("workItemsLockRecover", "ui.work_items_lock_recover"),
+         ("workItemsSessionEditing", "ui.work_items_session_editing"),
+         ("workItemsTechnicalDetails", "ui.work_items_technical_details"),
+         ("workItemsTechnicalCopy", "ui.work_items_technical_copy"),
+         ("workItemsErrorIncomplete", "ui.work_items_error_incomplete"),
+         ("workItemsErrorIncompleteNext", "ui.work_items_error_incomplete_next"),
+         ("workItemsErrorLegacyWrite", "ui.work_items_error_legacy_write"),
+         ("workItemsErrorLegacyWriteNext", "ui.work_items_error_legacy_write_next"),
+         ("workItemsRetryRead", "ui.work_items_retry_read"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 3b4f840e..8997976e 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1537,22 +1537,22 @@
+     },
+     "CommitMono-700-Regular.woff2": {
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1968806,
+-      "sha256": "f2e97374c8e314c37b977ee1eb01e0dc868a6fb28298b821a8e26e828fbb913c"
++      "bytes": 1969078,
++      "sha256": "2f8586afbf8a5a6d04702521a2f199ef8c0e271378a190d82866fd852d7674b8"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367809,
+       "sha256": "a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd"
+     }
+   }
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 19d63c03..d0f681f1 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -490,20 +490,21 @@ export type TicketStringKey =
+   | 'setAside' | 'noSetAside' | 'runAll' | 'nextRound' | 'roundWords'
+   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
+   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
+   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+   | 'workItemsSetupAction' | 'workItemsSetupHint'
+   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
+   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
+   | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
+   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
++  | 'workItemsSignInUnavailable'
+   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
+   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
+   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep'
+   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
+   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
+   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
+   | 'workItemsKind' | 'workItemsKindGoal' | 'workItemsKindTicket' | 'workItemsKindRequirement' | 'workItemsKindDecision'
+   | 'workItemsBase' | 'workItemsEditTarget' | 'workItemsUpdatedPin' | 'workItemsUseUpdated'
+   | 'workItemsDefStale' | 'workItemsDefExclusive' | 'workItemsDefRecording' | 'workItemsDefRecorded'
+   | 'workItemsDefAdmission' | 'workItemsDefRefused' | 'workItemsDefUncertain' | 'workItemsDefMissingReceipt'
+@@ -570,22 +571,23 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
+   | 'Uncertain' | 'HistoryEmpty' | 'HistoryFailed' | 'Scope' | 'Procedure' | 'Reference' | 'Tip' | 'Tree' | 'Actor'
+   | 'ActorUnverified' | 'Model' | 'Requirement' | 'Blob' | 'Selection' | 'Method' | 'Version' | 'Units' | 'Measured'
+   | 'Maximum' | 'Commit' | 'CheckPath' | 'ClosurePath' | 'HistoricalCheck' | 'Applicable' | 'NotApplicable'
+   | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
+ 
+ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ 
+ /** One Work Items page error: the typed situation, the plain summary and next step, and the
+  * original technical text behind the disclosure. */
+ export interface WorkItemsError {
+-  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'changed' | 'project_unusable'
+-    | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
++  situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'unrecorded_changes'
++    | 'delivery_undone' | 'changed' | 'project_unusable' | 'identity' | 'slow' | 'interrupted'
++    | 'incomplete' | 'refused' | 'unknown';
+   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
+   summary: string;
+   next: string;
+   details: string;
+ }
+ 
+ /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+ export type WorkItemsRecord =
+   | { status: 'recording'; path?: string | null }
+   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
+@@ -977,20 +979,22 @@ export interface TicketsState {
+   language: string;
+   strings: Record<TicketStringKey, string>;
+   /** The open design is in a project folder: without one there is nowhere to keep tickets. */
+   project: boolean;
+   /** The project is known but has no repository at its root yet. */
+   workItemsSetup?: boolean;
+   workItemsSetupError?: WorkItemsError | null;
+   workItems?: WorkItemsSnapshot;
+   workItemsContext?: string;
+   workItemsCanComment?: boolean;
++  /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
++  workItemsAccountEntry?: boolean;
+   /** The last saved-design record job, when it belongs to the open checkout. */
+   workItemsRecord?: WorkItemsRecord | null;
+   /** Saved tracked changes left in the checkout without a record. */
+   workItemsUnrecorded?: WorkItemsUnrecorded | null;
+   /** The open project's last terminal write result, above the list/detail until dismissed or
+    * replaced. A project never shows another project's result. */
+   workItemsNotice?: WorkItemsWriteNotice | null;
+   workItemsHistoryBusy?: boolean;
+   workItemsGoalPage?: string | null;
+   workItemsGoalBusy?: boolean;
+diff --git a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+index e08be3cf..ea1ca4e5 100644
+--- a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
++++ b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+@@ -1,14 +1,17 @@
+-import { useId, useState } from 'react';
++import { createContext, useContext, useId, useState } from 'react';
+ import { post } from '../host';
+ import type { TicketsState, WorkItemsError } from '../host';
+ 
++/** Whether this build has the title-bar account entry a page Sign in action can open. */
++export const AccountEntry = createContext(true);
++
+ /** A view's own read retry, for a notice whose read can be repeated exactly. */
+ export type ErrorRetry = { label?: string; run: () => void };
+ 
+ /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
+  * its read. The record Retry route is never reachable from a read-only notice. */
+ const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
+   switch (action) {
+     case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+     case 'retry': return { label: words.workItemsRecordRetry, run: () => post({ type: 'ticket_work_items_record_retry', context }) };
+     case 'retry_read': return retry === null ? null
+@@ -26,33 +29,36 @@ const actionButton = (action: WorkItemsError['action'], words: TicketsState['str
+  * next step, and the original technical text behind a collapsed disclosure. */
+ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
+   error: WorkItemsError;
+   words: TicketsState['strings'];
+   role?: 'alert' | 'status';
+   context?: string;
+   retry?: ErrorRetry | null;
+ }) {
+   const [open, setOpen] = useState(false);
+   const details = useId();
+-  const action = actionButton(error.action, words, context, retry);
++  const accountEntry = useContext(AccountEntry);
++  const action = error.action === 'sign_in' && !accountEntry ? null : actionButton(error.action, words, context, retry);
+   return (
+     <div className="w-full break-words text-xs">
+       <div role={role}>
+         <p>{error.summary}</p>
+         {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
+-        {action && <button
+-          type="button"
+-          onClick={action.run}
+-          className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+-        >
+-          {action.label}
+-        </button>}
++        {error.action === 'sign_in' && !accountEntry
++          ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
++          : action && <button
++            type="button"
++            onClick={action.run}
++            className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
++          >
++            {action.label}
++          </button>}
+       </div>
+       <button
+         type="button"
+         aria-expanded={open}
+         aria-controls={details}
+         onClick={() => setOpen(value => !value)}
+         className="mt-1 inline-flex items-center gap-1 text-start underline underline-offset-2"
+       >
+         {words.workItemsTechnicalDetails}
+       </button>
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index b5634c31..b61fa7c9 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -5,21 +5,21 @@
+ import { FileText, Paperclip, Plus } from 'lucide-react';
+ import { useLayoutEffect, useState } from 'react';
+ import type { TicketsState } from '../host';
+ import { ask, hear, pictureUrl } from '../host';
+ import { Board } from './Board';
+ import { GoalView } from './GoalView';
+ import { StateMark } from './icons';
+ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
+ import type { Full } from './shared';
+ import { TicketView } from './TicketView';
+-import { LegacyErrorNotice } from './ErrorNotice';
++import { AccountEntry, LegacyErrorNotice } from './ErrorNotice';
+ import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+ import { Button } from '@/ds/components/Button';
+ import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+ import { Field, FieldLabel } from '@/ds/components/Field';
+ import { Input } from '@/ds/components/Input';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { Toaster } from '@/ds/components/Toaster';
+ 
+ /** A new ticket, a person's own: title, description, requirement lines, the parts (the model's selection to start with) and files. */
+ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; parent: string | null; tickets: Full[]; onClose: () => void }) {
+@@ -104,34 +104,36 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
+           </DialogAction>
+         </DialogFooter>
+       </DialogContent>
+     </Dialog>
+   );
+ }
+ 
+ export function Tickets({ state }: { state: TicketsState }) {
+   // Record the host's answer sequence before child effects can send requests.
+   useLayoutEffect(() => hear(state), [state]);
+-  if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+-    setupError={state.workItemsSetupError}
+-    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+-    goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+-    goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+-    contributionPage={state.workItemsContributionPage}
+-    contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+-    contributionOpenError={state.workItemsContributionOpenError}
+-    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+-    snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+-    snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+-    record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
+-    notice={state.workItemsNotice} language={state.language}
+-    thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
++  if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
++    <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
++      setupError={state.workItemsSetupError}
++      historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
++      goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
++      goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
++      contributionPage={state.workItemsContributionPage}
++      contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
++      contributionOpenError={state.workItemsContributionOpenError}
++      deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
++      snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
++      snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
++      record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
++      notice={state.workItemsNotice} language={state.language}
++      thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
++  </AccountEntry.Provider>;
+   // The legacy board remains for records it alone can show; otherwise the Work
+   // Items surface keeps its own words even before a project or snapshot exists.
+   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
+   if (!legacy) return <WorkItemsUnavailable state={state} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+ 
+ function LegacyTickets({ state }: { state: TicketsState }) {
+   // `undefined`: no form; `null`: a new top ticket; an id: a new sub-ticket of that ticket.
+   const [creating, setCreating] = useState<string | null | undefined>(undefined);

@@ -1,0 +1,2261 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 680d7975..8687da53 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -38,7 +38,7 @@ apps/solidcraft-cli/src/kernel_cases.rs	745f87421939d3a84b6ac46bf9f0d90a25326c91
+ apps/solidcraft-cli/src/kernel_cases_export.rs	99bfbdbdf7b3bbba243c2e3e28e0e9029c7b1d9d33543965a365e98fbc7ca371	b786e3da18fc0c1a466d84bb2e24adbd0aee3ba3b78a2869eed02ccecd03a6ce	derived	first-party production source; repo MIT OR Apache-2.0; inline tests omitted
+ apps/solidcraft-cli/src/lib.rs	f70754d5170fb980030e6611d581273de5c863adbe8a34378404044fc2908c33	a6303fe5d70920a5fc8c4e6545ac6ae43349c8aea08ef83113d1449223b6f0cf	derived	first-party production source; repo MIT OR Apache-2.0; document production-only module boundary
+ apps/solidcraft-cli/src/logger.rs	d90ea3a4d0beb131b9457fb7e1a7fb4c7e70c88ea34963feb2d7ff5f70525281	d90ea3a4d0beb131b9457fb7e1a7fb4c7e70c88ea34963feb2d7ff5f70525281	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft-cli/src/main.rs	eade7fc56c1470b3178e4615a434e9ecc3766d49895e9e96532fb84d399712a3	2f190d25b56ded48631d3181a27bc758ddca15dc3e47c16ac1c9b2a831e1d070	derived	first-party production source; repo MIT OR Apache-2.0; private Agent Setup and entitlement wiring; optional session render provider; test-only save stress omitted; MCP help names the existing installed server; INT-1501 approved Client-authored attribution wording embeds the shared statement and prefixes both licence aliases before the unchanged upstream Engine notices
++apps/solidcraft-cli/src/main.rs	eade7fc56c1470b3178e4615a434e9ecc3766d49895e9e96532fb84d399712a3	1188e05ebb19cabb383b588b075fb9bdeba4823593907775bc677c2f3489d8b1	derived	first-party production source; repo MIT OR Apache-2.0; private Agent Setup and entitlement wiring; optional session render provider; test-only save stress omitted; MCP help names the existing installed server; INT-1501 approved Client-authored attribution wording embeds the shared statement and prefixes both licence aliases before the unchanged upstream Engine notices; CLI exec keeps project records read-only
+ apps/solidcraft-cli/src/oracle.rs	1c55718ec42d1f0c1cf1a23a1bad8bb65098286f2d141ad99e1a19e872b1cf9e	9993daaa220b79b4dbf705da9a31d9274eade64f07da2168968e01ed2590732d	derived	first-party production source; repo MIT OR Apache-2.0; preserve optional session render provider
+ apps/solidcraft-cli/src/preview.rs	de61292ef64e50324b5c71e1147a36d8d92f34a397f7696b72c6a0ce3952d519	442314236f081eefc0a19a7d067b6fd765bea1744077b5adaddc422a5c18f76c	derived	first-party production source; repo MIT OR Apache-2.0; inline tests omitted
+ apps/solidcraft-cli/src/profiling.rs	a74b5cf09c7f7ad98a6f9e1bf160bb5778bc454e4334826b5176d6aa52bcd986	a74b5cf09c7f7ad98a6f9e1bf160bb5778bc454e4334826b5176d6aa52bcd986	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -396,7 +396,7 @@ crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	98ca61ef0cc73914571979d18980d97ed76cdbab7cad519cb537dd60aa757fb0	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	e1fb940008f45a40cb41e34c1c3a352c3682ccb53e4a5dae5c1d751a293b67d4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	c034f3b8d0003f18c2ab28c7faee62123f42b06e4871f67c8ee4e00bbd2d4bdf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -440,7 +440,7 @@ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93e
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	aa3a30347b408272cd371df23208f3f90b64b789eb32a5a00e6eec8f37fbe866	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	629bd3678a02fe69b08a96ff59931ceb5eb8c06ce5708a56b45838af32248c44	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	467b19fee5199647f6a501f3d885c81d9cb294e8f185cdc01eb27b2dfb0e2345	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -599,7 +599,7 @@ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae59
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	3714bb6cfc6138b8b50f8a3af8e5ac78f18e9e6a7c1ef7111380c5b411ed9277	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	0677c7b5bf348c2ee59aa78a19bc8af1474b6d1c3bd146dfb10d03aab165a65e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -637,7 +637,7 @@ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daa
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	673e323fde3005b3a3f0dcb2ba81e435430e1fbe644eb015128cb05ee510e910	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-crates/ui-egui/src/tickets/goal.rs	-	e6eab6a59c7e47775c146108093b608e11fa406ad29bd666cb787ae1703b8ea3	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
++crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -706,7 +706,7 @@ crates/ui-egui/src/view_confirm.rs	ee3806ef83155472adf3c3c249cb1ca3c5254a188ef9f
+ crates/ui-egui/src/view_gizmo.rs	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/view_pick.rs	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport.rs	613ca316c1f4dbd61093ca8ce0627013eb61ec76c7fba433aa2401ebea93625a	4a75aed77d8670992b1b8a00e2e096f05d69e04262d8c2717b6f5ea50eaaedc2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/work_items_session/dispatch.rs	-	eaf9012d0d18fbfdd7520435b2d2aac58290e0ba2bdf4583a63b9fd56faca1cf	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
++crates/ui-egui/src/work_items_session/dispatch.rs	-	e05512ef0b991230030caf46a9ec9c2c4e69cd815f6686d8e511d76c6a0061ed	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
+ crates/ui-egui/src/viewport_details.rs	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_layout.rs	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_status.rs	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1194,7 +1194,7 @@ crates/project/src/command/project.rs	77282fb0dedbd2305bfa6aef994985f4a037826920
+ crates/project/src/command/ticket.rs	f5f804c50ccdae715a55ed969a9319bb5d0187689c72c4233c23ccb1b532d88f	081131e04e08ce3c95fa64b69296f11f80eedaf0c4350cb51d8511b897883111	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/ticket.rs
+ crates/project/src/schema/project.rs	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	derived	Approved frozen command or typed schema; source crates/engine/src/schema/project.rs
+ crates/project/src/schema/ticket.rs	2585078f9249d63a5a9280a6a24cc54d6cfdef033f6771156093ccb5b97f28ba	86c85ef653042d64eba2e3c5914354d33e7c71d1272472a41973f2c7b6adde3b	derived	Approved frozen command or typed schema; source crates/engine/src/schema/ticket.rs
+-crates/project/src/command/mod.rs	-	e1d74ff5aa2c067825035f203536692229158e34f52227b2ab3b8b2d64c69cae	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
++crates/project/src/command/mod.rs	-	352d97d67844393a6b6cab9052103edd486194a0031dacc064fe8afd9693fc88	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
+ crates/project/src/command/ticket_target.rs	-	491464e064d5e8ba5dd93ad99cd17a21548da2dfaf21a0d716f1a3fa2410a835	locally-authored	Private admission target identity precondition; does not authorize writes
+ crates/mcp/Cargo.toml	3290fbd9bb8383b499d141163803016a8236d14e280c76e677d2691f82f1a1fb	e619a83d2424ec314beb50a16e9783561662729ae24620f23041f7e9ed9592c2	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/account.rs	9b3fe74f4c178d061a81106c14f4b11889ec1b3342d29a052a1f8a9b9fdbd233	9c71d4ccd28a3a426836d0779cc5d54854597af08f054ea1ded8c4f851d56704	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+@@ -1243,7 +1243,7 @@ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafe
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-window-action.json	-	d0da0215ac53472a7f992f3b56e8c63c42341eb9a57887cac5276e1641d2ee04	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
++assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	3eea6cccf533652fd380de0d1bf977c092adf21ad300448e6cec6274d48317a5	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft-cli/src/main.rs b/desktop/apps/solidcraft-cli/src/main.rs
+index 04c6f914..426330bf 100644
+--- a/desktop/apps/solidcraft-cli/src/main.rs
++++ b/desktop/apps/solidcraft-cli/src/main.rs
+@@ -844,8 +844,11 @@ fn ico(images: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
+ }
+ 
+ fn cmd_exec(args: &[String]) -> Result<(), String> {
+-    install_renderer();
+     let id = args.first().ok_or_else(usage)?;
++    if intcad_project::command::record_write(id).is_some() {
++        return Err("This command changes project records. Do it in the IntCAD window, signed in.".into());
++    }
++    install_renderer();
+     let p: Value = match args.get(1).filter(|arg| !arg.starts_with("--")) {
+         Some(t) => serde_json::from_str(t).map_err(|e| format!("params: {e}"))?,
+         None => json!({}),
+@@ -1155,6 +1158,135 @@ pub(crate) fn cmd_bench_open(args: &[String]) -> Result<(), String> {
+     Ok(())
+ }
+ 
++#[cfg(test)]
++#[allow(clippy::unwrap_used)]
++mod record_exec_tests {
++    use super::*;
++    use intcad_project::command::{RECORD_COMMANDS, RecordAccess};
++    use intcad_project::project::{self, tickets};
++    use intcad_project::work_items::{CreateDraft, WorkItems};
++    use std::collections::BTreeMap;
++    use std::path::{Path, PathBuf};
++
++    struct Workspace(PathBuf);
++
++    impl Workspace {
++        fn new() -> Self {
++            let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
++            let path = std::env::temp_dir().join(format!("intcad-cli-records-{}-{unique}", std::process::id()));
++            std::fs::create_dir(&path).unwrap();
++            Self(path)
++        }
++    }
++
++    impl Drop for Workspace {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++
++    /// Include the entire Git directory, so even a change to an index, ref, or journal fails.
++    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
++        fn visit(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
++            for entry in std::fs::read_dir(dir).unwrap() {
++                let entry = entry.unwrap();
++                let path = entry.path();
++                let relative = path.strip_prefix(root).unwrap().to_path_buf();
++                if entry.file_type().unwrap().is_dir() {
++                    entries.insert(relative, None);
++                    visit(root, &path, entries);
++                } else {
++                    entries.insert(relative, Some(std::fs::read(path).unwrap()));
++                }
++            }
++        }
++        let mut entries = BTreeMap::new();
++        visit(root, root, &mut entries);
++        entries
++    }
++
++    fn exec_record(design: &Path, id: &str, params: Value) -> Result<(), String> {
++        cmd_exec(&[id.into(), params.to_string(), "--in".into(), design.to_str().unwrap().into()])
++    }
++
++    #[test]
++    fn exec_refuses_all_record_writes_without_changing_the_project() {
++        let workspace = Workspace::new();
++        let made = project::create(&workspace.0, "Records", "Box").unwrap();
++        let root = made.project.root();
++        let plan = WorkItems::plan_init(root).unwrap();
++        WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
++        let mut unexpected = Vec::new();
++        let mut changed = Vec::new();
++        for id in RECORD_COMMANDS.iter().filter_map(|&(id, access)| {
++            (access == RecordAccess::Write).then_some(id)
++        }).chain(["ticket.x"]) {
++            let before = snapshot(root);
++            let result = exec_record(&made.design, id, json!({}));
++            if result.as_ref().err().map(String::as_str)
++                != Some("This command changes project records. Do it in the IntCAD window, signed in.")
++            {
++                unexpected.push((id, result));
++            }
++            if snapshot(root) != before {
++                changed.push(id);
++            }
++        }
++        assert!(unexpected.is_empty() && changed.is_empty(),
++            "record writes without the CLI refusal: {unexpected:?}; changed project files or Git state: {changed:?}");
++    }
++
++    #[test]
++    fn exec_preserves_all_classified_record_reads() {
++        let workspace = Workspace::new();
++        let made = project::create(&workspace.0, "Records", "Box").unwrap();
++        let root = made.project.root();
++        let plan = WorkItems::plan_init(root).unwrap();
++        let store = WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
++        let host = tickets::Host {
++            account: Some(tickets::Person { account: "test-account".into(), name: "CLI tests".into() }),
++            ..Default::default()
++        };
++        let ticket = tickets::create(root, tickets::Draft {
++            title: "Legacy ticket".into(),
++            ..Default::default()
++        }, &host.assistant(), &host.limit).unwrap();
++        let actor = intcad_project::work_items::Actor::human("test-account").unwrap();
++        let goal = store.create_as(&actor, CreateDraft {
++            kind: "goal".into(),
++            title: "Review goal".into(),
++            ..Default::default()
++        }).unwrap();
++        let item = store.create_as(&actor, CreateDraft {
++            kind: "ticket".into(),
++            title: "Work Item".into(),
++            ..Default::default()
++        }).unwrap();
++        let evidence = store.comment(&item.item.id, &actor, "A recorded comment", Some("comment")).unwrap();
++        let before = snapshot(root);
++        for &(id, access) in RECORD_COMMANDS {
++            if access != RecordAccess::Read {
++                continue;
++            }
++            let params = match id {
++                "ticket.inspect" => json!({"id": ticket.id}),
++                "work_item.inspect" => json!({"id": item.item.id}),
++                "work_item.history" => json!({"item": item.item.id}),
++                "work_item.gate" => json!({"goal": goal.item.id}),
++                "work_item.open_decisions" => json!({"ids": [goal.item.id]}),
++                "work_item.verify_volume" => json!({
++                    "current": item.commit, "evidence": evidence.commit, "item": item.item.id,
++                    "event": "comment", "requirement": "volume",
++                }),
++                _ => json!({}),
++            };
++            let result = exec_record(&made.design, id, params);
++            assert!(result.is_ok(), "{id}: {result:?}");
++            assert!(snapshot(root) == before, "{id} changed the project files or Git state");
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod attribution_tests {
+     use super::*;
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 3d797ef3..a5103676 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -368,6 +368,93 @@ struct WindowJourney {
+     scope: intcad_entitlement::AuthenticatedHostScope,
+ }
+ 
++#[test]
++fn window_work_close_and_deliver_budget_12_and_50_goals() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
++    for size in [12, 50] {
++        let mut fixture = Goal::new();
++        let store = WorkItems::open(&fixture.root).unwrap();
++        for index in 1..size {
++            store.create_as(&Actor::human("alice").unwrap(), CreateDraft {
++                kind: "goal".into(), title: format!("Other goal {index}"), ..Default::default()
++            }).unwrap();
++        }
++        bind_window_goal(&mut fixture);
++        let run = ui::agent_chat::test_run_work_command;
++        let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
++        assert_eq!(review["ok"], true, "{review}");
++        for tool in ["work_item.close_goal", "work_item.deliver_goal"] {
++            let result = run(&mut fixture.app, &fixture.ctx, tool, json!({}));
++            assert_eq!(result["ok"], true, "{result}");
++            let count = ui::work_items_session::test_last_worker_spawns(&fixture.app);
++            eprintln!("{size} goals {tool}: {count} Git spawns");
++            assert!(count <= 250, "{size} goals {tool}: {count} Git spawns");
++        }
++    }
++}
++
++#[test]
++fn window_work_bound_goal_scope_and_decisions() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
++    let mut journey = WindowJourney::new(Goal::new());
++    let actor = Actor::human("alice").unwrap();
++    let store = WorkItems::open(&journey.fixture.root).unwrap();
++    let other = store.create_as(&actor, CreateDraft {
++        kind: "goal".into(), title: "Unrelated".into(), ..Default::default()
++    }).unwrap();
++    let linked = journey.write("open_decision", json!({
++        "title":"Review the volume", "resolves":["limit"],
++        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
++    }));
++    assert_eq!(linked["ok"], true, "{linked}");
++    assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], linked["item"]["id"]);
++    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
++    for (tool, args) in [
++        ("comment", json!({"id":other.item.id,"text":"No"})),
++        ("edit", json!({"id":other.item.id,"seen":other.commit,"title":"No"})),
++        ("check", json!({"item":other.item.id,"result":"manual","paths":["Box.sc"]})),
++        ("open_decision", json!({
++            "title":"Out of scope","resolves":[other.item.id],
++            "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
++        })),
++    ] {
++        let result = journey.write(tool, args);
++        assert_eq!(result["errorDetails"]["code"], "INVALID_REQUEST", "{tool}: {result}");
++    }
++    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before);
++}
++
++#[test]
++fn window_work_binding_belongs_to_one_conversation_even_on_the_same_design() {
++    let mut fixture = Goal::new();
++    bind_window_goal(&mut fixture);
++    let owner = std::mem::take(&mut fixture.app.agent_chat);
++    let run = ui::agent_chat::test_run_work_command;
++    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
++    assert_eq!(refused["errorDetails"]["code"], "WORK_CONVERSATION_ACTIVE", "{refused}");
++    fixture.app.agent_chat = owner;
++    assert_eq!(run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}))["ok"], true);
++    ui::agent_chat::new_chat(&mut fixture.app);
++    assert!(ui::work_items_session::bind(&mut fixture.app, "goal").is_ok());
++}
++
++#[test]
++fn window_work_recorded_save_notice_follows_its_design_and_account() {
++    let mut journey = WindowJourney::new(Goal::new());
++    journey.fixture.app.session.execute("solid.sphere", &json!({"diameter":1})).unwrap();
++    let saved = journey.write("save", json!({}));
++    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
++    let message = saved["result"]["message"].as_str().unwrap();
++    assert!(shows_design_notice(&mut journey.fixture, message));
++    open_other_work_design(&mut journey.fixture);
++    assert!(!shows_design_notice(&mut journey.fixture, message));
++    ui::documents::switch(&mut journey.fixture.app, 0);
++    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
++    assert!(!shows_design_notice(&mut journey.fixture, message));
++    journey.fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
++    assert!(shows_design_notice(&mut journey.fixture, message));
++}
++
+ impl WindowJourney {
+     fn new(mut fixture: Goal) -> Self {
+         bind_window_goal(&mut fixture);
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index c3932f97..e2b27b0d 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4193,10 +4193,10 @@ fn window_work_save_is_recorded() {
+ }
+ 
+ #[test]
+-fn window_work_save_after_chat_close() {
++fn window_work_save_after_chat_close_requires_the_original_record_writer() {
+     let mut host = Host::new("window-save-chat-close");
+     let (binding, lease) = bind_window_save(&mut host);
+-    let admitted_actor = lease.actor().clone();
++    let before = host.head();
+     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+     let (request, reply) = window_save_request();
+     let (checked, entered) = std::sync::mpsc::channel();
+@@ -4215,8 +4215,9 @@ fn window_work_save_after_chat_close() {
+     release.send(()).unwrap();
+     ui::save_job::tick(&mut host.app, true);
+     host.wait_record();
+-    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "recorded");
+-    assert_window_save_actor_and_bytes(&host, &admitted_actor);
++    assert_eq!(reply.try_recv().unwrap()["result"]["status"], "savedNotRecorded");
++    assert_eq!(host.head(), before);
++    assert_ne!(host.show_bytes("HEAD:Box.sc"), std::fs::read(&host.design).unwrap());
+ }
+ 
+ #[test]
+@@ -4412,7 +4413,6 @@ fn window_work_save_bridge_releases_known_engine_refusals() {
+         let message = result["error"].as_str().unwrap();
+         assert!(message.contains(if read_only { "read-only" } else { "changed on disk" }), "{result}");
+         assert!(!message.contains(host.design.to_str().unwrap()));
+-        assert_eq!(host.app.status.as_ref().unwrap().0, message);
+     }
+ }
+ 
+@@ -4500,6 +4500,7 @@ pub(super) mod save_bridge_fixture {
+         pub(super) live: Arc<AtomicBool>,
+         pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
+         pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
++        pub(super) fail_finalize: Arc<AtomicBool>,
+     }
+ 
+     impl SaveBridgeAccount {
+@@ -4514,7 +4515,7 @@ pub(super) mod save_bridge_fixture {
+         pub(crate) fn install_in(app: &mut SolveApp, root: &std::path::Path, name: &str) -> (Self, AuthenticatedHostScope) {
+             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
+             let authority = Self { root: root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
+-                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default() };
++                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default(), fail_finalize: Arc::default() };
+             let mut budget = BudgetTable::unverified_default();
+             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+             app.install_budget(budget);
+@@ -4552,6 +4553,9 @@ pub(super) mod save_bridge_fixture {
+             assert_eq!(scope, &self.scope);
+             assert!(self.live.load(Ordering::Acquire));
+             self.finalized.lock().unwrap().push(result);
++            if self.fail_finalize.load(Ordering::Acquire) {
++                return Err(Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "test transport unavailable"));
++            }
+             Ok(match result {
+                 BillingResult::Succeeded | BillingResult::PartialRetained => OperationStatus::Charged,
+                 BillingResult::FailedNoEffect => OperationStatus::Released,
+@@ -4807,6 +4811,30 @@ fn window_work_names_the_action_and_approval_is_once_only() {
+     }
+ }
+ 
++#[test]
++fn window_work_retains_the_recorded_reply_when_bridge_settlement_fails() {
++    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
++    let mut host = Host::new("bridge-settlement-failure");
++    let goal = inbox_goal(&host, "Keep the outcome");
++    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
++    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
++    let (billing, scope) = SaveBridgeAccount::install(&mut host);
++    billing.fail_finalize.store(true, std::sync::atomic::Ordering::Release);
++    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
++        "jsonrpc":"2.0","id":1,"method":"tools/call",
++        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Already recorded"}}
++    }));
++    let reply = settle_matrix_tool(&mut host, request, Some(true));
++    let result = &reply["result"]["structuredContent"];
++    assert_eq!(result["ok"], true, "{reply}");
++    assert_eq!(result["settlement"]["state"], "pending_recovery", "{reply}");
++    assert_eq!(result["settlement"]["retry"], "original-operation-only", "{reply}");
++    let operations = billing.begun.lock().unwrap();
++    assert_eq!(operations.len(), 1);
++    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
++    assert_eq!(WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter().filter(|event| event.text.as_deref() == Some("Already recorded")).count(), 1);
++}
++
+ #[test]
+ fn window_work_confirmed_write_holds_save_and_quit_through_bridge_admission() {
+     let mut host = Host::new("confirmed-work-bridge");
+diff --git a/desktop/assets/locales/pending/work-items-window-action.json b/desktop/assets/locales/pending/work-items-window-action.json
+index 2e8dc458..95161882 100644
+--- a/desktop/assets/locales/pending/work-items-window-action.json
++++ b/desktop/assets/locales/pending/work-items-window-action.json
+@@ -15,6 +15,7 @@
+     "ui.window_work_approve_save": "Save and record the open design?",
+     "ui.window_work_approve_start_contribution": "Create a contribution copy?",
+     "ui.window_work_action_unavailable": "This Work Items action is not available in this window.",
++    "ui.window_work_conversation_active": "Another conversation is working on this goal. Finish or release it before asking again.",
+     "ui.window_work_action_invalid": "This action could not use the information it was given.",
+     "ui.window_work_action_changed": "The goal or the open design changed. Review it and try again.",
+     "ui.window_work_action_busy": "Wait for the current project action to finish.",
+@@ -49,6 +50,7 @@
+     "ui.window_work_approve_save": "保存并记录打开的设计？",
+     "ui.window_work_approve_start_contribution": "创建贡献副本？",
+     "ui.window_work_action_unavailable": "此窗口无法执行这项工作事项操作。",
++    "ui.window_work_conversation_active": "另一个对话正在处理此目标。请先完成或结束该对话，然后重试。",
+     "ui.window_work_action_invalid": "这项操作无法使用所提供的信息。",
+     "ui.window_work_action_changed": "目标或打开的设计已更改。请重新查看后再试。",
+     "ui.window_work_action_busy": "请等待当前项目操作完成。",
+diff --git a/desktop/crates/project/src/command/mod.rs b/desktop/crates/project/src/command/mod.rs
+index d03a13a9..421139e8 100644
+--- a/desktop/crates/project/src/command/mod.rs
++++ b/desktop/crates/project/src/command/mod.rs
+@@ -165,11 +165,6 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str,
+     crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
+ }
+ 
+-/// The same goal delivery command, retaining the install information for the native reload.
+-pub fn execute_native_goal_delivery(session: &Session, host: &Host, params: &Value) -> Result<crate::work_items::Delivery> {
+-    work_items::native_delivery(session, host, params).map(|(delivery, _)| delivery)
+-}
+-
+ /// Create a Work Item under the goal supplied by the native window, not the tool.
+ pub fn execute_window_create(
+     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 6754c3c6..28f22a1f 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -859,11 +859,11 @@ pub(super) fn publish_target(git: &Git, update: RefUpdate, expected: &[(&str, &s
+ pub(super) fn publish_target_outcome(
+     git: &Git, update: RefUpdate, expected: &[(&str, &str)],
+ ) -> Result<TargetPublication, ActionError> {
+-    publish_target_tracked(git, update, expected, || {})
++    publish_target_tracked(git, update, expected, || Ok(()))
+ }
+ 
+ pub(super) fn publish_target_tracked(
+-    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce(),
++    git: &Git, update: RefUpdate, expected: &[(&str, &str)], begin: impl FnOnce() -> Result<(), ActionError>,
+ ) -> Result<TargetPublication, ActionError> {
+     require_no_publication_hooks(git)?;
+     ensure_target_checkout(git, &update.name)?;
+@@ -872,7 +872,7 @@ pub(super) fn publish_target_tracked(
+         Ok(TargetPublication { checked_out: true, paths })
+     } else {
+         require_no_unfinished_action(git)?;
+-        begin();
++        begin()?;
+         if expected.is_empty() {
+             git.update_ref(&update)?;
+         } else {
+@@ -1009,7 +1009,7 @@ fn publish_checkout(
+     import: Option<&[RefUpdate]>,
+     after_checkout: impl FnOnce() -> Result<(), ActionError>,
+ ) -> Result<Vec<String>, ActionError> {
+-    publish_checkout_tracked(git, update, expected, import, after_checkout, || {})
++    publish_checkout_tracked(git, update, expected, import, after_checkout, || Ok(()))
+ }
+ 
+ fn publish_checkout_tracked(
+@@ -1018,7 +1018,7 @@ fn publish_checkout_tracked(
+     expected: &[(&str, &str)],
+     import: Option<&[RefUpdate]>,
+     after_checkout: impl FnOnce() -> Result<(), ActionError>,
+-    begin: impl FnOnce(),
++    begin: impl FnOnce() -> Result<(), ActionError>,
+ ) -> Result<Vec<String>, ActionError> {
+     require_checkout_idle(git, CheckoutAdmission::HoldingLock)?;
+     let branch = update.name.strip_prefix("refs/heads/").ok_or_else(|| ActionError::Verification("expected a local target branch".into()))?;
+@@ -1100,7 +1100,7 @@ fn publish_checkout_tracked(
+         started_unix_nanos: std::time::SystemTime::now()
+             .duration_since(std::time::UNIX_EPOCH).map(|duration| duration.as_nanos()).unwrap_or(0),
+     };
+-    begin();
++    begin()?;
+     write_publication_journal(git, &journal_path, &journal)?;
+     #[cfg(feature = "test-support")]
+     if TEST_FAIL_PUBLICATION.with(|value| value.get()) {
+@@ -2010,6 +2010,10 @@ fn read_recovery_file(git: &Git, path: &str) -> Result<Option<Vec<u8>>, ActionEr
+ /// path, verifies the blob and tree, and advances the captured branch with an expected-old
+ /// ref update. On a changed branch the caller takes a fresh snapshot and retries.
+ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> RecordOutcome {
++    record_saved_checked(git, snapshot, message, || true)
++}
++
++fn record_saved_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, authorized: impl FnOnce() -> bool) -> RecordOutcome {
+     if git.root() != snapshot.root {
+         return not_recorded(
+             "the saved design belongs to a different project checkout; reopen it and save again",
+@@ -2050,14 +2054,19 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
+         Some((&snapshot.branch_ref, &snapshot.base_commit)),
+         vec![(snapshot.path.clone(), Some(snapshot.blob.clone()))],
+         message,
++        authorized,
+     )
+ }
+ 
+ /// Record an admitted save under its frozen Work Items actor. The normal adoption worker
+ /// still verifies the saved blob, checkout, index, and expected branch tip.
+ pub fn record_saved_as(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor) -> RecordOutcome {
++    record_saved_as_checked(git, snapshot, message, actor, || true)
++}
++
++pub fn record_saved_as_checked(git: &Git, snapshot: &SavedSnapshot, message: &str, actor: &super::Actor, authorized: impl FnOnce() -> bool) -> RecordOutcome {
+     match super::attributed_message(message, actor) {
+-        Ok(message) => record_saved(git, snapshot, &message),
++        Ok(message) => record_saved_checked(git, snapshot, &message, authorized),
+         Err(reason) => not_recorded(reason, false),
+     }
+ }
+@@ -2275,7 +2284,7 @@ fn record_current_selection(git: &Git, paths: Option<&[String]>, same_checkout:
+     if !same_checkout() {
+         return not_recorded_situation("the checkout changed while reading saved designs", super::Situation::Changed, false);
+     }
+-    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE)
++    record_adoption(git, None, requests, RECORD_CURRENT_MESSAGE, || true)
+ }
+ 
+ fn not_recorded(reason: impl Into<String>, retryable: bool) -> RecordOutcome {
+@@ -2371,6 +2380,7 @@ fn record_adoption(
+     expected: Option<(&str, &str)>,
+     requests: Vec<(String, Option<String>)>,
+     message: &str,
++    authorized: impl FnOnce() -> bool,
+ ) -> RecordOutcome {
+     if let Err(error) = require_checkout_idle(git, CheckoutAdmission::BeforeLock) {
+         return record_admission_failure(error);
+@@ -2589,6 +2599,9 @@ fn record_adoption(
+         return RecordOutcome::NoChange;
+     }
+ 
++    if !authorized() {
++        return not_recorded("the original writer is no longer authorized", false);
++    }
+     let action = format::new_id();
+     let journal_path = match git.private("journal") {
+         Ok(directory) => directory.join(format!("{action}.json")),
+diff --git a/desktop/crates/project/src/work_items/contribution.rs b/desktop/crates/project/src/work_items/contribution.rs
+index 6a656c85..93b98ce2 100644
+--- a/desktop/crates/project/src/work_items/contribution.rs
++++ b/desktop/crates/project/src/work_items/contribution.rs
+@@ -301,6 +301,14 @@ pub fn start_contribution(
+     })
+ }
+ 
++pub fn start_contribution_checked(
++    git: &Git, actor: &Actor, plan: &ContributionPlan, authorized: impl Fn() -> bool,
++) -> Result<ContributionStarted, ContributionError> {
++    start_contribution_tracked(git, actor, plan, |git, directory, branch| {
++        git.worktree_add_branch(directory, branch)
++    }, || {}, |_| authorized())
++}
++
+ fn start_contribution_with(
+     git: &Git,
+     actor: &Actor,
+@@ -398,6 +406,9 @@ fn start_contribution_tracked(
+     // A crash between this ref and `worktree add` leaves an orphan contribution branch with no
+     // checkout. That is tracked, not auto-repaired: the row is still listed (the label comes from
+     // the start commit) but offers no Open, because no registered worktree exists for it.
++    if !verify(git.root()) {
++        return Err(refused(super::RefusalReason::CheckoutChanged, "the original writer or checkout changed before starting the contribution"));
++    }
+     begin();
+     git.update_ref(&RefUpdate {
+         name: plan.reference.clone(),
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index a9078124..d93406d1 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -23,6 +23,8 @@ use super::policy::{self, Change};
+ /// Why a delivery or history operation was refused.
+ #[derive(Debug)]
+ pub enum DeliveryError {
++    GateBlocked(Box<gate::GateReport>, policy::Refusal),
++    WriterRevoked,
+     Git(GitError),
+     Lock(LockError),
+     /// The item id, ref or candidate is not usable.
+@@ -45,6 +47,8 @@ pub enum DeliveryError {
+ impl fmt::Display for DeliveryError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
++            Self::GateBlocked(report, refusal) => write!(f, "{}: {}", refusal, report.reasons().join("; ")),
++            Self::WriterRevoked => f.write_str("the original writer is no longer authorized"),
+             Self::Git(error) => write!(f, "{error}"),
+             Self::Lock(error) => write!(f, "{error}"),
+             Self::Invalid(message) => write!(f, "{message}"),
+@@ -263,6 +267,7 @@ fn require_delivery_evidence(git: &Git) -> Result<(), DeliveryError> {
+ }
+ 
+ struct GoalDeliveryPins<'a> {
++    authorized: &'a dyn Fn() -> bool,
+     source_tip: &'a str,
+     task_refs: &'a [(String, String)],
+ }
+@@ -406,23 +411,35 @@ fn deliver_with_review_held(
+         (&frozen.source_ref, accepted_source),
+         (&candidate_ref, &frozen.commit),
+     ];
+-    if let Some(GoalDeliveryPins { task_refs, .. }) = goal_pins {
++    if let Some(GoalDeliveryPins { task_refs, .. }) = &goal_pins {
+         if git.refs(&["refs/heads/task"])? != task_refs.to_vec() {
+             return Err(DeliveryError::Invalid(
+                 "the Work Items evidence changed during delivery; review the goal again".into(),
+             ));
+         }
+-        for (name, tip) in task_refs {
++        for (name, tip) in *task_refs {
+             if !expected.iter().any(|(existing, _)| *existing == name.as_str()) {
+                 expected.push((name.as_str(), tip.as_str()));
+             }
+         }
+     }
++    let mut revoked = false;
+     let publication = super::action::publish_target_tracked(
+         git, RefUpdate { name: target_ref.clone(), new: commit.clone(), old: target_tip },
+         &expected,
+-        || began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() }),
+-    )?;
++        || {
++            if goal_pins.as_ref().is_some_and(|pins| !(pins.authorized)()) {
++                revoked = true;
++                return Err(ActionError::Verification("the original writer is no longer authorized".into()));
++            }
++            began(DeliveryProposal { target: target_ref.clone(), commit: commit.clone(), receipt: path.clone() });
++            Ok(())
++        },
++    );
++    if revoked {
++        return Err(DeliveryError::WriterRevoked);
++    }
++    let publication = publication?;
+     Ok(Delivery {
+         commit,
+         tree,
+@@ -459,6 +476,12 @@ pub fn deliver_goal(
+     goal: &str,
+     review: &str,
+     expected_target: &str,
++) -> Result<Delivery, DeliveryError> {
++    deliver_goal_checked(root, actor, goal, review, expected_target, || true)
++}
++
++pub fn deliver_goal_checked(
++    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
+ ) -> Result<Delivery, DeliveryError> {
+     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
+     let git = Git::open(root)?.exact_local_objects();
+@@ -512,18 +535,14 @@ pub fn deliver_goal(
+         }
+         let report = gate::evaluate_at(&git, goal, &frozen.commit, Some(&frozen.source))
+             .map_err(delivery_check)?;
++        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
++            return Err(DeliveryError::GateBlocked(Box::new(report), refusal));
++        }
+         let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
+             .map_err(delivery_check)?;
+         if actor.is_agent() && !closed {
+             return Err(invalid("close the goal for this candidate before delivering"));
+         }
+-        if let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() }) {
+-            return Err(invalid(format!(
+-                "{}: {}",
+-                refusal,
+-                report.reasons().join("; ")
+-            )));
+-        }
+         (
+             Confirm {
+                 review: review.into(),
+@@ -542,7 +561,7 @@ pub fn deliver_goal(
+             "the Work Items evidence changed during review; review the goal again",
+         ));
+     }
+-    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before };
++    let pins = GoalDeliveryPins { source_tip: &source_tip, task_refs: &task_refs_before, authorized: &authorized };
+     deliver_with_review_held(&git, &lock, &confirm, actor, decision, None, Some(pins), |_| {})
+ }
+ 
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index d2efa992..977e0e1e 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -225,9 +225,9 @@ fn evaluate_loaded(
+         .map(|task| task.id.clone())
+         .collect();
+ 
+-    let (ticket_ids, unintegrated_tickets) = child_tickets(git, tasks, goal, &candidate)?;
+-    let mut decision_ids = BTreeSet::from([goal.to_string()]);
+-    decision_ids.extend(ticket_ids);
++    let (_, mut decision_ids) = goal_scope(tasks, goal_task.item.as_ref().unwrap_or(candidate_goal));
++    let unintegrated_tickets = child_tickets(git, tasks, goal, &candidate)?;
++    decision_ids.extend(unintegrated_tickets.iter().cloned());
+     decision_ids.extend(candidate_requires.iter().cloned());
+     decision_ids.extend(tip_requires.iter().cloned());
+     let open_decisions = open_decisions(tasks, &decision_ids);
+@@ -487,8 +487,7 @@ fn child_tickets(
+     tasks: &[LocalTask],
+     goal: &str,
+     candidate: &str,
+-) -> Result<(BTreeSet<String>, Vec<String>), CheckError> {
+-    let mut tickets = BTreeSet::new();
++) -> Result<Vec<String>, CheckError> {
+     let mut unintegrated = Vec::new();
+     for task in tasks {
+         if task.id == goal || task.unreadable() {
+@@ -500,11 +499,8 @@ fn child_tickets(
+                     .links
+                     .iter()
+                     .any(|link| link.rel == "parent" && link.id == goal);
+-                if child {
+-                    tickets.insert(task.id.clone());
+-                    if !is_ancestor(git, &task.tip, candidate)? {
+-                        unintegrated.push(task.id.clone());
+-                    }
++                if child && !is_ancestor(git, &task.tip, candidate)? {
++                    unintegrated.push(task.id.clone());
+                 }
+             }
+             Some(_) => {}
+@@ -512,13 +508,25 @@ fn child_tickets(
+                 if let Some(bytes) = &task.bytes
+                     && store::mentions(bytes, goal)
+                 {
+-                    tickets.insert(task.id.clone());
+                     unintegrated.push(task.id.clone());
+                 }
+             }
+         }
+     }
+-    Ok((tickets, unintegrated))
++    Ok(unintegrated)
++}
++
++/// The bound goal's decision subjects: the goal, its tickets and linked requirements.
++pub fn goal_scope(tasks: &[LocalTask], goal: &Item) -> (Vec<String>, BTreeSet<String>) {
++    let tickets: Vec<_> = tasks.iter().filter_map(|task| task.item.as_ref())
++        .filter(|item| item.kind == "ticket" && item.links.iter().any(|link| link.rel == "parent" && link.id == goal.id))
++        .map(|item| item.id.clone()).collect();
++    let requirements = requires(goal).into_iter().filter(|id| {
++        tasks.iter().find(|task| &task.id == id).and_then(|task| task.item.as_ref())
++            .is_none_or(|item| item.kind == "requirement")
++    });
++    let subjects = std::iter::once(goal.id.clone()).chain(tickets.iter().cloned()).chain(requirements).collect();
++    (tickets, subjects)
+ }
+ 
+ /// Every local unresolved decision that names one of `ids`, plus a local ref whose item bytes
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 60f4630f..75e607f0 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -117,7 +117,8 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
+             DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
+             DeliveryError::Io(message) => Self::Io(message),
+             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
+-            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }) => {
++            other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }
++                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked) => {
+                 Self::Invalid(other.to_string())
+             }
+         }
+@@ -206,7 +207,13 @@ pub fn publish_task(
+     review_id: &str,
+     expected_target: &str,
+ ) -> Result<TaskPublication, IntegrationError> {
+-    publish_task_with_review(root, actor, item, review_id, expected_target, None)
++    publish_task_checked(root, actor, item, review_id, expected_target, || true)
++}
++
++pub fn publish_task_checked(
++    root: &Path, actor: &Actor, item: &str, review_id: &str, expected_target: &str, authorized: impl FnOnce() -> bool,
++) -> Result<TaskPublication, IntegrationError> {
++    publish_task_with_review(root, actor, item, review_id, expected_target, None, authorized)
+ }
+ 
+ /// Apply the desktop comparison only if all of its trusted pins match the
+@@ -218,7 +225,7 @@ pub(super) fn publish_panel_task(
+     review_id: &str,
+     shown: &FrozenReview,
+ ) -> Result<TaskPublication, IntegrationError> {
+-    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown))
++    publish_task_with_review(root, actor, item, review_id, &shown.target, Some(shown), || true)
+ }
+ 
+ fn publish_task_with_review(
+@@ -228,6 +235,7 @@ fn publish_task_with_review(
+     review_id: &str,
+     expected_target: &str,
+     shown: Option<&FrozenReview>,
++    authorized: impl FnOnce() -> bool,
+ ) -> Result<TaskPublication, IntegrationError> {
+     super::policy::authorize(actor, &super::policy::Change::PublishTask)
+         .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
+@@ -297,6 +305,9 @@ fn publish_task_with_review(
+             ));
+         }
+     }
++    if !authorized() {
++        return Err(IntegrationError::Invalid("the original writer is no longer authorized".into()));
++    }
+     let publish = if shown.is_some() { super::action::publish_unchecked_out_target } else { publish_target };
+     publish(
+         &git, RefUpdate { name: target_ref.clone(), old: review.target.clone(), new: review.commit.clone() },
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index fa2024c0..3344b2bc 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -67,7 +67,7 @@ pub use contribution::{
+     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+     start_contribution,
+ };
+-pub use deliver::{Confirm, Delivery, History, deliver_goal};
++pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal, deliver_goal_checked};
+ pub use format::{Event, FormatError, Item, Link};
+ pub use gate::{evaluate, GateReport, RequirementVerdict};
+ pub use git::{Git, GitError};
+@@ -79,12 +79,14 @@ pub use migrate::ImportReport;
+ pub use panel_definition::{MAX_VOLUME_MM3, MIN_TRANSACTION_GIT};
+ pub use situation::{Action, FileName, PageError, RefusalReason, Situation};
+ pub use store::{Confirmed, CreateDraft, Created, Discovery, Edited, Found, StoreError, WorkItems};
+-pub use panel_goal::{GoalClosed, close_goal};
++pub use panel_goal::{GoalClosed, close_goal, close_goal_checked};
+ pub use transport::{Publish, PublishReport};
+ 
+ /// Why a Work Items operation was refused.
+ #[derive(Debug)]
+ pub enum WorkItemsError {
++    GateBlocked(Box<gate::GateReport>, policy::Refusal),
++    WriterRevoked,
+     /// The project is not a usable Work Items repository.
+     Store(StoreError),
+     /// Git was unavailable or refused the command.
+@@ -102,6 +104,8 @@ pub enum WorkItemsError {
+ impl std::fmt::Display for WorkItemsError {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
++            Self::GateBlocked(report, refusal) => write!(f, "{}: {}", refusal, report.reasons().join("; ")),
++            Self::WriterRevoked => f.write_str("the original writer is no longer authorized"),
+             Self::Store(error) => write!(f, "{error}"),
+             Self::Git(error) => write!(f, "{error}"),
+             Self::Lock(error) => write!(f, "{error}"),
+@@ -122,7 +126,7 @@ impl WorkItemsError {
+             Self::Git(error) => error.is_identity(),
+             Self::Action(error) => error.is_identity(),
+             Self::Integration(error) => error.is_identity(),
+-            Self::Lock(_) | Self::Format(_) => false,
++            Self::Lock(_) | Self::Format(_) | Self::GateBlocked(..) | Self::WriterRevoked => false,
+         }
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index c5071308..eb48e3f1 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1139,6 +1139,12 @@ pub fn close_goal(
+     actor: &Actor,
+     goal: &str,
+     review: &str,
++) -> Result<GoalClosed, WorkItemsError> {
++    close_goal_checked(root, actor, goal, review, || true)
++}
++
++pub fn close_goal_checked(
++    root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
+ ) -> Result<GoalClosed, WorkItemsError> {
+     format::safe_id(goal)?;
+     let git = Git::open(root)?.exact_local_objects();
+@@ -1190,11 +1196,9 @@ pub fn close_goal(
+     }
+     let report = gate::evaluate_at(&reads, goal, &frozen.commit, Some(&frozen.source))
+         .map_err(work_item_check_error)?;
+-    policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }).map_err(
+-        |refusal| {
+-            work_item_refused(format!("{}: {}", refusal, report.reasons().join("; ")))
+-        },
+-    )?;
++    if let Err(refusal) = policy::authorize(actor, &Change::CloseGoal { gate: &report.summary() }) {
++        return Err(WorkItemsError::GateBlocked(Box::new(report), refusal));
++    }
+ 
+     let mut changes = Vec::with_capacity(report.requirements.len() + 1);
+     for (_, _, check) in &report.requirements {
+@@ -1247,6 +1251,9 @@ pub fn close_goal(
+             "the Work Items evidence changed during closure; try again",
+         ));
+     }
++    if !authorized() {
++        return Err(WorkItemsError::WriterRevoked);
++    }
+     let commit = store::commit_reviewed_locked(
+         &git, &lock, &reference, &goal_tip, &changes, &message,
+     )?;
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 2f491d19..75aefbe9 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -1033,7 +1033,10 @@ fn publish_checked_with_ack(
+     }
+     let (ack, paths) = if checked_out {
+         let mut may_have_written = false;
+-        match action::publish_target_tracked(git, update.clone(), &[], || may_have_written = true) {
++        match action::publish_target_tracked(git, update.clone(), &[], || {
++            may_have_written = true;
++            Ok(())
++        }) {
+             Ok(publication) => (receive(Ok(())), publication.paths),
+             Err(error) => {
+                 let dirty = match &error {
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index 73fe8b51..aab75fc8 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -1393,6 +1393,8 @@ impl Situation {
+             WorkItemsError::Format(_) => Self::ProjectUnusable,
+             WorkItemsError::Action(error) => Self::of_action(error),
+             WorkItemsError::Integration(error) => Self::of_integration(error),
++            WorkItemsError::GateBlocked(..) => Self::Incomplete,
++            WorkItemsError::WriterRevoked => Self::Changed,
+         }
+     }
+ 
+@@ -1481,6 +1483,8 @@ impl From<&DeliveryError> for Situation {
+             DeliveryError::Io(_) => Situation::Incomplete,
+             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
+             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
++            DeliveryError::GateBlocked(..) => Situation::Incomplete,
++            DeliveryError::WriterRevoked => Situation::Changed,
+         }
+     }
+ }
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index 01d8bf03..ee983c47 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -531,19 +531,42 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+     }
+     for error in &integration_all { integration_exhaustive(error); }
+ 
++    let blocked_gate = || Box::new(intcad_project::work_items::GateReport {
++        candidate: text.clone(),
++        candidate_tree: text.clone(),
++        requirements: vec![(text.clone(), intcad_project::work_items::RequirementVerdict::Malformed(text.clone()), None)],
++        unintegrated_tickets: Vec::new(),
++        open_decisions: Vec::new(),
++        unreadable_items: Vec::new(),
++        confirmed_requirements: 0,
++        current: true,
++        satisfied: false,
++    });
++    let policy_refusal = || intcad_project::work_items::policy::Refusal(text.clone());
+     let delivery_all = vec![
++        DeliveryError::GateBlocked(blocked_gate(), policy_refusal()),
++        DeliveryError::WriterRevoked,
+         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
+         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
+         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
+     ];
+-    for error in &delivery_all { assert_closed(&PageError::new(Situation::from(error), error.to_string()), "delivery"); }
++    for error in &delivery_all {
++        let page = PageError::new(Situation::from(error), error.to_string());
++        if matches!(error, DeliveryError::WriterRevoked) {
++            assert_words_closed(&page, "delivery");
++            assert_eq!(page.details(), "the original writer is no longer authorized");
++        } else {
++            assert_closed(&page, "delivery");
++        }
++    }
+     fn delivery_exhaustive(error: &DeliveryError) {
+         match error {
+             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
+             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
+-            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_) => {}
++            | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
++            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked => {}
+         }
+     }
+     for error in &delivery_all { delivery_exhaustive(error); }
+@@ -590,6 +613,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+     for error in &snapshot_all { snapshot_exhaustive(error); }
+ 
+     let work_items_all = vec![
++        WorkItemsError::GateBlocked(blocked_gate(), policy_refusal()),
++        WorkItemsError::WriterRevoked,
+         WorkItemsError::Store(StoreError::Io(text.clone())),
+         WorkItemsError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         WorkItemsError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
+@@ -597,9 +622,21 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         WorkItemsError::Action(ActionError::Io(text.clone())),
+         WorkItemsError::Integration(IntegrationError::Invalid(text.clone())),
+     ];
+-    for error in &work_items_all { assert_closed(&PageError::of_work_items(error), "work-items"); }
++    for error in &work_items_all {
++        let page = PageError::of_work_items(error);
++        if matches!(error, WorkItemsError::WriterRevoked) {
++            assert_words_closed(&page, "work-items");
++            assert_eq!(page.details(), "the original writer is no longer authorized");
++        } else {
++            assert_closed(&page, "work-items");
++        }
++    }
+     fn work_items_exhaustive(error: &WorkItemsError) {
+-        match error { WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_) | WorkItemsError::Action(_) | WorkItemsError::Integration(_) => {} }
++        match error {
++            WorkItemsError::Store(_) | WorkItemsError::Git(_) | WorkItemsError::Lock(_) | WorkItemsError::Format(_)
++            | WorkItemsError::Action(_) | WorkItemsError::Integration(_)
++            | WorkItemsError::GateBlocked(..) | WorkItemsError::WriterRevoked => {}
++        }
+     }
+     for error in &work_items_all { work_items_exhaustive(error); }
+ }
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index 9b3d039d..60c6e514 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -441,6 +441,8 @@ struct ModelRevert {
+ 
+ #[derive(Default)]
+ pub struct AgentChat {
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) conversation: Arc<()>,
+     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
+     pub open: bool,
+     /// Only while dispatching this conversation's own admitted tool request. Window state:
+@@ -2399,6 +2401,11 @@ pub fn new_chat(app: &mut SolveApp) {
+     }
+     decline_all(app, "the chat was cleared");
+     end_turn(app);
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        crate::work_items_session::release_conversation(app);
++        app.agent_chat.conversation = Arc::default();
++    }
+     let block = crate::tickets::session_block(app);
+     let chat = &mut app.agent_chat;
+     review::forget(chat);
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index 42a86e50..d18db88b 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -746,6 +746,7 @@ fn begin_registered_bridge(
+         req.operation.as_ref().ok_or_else(|| Refusal::new(RefusalCode::CapabilityDenied, "the bridge did not mint a logical operation"))?;
+     match account.begin_covered_bridge(scope, operation, required, req.deadline.as_ref())? {
+         Admission::NewlyAdmitted { operation: admitted, grant } if &admitted == operation => {
++            let capability = grant.capability().wire();
+             let admission = Admission::NewlyAdmitted { operation: admitted, grant };
+             // HELD records an intent only, not an admitted server hold. A refused or ambiguous
+             // begin leaves HELD; only a newly admitted same-ID receipt advances it to PENDING.
+@@ -754,6 +755,7 @@ fn begin_registered_bridge(
+                 let _ = settle_bridge_intent(store, account, scope, operation, SettlementIntent::Release(RefusalCode::AuthUnavailable), false);
+                 return Err(Refusal::new(RefusalCode::AuthUnavailable, "the journal could not mark the bridge admission"));
+             }
++            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Admitted, operation, capability, "ok"));
+             Ok(admission)
+         }
+         Admission::Refused(refusal) => Err(refusal),
+@@ -1521,6 +1523,7 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
+         req.window_work.as_ref().and_then(|pending| pending.as_ref().ok())
+             .and_then(crate::work_items_session::dispatch::Pending::confirmed_checkouts)
+     };
++    let keep_write_result = dedicated_project_write(&req);
+     let (tx, rx) = std::sync::mpsc::channel();
+     let reply = req.reply.clone();
+     if std::thread::Builder::new()
+@@ -1582,11 +1585,31 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
+                 BridgeDisposition::Settle { intent, deferred } => {
+                     settle_bridge_intent(store.as_mut(), account.as_mut(), &scope, &operation, intent, deferred)
+                 }
+-                BridgeDisposition::AlreadyTerminal => Ok(()),
++                BridgeDisposition::AlreadyTerminal => {
++                    solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Settled, &operation, Capability::Mcp.wire(), "AlreadyTerminal"));
++                    Ok(())
++                }
+             };
+             drop(tx);
+             if let Ok(result) = result {
+-                let _ = to_bridge.send(settled.map_or_else(|refusal| admission_refusal_json(&refusal), |()| result));
++                let reply = match settled {
++                    Ok(()) => result,
++                    Err(refusal) if keep_write_result
++                        && matches!(disposition, BridgeDisposition::Settle {
++                            intent: SettlementIntent::Commit(intcad_entitlement::BillingResult::Succeeded | intcad_entitlement::BillingResult::PartialRetained), ..
++                        }) =>
++                    {
++                        let notice = SettlementNotice {
++                            operation,
++                            kind: SettlementNoticeKind::TransportFailed {
++                                action: SettlementAction::Commit(intcad_entitlement::BillingResult::Succeeded), code: refusal.code,
++                            },
++                        };
++                        with_settlement_notice(result, Some(&notice))
++                    }
++                    Err(refusal) => admission_refusal_json(&refusal),
++                };
++                let _ = to_bridge.send(reply);
+             }
+         })
+         .is_err()
+@@ -1611,6 +1634,22 @@ fn settle_bridge_intent(
+     operation: &OperationId,
+     intent: SettlementIntent,
+     deferred: bool,
++) -> Result<(), Refusal> {
++    let result = settle_bridge_journal(store, account, scope, operation, intent, deferred);
++    let (event, code) = match (&result, intent) {
++        (Err(refusal), _) => (BillingEvent::Deferred, format!("{:?}", refusal.code)),
++        (Ok(()), _) if deferred => (BillingEvent::Deferred, "Retained".into()),
++        (Ok(()), SettlementIntent::Release(code)) => (BillingEvent::Released, format!("{code:?}")),
++        (Ok(()), SettlementIntent::Commit(result)) => (BillingEvent::Settled, format!("{result:?}")),
++    };
++    solidcraft_engine::note!("{}", billing_log_line(event, operation, Capability::Mcp.wire(), &code));
++    result
++}
++
++#[cfg(any(test, not(target_arch = "wasm32")))]
++fn settle_bridge_journal(
++    store: &mut dyn OperationStore, account: &mut dyn AccountService,
++    scope: &AuthenticatedHostScope, operation: &OperationId, intent: SettlementIntent, deferred: bool,
+ ) -> Result<(), Refusal> {
+     use intcad_entitlement::{BillingResult, SaveOutcome};
+     let unavailable = || Refusal::new(RefusalCode::AuthUnavailable, "the bridge settlement could not be recorded; do not rerun the tool");
+@@ -2772,6 +2811,12 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
+         settle_request_evidence(app, req, admission, decision, evidence)
+     };
+     if !decision.allowed() {
++        #[cfg(not(target_arch = "wasm32"))]
++        if dedicated_project_write(req) && matches!(evidence, ResultEvidence::Effect)
++            && let Outcome::Done(reply) = out
++        {
++            return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));
++        }
+         let CommitDecision::Drop { code } = decision else { return out };
+         let reply = with_settlement_notice(
+             admission_refusal_json(&Refusal::new(code, "refused before writing the result: the operation's authorization is no longer valid")),
+@@ -2804,6 +2849,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
+         let _ = req.reply.send(result.response(app));
+         return;
+     }
++    req.dedicated_window_work = true;
+     // Paid native saves use the bridge worker that owns the durable intent and original
+     // credentials. An ordinary control connection cannot turn its admission into this route.
+     if !free_entry(req.entry) && req.bridge_effect.is_none() {
+@@ -2811,6 +2857,7 @@ pub fn start_work_save(app: &mut SolveApp, mut req: ControlRequest, lease: crate
+         if req.entry == EntryCategory::GuiBridgeMcp && checked.is_ok() {
+             let save = PendingWorkSave {
+                 lease, session_uid: app.session.uid, document: app.session.document_stamp(),
++                design: app.session.path.clone(),
+             };
+             queue_bridge_request(app, req, Some(save));
+         } else {
+@@ -2845,6 +2892,7 @@ pub(crate) struct PendingWorkSave {
+     lease: crate::work_items_session::WorkLease,
+     session_uid: u64,
+     document: solidcraft_engine::DocumentStamp,
++    design: Option<String>,
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -2852,7 +2900,10 @@ pub(crate) fn resume_work_save(app: &mut SolveApp, mut req: ControlRequest, save
+     if app.session.uid != save.session_uid || app.session.document_stamp() != save.document {
+         release_unstarted(app, &mut req);
+         let result = WorkSaveResult::Refused("ui.window_work_save_context_changed");
+-        result.show(app);
++        if let Some(design) = save.design {
++            crate::tickets::record_design_notice(app, crate::tickets::WorkItemsRootKey::new(save.lease.copy()),
++                design, save.lease.actor().account.clone(), crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
++        }
+         let _ = req.reply.send(result.response(app));
+         return;
+     }
+@@ -2921,6 +2972,13 @@ pub(crate) fn window_work_needs_bridge(req: &ControlRequest) -> bool {
+     req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.bridge_effect.is_none()
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++fn dedicated_project_write(req: &ControlRequest) -> bool {
++    req.dedicated_window_work && execute_command(&req.params).is_some_and(|command| {
++        command == "file.save" || crate::work_items_session::dispatch::recognized(command) == Some(true)
++    })
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ impl WindowWorkCompletion {
+     pub(crate) fn started_flag(&self) -> Arc<AtomicBool> {
+@@ -2956,8 +3014,8 @@ pub(crate) enum WorkSaveResult {
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ impl WorkSaveResult {
+-    fn response(self, app: &SolveApp) -> ControlResponse {
+-        let (status, key) = match self {
++    pub(crate) fn status_and_key(self) -> (&'static str, &'static str) {
++        match self {
+             Self::Refused(key) => ("notSaved", key),
+             Self::SaveUnverified => ("saveUnverified", "ui.window_work_save_unverified"),
+             Self::Recorded => ("recorded", "ui.work_items_record_recorded_plain"),
+@@ -2966,7 +3024,11 @@ impl WorkSaveResult {
+             Self::SavedNotRecorded => ("savedNotRecorded", "ui.window_work_save_not_recorded"),
+             Self::RecordUnverified => ("recordUnverified", "ui.window_work_save_record_unverified"),
+             Self::Unchanged => ("unchanged", "ui.work_items_record_no_change"),
+-        };
++        }
++    }
++
++    fn response(self, app: &SolveApp) -> ControlResponse {
++        let (status, key) = self.status_and_key();
+         work_save_response(app, status, key)
+     }
+ 
+@@ -2990,11 +3052,9 @@ fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlRespons
+ #[cfg(not(target_arch = "wasm32"))]
+ impl WorkSaveCompletion {
+     pub(crate) fn finish(self, app: &mut SolveApp, result: WorkSaveResult) {
+-        result.show(app);
+-        if matches!(result, WorkSaveResult::Recorded | WorkSaveResult::RecordedNeedsRecovery | WorkSaveResult::Unchanged)
+-            && let Some((checkout, design, account)) = self.origin
+-        {
+-            crate::tickets::clear_unapproved_notice(app, checkout, design, account);
++        if let Some((checkout, design, account)) = self.origin {
++            crate::tickets::record_design_notice(app, checkout, design, account,
++                crate::tickets::DesignNotice::SaveStatus(result.status_and_key().1));
+         }
+         // Once disk bytes are known to have been saved the operation had an effect even when
+         // the response must not claim a recorded version.
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 775d74e6..934d994a 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -209,6 +209,8 @@ struct WorkSave {
+     #[cfg(not(target_arch = "wasm32"))]
+     actor: intcad_project::work_items::Actor,
+     #[cfg(not(target_arch = "wasm32"))]
++    writer: crate::account::RecordWriter,
++    #[cfg(not(target_arch = "wasm32"))]
+     account: crate::tickets::AccountEpoch,
+     #[cfg(not(target_arch = "wasm32"))]
+     session_uid: u64,
+@@ -263,7 +265,7 @@ pub fn end_test_save(app: &mut SolveApp) {
+ /// One unit of background record work. A newer save replaces a queued older one.
+ #[derive(Clone)]
+ enum RecordTask {
+-    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, actor: Option<intcad_project::work_items::Actor> },
++    Snapshot { snapshot: intcad_project::work_items::SavedSnapshot, owner: Option<(intcad_project::work_items::Actor, crate::account::RecordWriter)> },
+     Resnapshot { root: PathBuf, path: PathBuf, writer: crate::account::RecordWriter },
+     Current { root: PathBuf, writer: Option<crate::account::RecordWriter> },
+ }
+@@ -389,6 +391,7 @@ pub(crate) fn start_for_work_with_turn(
+     let work = WorkSave {
+         target: WorkSaveTarget { checkout, branch: lease.branch().ok_or(BindError::InvalidCopy)?.into(), path, turn },
+         actor: lease.actor().clone(),
++        writer: writer.clone(),
+         account: crate::tickets::work_items_account_epoch(app),
+         session_uid: app.session.uid,
+         completion: None,
+@@ -698,7 +701,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
+     match capture {
+         None => {}
+         Some(Ok(snapshot)) => {
+-            start_record(app, RecordTask::Snapshot { snapshot, actor: None });
++            start_record(app, RecordTask::Snapshot { snapshot, owner: None });
+         }
+         Some(Err(error)) => {
+             let Some(root) = current_root(app) else { return };
+@@ -727,11 +730,10 @@ fn after_work_save(app: &mut SolveApp, capture: SavedCapture, work: WorkSave) {
+             && app.save_record.running.is_none() && app.save_record.queued.is_none() =>
+         {
+             app.save_record.identity_retry = None;
+-            let task = RecordTask::Snapshot { snapshot, actor: Some(work.actor.clone()) };
++            let task = RecordTask::Snapshot { snapshot, owner: Some((work.actor.clone(), work.writer.clone())) };
+             let checkout = work.target.checkout.clone();
+             work.report(app, RecordStateView::Recording);
+-            let message = crate::i18n::Locale::for_language(&app.preferences.language).format("ui.window_work_save_recording", &[]);
+-            app.set_status(message, false);
++            work.notice(app, "ui.window_work_save_recording");
+             spawn_record(app, task, checkout, Some(work));
+         }
+         Some(Err(error)) if matches!(
+@@ -758,7 +760,8 @@ impl WorkSave {
+         {
+             let root = self.target.checkout.as_path().to_owned();
+             let path = self.target.path.to_string_lossy().into_owned();
+-            report_for_checkout(app, RecordStatus { root, path: Some(path), view }, self.target.checkout.clone());
++            app.save_record.last_checkout = Some(self.target.checkout.clone());
++            app.save_record.last = Some(RecordStatus { root, path: Some(path), view });
+         }
+     }
+ 
+@@ -766,9 +769,15 @@ impl WorkSave {
+         if let Some(completion) = self.completion {
+             completion.finish(app, result);
+         } else {
+-            result.show(app);
++            self.notice(app, result.status_and_key().1);
+         }
+     }
++
++    fn notice(&self, app: &mut SolveApp, key: &'static str) {
++        crate::tickets::record_design_notice(app, self.target.checkout.clone(),
++            self.target.path.to_string_lossy().into_owned(), self.actor.account.clone(),
++            crate::tickets::DesignNotice::SaveStatus(key));
++    }
+ }
+ 
+ fn current_root(app: &SolveApp) -> Option<PathBuf> {
+@@ -1016,7 +1025,7 @@ fn run_record_task(
+ ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
+     use intcad_project::work_items::{Git, RecordOutcome, record_current_changes, snapshot_saved};
+     let outcome = match task {
+-        RecordTask::Snapshot { snapshot, actor } => run_snapshot(snapshot, checkout, actor.as_ref())?,
++        RecordTask::Snapshot { snapshot, owner } => run_snapshot(snapshot, checkout, owner.as_ref())?,
+         RecordTask::Resnapshot { root, path, writer } => {
+             if !checkout.verifies_opened(root) {
+                 return Err(crate::tickets::work_items_checkout_changed_error());
+@@ -1072,7 +1081,7 @@ fn run_record_task(
+ #[cfg(not(target_arch = "wasm32"))]
+ fn run_snapshot(
+     snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
+-    actor: Option<&intcad_project::work_items::Actor>,
++    owner: Option<&(intcad_project::work_items::Actor, crate::account::RecordWriter)>,
+ ) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
+     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
+     let Ok(git) = Git::open(&snapshot.root) else {
+@@ -1088,10 +1097,13 @@ fn run_snapshot(
+         return Err(crate::tickets::work_items_checkout_changed_error());
+     }
+     let message = format!("Save {}", snapshot.path);
+-    let outcome = if let Some(actor) = actor {
++    let outcome = if let Some((actor, writer)) = owner {
+         // An admitted capture records its exact bytes once. A new snapshot would require
+         // a new admission; neither an account change nor a moving tip can transfer this one.
+-        return Ok(intcad_project::work_items::action::record_saved_as(&git, snapshot, &message, actor));
++        if !writer.may_start() {
++            return Err(record_writer_gone());
++        }
++        return Ok(intcad_project::work_items::action::record_saved_as_checked(&git, snapshot, &message, actor, || writer.may_start()));
+     } else {
+         record_saved(&git, snapshot, &message)
+     };
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index e39dc666..dc4ff572 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -84,6 +84,7 @@ pub(crate) enum DesignNotice {
+     PanelConfirmation { switched_design: bool },
+     ContributionCreated,
+     UnapprovedRequest,
++    SaveStatus(&'static str),
+ }
+ 
+ impl DesignNotice {
+@@ -93,6 +94,7 @@ impl DesignNotice {
+             Self::PanelConfirmation { switched_design: false } => "ui.work_items_confirmed_change_review_closed",
+             Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
+             Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
++            Self::SaveStatus(key) => key,
+         }
+     }
+ 
+@@ -318,7 +320,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+ pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
+     let account = app.account.record_writer_account();
+     let notices = &mut app.tickets.work_items_goal.design_notices;
+-    notices.retain(|(_, _, owner), notice| matches!(notice, DesignNotice::ContributionCreated) || Some(owner.as_str()) == account);
++    notices.retain(|(_, _, owner), notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)) || Some(owner.as_str()) == account);
+     let account = account?;
+     let design = app.session.path.as_deref()?;
+     if app.home.open || !notices.keys().any(|(_, path, owner)| path == design && owner == account)
+@@ -366,7 +368,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
+ /// any open result inspection. Every actionable review, confirmation, pending
+ /// worker reply and snapshot receipt view is revoked exactly as before.
+ fn account_transition(state: &mut super::State) {
+-    state.work_items_goal.design_notices.retain(|_, notice| matches!(notice, DesignNotice::ContributionCreated));
++    state.work_items_goal.design_notices.retain(|_, notice| matches!(notice, DesignNotice::ContributionCreated | DesignNotice::SaveStatus(_)));
+     let context = state.work_items.context();
+     state.work_items.cancel_goal_review(&context);
+     state.work_items.cancel_delivery_change(&context);
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 5273ce03..07a790aa 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -188,23 +188,13 @@ pub fn test_fail_next_inbox_git_read(app: &mut SolveApp, argument: &str) {
+     app.tickets.work_items_inbox.fail_next_read_arg = Some(argument.to_owned());
+ }
+ 
+-/// Feed the owner the projection a worker would return if only its final ref probe timed out.
++/// Feed the owner the error returned by a timed-out final ref probe.
+ #[cfg(feature = "test-support")]
+ #[doc(hidden)]
+ pub fn test_final_probe_timeout(app: &mut SolveApp, ctx: &egui::Context) {
+     let state = &mut app.tickets.work_items_inbox;
+     let (send, read) = mpsc::channel();
+-    send.send(Ok(Some(Projection {
+-        refs: state.refs.clone().expect("the fixture needs a completed projection"),
+-        goals: state.snapshot.goals.iter().map(|goal| GoalProgress {
+-            incomplete: true, ..goal.clone()
+-        }).collect(),
+-        requests: state.snapshot.requests.clone(),
+-        unknown: state.snapshot.unknown,
+-        incomplete: true,
+-        limited: true,
+-        spawn_count: state.snapshot.test_spawn_count,
+-    }))).unwrap();
++    send.send(Err(StoreError::Git(GitError::ReadLimited))).unwrap();
+     state.reading = Some((state.snapshot.generation, read));
+     poll(app, ctx);
+ }
+@@ -459,17 +449,12 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             || gate.as_ref().is_none_or(|gate| !gate.current)
+             || target.as_ref().is_some_and(|target| incomplete_history.contains(&target.tip));
+         let mut outstanding = false;
+-        let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
+-            .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
+-            .map(|child| child.id.clone()).collect();
+-        let mut related: BTreeSet<_> = linked.iter().cloned().collect();
+-        related.insert(item.id.clone());
++        let (linked, mut related) = gate::goal_scope(&tasks, item);
+         if let Some(report) = &gate {
+             related.extend(report.unintegrated_tickets.iter().cloned());
+         }
+         let mut requirements = Vec::new();
+         for link in item.links.iter().filter(|link| link.rel == "requires") {
+-            related.insert(link.id.clone());
+             let definition = items.get(link.id.as_str()).and_then(|found| {
+                 let item = found.item.as_ref()?;
+                 if item.kind != "requirement" { return None }
+@@ -555,14 +540,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             incomplete: goal_incomplete,
+         });
+     }
+-    match git.refs(&patterns) {
++    match git.final_probe().refs(&patterns) {
+         Ok(current) if current == refs => {}
+         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
+-        Err(error) => {
+-            limited |= matches!(error, GitError::ReadLimited);
+-            incomplete = true;
+-            for goal in &mut goals { goal.incomplete = true; }
+-        }
++        Err(error) => return Err(error.into()),
+     }
+     Ok(Some(Projection {
+         refs, goals, requests, unknown, incomplete: incomplete || limited, limited,
+diff --git a/desktop/crates/ui-egui/src/work_items_session.rs b/desktop/crates/ui-egui/src/work_items_session.rs
+index 1bd710fd..d6a625f5 100644
+--- a/desktop/crates/ui-egui/src/work_items_session.rs
++++ b/desktop/crates/ui-egui/src/work_items_session.rs
+@@ -20,6 +20,11 @@ use crate::SolveApp;
+ #[cfg(not(target_arch = "wasm32"))]
+ pub mod dispatch;
+ 
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_last_worker_spawns(app: &SolveApp) -> usize {
++    app.work_items_session.dispatch.last_spawns
++}
++
+ /// A process-wide counter, never persisted. Each window takes one value for itself and another
+ /// every time its identity context changes; a restarted window therefore can never reuse a
+ /// binding's generation.
+@@ -265,6 +270,7 @@ pub struct WindowWork {
+     observed: Option<Identity>,
+     sessions: u64,
+     active: Option<Binding>,
++    owner: Option<std::sync::Arc<()>>,
+     #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) dispatch: dispatch::State,
+ }
+@@ -279,7 +285,7 @@ impl WindowWork {
+     fn new() -> Self {
+         let window = next_generation();
+         Self {
+-            window, generation: window, observed: None, sessions: 0, active: None,
++            window, generation: window, observed: None, sessions: 0, active: None, owner: None,
+             #[cfg(not(target_arch = "wasm32"))]
+             dispatch: dispatch::State::default(),
+         }
+@@ -394,48 +400,13 @@ impl WindowWork {
+         match &self.active {
+             Some(active) if active == binding => {
+                 self.active = None;
++                self.owner = None;
+                 Ok(())
+             }
+             _ => Err(BindError::StaleBinding),
+         }
+     }
+ 
+-    /// Move the active conversation to a copy the app itself created. Task 6 calls this only
+-    /// after `start_contribution` returns its confirmed [`ContributionStarted`], and while the
+-    /// live window is still the unchanged binding; the app then opens the receipt's design in
+-    /// this window so admission resumes on the new copy. Only the copy and its generation move:
+-    /// the project, person, agent, goal and session stay. Native code only; no page message or
+-    /// tool parameter reaches this function.
+-    pub fn rebind_to_copy(
+-        &mut self,
+-        binding: &Binding,
+-        live: &WindowContext,
+-        started: &ContributionStarted,
+-    ) -> Result<Binding, BindError> {
+-        if binding.window != self.window || live.window != self.window {
+-            return Err(BindError::WrongWindow);
+-        }
+-        if let Some(error) = identity_changes(binding, live) {
+-            return Err(error);
+-        }
+-        let Some(active) = &self.active else {
+-            return Err(BindError::GoalEnded);
+-        };
+-        if active != binding {
+-            return Err(BindError::StaleBinding);
+-        }
+-        if self.generation != live.generation || binding.generation != live.generation {
+-            return Err(BindError::ContextChanged);
+-        }
+-        let copy = confirmed_contribution_copy(active, started)?;
+-        let mut next = active.clone();
+-        next.identity.copy = Some(copy);
+-        self.generation = next_generation();
+-        next.generation = self.generation;
+-        self.observed = Some(next.identity.clone());
+-        self.active = Some(next.clone());
+-        Ok(next)
+-    }
+ }
+ 
+ /// The copy a confirmed contribution adds to an active binding: a linked worktree of the same
+@@ -547,7 +518,17 @@ pub fn context(app: &mut SolveApp) -> WindowContext {
+ /// Bind this window's one conversation to a goal, after checking its live context.
+ pub fn bind(app: &mut SolveApp, goal: impl Into<String>) -> Result<Binding, BindError> {
+     let context = context(app);
+-    app.work_items_session.bind(context, goal.into())
++    let binding = app.work_items_session.bind(context, goal.into())?;
++    app.work_items_session.owner = Some(app.agent_chat.conversation.clone());
++    Ok(binding)
++}
++
++pub(crate) fn release_conversation(app: &mut SolveApp) {
++    let work = &mut app.work_items_session;
++    if work.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &app.agent_chat.conversation)) {
++        work.active = None;
++        work.owner = None;
++    }
+ }
+ 
+ /// Admit work for a binding, observing the live window context exactly once.
+@@ -610,16 +591,14 @@ pub fn end(app: &mut SolveApp, binding: &Binding) -> Result<(), BindError> {
+     app.work_items_session.end(binding)
+ }
+ 
+-/// Rebind an active conversation to a copy the app created. Native only. Task 6 order:
+-/// `start_contribution` returns the confirmed receipt, this rebinds while the window still shows
+-/// the original copy, then the app opens `started.design` in the window.
+-pub fn rebind_to_copy(
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_rebind_opened_contribution(
+     app: &mut SolveApp,
+-    binding: &Binding,
++    lease: &WorkLease,
+     started: &ContributionStarted,
+ ) -> Result<Binding, BindError> {
+-    let live = context(app);
+-    app.work_items_session.rebind_to_copy(binding, &live, started)
++    rebind_opened_contribution(app, lease, started)?;
++    Ok(app.work_items_session.active.as_ref().expect("the rebound conversation remains active").clone())
+ }
+ 
+ /// Each frame while a session is active, observe the context so a change moves the generation
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index 8f1ff54e..f8bbf434 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -225,6 +225,7 @@ impl WorkAction {
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Reason {
+     Unavailable,
++    OwnedByAnotherConversation,
+     Invalid,
+     Changed,
+     Busy,
+@@ -259,6 +260,10 @@ impl WorkFailure {
+     fn response(self, app: &SolveApp) -> Value {
+         let (code, message) = match self.reason {
+             Reason::Unavailable => ("WORK_NOT_AVAILABLE", "ui.window_work_action_unavailable"),
++            Reason::OwnedByAnotherConversation => (
++                "WORK_CONVERSATION_ACTIVE",
++                "ui.window_work_conversation_active",
++            ),
+             Reason::Invalid => ("INVALID_REQUEST", "ui.window_work_action_invalid"),
+             Reason::Changed => ("WORK_CHANGED", "ui.window_work_action_changed"),
+             Reason::Busy => ("WORK_BUSY", "ui.window_work_action_busy"),
+@@ -309,6 +314,8 @@ struct Review {
+ 
+ #[derive(Default)]
+ pub(crate) struct State {
++    #[cfg(feature = "test-support")]
++    pub(super) last_spawns: usize,
+     #[cfg(feature = "test-support")]
+     ready: bool,
+     worker: Option<Worker>,
+@@ -329,6 +336,8 @@ struct Worker {
+     contribution_origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
+     result: mpsc::Receiver<Result<Outcome, WorkFailure>>,
+     reply: Option<control::WindowWorkCompletion>,
++    #[cfg(feature = "test-support")]
++    spawns: Arc<std::sync::atomic::AtomicUsize>,
+ }
+ 
+ enum Outcome {
+@@ -376,6 +385,7 @@ impl Pending {
+     }
+ 
+     fn check(&self, app: &mut SolveApp, resuming: bool) -> Result<(), WorkFailure> {
++        check_conversation(app)?;
+         if app.quit_requested || (!resuming && app.docs.quitting.is_some()) {
+             return Err(WorkFailure::new(Reason::Busy));
+         }
+@@ -430,7 +440,20 @@ fn selection_pin(app: &SolveApp, lease: &WorkLease, kind: Kind) -> SelectionPin
+     }
+ }
+ 
++fn check_conversation(app: &SolveApp) -> Result<(), WorkFailure> {
++    if app
++        .work_items_session
++        .owner
++        .as_ref()
++        .is_some_and(|owner| !Arc::ptr_eq(owner, &app.agent_chat.conversation))
++    {
++        return Err(WorkFailure::new(Reason::OwnedByAnotherConversation));
++    }
++    Ok(())
++}
++
+ pub(crate) fn capture(app: &mut SolveApp, params: &Value) -> Result<Pending, WorkFailure> {
++    check_conversation(app)?;
+     let binding = app
+         .work_items_session
+         .active
+@@ -513,13 +536,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+     let Some(reply) = control::admit_window_work(app, req) else {
+         return;
+     };
+-    match start_with_effect(
+-        app,
+-        lease,
+-        action,
+-        phase_destination,
+-        Some(reply.started_flag()),
+-    ) {
++    match start_with_effect(app, lease, action, phase_destination, reply.started_flag()) {
+         Ok(()) => {
+             let worker = app
+                 .work_items_session
+@@ -546,31 +563,12 @@ pub(crate) fn refuse_guard(
+     let _ = req.reply.send(execution_guard::refusal_json(&error));
+ }
+ 
+-pub fn start(app: &mut SolveApp, lease: WorkLease, action: WorkAction) -> Result<(), WorkFailure> {
+-    if app.quit_requested || app.docs.quitting.is_some() {
+-        return Err(WorkFailure::new(Reason::Busy));
+-    }
+-    check_save_lease(app, &lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
+-    let phase_destination = match &action {
+-        WorkAction::Create(WorkFields(fields))
+-            if fields.get("kind").and_then(Value::as_str) == Some("goal") =>
+-        {
+-            Some(
+-                WorkItems::phase_destination(lease.project(), lease.goal())
+-                    .map_err(read_failure)?,
+-            )
+-        }
+-        _ => None,
+-    };
+-    start_with_effect(app, lease, action, phase_destination, None)
+-}
+-
+ fn start_with_effect(
+     app: &mut SolveApp,
+     lease: WorkLease,
+     action: WorkAction,
+     phase_destination: Option<String>,
+-    started: Option<Arc<AtomicBool>>,
++    started: Arc<AtomicBool>,
+ ) -> Result<(), WorkFailure> {
+     if !ready(app) {
+         return Err(WorkFailure::new(Reason::Unavailable));
+@@ -642,6 +640,10 @@ fn start_with_effect(
+     let account = crate::tickets::work_items_account_epoch(app);
+     let document = app.session.document_stamp();
+     let (send, result) = mpsc::channel();
++    #[cfg(feature = "test-support")]
++    let spawns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
++    #[cfg(feature = "test-support")]
++    let measured = spawns.clone();
+     let (writes, kind) = (action.writes(), action.kind());
+     let contribution_origin = if kind == Kind::StartContribution {
+         app.session
+@@ -665,6 +667,8 @@ fn start_with_effect(
+                 worker_copy,
+                 started,
+             );
++            #[cfg(feature = "test-support")]
++            measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
+             let _ = send.send(answer);
+         })
+         .map_err(|_| WorkFailure::new(Reason::Unavailable))?;
+@@ -685,6 +689,8 @@ fn start_with_effect(
+         contribution_origin,
+         result,
+         reply: None,
++        #[cfg(feature = "test-support")]
++        spawns,
+     });
+     Ok(())
+ }
+@@ -716,6 +722,40 @@ fn read_failure<T>(_: T) -> WorkFailure {
+     WorkFailure::new(Reason::Incomplete)
+ }
+ 
++fn gate_failure(report: work_items::gate::GateReport) -> WorkFailure {
++    use work_items::gate::RequirementVerdict;
++    let reason = if !report.current {
++        Reason::Changed
++    } else if !report.unreadable_items.is_empty()
++        || report
++            .requirements
++            .iter()
++            .any(|(_, verdict, _)| matches!(verdict, RequirementVerdict::Malformed(_)))
++    {
++        Reason::Incomplete
++    } else if !report.open_decisions.is_empty() {
++        Reason::WaitForDecision
++    } else if !report.unintegrated_tickets.is_empty() {
++        Reason::IntegrationRequired
++    } else if report.requirements.iter().any(|(_, verdict, _)| {
++        matches!(
++            verdict,
++            RequirementVerdict::Miss | RequirementVerdict::Uncovered(_)
++        )
++    }) {
++        Reason::NeedsDecision
++    } else if report.satisfied && report.confirmed_requirements == 0 {
++        Reason::RequirementConfirmationRequired
++    } else {
++        Reason::GateBlocked
++    };
++    WorkFailure {
++        reason,
++        requests: report.open_decisions,
++        unintegrated_tickets: report.unintegrated_tickets,
++    }
++}
++
+ fn execute(
+     lease: WorkLease,
+     action: WorkAction,
+@@ -725,17 +765,86 @@ fn execute(
+     writer: Option<crate::account::RecordWriter>,
+     checkout: crate::tickets::WorkItemsRootKey,
+     copy: crate::tickets::WorkItemsRootKey,
+-    started: Option<Arc<AtomicBool>>,
++    started: Arc<AtomicBool>,
+ ) -> Result<Outcome, WorkFailure> {
+     let root = lease.project();
+     if intcad_project::project::Project::locate(root).as_deref() != Some(root) {
+         return Err(WorkFailure::new(Reason::Changed));
+     }
++    let goal = lease.goal();
++    let writes = action.writes();
++    let check_writer = || {
++        if !checkout.verifies_opened(root)
++            || !copy.verifies_opened(lease.copy())
++            || !lease
++                .branch()
++                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
++            || writer.as_ref().is_some_and(|writer| !writer.may_start())
++        {
++            Err(WorkFailure::new(Reason::Changed))
++        } else {
++            if writes {
++                started.store(true, Ordering::Release);
++            }
++            Ok(())
++        }
++    };
++    let kind = action.kind();
++    if matches!(kind, Kind::CloseGoal | Kind::DeliverGoal) {
++        let review = review
++            .as_ref()
++            .filter(|review| review.item == goal)
++            .ok_or_else(|| WorkFailure::new(Reason::NoReview))?;
++        let authorized = || check_writer().is_ok();
++        let git_failure = || {
++            WorkFailure::new(if started.load(Ordering::Acquire) {
++                Reason::Unverified
++            } else {
++                Reason::Incomplete
++            })
++        };
++        if kind == Kind::CloseGoal {
++            use work_items::{StoreError, WorkItemsError};
++            return work_items::close_goal_checked(
++                root,
++                lease.actor(),
++                goal,
++                &review.id,
++                authorized,
++            )
++            .map(|_| Outcome::Command(json!({})))
++            .map_err(|error| match error {
++                WorkItemsError::GateBlocked(report, _) => gate_failure(*report),
++                WorkItemsError::WriterRevoked | WorkItemsError::Store(StoreError::Refused(_)) => {
++                    WorkFailure::new(Reason::Changed)
++                }
++                WorkItemsError::Git(_) => git_failure(),
++                _ => WorkFailure::new(Reason::Unverified),
++            });
++        }
++        use work_items::DeliveryError;
++        return work_items::deliver_goal_checked(
++            root,
++            lease.actor(),
++            goal,
++            &review.id,
++            &review.expected,
++            authorized,
++        )
++        .map(Outcome::Delivered)
++        .map_err(|error| match error {
++            DeliveryError::GateBlocked(report, _) => gate_failure(*report),
++            DeliveryError::WriterRevoked
++            | DeliveryError::Stale { .. }
++            | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
++            DeliveryError::Git(_) => git_failure(),
++            _ => WorkFailure::new(Reason::Unverified),
++        });
++    }
+     command::require_local_record_objects(root).map_err(read_failure)?;
+     let git = Git::open_bounded(root, Instant::now() + Duration::from_secs(60), 2048)
+         .map_err(read_failure)?;
+     let store = WorkItems::open_evidence_read(root).map_err(read_failure)?;
+-    let goal = lease.goal();
+     let load_item = |id: &str| -> Result<Item, WorkFailure> {
+         work_items::format::safe_id(id).map_err(|_| WorkFailure::new(Reason::Invalid))?;
+         store
+@@ -765,23 +874,6 @@ fn execute(
+             Err(WorkFailure::new(Reason::Invalid))
+         }
+     };
+-    let writes = action.writes();
+-    let check_writer = || {
+-        if !checkout.verifies_opened(root)
+-            || !copy.verifies_opened(lease.copy())
+-            || !lease
+-                .branch()
+-                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+-            || writer.as_ref().is_some_and(|writer| !writer.may_start())
+-        {
+-            Err(WorkFailure::new(Reason::Changed))
+-        } else {
+-            if writes && let Some(started) = &started {
+-                started.store(true, Ordering::Release);
+-            }
+-            Ok(())
+-        }
+-    };
+     let host = Host {
+         enabled: true,
+         account: Some(Person {
+@@ -797,9 +889,57 @@ fn execute(
+             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
+             .to_owned(),
+     );
+-    let kind = action.kind();
+     let command = kind.command();
+     let mut params = action.into_fields();
++    if kind == Kind::Inspect {
++        let id = params["id"]
++            .as_str()
++            .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
++        let found = store.load(id).map_err(read_failure)?;
++        return Ok(Outcome::Command(
++            json!({"item": found.item, "version": found.tip}),
++        ));
++    }
++    if matches!(
++        kind,
++        Kind::Comment | Kind::Edit | Kind::Check | Kind::OpenDecision | Kind::OpenDecisions
++    ) {
++        use work_items::gate;
++        let refs = git.refs(&["refs/heads/task"]).map_err(read_failure)?;
++        let (tasks, limited) = gate::inbox_tasks(&git, &refs).map_err(read_failure)?;
++        if limited {
++            return Err(WorkFailure::new(Reason::Incomplete));
++        }
++        let (_, mut subjects) = gate::goal_scope(&tasks, &goal_item);
++        if kind == Kind::OpenDecisions {
++            params.insert("ids".into(), json!(subjects));
++        } else {
++            let related_decisions = tasks
++                .iter()
++                .filter_map(|task| task.item.as_ref())
++                .filter(|item| {
++                    item.kind == "decision"
++                        && item
++                            .links
++                            .iter()
++                            .any(|link| link.rel == "resolves" && subjects.contains(&link.id))
++                })
++                .map(|item| item.id.clone())
++                .collect::<Vec<_>>();
++            subjects.extend(related_decisions);
++            let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
++            let permitted = match kind {
++                Kind::Check => allowed(&params["item"]),
++                Kind::OpenDecision => params["resolves"]
++                    .as_array()
++                    .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
++                _ => allowed(&params["id"]),
++            };
++            if !permitted {
++                return Err(WorkFailure::new(Reason::Invalid));
++            }
++        }
++    }
+     let mut reviewed_item = None;
+     let need_review = || {
+         review
+@@ -813,9 +953,6 @@ fn execute(
+                 params.insert("review".into(), json!(review.id));
+             }
+         }
+-        Kind::OpenDecisions => {
+-            params.insert("ids".into(), json!([goal]));
+-        }
+         Kind::History => {
+             params.entry("item").or_insert_with(|| json!(goal));
+             params.insert("ref".into(), json!(goal_destination()?));
+@@ -851,9 +988,21 @@ fn execute(
+                 let plan = work_items::contribution::plan_contribution(&git, id, label, None)
+                     .map_err(read_failure)?;
+                 check_writer()?;
+-                let started =
+-                    work_items::contribution::start_contribution(&git, lease.actor(), &plan)
+-                        .map_err(|_| WorkFailure::new(Reason::Unverified))?;
++                let started = work_items::contribution::start_contribution_checked(
++                    &git,
++                    lease.actor(),
++                    &plan,
++                    || check_writer().is_ok(),
++                )
++                .map_err(|error| {
++                    WorkFailure::new(match error {
++                        work_items::ContributionError::Refused {
++                            reason: work_items::RefusalReason::CheckoutChanged,
++                            ..
++                        } => Reason::Changed,
++                        _ => Reason::Unverified,
++                    })
++                })?;
+                 let session = contribution_session(&started);
+                 return Ok(Outcome::Contribution(started, session));
+             }
+@@ -894,71 +1043,32 @@ fn execute(
+                 json!(integration.ok_or_else(|| WorkFailure::new(Reason::NoReview))?),
+             );
+         }
+-        Kind::CloseGoal | Kind::DeliverGoal | Kind::IntegratePublish => {
++        Kind::IntegratePublish => {
+             let review = need_review()?;
+-            if kind == Kind::IntegratePublish {
+-                if review.target != WorkItems::task_ref_for(&review.item) {
+-                    return Err(WorkFailure::new(Reason::NoReview));
+-                }
+-                params.insert("item".into(), json!(review.item));
+-            } else {
+-                if review.item != goal || review.target != goal_destination()? {
+-                    return Err(WorkFailure::new(Reason::NoReview));
+-                }
+-                let gate = command::execute_window_record_read(
+-                    &mut session,
+-                    &host,
+-                    "work_item.gate",
+-                    &json!({"goal":goal,"review":review.id}),
+-                )
+-                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
+-                .map_err(read_failure)?;
+-                check_complete(Kind::Gate, &gate)?;
+-                if gate["current"] != true {
+-                    return Err(WorkFailure::new(Reason::Changed));
+-                }
+-                if gate["satisfied"] != true {
+-                    let requests = ids(&gate, "openDecisions")?;
+-                    let unintegrated_tickets = ids(&gate, "unintegratedTickets")?;
+-                    let reason = if !requests.is_empty() {
+-                        Reason::WaitForDecision
+-                    } else if !unintegrated_tickets.is_empty() {
+-                        Reason::IntegrationRequired
+-                    } else if gate["requirements"].as_array().is_some_and(|rows| {
+-                        rows.iter().any(|row| {
+-                            matches!(row["verdict"].as_str(), Some("miss" | "uncovered"))
+-                        })
+-                    }) {
+-                        Reason::NeedsDecision
+-                    } else {
+-                        Reason::GateBlocked
+-                    };
+-                    return Err(WorkFailure {
+-                        reason,
+-                        requests,
+-                        unintegrated_tickets,
+-                    });
+-                }
+-                if gate["confirmedRequirements"].as_u64() == Some(0) {
+-                    return Err(WorkFailure::new(Reason::RequirementConfirmationRequired));
+-                }
+-                params.insert("goal".into(), json!(goal));
+-            }
+-            params.insert("review".into(), json!(review.id));
+-            if kind != Kind::CloseGoal {
+-                params.insert("expectedTarget".into(), json!(review.expected));
++            if review.target != WorkItems::task_ref_for(&review.item) {
++                return Err(WorkFailure::new(Reason::NoReview));
+             }
++            return work_items::integrate::publish_task_checked(
++                root,
++                lease.actor(),
++                &review.item,
++                &review.id,
++                &review.expected,
++                || check_writer().is_ok(),
++            )
++            .map(|_| Outcome::Command(json!({"recorded":true})))
++            .map_err(|error| {
++                WorkFailure::new(match error {
++                    work_items::IntegrationError::Invalid(_) => Reason::Changed,
++                    _ => Reason::Unverified,
++                })
++            });
+         }
+         Kind::Save => return Err(WorkFailure::new(Reason::Unavailable)),
+         _ => {}
+     }
+     check_writer()?;
+     let params = Value::Object(params);
+-    if kind == Kind::DeliverGoal {
+-        return command::execute_native_goal_delivery(&session, &host, &params)
+-            .map(Outcome::Delivered)
+-            .map_err(|_| WorkFailure::new(Reason::Unverified));
+-    }
+     let value = if kind == Kind::Create {
+         command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
+     } else if kind == Kind::Edit {
+@@ -1017,16 +1127,6 @@ fn contribution_session(started: &ContributionStarted) -> Option<Session> {
+     Some(session)
+ }
+ 
+-fn ids(report: &Value, key: &str) -> Result<Vec<String>, WorkFailure> {
+-    let incomplete = || WorkFailure::new(Reason::Incomplete);
+-    report[key]
+-        .as_array()
+-        .ok_or_else(incomplete)?
+-        .iter()
+-        .map(|id| id.as_str().map(str::to_owned).ok_or_else(incomplete))
+-        .collect()
+-}
+-
+ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
+     let rows = |key: &str| {
+         value[key]
+@@ -1046,8 +1146,14 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
+         }
+         Kind::OpenDecisions => rows("decisions")?.iter().any(|row| !row["error"].is_null()),
+         Kind::Gate => {
+-            ids(value, "openDecisions")?;
+-            ids(value, "unintegratedTickets")?;
++            for field in ["openDecisions", "unintegratedTickets"] {
++                if value[field]
++                    .as_array()
++                    .is_none_or(|ids| ids.iter().any(|id| !id.is_string()))
++                {
++                    return Err(WorkFailure::new(Reason::Incomplete));
++                }
++            }
+             !value["current"].is_boolean()
+                 || !value["satisfied"].is_boolean()
+                 || value["confirmedRequirements"].as_u64().is_none()
+@@ -1083,6 +1189,10 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+         .worker
+         .take()
+         .expect("observed worker");
++    #[cfg(feature = "test-support")]
++    {
++        app.work_items_session.dispatch.last_spawns = worker.spawns.load(Ordering::Relaxed);
++    }
+     let current = check_save_lease(app, &worker.lease).is_ok()
+         && app.session.document_stamp() == worker.document;
+     let effect =
+@@ -1197,15 +1307,7 @@ fn chat_result(kind: Kind, value: Value) -> Value {
+             json!({"item":item(&value["item"]), "version": value["commit"]})
+         }
+         Kind::Inspect => {
+-            let reference = value["item"]["id"].as_str().map(WorkItems::task_ref_for);
+-            let tip = value["tips"].as_array().and_then(|tips| {
+-                tips.iter().find(|row| {
+-                    row["ref"]
+-                        .as_str()
+-                        .is_some_and(|name| Some(name) == reference.as_deref())
+-                })
+-            });
+-            json!({"item":item(&value["item"]), "version":tip.map(|tip| &tip["tip"])})
++            json!({"item":item(&value["item"]), "version":value["version"]})
+         }
+         Kind::List => json!({"items":items("items")}),
+         Kind::OpenDecisions => json!({"decisions":items("decisions")}),
+diff --git a/desktop/crates/ui-egui/tests/window_work.rs b/desktop/crates/ui-egui/tests/window_work.rs
+index 65959108..7e1f5920 100644
+--- a/desktop/crates/ui-egui/tests/window_work.rs
++++ b/desktop/crates/ui-egui/tests/window_work.rs
+@@ -227,18 +227,25 @@ fn window_work_rebinds_a_linked_contribution_copy() {
+     let binding = bind(&mut window, "g01");
+     let lease = window_work::admit(&mut window.app, &binding).unwrap();
+     let copy = linked_copy(&window, "linked");
+-    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    let rebound = open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap();
+     assert_eq!(rebound.goal(), binding.goal());
+     assert_eq!(rebound.session(), binding.session());
+     assert_eq!(rebound.project(), binding.project(), "rebind changes only the copy");
+     assert_eq!(rebound.copy().unwrap().root(), copy.directory.as_path());
+ 
+-    window.open_copy(&copy.directory.join("Box.sc"));
+     assert!(window_work::admit(&mut window.app, &rebound).is_ok());
+     assert_eq!(window_work::admit(&mut window.app, &binding).unwrap_err(), BindError::CopyChanged);
+     assert_eq!(lease.actor().account, "alice", "an already issued lease keeps its work");
+ }
+ 
++fn open_and_rebind(window: &mut Window, binding: &window_work::Binding, started: &ContributionStarted)
++    -> Result<window_work::Binding, BindError>
++{
++    let lease = window_work::admit(&mut window.app, binding)?;
++    window.open_copy(&started.design);
++    window_work::test_rebind_opened_contribution(&mut window.app, &lease, started)
++}
++
+ #[test]
+ fn window_work_rebind_refuses_an_unrelated_project() {
+     let mut window = Window::new("unrelated");
+@@ -246,7 +253,7 @@ fn window_work_rebind_refuses_an_unrelated_project() {
+     let other = Window::new("unrelated-other");
+     let copy = linked_copy(&other, "unrelated");
+     assert_eq!(
+-        window_work::rebind_to_copy(&mut window.app, &_binding, &contribution_started(&copy)).unwrap_err(),
++        open_and_rebind(&mut window, &_binding, &contribution_started(&copy)).unwrap_err(),
+         BindError::InvalidCopy,
+         "a checkout from another project may not replace this session's project"
+     );
+@@ -260,7 +267,7 @@ fn window_work_rebind_refuses_a_branch_mismatch() {
+     let mut started = contribution_started(&copy);
+     started.reference = "refs/heads/work/g01/not-the-head".into();
+     assert_eq!(
+-        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
++        open_and_rebind(&mut window, &binding, &started).unwrap_err(),
+         BindError::InvalidCopy,
+         "the supplied branch must be the copy's actual HEAD"
+     );
+@@ -277,7 +284,7 @@ fn window_work_rebind_refuses_an_ordinary_checkout() {
+         design: window.design.clone(),
+     };
+     assert_eq!(
+-        window_work::rebind_to_copy(&mut window.app, &binding, &started).unwrap_err(),
++        open_and_rebind(&mut window, &binding, &started).unwrap_err(),
+         BindError::InvalidCopy,
+         "an ordinary checkout is not a linked contribution copy"
+     );
+@@ -293,7 +300,7 @@ fn window_work_rebind_refuses_a_stale_account_change() {
+     let _ = window_work::context(&mut window.app);
+     let copy = linked_copy(&window, "stale-account");
+     assert_eq!(
+-        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap_err(),
++        open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap_err(),
+         BindError::ContextChanged,
+         "a change and return is not a live unchanged context"
+     );
+@@ -304,7 +311,8 @@ fn window_work_old_binding_cannot_end_after_rebind() {
+     let mut window = Window::new("old-end");
+     let binding = bind(&mut window, "g01");
+     let copy = linked_copy(&window, "old-end");
+-    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    let old_lease = window_work::admit(&mut window.app, &binding).unwrap();
++    let rebound = open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap();
+     assert_eq!(
+         window_work::end(&mut window.app, &binding).unwrap_err(),
+         BindError::StaleBinding,
+@@ -312,8 +320,8 @@ fn window_work_old_binding_cannot_end_after_rebind() {
+     );
+     let another = linked_copy(&window, "old-end-another");
+     assert_eq!(
+-        window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&another)).unwrap_err(),
+-        BindError::StaleBinding,
++        window_work::test_rebind_opened_contribution(&mut window.app, &old_lease, &contribution_started(&another)).unwrap_err(),
++        BindError::ContextChanged,
+         "an old binding cannot redirect the rebound session"
+     );
+     window_work::end(&mut window.app, &rebound).unwrap();
+@@ -354,10 +362,10 @@ fn window_work_cached_context_cannot_admit_an_old_binding() {
+     let binding = bind(&mut window, "g01");
+     let stale = window_work::context(&mut window.app);
+     let copy = linked_copy(&window, "cached");
+-    let _rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
++    let _rebound = open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap();
+     assert_eq!(
+         window_work::admit_with(&mut window.app, &binding, &stale).unwrap_err(),
+-        BindError::StaleBinding,
++        BindError::CopyChanged,
+         "a cached old context must not re-admit the old binding after a rebind"
+     );
+ }
+@@ -394,8 +402,7 @@ fn window_work_delayed_approval_refuses_a_captured_context_after_a_rebind() {
+     let binding = bind(&mut window, "g01");
+     let captured = window_work::context(&mut window.app);
+     let copy = linked_copy(&window, "delayed-rebind");
+-    let rebound = window_work::rebind_to_copy(&mut window.app, &binding, &contribution_started(&copy)).unwrap();
+-    window.open_copy(&copy.directory.join("Box.sc"));
++    let rebound = open_and_rebind(&mut window, &binding, &contribution_started(&copy)).unwrap();
+     // The current binding and the live copy agree; the approval was captured before the rebind
+     // and must not authorize work in the new session.
+     let error = window_work::admit_with(&mut window.app, &rebound, &captured).unwrap_err();

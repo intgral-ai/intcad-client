@@ -1,0 +1,20 @@
+--- a/check-record.mjs
++++ b/check-record.mjs
+@@ -225,13 +225,15 @@
+     assert.equal(await button('Record now').count(), 0, 'signed out, the banner is read-only');
+     assert.equal(await banner.count(), 1, 'the banner remains visible signed out');
+     await banner.getByText('Sign in to record saved changes', { exact: true }).waitFor();
+-    await push({ workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: notRecorded, retryable: true, identity: false } });
++    await push({ ticketActivation: '7',
++      workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: notRecorded, retryable: true, identity: false } });
+     assert.equal(await button('Retry').count(), 0, 'signed out, Retry would be refused natively');
+     assert.equal(await recordLine.getByRole('button', { name: 'Sign in to record saved changes', exact: true }).count(), 1);
+     const signIn = button('Sign in to record saved changes');
+     await signIn.focus();
+     await page.keyboard.press('Enter');
+-    assert.deepEqual((await sent('ticket_work_items_sign_in')).at(-1), { type: 'ticket_work_items_sign_in' });
++    assert.deepEqual((await sent('ticket_work_items_sign_in')).at(-1), { type: 'ticket_work_items_sign_in', activation: '7' });
++    await push({ ticketActivation: undefined });
+ 
+     await recordLine.getByText('You are not signed in.', { exact: true }).waitFor();
+     await recordLine.getByText('Sign in to record this saved change.', { exact: true }).waitFor();

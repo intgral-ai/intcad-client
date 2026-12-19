@@ -1,0 +1,1182 @@
+diff --git a/desktop/crates/project/src/work_items/actor.rs b/desktop/crates/project/src/work_items/actor.rs
+index bfffc233..cf36a908 100644
+--- a/desktop/crates/project/src/work_items/actor.rs
++++ b/desktop/crates/project/src/work_items/actor.rs
+@@ -145,6 +145,17 @@ pub fn actor_of_commit(message: &str) -> Option<Actor> {
+     }
+ }
+ 
++/// Read an actor claim without treating a malformed trailer as an absent one.
++pub fn read_recorded_actor(message: &str) -> Result<Option<Actor>, &'static str> {
++    let actor = actor_of_commit(message);
++    if actor.is_none() && message.lines().rev().take_while(|line| !line.trim().is_empty()).any(|line| {
++        line.starts_with(ACTOR_TRAILER.trim_end()) || line.starts_with(AGENT_TRAILER.trim_end())
++    }) {
++        return Err("the recorded actor trailers cannot be read");
++    }
++    Ok(actor)
++}
++
+ /// One account name: the signed-in person, or a refusal when nobody is signed in.
+ fn account_name(account: &str) -> Result<String, &'static str> {
+     if account.is_empty() {
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index 9d2f62e9..bdb113f2 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -346,6 +346,10 @@ fn require_complete_local_inputs(
+ }
+ 
+ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckError> {
++    exact_commit_at(git, candidate, false)
++}
++
++pub(super) fn exact_commit_at(git: &Git, candidate: &str, inbox: bool) -> Result<String, CheckError> {
+     let invalid = |message: &str| CheckError::Format(message.to_string());
+     if !matches!(candidate.len(), 40 | 64) || !candidate.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+         return Err(invalid("`candidate` must be an exact commit object ID"));
+@@ -358,8 +362,9 @@ pub(super) fn exact_commit(git: &Git, candidate: &str) -> Result<String, CheckEr
+     {
+         return Err(invalid("`candidate` must be an exact commit object ID in the repository's object format"));
+     }
+-    let resolved = git.resolve(&format!("{candidate}^{{commit}}"))
+-        .map_err(|_| invalid("the candidate is not a commit in this project"))?;
++    let resolved = git.resolve(&format!("{candidate}^{{commit}}")).map_err(|error| {
++        if inbox { CheckError::Git(error) } else { invalid("the candidate is not a commit in this project") }
++    })?;
+     if !resolved.eq_ignore_ascii_case(candidate) {
+         return Err(invalid("`candidate` must be an exact commit object ID, not a ref or tag"));
+     }
+@@ -406,11 +411,11 @@ pub(super) fn read_object(git: &Git, blob: &str) -> Result<Vec<u8>, CheckError>
+ }
+ 
+ pub(super) fn recompute_goal_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+-    compute_volume(git, candidate, item, requirement, goal_box_volume)
++    compute_volume(git, candidate, item, requirement, |bytes| Ok(goal_box_volume(bytes)))
+ }
+ 
+ fn recompute_volume(git: &Git, candidate: &str, item: &str, requirement: &str) -> Result<(Check, f64), CheckError> {
+-    compute_volume(git, candidate, item, requirement, single_box_volume)
++    compute_volume(git, candidate, item, requirement, |bytes| single_box_volume(bytes, false))
+ }
+ 
+ pub(super) fn read_definition_at(
+@@ -434,7 +439,8 @@ pub(super) fn read_definition_at(
+ }
+ 
+ fn compute_volume(
+-    git: &Git, candidate: &str, item: &str, requirement: &str, measure: fn(&[u8]) -> Result<f64, String>,
++    git: &Git, candidate: &str, item: &str, requirement: &str,
++    measure: impl FnOnce(&[u8]) -> Result<Result<f64, String>, CheckError>,
+ ) -> Result<(Check, f64), CheckError> {
+     let invalid = |message: &str| CheckError::Format(message.to_string());
+     for id in [item, requirement] {
+@@ -461,7 +467,7 @@ fn compute_volume(
+         paths, requirements, selection: Value::String("whole_design".into()), method: VOLUME_METHOD.into(),
+         version: VOLUME_ENGINE.into(), units: "mm3".into(),
+     };
+-    let measurement = measure(&read_object(git, &inputs.paths[0].blob)?);
++    let measurement = measure(&read_object(git, &inputs.paths[0].blob)?)?;
+     let (measured, result, uncovered) = match measurement {
+         Ok(volume) => (Some(volume), if volume <= limit.max_mm3 { CheckResult::Pass } else { CheckResult::Miss }, Vec::new()),
+         Err(reason) => (None, CheckResult::NotChecked, vec![reason]),
+@@ -477,9 +483,15 @@ fn compute_volume(
+ /// This function writes nothing.
+ pub fn measure_constraint(
+     git: &Git, candidate: &str, goal: &str, requirement: &str,
++) -> Result<Check, CheckError> {
++    measure_constraint_at(git, candidate, goal, requirement, false)
++}
++
++pub(super) fn measure_constraint_at(
++    git: &Git, candidate: &str, goal: &str, requirement: &str, inbox: bool,
+ ) -> Result<Check, CheckError> {
+     let invalid = |message: &str| CheckError::Format(message.to_string());
+-    let candidate = exact_commit(git, candidate)?;
++    let candidate = exact_commit_at(git, candidate, inbox)?;
+     for id in [goal, requirement] {
+         format::safe_id(id).map_err(|error| CheckError::Format(error.to_string()))?;
+     }
+@@ -497,11 +509,11 @@ pub fn measure_constraint(
+         .map_err(|error| CheckError::Format(error.to_string()))?;
+     match spec.constraint {
+         kinds::Constraint::VolumeLimit { .. } => {
+-            let (check, _) = compute_volume(git, &candidate, goal, requirement, single_box_volume)?;
++            let (check, _) = compute_volume(git, &candidate, goal, requirement, |bytes| single_box_volume(bytes, inbox))?;
+             Ok(check)
+         }
+         kinds::Constraint::Envelope { path, max_mm } => {
+-            measure_envelope(git, &candidate, requirement, &path, max_mm)
++            measure_envelope(git, &candidate, requirement, &path, max_mm, inbox)
+         }
+         kinds::Constraint::Manual => {
+             let (_, requirements) = pin_inputs_at(git, &candidate, &[], &[requirement.into()])?;
+@@ -524,7 +536,7 @@ pub fn measure_constraint(
+ }
+ 
+ fn measure_envelope(
+-    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3],
++    git: &Git, candidate: &str, requirement: &str, path: &str, max_mm: [f64; 3], inbox: bool,
+ ) -> Result<Check, CheckError> {
+     let (paths, requirements) =
+         pin_inputs_at(git, candidate, &[path.to_string()], &[requirement.into()])?;
+@@ -537,7 +549,7 @@ fn measure_envelope(
+         units: "mm".into(),
+     };
+     // The bounding box comes from the same `inspect.measure` reply as the volume.
+-    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?) {
++    let (extents_mm, result, uncovered) = match single_box_envelope(&read_object(git, &inputs.paths[0].blob)?, inbox)? {
+         Ok(extents) => {
+             let pass = extents.iter().zip(&max_mm).all(|(extent, limit)| *extent <= *limit + 1e-6);
+             (Some(extents), if pass { CheckResult::Pass } else { CheckResult::Miss }, Vec::new())
+@@ -621,10 +633,23 @@ pub(crate) fn label_git_check(event: &mut Event) {
+     }
+ }
+ 
+-fn single_box_volume(bytes: &[u8]) -> Result<f64, String> {
+-    let doc = solidcraft_io::read_design(bytes).map_err(|_| "the pinned blob is not a readable native design".to_string())?;
+-    require_single_box(&doc)?;
+-    measure_box(doc)
++fn measure_native_design<T>(
++    bytes: &[u8], inbox: bool,
++    measure: impl FnOnce(solidcraft_engine::doc::Document) -> Result<T, String>,
++) -> Result<Result<T, String>, CheckError> {
++    const UNREADABLE: &str = "the pinned blob is not a readable native design";
++    match solidcraft_io::read_design(bytes) {
++        Ok(doc) => Ok(measure(doc)),
++        Err(_) if inbox => Err(CheckError::Format(UNREADABLE.into())),
++        Err(_) => Ok(Err(UNREADABLE.into())),
++    }
++}
++
++fn single_box_volume(bytes: &[u8], inbox: bool) -> Result<Result<f64, String>, CheckError> {
++    measure_native_design(bytes, inbox, |doc| {
++        require_single_box(&doc)?;
++        measure_box(doc)
++    })
+ }
+ 
+ fn goal_box_volume(bytes: &[u8]) -> Result<f64, String> {
+@@ -680,11 +705,11 @@ fn measure_box(doc: solidcraft_engine::doc::Document) -> Result<f64, String> {
+     measure_box_reply(doc).map(|(volume, _)| volume)
+ }
+ 
+-fn single_box_envelope(bytes: &[u8]) -> Result<[f64; 3], String> {
+-    let doc = solidcraft_io::read_design(bytes)
+-        .map_err(|_| "the pinned blob is not a readable native design".to_string())?;
+-    require_envelope_single_box(&doc)?;
+-    measure_box_extents(doc)
++fn single_box_envelope(bytes: &[u8], inbox: bool) -> Result<Result<[f64; 3], String>, CheckError> {
++    measure_native_design(bytes, inbox, |doc| {
++        require_envelope_single_box(&doc)?;
++        measure_box_extents(doc)
++    })
+ }
+ 
+ fn measure_box_extents(doc: solidcraft_engine::doc::Document) -> Result<[f64; 3], String> {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 097218b1..147be415 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -618,22 +618,39 @@ pub(super) fn read_review_record(
+     };
+     const MAX_REVIEW_BYTES: u64 = 64 * 1024;
+     let info = std::fs::symlink_metadata(&record).map_err(open_error)?;
++    let inbox = git.is_inbox_read();
+     if !info.is_file() || info.len() > MAX_REVIEW_BYTES {
++        if inbox && info.is_file() {
++            return Err(GitError::ReadLimited.into());
++        }
+         return Err(DeliveryError::Invalid("expected a bounded regular frozen review file".into()));
+     }
+     let file = std::fs::File::open(&record).map_err(open_error)?;
+     let mut bytes = Vec::new();
+     file.take(MAX_REVIEW_BYTES + 1).read_to_end(&mut bytes).map_err(open_error)?;
+     if bytes.len() as u64 > MAX_REVIEW_BYTES {
+-        return Err(DeliveryError::Invalid("the frozen review exceeds its size limit".into()));
++        return Err(if inbox { GitError::ReadLimited.into() }
++            else { DeliveryError::Invalid("the frozen review exceeds its size limit".into()) });
+     }
+     let review: FrozenReview = serde_json::from_slice(&bytes).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
+     let reference = format!("refs/intcad/candidates/{review_id}");
+-    if git.ref_target(&reference)?.as_deref() != Some(review.commit.as_str())
+-        || git.commit_tree(&review.commit)? != review.tree
+-        || git.parents(&review.commit)? != review.parents
+-    {
+-        return Err(DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into()));
++    let mismatch = || DeliveryError::Invalid("confirmation does not match the frozen review; review the candidate again".into());
++    let found = git.ref_target(&reference)?;
++    if found.as_deref() != Some(review.commit.as_str()) {
++        if !inbox { return Err(mismatch()); }
++        return Err(DeliveryError::Stale { reference, expected: review.commit, found: found.unwrap_or_default() });
++    }
++    let tree = git.commit_tree(&review.commit)?;
++    if tree != review.tree {
++        if !inbox { return Err(mismatch()); }
++        return Err(DeliveryError::Stale { reference: format!("{reference} tree"), expected: review.tree, found: tree });
++    }
++    let parents = git.parents(&review.commit)?;
++    if parents != review.parents {
++        if !inbox { return Err(mismatch()); }
++        return Err(DeliveryError::Stale {
++            reference: format!("{reference} parents"), expected: review.parents.join(" "), found: parents.join(" "),
++        });
+     }
+     Ok(review)
+ }
+@@ -673,7 +690,7 @@ pub fn latest_receipt_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str
+     }
+     let git = git.evidence_reads();
+     prepare_history_scan(&git, tip)?;
+-    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip)?;
++    let (mut receipts, latest) = receipts_at(&git, item, target_ref, tip, true)?;
+     Ok(latest.map(|index| receipts.swap_remove(index)))
+ }
+ 
+@@ -775,15 +792,16 @@ fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
+ }
+ 
+ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+-    let (receipts, _) = receipts_at(git, item, target_ref, tip)?;
++    let (receipts, _) = receipts_at(git, item, target_ref, tip, false)?;
+     Ok(History { receipts })
+ }
+ 
+-fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
++fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str, inbox: bool) -> Result<(Vec<Receipt>, Option<usize>), DeliveryError> {
+     let dir = format::Item::event_dir(item);
+     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
+     let mut receipts = Vec::new();
+     let mut seen = BTreeSet::new();
++    let mut decoded = BTreeMap::<String, Event>::new();
+     for commit in commits.lines().filter(|commit| !commit.is_empty()) {
+         let parents = git.parents(commit)?;
+         let paths = if git.has_history_budget() {
+@@ -793,25 +811,48 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
+         };
+         for entry in paths.split_terminator('\0') {
+             let (blob, path) = if git.has_history_budget() {
+-                let Some((blob, path)) = history_tree_entry(entry) else { continue };
++                let Some((blob, path)) = history_tree_entry(entry) else {
++                    if inbox && entry.split_once('\t').is_none_or(|(_, path)| format::event_id(path, item).is_some()) {
++                        return Err(invalid("a delivery activity record is not a readable regular file"));
++                    }
++                    continue;
++                };
+                 (Some(blob), path)
+             } else {
+                 (None, entry)
+             };
+-            if seen.contains(path) || format::event_id(path, item).is_none() {
++            if (!inbox && seen.contains(path)) || format::event_id(path, item).is_none() {
+                 continue;
+             }
+-            let bytes = if let Some(blob) = blob {
+-                git.history_blob(blob)?
+-            } else {
+-                let Some(bytes) = git.blob(commit, path)? else { continue };
+-                bytes
++            let (event, original_bytes) = match (inbox, blob) {
++                (true, Some(blob)) => (match decoded.entry(blob.to_owned()) {
++                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
++                    std::collections::btree_map::Entry::Vacant(entry) => {
++                        let event: Event = format::parse_event(&git.history_blob(blob)?)
++                            .map_err(|error| invalid(error.to_string()))?;
++                        entry.insert(event).clone()
++                    }
++                }, None),
++                _ => {
++                    let bytes = if let Some(blob) = blob {
++                        git.history_blob(blob)?
++                    } else {
++                        let Some(bytes) = git.blob(commit, path)? else { continue };
++                        bytes
++                    };
++                    let Ok(event) = format::parse_event(&bytes) else { continue };
++                    (event, blob.is_none().then_some(bytes))
++                }
+             };
+-            let Ok(event) = format::parse_event(&bytes) else { continue };
+-            if event.kind != "delivery"
++            if inbox && event.kind == "delivery"
++                && ["item", "target_ref", "source", "target", "candidate"].iter().any(|key| event.extra.get(*key).and_then(Value::as_str).is_none())
++            {
++                return Err(invalid("the recorded delivery has unreadable receipt fields"));
++            }
++            if seen.contains(path) || event.kind != "delivery"
+                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
+                 || event.extra.get("target_ref").and_then(Value::as_str) != Some(target_ref)
+-                || !verify_historical_receipt(git, commit, &parents, path, &event)?
++                || !verify_historical_receipt(git, commit, &parents, path, &event, inbox)?
+             {
+                 continue;
+             }
+@@ -823,7 +864,7 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
+                 entries.split_terminator('\0').filter_map(history_tree_entry)
+                     .any(|(object, entry)| entry == path && object == blob)
+             } else {
+-                git.blob(tip, path)?.as_deref() == Some(bytes.as_slice())
++                git.blob(tip, path)?.as_deref() == original_bytes.as_deref()
+             };
+             receipts.push(Receipt {
+                 event,
+@@ -835,11 +876,14 @@ fn receipts_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<(Ve
+             });
+         }
+     }
+-    let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts)? };
++    let latest = if receipts.is_empty() { None } else { read_undo_history(git, tip, &mut receipts, inbox)? };
++    if inbox && latest.is_none() && !receipts.is_empty() {
++        return Err(invalid("could not order verified receipts on the delivery history"));
++    }
+     Ok((receipts, latest))
+ }
+ 
+-fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<Option<usize>, DeliveryError> {
++fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt], inbox: bool) -> Result<Option<usize>, DeliveryError> {
+     let log = git.text(&["log", "--first-parent", "--reverse", "--format=%H%x00%B%x00", tip])?;
+     let mut effects: BTreeMap<String, (usize, bool)> = receipts.iter().enumerate()
+         .map(|(index, receipt)| (receipt.commit.clone(), (index, false))).collect();
+@@ -847,6 +891,9 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<O
+     let mut fields = log.split('\0');
+     while let Some((commit, body)) = fields.next().zip(fields.next()) {
+         let commit = commit.trim();
++        if inbox && (commit.len() != tip.len() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())) {
++            return Err(invalid("could not decode the recorded undo history"));
++        }
+         if let Some(&(index, _)) = effects.get(commit) {
+             latest = Some(index);
+         }
+@@ -1008,13 +1055,13 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
+     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
+     use std::ffi::OsStr;
+     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
+-    if git.has_history_budget() && !matches!(output.status.code(), Some(0..=127)) {
++    if git.has_history_budget() && ((git.is_inbox_read() && !output.stderr.is_empty()) || !matches!(output.status.code(), Some(0..=127))) {
+         return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
+     }
+     Ok(output.status.success() && output.stdout == result)
+ }
+ 
+-fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event) -> Result<bool, DeliveryError> {
++fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path: &str, event: &Event, inbox: bool) -> Result<bool, DeliveryError> {
+     let field = |name| event.extra.get(name).and_then(Value::as_str);
+     let (Some(target), Some(source), Some(candidate), Some(reference)) =
+         (field("target"), field("source"), field("candidate"), field("target_ref"))
+@@ -1023,16 +1070,15 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path:
+     };
+     let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+         && (!git.has_history_budget() || id.len() == commit.len());
+-    if parents.first().map(String::as_str) != Some(target)
+-        || !reference.starts_with("refs/heads/")
+-        || !valid_id(source)
+-        || !valid_id(candidate)
+-    {
++    if !reference.starts_with("refs/heads/") || !valid_id(source) || !valid_id(candidate) || (inbox && !valid_id(target)) {
++        return if inbox { Err(invalid("the recorded delivery has invalid receipt pins")) } else { Ok(false) };
++    }
++    if parents.first().map(String::as_str) != Some(target) {
+         return Ok(false);
+     }
+     if git.has_history_budget() {
+         if git.text(&["cat-file", "-t", candidate])? != "tree" || git.text(&["cat-file", "-t", source])? != "commit" {
+-            return Ok(false);
++            return if inbox { Err(invalid("the recorded delivery pins the wrong object kinds")) } else { Ok(false) };
+         }
+     } else if git.object_kind(candidate)?.as_deref() != Some("tree") {
+         return Ok(false);
+@@ -1343,6 +1389,37 @@ mod delivery_tests {
+         (parent, root, git, confirm)
+     }
+ 
++    #[test]
++    fn foundation_delivery_history_accepts_a_legacy_encoded_commit_body() {
++        let (_parent, root, git, confirm) = fixture();
++        let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
++        let output = git.output_stdin(
++            &["-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree", &delivery.tree, "-p", &delivery.commit, "-F", "-"],
++            b"Caf\xe9 notes\n",
++        ).unwrap();
++        assert!(output.status.success(), "{output:?}");
++        let tip = String::from_utf8(output.stdout).unwrap().trim().to_owned();
++        git.text(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]).unwrap();
++        git.text(&["update-ref", &confirm.target_ref, &tip]).unwrap();
++        let body = git.output(&["log", "-1", "--format=%B", &tip]).unwrap();
++        assert!(body.status.success() && std::str::from_utf8(&body.stdout).is_err(), "{body:?}");
++        let result = panel_history(&git, &confirm.item, &confirm.target_ref, &tip);
++        assert!(matches!(result, PanelHistoryResult::Verified(history) if history.receipts.len() == 1));
++    }
++
++    #[test]
++    fn foundation_delivery_history_accepts_an_ordinary_git_warning() {
++        let (_parent, root, git, confirm) = fixture();
++        let delivery = deliver(&root, &confirm, &actor(), "approved").unwrap();
++        git.text(&["update-ref", &format!("refs/tags/{}", delivery.commit), &delivery.commit]).unwrap();
++        let log = git.output(&["log", "-1", "--format=%B", &delivery.commit]).unwrap();
++        assert!(log.status.success() && String::from_utf8_lossy(&log.stderr).contains("ambiguous"), "{log:?}");
++        // Read the same exact receipt through the bounded foundation reader. The panel's
++        // stricter ref picker independently rejects ambiguous presentation names.
++        let history = history_at(&git.evidence_reads(), &confirm.item, &confirm.target_ref, &delivery.commit).unwrap();
++        assert_eq!(history.receipts.len(), 1);
++    }
++
+     #[test]
+     fn an_undone_delivery_refuses_a_new_review_without_a_candidate() {
+         let (_parent, root, git, confirm) = fixture();
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 83769611..db1d389c 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -227,6 +227,7 @@ fn evaluate_loaded(
+     decision_ids.extend(candidate_requires.iter().cloned());
+     decision_ids.extend(tip_requires.iter().cloned());
+     let open_decisions = open_decisions(tasks, &decision_ids);
++    let inbox = reviewed_waivers.is_some();
+     let mut waivers = BTreeMap::new();
+     let read;
+     let verified = if let Some(verified) = reviewed_waivers {
+@@ -245,7 +246,7 @@ fn evaluate_loaded(
+     let present: BTreeSet<&str> = candidate_requires.iter().map(String::as_str).collect();
+     for requirement in &candidate_requires {
+         let (verdict, check) =
+-            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers)?;
++            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers, inbox)?;
+         requirements.push((requirement.clone(), verdict, check));
+     }
+     for dropped in tip_requires
+@@ -571,7 +572,7 @@ fn recorded_waivers(
+     tasks: &[LocalTask],
+     candidate_tree: Option<&str>,
+ ) -> Result<Vec<ReviewedWaiver>, CheckError> {
+-    waiver_reads(git, tasks, candidate_tree).map(|(_, result)| result).collect()
++    waiver_reads_at(git, tasks, candidate_tree, false).map(|(_, result)| result).collect()
+ }
+ 
+ /// Read each waiver with its source decision, so a partial inbox can refuse
+@@ -579,21 +580,33 @@ fn recorded_waivers(
+ pub fn waiver_reads<'a>(
+     git: &'a Git,
+     tasks: &'a [LocalTask],
++) -> impl Iterator<Item = (&'a Item, Result<ReviewedWaiver, CheckError>)> {
++    waiver_reads_at(git, tasks, None, true)
++}
++
++fn waiver_reads_at<'a>(
++    git: &'a Git,
++    tasks: &'a [LocalTask],
+     candidate_tree: Option<&'a str>,
++    inbox: bool,
+ ) -> impl Iterator<Item = (&'a Item, Result<ReviewedWaiver, CheckError>)> {
+     tasks.iter().filter_map(move |task| {
+         let item = task.item.as_ref()?;
+         if item.kind != "decision" {
+             return None;
+         }
+-        let spec = kinds::decision(task.bytes.as_deref()?).ok()?;
++        let spec = match kinds::decision(task.bytes.as_deref()?) {
++            Ok(spec) => spec,
++            Err(error) if inbox => return Some((item, Err(CheckError::Format(error.to_string())))),
++            Err(_) => return None,
++        };
+         let choice = spec.choice?;
+         let waiver = choice.waiver.as_ref()?;
+         if candidate_tree.is_some_and(|tree| waiver.candidate_tree != tree) {
+             return None;
+         }
+         let path = Item::path(&task.id);
+-        match choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY) {
++        match choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY, inbox) {
+             Ok(true) => {}
+             Ok(false) => return None,
+             Err(error) => return Some((item, Err(error))),
+@@ -703,34 +716,54 @@ fn choice_is_person_made(
+     decision: &str,
+     choice: &kinds::Choice,
+     limit: usize,
++    inbox: bool,
+ ) -> Result<bool, CheckError> {
+     let versions = path_versions(git, tip, path, limit)?;
++    if inbox && versions.len() > limit {
++        return Err(GitError::ReadLimited.into());
++    }
++    if inbox && versions.is_empty() {
++        return Err(CheckError::Format("the recorded choice has no readable provenance".into()));
++    }
+     if versions.is_empty() || versions.len() > limit {
+         return Ok(false);
+     }
+     let mut matched = false;
+     for version in versions {
+-        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
++        if zero_blob(&version.blob) {
+             continue;
+         }
+-        let bytes = check::read_object(git, &version.blob)?;
+-        let Ok(item) = format::parse_item(&bytes) else {
++        if !regular_mode(&version.mode) {
++            if inbox {
++                return Err(CheckError::Format("a historical decision is not a regular definition".into()));
++            }
+             continue;
++        }
++        let bytes = check::read_object(git, &version.blob)?;
++        let item = match format::parse_item(&bytes) {
++            Ok(item) => item,
++            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
++            Err(_) => continue,
+         };
+         if item.id != decision || item.kind != "decision" {
+             continue;
+         }
+-        let Ok(spec) = kinds::decision(&bytes) else {
+-            continue;
++        let spec = match kinds::decision(&bytes) {
++            Ok(spec) => spec,
++            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
++            Err(_) => continue,
+         };
+         if spec.choice.as_ref() != Some(choice) {
+             continue;
+         }
+         matched = true;
+-        if store::commit_is_agent_authored(git, &version.commit)? {
++        if store::commit_is_agent_authored_at(git, &version.commit, inbox)? {
+             return Ok(false);
+         }
+     }
++    if inbox && !matched {
++        return Err(CheckError::Format("the recorded choice has no readable provenance".into()));
++    }
+     Ok(matched)
+ }
+ 
+@@ -748,24 +781,38 @@ fn prior_confirmation(
+     tip: &str,
+     path: &str,
+     limit: usize,
++    inbox: bool,
+ ) -> Result<PriorConfirmation, CheckError> {
+     let versions = path_versions(git, tip, path, limit)?;
++    if inbox && versions.is_empty() {
++        return Err(CheckError::Format("the recorded requirement has no readable history".into()));
++    }
+     if versions.len() > limit {
+         return Ok(PriorConfirmation::TooLong);
+     }
+     for version in versions {
+-        if !regular_mode(&version.mode) || zero_blob(&version.blob) {
++        if zero_blob(&version.blob) {
+             continue;
+         }
+-        let bytes = check::read_object(git, &version.blob)?;
+-        let Ok(item) = format::parse_item(&bytes) else {
++        if !regular_mode(&version.mode) {
++            if inbox {
++                return Err(CheckError::Format("a historical requirement is not a regular definition".into()));
++            }
+             continue;
++        }
++        let bytes = check::read_object(git, &version.blob)?;
++        let item = match format::parse_item(&bytes) {
++            Ok(item) => item,
++            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
++            Err(_) => continue,
+         };
+         if item.kind != "requirement" {
+             continue;
+         }
+-        let Ok(spec) = kinds::requirement(&bytes) else {
+-            continue;
++        let spec = match kinds::requirement(&bytes) {
++            Ok(spec) => spec,
++            Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
++            Err(_) => continue,
+         };
+         if spec.state == RequirementState::Confirmed {
+             return Ok(PriorConfirmation::Confirmed);
+@@ -786,8 +833,12 @@ fn older_definition(
+     tip: &str,
+     path: &str,
+     candidate_blob: &str,
++    inbox: bool,
+ ) -> Result<OlderDefinition, CheckError> {
+     let versions = path_versions(git, tip, path, MAX_HISTORY)?;
++    if inbox && versions.is_empty() {
++        return Err(CheckError::Format("the recorded requirement has no readable history".into()));
++    }
+     for version in versions.iter().take(MAX_HISTORY) {
+         if regular_mode(&version.mode)
+             && !zero_blob(&version.blob)
+@@ -810,65 +861,46 @@ fn requirement_verdict(
+     requirement: &str,
+     tasks: &[LocalTask],
+     waivers: &BTreeMap<String, String>,
++    inbox: bool,
+ ) -> Result<(RequirementVerdict, Option<Check>), CheckError> {
++    let malformed = |message: String| {
++        if inbox {
++            Err(CheckError::Format(message))
++        } else {
++            Ok((RequirementVerdict::Malformed(message), None))
++        }
++    };
+     let path = Item::path(requirement);
+     let Some((mode, candidate_blob)) = git.tree_entry(candidate, &path)? else {
+         return Ok((RequirementVerdict::NotInCandidate, None));
+     };
+     if !matches!(mode.as_str(), "100644" | "100755") {
+-        return Ok((
+-            RequirementVerdict::Malformed(
+-                "the candidate requirement is not a regular file".into(),
+-            ),
+-            None,
+-        ));
++        return malformed("the candidate requirement is not a regular file".into());
+     }
+     let bytes = check::read_object(git, &candidate_blob)?;
+     match format::parse_item(&bytes) {
+         Ok(item) if item.id == requirement && item.kind == "requirement" => {}
+-        Ok(_) => {
+-            return Ok((
+-                RequirementVerdict::Malformed(
+-                    "the candidate definition is not the named requirement".into(),
+-                ),
+-                None,
+-            ));
+-        }
+-        Err(error) => {
+-            return Ok((
+-                RequirementVerdict::Malformed(error.to_string()),
+-                None,
+-            ));
+-        }
++        Ok(_) => return malformed("the candidate definition is not the named requirement".into()),
++        Err(error) => return malformed(error.to_string()),
+     }
+     // `parse_item` has vetted the container; only now may a kind reader interpret its members.
+     let spec = match kinds::requirement(&bytes) {
+         Ok(spec) => spec,
+-        Err(error) => {
+-            return Ok((
+-                RequirementVerdict::Malformed(error.to_string()),
+-                None,
+-            ));
+-        }
++        Err(error) => return malformed(error.to_string()),
+     };
+ 
+     let Some(task) = tasks.iter().find(|task| task.id == requirement) else {
+         return Ok((RequirementVerdict::MissingTaskBranch, None));
+     };
+     if task.unreadable() {
+-        return Ok((
+-            RequirementVerdict::Malformed(
+-                "the requirement branch definition cannot be read".into(),
+-            ),
+-            None,
+-        ));
++        return malformed("the requirement branch definition cannot be read".into());
+     }
+     let tip_blob = task
+         .blob
+         .as_deref()
+         .expect("a readable task has a blob");
+     if candidate_blob != tip_blob {
+-        let verdict = match older_definition(git, &task.tip, &path, &candidate_blob)? {
++        let verdict = match older_definition(git, &task.tip, &path, &candidate_blob, inbox)? {
+             OlderDefinition::Found => RequirementVerdict::Malformed(
+                 "the candidate carries an older definition of this requirement; carry it again"
+                     .into(),
+@@ -876,6 +908,7 @@ fn requirement_verdict(
+             OlderDefinition::NotFound => RequirementVerdict::Malformed(
+                 "the candidate's definition of this requirement is not from its own branch".into(),
+             ),
++            OlderDefinition::TooLong if inbox => return Err(GitError::ReadLimited.into()),
+             OlderDefinition::TooLong => RequirementVerdict::Malformed(
+                 "requirement history too long to verify".into(),
+             ),
+@@ -884,12 +917,13 @@ fn requirement_verdict(
+     }
+ 
+     if spec.state == RequirementState::Pending {
+-        let verdict = match prior_confirmation(git, &task.tip, &path, MAX_HISTORY)? {
++        let verdict = match prior_confirmation(git, &task.tip, &path, MAX_HISTORY, inbox)? {
+             PriorConfirmation::Never => RequirementVerdict::Pending,
+             PriorConfirmation::Confirmed => RequirementVerdict::Malformed(
+                 "this requirement was confirmed and is now pending; a person must confirm it again"
+                     .into(),
+             ),
++            PriorConfirmation::TooLong if inbox => return Err(GitError::ReadLimited.into()),
+             PriorConfirmation::TooLong => {
+                 RequirementVerdict::Malformed("requirement history too long to verify".into())
+             }
+@@ -897,12 +931,9 @@ fn requirement_verdict(
+         return Ok((verdict, None));
+     }
+     let Some(introduced) = store::latest_definition_commit(git, &task.tip, &path)? else {
+-        return Ok((
+-            RequirementVerdict::Malformed("the requirement has no authored definition".into()),
+-            None,
+-        ));
++        return malformed("the requirement has no authored definition".into());
+     };
+-    if store::commit_is_agent_authored(git, &introduced)? {
++    if store::commit_is_agent_authored_at(git, &introduced, inbox)? {
+         return Ok((
+             RequirementVerdict::Malformed(
+                 "the requirement's definition was written by an agent".into(),
+@@ -911,10 +942,11 @@ fn requirement_verdict(
+         ));
+     }
+ 
+-    let check = match check::measure_constraint(git, candidate, goal, requirement) {
++    let check = match check::measure_constraint_at(git, candidate, goal, requirement, inbox) {
+         Ok(check) => check,
+         Err(CheckError::Git(error)) => return Err(CheckError::Git(error)),
+         Err(CheckError::Action(error)) => return Err(CheckError::Action(error)),
++        Err(error @ CheckError::Format(_)) if inbox => return Err(error),
+         Err(CheckError::Missing(text) | CheckError::Format(text)) => {
+             let verdict = waive_or(waivers.get(requirement), RequirementVerdict::Uncovered(text));
+             return Ok((verdict, None));
+@@ -1018,10 +1050,14 @@ mod tests {
+                 .unwrap();
+         }
+         assert!(
+-            !choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3).unwrap(),
++            !choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3, false).unwrap(),
+             "more path history than the limit must not count"
+         );
+-        assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4).unwrap());
++        assert!(choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 4, false).unwrap());
++        assert!(matches!(
++            choice_is_person_made(&git, &tip, &path, "decision-bound", &choice, 3, true),
++            Err(CheckError::Git(GitError::ReadLimited)),
++        ));
+         let _ = std::fs::remove_dir_all(root);
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 76585474..9682d303 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -162,6 +162,7 @@ pub struct Git {
+     version: Version,
+     index: Option<PathBuf>,
+     exact_local_objects: bool,
++    inbox_read: bool,
+     history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+     facts: RepoFacts,
+ }
+@@ -463,6 +464,7 @@ impl Git {
+             version,
+             index: None,
+             exact_local_objects: false,
++            inbox_read: false,
+             history_budget: None,
+             facts: RepoFacts::default(),
+         })
+@@ -491,6 +493,7 @@ impl Git {
+             version,
+             index: None,
+             exact_local_objects: true,
++            inbox_read: false,
+             history_budget: Some(budget),
+             facts: RepoFacts::default(),
+         })
+@@ -607,9 +610,13 @@ impl Git {
+             configs.clear();
+         }
+         let output = self.output(args)?;
+-        if !output.status.success() {
++        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
+             return Err(git_failed(display_command(args), &output));
+         }
++        if self.inbox_read {
++            return std::str::from_utf8(&output.stdout).map(|text| text.trim_end().to_owned())
++                .map_err(|_| GitError::Repository("could not decode the complete Git evidence".into()));
++        }
+         Ok(String::from_utf8_lossy(&output.stdout)
+             .trim_end()
+             .to_string())
+@@ -711,6 +718,16 @@ impl Git {
+         self
+     }
+ 
++    /// Opt in to the inbox projection's incomplete-read policy on this handle only.
++    pub fn for_inbox_read(mut self) -> Self {
++        self.inbox_read = true;
++        self
++    }
++
++    pub(super) fn is_inbox_read(&self) -> bool {
++        self.inbox_read
++    }
++
+     pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
+         let now = Instant::now();
+         let until = now
+@@ -1191,11 +1208,17 @@ impl Git {
+         ];
+         args.extend(patterns.iter().map(OsString::from));
+         let output = self.output(&args)?;
+-        if !output.status.success() {
++        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
+             return Err(git_failed("for-each-ref", &output));
+         }
+         let mut refs = Vec::new();
+         for line in output.stdout.split(|byte| *byte == b'\n') {
++            if line.is_empty() {
++                continue;
++            }
++            if self.inbox_read && (std::str::from_utf8(line).is_err() || !line.contains(&0)) {
++                return Err(GitError::Repository("could not read the complete local ref list".into()));
++            }
+             let line = String::from_utf8_lossy(line);
+             let Some((name, object)) = line.split_once('\0') else {
+                 continue;
+@@ -1396,7 +1419,7 @@ impl Git {
+     pub(crate) fn tree_entry(&self, tree: &str, path: &str) -> Result<Option<(String, String)>, GitError> {
+         let args = ["--literal-pathspecs", "ls-tree", "--full-tree", "-z", tree, "--", path];
+         let output = self.output(&args)?;
+-        if !output.status.success() {
++        if !output.status.success() || (self.inbox_read && !output.stderr.is_empty()) {
+             return Err(git_failed("ls-tree", &output));
+         }
+         if output.stdout.is_empty() {
+@@ -1700,10 +1723,11 @@ impl Git {
+             return Err(GitError::Repository("injected ref read failure".into()));
+         }
+         let output = self.output(&["show-ref", "--verify", "--quiet", name])?;
+-        if !output.status.success() {
+-            return Ok(None);
++        match output.status.code() {
++            Some(0) => Ok(Some(self.resolve(name)?)),
++            status if status == Some(1) || !self.inbox_read => Ok(None),
++            _ => Err(git_failed("show-ref", &output)),
+         }
+-        Ok(Some(self.resolve(name)?))
+     }
+ 
+     /// Add a detached worktree at a private path, based on `revision`.
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 0408cd44..c5071308 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -647,12 +647,19 @@ fn closure_claims(
+     git: &Git,
+     tip: &str,
+     id: &str,
++    inbox: bool,
+     mut visit: impl FnMut(&str, &str, Event) -> Result<bool, CheckError>,
+ ) -> Result<(), CheckError> {
+     let mut decoded = BTreeMap::new();
+     for commit in history_commits(git, tip, id)? {
+         for (path, mode, oid) in tree_files(git, &commit, &Item::event_dir(id))? {
+-            if format::event_id(&path, id).is_none() || mode != "100644" {
++            if format::event_id(&path, id).is_none() {
++                continue;
++            }
++            if mode != "100644" {
++                if inbox {
++                    return Err(CheckError::Format("the goal activity is not a supported regular file".into()));
++                }
+                 continue;
+             }
+             let entry = match decoded.entry(oid) {
+@@ -660,7 +667,8 @@ fn closure_claims(
+                 std::collections::btree_map::Entry::Vacant(entry) => {
+                     let event = match read_event(git, &mode, entry.key()) {
+                         Ok(event) if event.kind == CLOSURE => Some(event),
+-                        Ok(_) | Err(CheckError::Format(_)) => None,
++                        Ok(_) => None,
++                        Err(CheckError::Format(_)) if !inbox => None,
+                         Err(error) => return Err(error),
+                     };
+                     entry.insert(event)
+@@ -681,7 +689,7 @@ fn blocking_activity(git: &Git, tip: &str, id: &str) -> Result<Option<String>, C
+         return Ok(Some(reason));
+     }
+     let mut prior = false;
+-    closure_claims(git, tip, id, |_, _, _| {
++    closure_claims(git, tip, id, false, |_, _, _| {
+         prior = true;
+         Ok(true)
+     })?;
+@@ -1263,8 +1271,8 @@ pub fn read_goal_history_for_tip(git: &Git, item: &str, tip: &str) -> Result<Vec
+         complete_local(&git)?;
+         let tip = check::exact_commit(&git, tip)?;
+         let mut receipts = Vec::new();
+-        closure_claims(&git, &tip, item, |commit, path, event| {
+-            if let Some(receipt) = read_closure(&git, &tip, item, commit, path, event)? {
++        closure_claims(&git, &tip, item, false, |commit, path, event| {
++            if let Some(receipt) = read_closure(&git, &tip, item, commit, path, event, false)? {
+                 receipts.push(receipt);
+             }
+             Ok(false)
+@@ -1345,7 +1353,7 @@ pub fn read_closure_evidence(
+         complete_local(&git)?;
+         let tip = check::exact_commit(&git, tip)?;
+         let mut records = Vec::new();
+-        closure_claims(&git, &tip, item, |commit, path, event| {
++        closure_claims(&git, &tip, item, false, |commit, path, event| {
+             if let Some(record) = read_gated_closure(&git, item, commit, path, event)? {
+                 records.push(record);
+             }
+@@ -1360,15 +1368,17 @@ pub fn read_closure_evidence(
+ /// applicability view, this also reports valid historical closures after a redirect.
+ pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String)>, CheckError> {
+     let mut records = Vec::new();
+-    closure_claims(git, tip, item, |commit, path, event| {
++    closure_claims(git, tip, item, true, |commit, path, event| {
+         if event.extra.get("review").is_some_and(Value::is_object) {
+-            if let Some(closure) = read_closure(git, tip, item, commit, path, event)? {
++            if let Some(closure) = read_closure(git, tip, item, commit, path, event, true)? {
+                 records.push((closure.commit, closure.actor));
+             }
+-        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)?
+-            && closure.status == ClosureEvidenceStatus::Verified
+-        {
+-            records.push((closure.commit, closure.actor));
++        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)? {
++            match closure.status {
++                ClosureEvidenceStatus::Verified => records.push((closure.commit, closure.actor)),
++                ClosureEvidenceStatus::Malformed(reason) => return Err(CheckError::Format(reason)),
++                ClosureEvidenceStatus::Stale(_) => {}
++            }
+         }
+         Ok(false)
+     })?;
+@@ -1428,19 +1438,34 @@ fn read_gated_closure(
+     if field("goal_ref") != Some(WorkItems::task_ref_for(item).as_str()) {
+         malformed!("the closure is not for this goal branch");
+     }
+-    let candidate = match check::exact_commit(git, &record.candidate) {
++    let inbox = git.is_inbox_read();
++    let parents = if inbox {
++        let parents = check::raw_commit_parents(git, commit)?;
++        // A merge that only carries an event adds no outcome to the inbox.
++        for parent in &parents {
++            if git.tree_entry(parent, path)?.is_some() {
++                return Ok(None);
++            }
++        }
++        Some(parents)
++    } else {
++        None
++    };
++    let candidate = match check::exact_commit_at(git, &record.candidate, inbox) {
+         Ok(candidate) => candidate,
+-        Err(_) => malformed!("the closure candidate is not an exact commit"),
++        Err(_) if !inbox => malformed!("the closure candidate is not an exact commit"),
++        Err(CheckError::Format(reason)) => malformed!(reason),
++        Err(error) => return Err(error),
+     };
+     record.candidate = candidate.clone();
+-    let Some(parent) = check::raw_commit_parents(git, commit)?.as_slice().first().cloned() else {
++    let parents = parents.map_or_else(|| check::raw_commit_parents(git, commit), Ok)?;
++    let Some(parent) = parents.first() else {
+         malformed!("the closure commit has no parent");
+     };
+-    if check::raw_commit_parents(git, commit)?.len() != 1 {
++    if parents.len() != 1 {
+         malformed!("the closure commit is not a single-parent addition");
+     }
+-    // A later commit that merely carries the same event is not another record.
+-    if git.tree_entry(&parent, path)?.is_some() {
++    if !inbox && git.tree_entry(parent, path)?.is_some() {
+         return Ok(None);
+     }
+     if git.commit_tree(&candidate)? != record.candidate_tree {
+@@ -1453,7 +1478,7 @@ fn read_gated_closure(
+         "-z",
+         "--no-renames",
+         "--name-status",
+-        &parent,
++        parent,
+         commit,
+     ])?;
+     if !diff.status.success() {
+@@ -1557,13 +1582,16 @@ fn read_gated_closure(
+             if review.commit != record.candidate
+                 || review.tree != record.candidate_tree
+                 || review.item.as_deref() != Some(item)
+-                || review.source != parent
++                || &review.source != parent
+             {
+                 stale!("the frozen review no longer matches the closure candidate");
+             }
+         }
+         Err(super::deliver::DeliveryError::Git(error)) => return Err(CheckError::Git(error)),
+-        Err(error) => stale!(error.to_string()),
++        Err(error) if !inbox => stale!(error.to_string()),
++        Err(error @ (super::deliver::DeliveryError::Stale { .. } | super::deliver::DeliveryError::MissingCandidate(_))) => stale!(error.to_string()),
++        Err(super::deliver::DeliveryError::Invalid(reason)) => malformed!(reason),
++        Err(error) => return Err(CheckError::Format(error.to_string())),
+     }
+     Ok(Some(record))
+ }
+@@ -1575,14 +1603,13 @@ fn read_closure(
+     commit: &str,
+     path: &str,
+     event: Event,
++    inbox: bool,
+ ) -> Result<Option<GoalClosure>, CheckError> {
+-    let Some(review) = event
+-        .extra
+-        .get("review")
+-        .cloned()
+-        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
+-    else {
+-        return Ok(None);
++    let Some(value) = event.extra.get("review").cloned() else { return Ok(None) };
++    let review = match serde_json::from_value::<check::Review>(value) {
++        Ok(review) => review,
++        Err(error) if inbox => return Err(CheckError::Format(error.to_string())),
++        Err(_) => return Ok(None),
+     };
+     if format::safe_id(&review.check).is_err()
+         || review.decision != "closed"
+@@ -1605,21 +1632,31 @@ fn read_closure(
+         return Ok(None);
+     }
+     let Some((mode, object)) = git.tree_entry(commit, &check_path)? else {
++        if inbox {
++            return Err(CheckError::Missing("the recorded closure has no measurement file".into()));
++        }
+         return Ok(None);
+     };
+     if mode != "100644" {
++        if inbox {
++            return Err(CheckError::Format("the recorded closure measurement is not a supported regular file".into()));
++        }
+         return Ok(None);
+     }
+     let measurement = match read_event(git, &mode, &object) {
+         Ok(event) if event.kind == MEASUREMENT && event.actor == "intcad.engine" => event,
+-        Ok(_) | Err(CheckError::Format(_)) => return Ok(None),
++        Ok(_) => return Ok(None),
++        Err(CheckError::Format(_)) if !inbox => return Ok(None),
+         Err(error) => return Err(error),
+     };
+     let (check, max_mm3) = match measure(git, parent, id) {
+         Ok(measured) => measured,
+-        Err(CheckError::Format(_) | CheckError::Missing(_)) => return Ok(None),
++        Err(CheckError::Format(_) | CheckError::Missing(_)) if !inbox => return Ok(None),
+         Err(error) => return Err(error),
+     };
++    if inbox && check.result == CheckResult::NotChecked {
++        return Err(CheckError::Format("the recorded closure measurement could not be reproduced".into()));
++    }
+     if check.result != CheckResult::Pass
+         || measurement.extra.get("check") != Some(&json!(check))
+         || review.inputs != json!(check.inputs)
+@@ -1685,7 +1722,7 @@ pub(super) fn verified_closure_commit(
+         {
+             continue;
+         }
+-        match read_closure(git, result, item, commit, path, event.clone()) {
++        match read_closure(git, result, item, commit, path, event.clone(), false) {
+             Ok(Some(_)) => return Ok(Some(commit.to_owned())),
+             Ok(None) => continue,
+             Err(CheckError::Format(_) | CheckError::Missing(_)) => continue,
+@@ -1711,7 +1748,7 @@ fn same_check(left: &Check, right: &Check) -> bool {
+ pub(super) fn verify_closure_claim_at(
+     git: &Git, current: &str, item: &str, commit: &str, path: &str, event: Event,
+ ) -> Result<(bool, check::VolumeVerification), CheckError> {
+-    let Some(closure) = read_closure(git, current, item, commit, path, event)? else {
++    let Some(closure) = read_closure(git, current, item, commit, path, event, false)? else {
+         return Ok((false, check::VolumeVerification::ReportedUnverified {
+             reasons: vec!["the goal closure does not match its recorded candidate and measurement".into()],
+         }));
+@@ -1997,7 +2034,7 @@ mod tests {
+             (closure_path.clone(), Some(format::event_bytes(&decision).unwrap())),
+         ]).unwrap();
+         let closure = git.commit_object(&tree, &[tip.clone()], "closure").unwrap();
+-        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone())
++        assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone(), false)
+             .unwrap().is_some());
+         let current = verify_closure_claim_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap().1;
+         assert!(matches!(current, check::VolumeVerification::LocallyRecomputed { check }
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 150d3a41..8b0dfc06 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -2353,8 +2353,17 @@ pub(super) fn latest_definition_commit(
+ /// Whether a commit's final trailers attribute it to an agent. The check reads the commit
+ /// message, never the author Git configuration.
+ pub(super) fn commit_is_agent_authored(git: &Git, commit: &str) -> Result<bool, GitError> {
++    commit_is_agent_authored_at(git, commit, false)
++}
++
++pub(super) fn commit_is_agent_authored_at(git: &Git, commit: &str, inbox: bool) -> Result<bool, GitError> {
+     let message = git.text(&["log", "-1", "--format=%B", commit])?;
+-    Ok(actor_of_commit(&message).is_some_and(|actor| actor.is_agent()))
++    let actor = if inbox {
++        super::actor::read_recorded_actor(&message).map_err(|error| GitError::Repository(error.into()))?
++    } else {
++        actor_of_commit(&message)
++    };
++    Ok(actor.is_some_and(|actor| actor.is_agent()))
+ }
+ 
+ fn task_ref(id: &str) -> String {
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 93087564..2b621cc5 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -519,6 +519,55 @@ fn closure_evidence_distinguishes_malformed_and_stale_records() {
+     );
+ }
+ 
++#[test]
++fn foundation_closure_evidence_classifies_a_candidate_read_failure() {
++    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
++
++    let project = Project::new("closure-evidence-missing-candidate-object");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let mut event = project.closure(&closed.commit);
++    event.extra.insert("candidate".into(), json!("0".repeat(candidate.commit.len())));
++    let tip = project.advance(
++        GOAL, &[(Item::event_path(GOAL, "bad-candidate"), Some(format::event_bytes(&event).unwrap()))],
++        "Record an unreadable candidate claim", human(),
++    );
++    let evidence = read_closure_evidence(&project.root, GOAL, &tip).unwrap();
++    assert!(matches!(evidence[0].status, ClosureEvidenceStatus::Verified), "{evidence:?}");
++    assert!(matches!(evidence[1].status, ClosureEvidenceStatus::Malformed(_)), "{evidence:?}");
++}
++
++#[test]
++fn foundation_closure_evidence_classifies_review_io_failure() {
++    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
++
++    let project = Project::new("closure-evidence-review-io");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let directory = project.git.git_dir().join("intcad-work-items/reviews");
++    std::fs::rename(&directory, directory.with_extension("saved")).unwrap();
++    std::fs::write(&directory, "fixture: no directory here").unwrap();
++    let evidence = read_closure_evidence(&project.root, GOAL, &closed.commit).unwrap();
++    assert_eq!(evidence.len(), 1, "{evidence:?}");
++    assert!(matches!(evidence[0].status, ClosureEvidenceStatus::Stale(_)), "{evidence:?}");
++}
++
++#[test]
++fn foundation_closure_evidence_keeps_the_classified_carried_merge() {
++    use intcad_project::work_items::panel::{ClosureEvidenceStatus, read_closure_evidence};
++
++    let project = Project::new("closure-evidence-carried-merge");
++    let (goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    let closed = close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let side = project.git.commit_object(&project.git.commit_tree(&goal_tip).unwrap(), &[goal_tip], "Side").unwrap();
++    let merged = project.git.commit_object(
++        &project.git.commit_tree(&closed.commit).unwrap(), &[closed.commit.clone(), side], "Carry closure through a merge",
++    ).unwrap();
++    let evidence = read_closure_evidence(&project.root, GOAL, &merged).unwrap();
++    assert!(evidence.iter().any(|row| row.commit == closed.commit && row.status == ClosureEvidenceStatus::Verified), "{evidence:?}");
++    assert!(evidence.iter().any(|row| row.commit == merged && matches!(row.status, ClosureEvidenceStatus::Malformed(_))), "{evidence:?}");
++}
++
+ #[test]
+ fn an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
+     let project = Project::new("miss-waiver");

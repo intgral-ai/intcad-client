@@ -1,0 +1,58 @@
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 9095adc..5605c2b 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -626,10 +626,10 @@ impl WorkItems {
+                 "extra cannot set {member}"
+             )));
+         }
+-        let (prepared, bytes, ref_name) = self.prepare_create(draft)?;
++        let (prepared, mut bytes, ref_name) = self.prepare_create(draft)?;
+         // These bytes are authoritative: parse them before any typed kind reader, so a caller
+         // that disagrees with them cannot get a different kind past the policy.
+-        let item = format::parse_item(&bytes)?;
++        let mut item = format::parse_item(&bytes)?;
+         if item.id != prepared.id {
+             return Err(StoreError::Mismatch(
+                 "this definition is for another Work Item".into(),
+@@ -642,14 +642,38 @@ impl WorkItems {
+                 after: &bytes,
+             },
+         )?;
+-        let delivery_target = if item.kind == "goal" {
++        let mut delivery_target = if item.kind == "goal" {
+             kinds::goal(&bytes)
+                 .map_err(|error| StoreError::Refused(error.to_string()))?
+                 .delivery_target
+         } else {
+             None
+         };
+-        let base = self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?;
++        // A goal with no explicit person target records the project default once. The app, not
++        // the agent, resolves it, and the branch starts from the exact commit that target names.
++        let default_base = if item.kind == "goal" && delivery_target.is_none() {
++            let (target, tip) = self.default_branch()?;
++            let spec = kinds::GoalSpec {
++                delivery_target: Some(target.clone()),
++            };
++            kinds::set_goal(&mut item, &spec);
++            bytes = format::item_bytes(&item)?;
++            let checked = format::parse_item(&bytes)?;
++            if checked.id != item.id || checked.kind != "goal" {
++                return Err(StoreError::Mismatch(
++                    "this definition is for another Work Item".into(),
++                ));
++            }
++            kinds::goal(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
++            delivery_target = Some(target);
++            Some(tip)
++        } else {
++            None
++        };
++        let base = match default_base {
++            Some(tip) => tip,
++            None => self.base_for_target(&item.kind, &item.links, delivery_target.as_deref())?,
++        };
+         let message = match subject {
+             Some(subject) => super::actor::attributed_message(subject, actor)
+                 .map_err(|reason| StoreError::Refused(reason.into()))?,

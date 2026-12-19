@@ -1,0 +1,2533 @@
+c67386a5 chore(sources): refresh R23 Tickets provenance hashes
+f4b094ce fix(locale): translate the Tickets sign-in line in all complete catalogs
+48207f26 build(assistant-web): regenerate the native sign-in label
+29f9011f fix(tickets): label the shared account action Sign in
+d19ce526 fix(tickets): report the page refusal as the latest request outcome
+15ad5208 build(assistant-web): regenerate the Tickets read-only bundle
+ba8a0121 test(tickets): cover live attachments and comments across sign-in
+26e64fcd feat(tickets): show read-only views and the native sign-in action
+a3feee01 fix(project): require a signed-in person for legacy ticket mutations
+ff95366b fix(tickets): classify page messages and hold writes while signed out
+243bca04 test(tickets): pin signed-out page and legacy mutation refusals
+ desktop/SOURCES.tsv                                |  14 +-
+ .../src/assistant_ticket_writes_tests.rs           |  25 ++-
+ .../solidcraft/src/assistant_web/goal_tests.rs     |  10 +-
+ .../src/assistant_web/new_project_tests.rs         |  21 ++-
+ .../assistant_web/work_items_contribution_tests.rs |   2 +-
+ .../src/assistant_web/work_items_record_tests.rs   |  31 ++--
+ desktop/apps/solidcraft/src/prefs_tickets_tests.rs |   9 +-
+ .../solidcraft/src/tickets_signed_out_tests.rs     | 201 +++++++++++++++++++++
+ .../locales/pending/work-items-signed-out.json     |  20 ++
+ desktop/crates/project/src/project/tickets.rs      |  21 ++-
+ desktop/crates/project/tests/ticket_store.rs       |  63 +++++++
+ desktop/crates/ui-egui/src/new_project_baseline.rs |  20 +-
+ desktop/crates/ui-egui/src/tickets.rs              |  89 ++++++++-
+ desktop/packages/assistant-web/dist/assistant.js   | 160 ++++++++--------
+ desktop/packages/assistant-web/inventory.json      |   5 +-
+ desktop/packages/assistant-web/src/host.ts         |   4 +
+ .../packages/assistant-web/src/tickets/Board.tsx   |  22 +--
+ .../assistant-web/src/tickets/GitIdentity.tsx      |   6 +-
+ .../assistant-web/src/tickets/GoalView.tsx         |   8 +-
+ .../assistant-web/src/tickets/ReadOnlyNotice.tsx   |  16 ++
+ .../assistant-web/src/tickets/TicketView.tsx       |  51 +++---
+ .../packages/assistant-web/src/tickets/View.tsx    |  20 +-
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |  16 +-
+ .../packages/assistant-web/src/tickets/shared.ts   |   2 +
+ 24 files changed, 642 insertions(+), 194 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 8aa92500..8d614995 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -317,17 +317,17 @@ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acb
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	4d9907999a0bb583c3842168796bca9c47ad0acfb8660080da3dc2b242e78469	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	5b0c1a68d75fe87dd71b43ffcaee75c065a537fb71b16c3df90de2913fbe045d	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+@@ -631,17 +631,17 @@ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b7
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	0cef2c1cb204a6fbbe33fc5bb1fb74dea74d01d0036e1f07e21f168acf88190b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	0d2dd2e67bbdc240c22592c8547e305c2307f9c8262b3024bad14bd85a0510dd	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	89c8eaea6df992a2f6b266d2dcb1844dcc207ef33cec7e6c82b70b615908732a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1167,32 +1167,32 @@ packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt	e4a422e6c77dcc6f8f699ed9b487395c
+ assets/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+ crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	39910ebdda576b08033f9338c44d4e0e9951a6e9aa57cc9a2f282b169727d824	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	derived	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+-crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	6c09d45f9c9d123eb5baad91a9765532bfe8a3e34d17202242b9a6441c94a819	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
++crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	d941309f72da1d4c5d415685850ac9b36d3dbdc45c9be667e5fdc09c7c6abe13	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+ crates/dfm-rules/src/flange_rules.rs	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/flange_rules.rs
+ crates/dfm-rules/src/input_gate.rs	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/input_gate.rs
+ crates/dfm-rules/src/intdfm_report.rs	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/intdfm_report.rs
+ crates/dfm-rules/src/lib.rs	a99b9f0b0f759c86e90d16f3ffb957694bdffbe4d6dc15c37d5b24b6ef0f094b	a99b9f0b0f759c86e90d16f3ffb957694bdffbe4d6dc15c37d5b24b6ef0f094b	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/lib.rs
+ crates/dfm-rules/src/profile_data.rs	47953e58c5a0476d67f44f7784ed4d2b752538757d8b52c6c87ec6dcbb8bfecd	47953e58c5a0476d67f44f7784ed4d2b752538757d8b52c6c87ec6dcbb8bfecd	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/profile_data.rs
+ crates/dfm-rules/src/pyfmt.rs	28847875d21046d81aaac8fd45ee7c689c706f4164be6d7946bc75ce221882f9	28847875d21046d81aaac8fd45ee7c689c706f4164be6d7946bc75ce221882f9	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/pyfmt.rs
+ crates/dfm-rules/src/recheck.rs	6d3aecbc75f4a20ae381891d09a9066f666c51af7e250d79d44b0802196b792e	6d3aecbc75f4a20ae381891d09a9066f666c51af7e250d79d44b0802196b792e	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/recheck.rs
+ crates/dfm-rules/src/second_gate.rs	aacca144d9c5af257c93720a51dac28042d6b406bfe8f4890e518e3e35e0f495	aacca144d9c5af257c93720a51dac28042d6b406bfe8f4890e518e3e35e0f495	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/second_gate.rs
+ crates/dfm-rules/src/sink_rules.rs	88cc6a902abfce7847b9459e8b05f6dd911002768ad463d4cfb1f16b2240c3a9	88cc6a902abfce7847b9459e8b05f6dd911002768ad463d4cfb1f16b2240c3a9	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/sink_rules.rs
+ crates/project/Cargo.toml	-	69a253907104a053e961c3693fdc7888154b3d150f63a245dc278abd78a9db1f	locally-authored	Private project crate manifest
+ crates/project/src/lib.rs	-	e1d04b46152fea7686db276050987118b000574a395f9ab4b2a3bfc65579b3e9	locally-authored	Private project module exports; private project command and host state wiring
+-crates/project/tests/ticket_store.rs	-	9075d70a0e9209b3b4eaaf9b78facb2b48027693bb2a2e56948872044a96766b	locally-authored	Original synthetic project-local ticket persistence regression; private project command and host state wiring
++crates/project/tests/ticket_store.rs	-	9fa6431f4c70218efc6d7ce97f354e00bc72f2af4afe8b377cca4358fbc9a976	locally-authored	Original synthetic project-local ticket persistence regression; private project command and host state wiring
+ crates/project/src/command/project.rs	77282fb0dedbd2305bfa6aef994985f4a037826920136e6c33d803ed9f7c9148	e066acccdb692e4f3a0d2ef712dcf5d56a6eb21f52fdd553221ac7a849ed7344	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/project.rs
+ crates/project/src/command/ticket.rs	f5f804c50ccdae715a55ed969a9319bb5d0187689c72c4233c23ccb1b532d88f	081131e04e08ce3c95fa64b69296f11f80eedaf0c4350cb51d8511b897883111	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/ticket.rs
+ crates/project/src/schema/project.rs	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	derived	Approved frozen command or typed schema; source crates/engine/src/schema/project.rs
+ crates/project/src/schema/ticket.rs	2585078f9249d63a5a9280a6a24cc54d6cfdef033f6771156093ccb5b97f28ba	86c85ef653042d64eba2e3c5914354d33e7c71d1272472a41973f2c7b6adde3b	derived	Approved frozen command or typed schema; source crates/engine/src/schema/ticket.rs
+ crates/project/src/command/mod.rs	-	53ca6bd3a128787f368bb756951ed5b8eff6f78a77b67462bf27f5df51f3315a	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
+ crates/project/src/command/ticket_target.rs	-	491464e064d5e8ba5dd93ad99cd17a21548da2dfaf21a0d716f1a3fa2410a835	locally-authored	Private admission target identity precondition; does not authorize writes
+ crates/mcp/Cargo.toml	3290fbd9bb8383b499d141163803016a8236d14e280c76e677d2691f82f1a1fb	e619a83d2424ec314beb50a16e9783561662729ae24620f23041f7e9ed9592c2	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/account.rs	9b3fe74f4c178d061a81106c14f4b11889ec1b3342d29a052a1f8a9b9fdbd233	9c71d4ccd28a3a426836d0779cc5d54854597af08f054ea1ded8c4f851d56704	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+@@ -1244,23 +1244,25 @@ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f854
+ assets/locales/pending/work-items-history.json	-	72eb54c74211bd0419b4383022b753b3d0a572247ecba915af9bd2cd56455632	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	2b314cab3281edd456364d37c9953d6931a7517f764cc7900b1629fa913d6e14	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	c763e7c5089911dc0366597a8fd1b76c603442b9b8752642c6bca199a97eb1a0	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	adc0bb792fd19ed52afb02f0f7485bae2c8f878310d9c6edeea3faef89a97910	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-signed-out.json	-	d8d51a5b9909be570802eef95c9909fb35c6a5b189376bdac6d4480c583148a6	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	27aa8089b1a19d321b66aeea1add37e968fb5cf2ffd8cd2085cdbdf799b68e93	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	9ca772bdf9404d091066f8a607f68cbb5587eaad6d14d439c72866556a9eae46	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	4358fbe486bbc48dc626c061cbacedfa8bb952554a3a80dc1302677891bdbbcd	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+-apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	2da2daede5316bd957062d871c21a2b358121d55e8810770cb31e89e58d9ff12	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
++apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	c89f8b4ec9a90a001ffdde1df1ce68e082e98536c82bb37b9fc83ee646c9224a	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
++apps/solidcraft/src/tickets_signed_out_tests.rs	-	7362d75bbf3239d25efd2609c203cc8cb043a70a30eb24308b66b013d2c5e06a	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+ packaging/linux/postinst.sh	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 775e4df91a104cb98467aa14d8ce343538bc638c; desktop, MIME and icon cache integration
+ packaging/linux/AppRun	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 6c959850c8b439f4580257b41f75ac4e49714091; desktop and CLI launch from AppImage
+ assets/platforms/linux/ai.intgral.intcad.desktop	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	verbatim	INT-1501 approved private Linux source intake; frozen Git blob b15954e9e2b4af914f4e7594800fc7fc88945dbf; usr/share/applications metadata
+ assets/platforms/linux/ai.intgral.intcad.mime.xml	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	verbatim	INT-1501 approved private Linux source intake; frozen Git blob d7fb365e90ea771f14de69f7b25b6aa8b6162ca1; usr/share/mime/packages metadata
+ assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in	da5712c94ac23820160683f9bc8095115df7a07ba814c99276ba2e643ba384da	f658935b86ddcc087d70b3a3e53458a49ca410ef2a04a9153dffde972fa492ee	derived	INT-1501 approved private Linux source intake; frozen Git blob dd47c03e3c70d7d5cee1d2296176f1bba8655621; usr/share/metainfo release metadata; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and omits the product-level project_license while preserving metadata_license CC0-1.0
+@@ -1282,17 +1284,17 @@ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	e7cfcb7bee136ad9a5c654255c5f5152c95fcb1253242fefc3ce8d15693d3fc4	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	272f643d074e1c51b50c42ced86e315ef4449036f59644fdf9c75c7c038d1c94	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+index c61a415a..81063c5c 100644
+--- a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+@@ -78,16 +78,20 @@ fn install(app: &mut ui::SolveApp, who: Who) {
+         Who::NoPort => return,
+         Who::SignedOut => AccountView::signed_out(),
+         Who::Unnamed => signed_in("  "),
+         Who::SignedIn => signed_in("synthetic-account"),
+     };
+     app.account = ui::account::State::with_port(Box::new(Account { view, lifecycle: None }));
+ }
+ 
++pub(super) fn sign_in_fixture(app: &mut ui::SolveApp) {
++    install(app, Who::SignedIn);
++}
++
+ fn app(who: Who) -> Harness {
+     let mut h = Harness::new();
+     install(&mut h.app, who);
+     h
+ }
+ 
+ fn turn() -> Arc<AtomicBool> {
+     Arc::new(AtomicBool::new(true))
+@@ -340,17 +344,17 @@ struct ProjectEvidence {
+     files: BTreeMap<String, Vec<u8>>,
+     private_hashes: BTreeMap<String, String>,
+     refs: String,
+     status: String,
+     head: String,
+     symbolic_head: String,
+ }
+ 
+-fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
++fn project_evidence(root: &Path) -> ProjectEvidence {
+     fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+         let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().collect::<Result<_, _>>().unwrap();
+         entries.sort_by_key(std::fs::DirEntry::file_name);
+         for entry in entries {
+             let name = entry.file_name().to_string_lossy().into_owned();
+             if dir == root && name == ".git" {
+                 continue;
+             }
+@@ -360,48 +364,51 @@ fn project_evidence(project: &ProjectFixture) -> ProjectEvidence {
+                 files.insert(format!("{relative}/"), Vec::new());
+                 walk(root, &path, files);
+             } else {
+                 files.insert(relative, std::fs::read(&path).unwrap());
+             }
+         }
+     }
+     let mut files = BTreeMap::new();
+-    walk(&project.root, &project.root, &mut files);
+-    let git = project.root.join(".git");
++    walk(root, root, &mut files);
++    let git = root.join(".git");
+     let mut private_files = BTreeMap::new();
+     for name in ["index", "config"] {
+         let path = git.join(name);
+         if path.is_file() {
+             private_files.insert(name.to_string(), std::fs::read(path).unwrap());
+         }
+     }
+     let work_items = git.join("intcad-work-items");
+     if work_items.is_dir() {
+         private_files.insert("intcad-work-items/".to_string(), Vec::new());
+         walk(&git, &work_items, &mut private_files);
+     }
+     ProjectEvidence {
+         files,
+         private_hashes: private_files.into_iter().map(|(path, bytes)| (path, intcad_project::work_items::test_sha256(&bytes))).collect(),
+-        refs: git_text(&project.root, &["for-each-ref", "--format=%(refname) %(objectname)"]),
+-        status: git_text(&project.root, &["--no-optional-locks", "status", "--porcelain"]),
+-        head: git_text(&project.root, &["rev-parse", "HEAD"]).trim().to_string(),
+-        symbolic_head: git_text(&project.root, &["symbolic-ref", "HEAD"]).trim().to_string(),
++        refs: git_text(root, &["for-each-ref", "--format=%(refname) %(objectname)"]),
++        status: git_text(root, &["--no-optional-locks", "status", "--porcelain"]),
++        head: git_text(root, &["rev-parse", "HEAD"]).trim().to_string(),
++        symbolic_head: git_text(root, &["symbolic-ref", "HEAD"]).trim().to_string(),
+     }
+ }
+ 
+ #[track_caller]
+ fn without_project_changes<T>(project: &ProjectFixture, request: impl FnOnce() -> T) -> T {
+-    let before = project_evidence(project);
++    let before = project_evidence(&project.root);
+     let result = request();
+-    assert_eq!(project_evidence(project), before, "a command request changed the project");
++    assert_eq!(project_evidence(&project.root), before, "a command request changed the project");
+     result
+ }
+ 
++#[path = "tickets_signed_out_tests.rs"]
++mod tickets_signed_out_tests;
++
+ /// Every record write the project's command registry classifies as one, with parameters it
+ /// could run with: (canonical id, spelling sent, params).
+ fn writes(project: &ProjectFixture) -> Vec<(&'static str, &'static str, Value)> {
+     use intcad_project::work_items::{Git, Link, WorkItems, action::commit_on_ref, format, integrate::Integration, migrate};
+ 
+     let root = &project.root;
+     let item = &project.item.item.id;
+     let task = &project.item.branch;
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 39e28760..def057de 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -311,22 +311,20 @@ fn tickets_requirement_host_refuses_signed_out_stale_extra_fields_and_has_no_oth
+     let target = state["workItems"]["detail"]["editTarget"].clone();
+     let payload = |target: Value, extra: Option<(&str, Value)>| {
+         let mut draft = json!({"item": "goal", "target": target, "title": "Volume bound", "path": "Box.sc", "max_mm3": 25.0});
+         if let Some((key, value)) = extra {
+             draft[key] = value;
+         }
+         json!({"type": "ticket_work_items_requirement_add", "context": context, "request": "requirement-1", "draft": draft})
+     };
+-    assert!(signed_out.send(payload(target.clone(), None)).is_ok());
+-    let refused = signed_out.state()["workItems"]["requirementReceipt"].clone();
+-    assert_eq!(refused["status"], "refused", "{refused}");
+-    assert!(refused["error"]["details"].as_str().unwrap().contains("sign in"));
+-    assert_eq!(refused["error"]["situation"], "refused", "{refused}");
+-    assert_eq!(refused["error"]["refusal"], "sign_in", "{refused}");
++    assert_eq!(signed_out.send(payload(target.clone(), None)).unwrap_err(), "Sign in to make changes");
++    let refused = signed_out.state();
++    assert!(refused["workItems"]["requirementReceipt"].is_null(), "{refused}");
++    assert_eq!(refused["refusal"], json!({"kind":"sign_in_to_make_changes"}));
+ 
+     let mut goal = Goal::bare();
+     let state = goal.state();
+     let context = state["workItemsContext"].as_str().unwrap().to_string();
+     let target = state["workItems"]["detail"]["editTarget"].clone();
+     let mut wrong = target.clone();
+     wrong["tip"] = json!("f".repeat(40));
+     let result = goal.send(json!({
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index 8d6eaaa5..cdc8480a 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -53,16 +53,21 @@ impl Host {
+         ui::tickets::set_host(&mut host.app, true);
+         host
+     }
+ 
+     fn state(&mut self) -> Value {
+         serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
+     }
+ 
++    fn open_tickets_form(&mut self, kind: &str) {
++        crate::assistant_ticket_writes_tests::sign_in_fixture(&mut self.app);
++        ui::tickets::receive(&mut self.app, &self.ctx, &json!({"type":kind}).to_string()).unwrap();
++    }
++
+     /// Draw the real desktop content, so a window's own action dispatch runs.
+     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+         self.frame_at(egui::vec2(1400.0, 1000.0), events)
+     }
+ 
+     fn frame_at(&mut self, size: egui::Vec2, events: Vec<egui::Event>) -> egui::FullOutput {
+         self.time += 1.0 / 60.0;
+         let raw = egui::RawInput {
+@@ -810,17 +815,17 @@ fn a_failed_baseline_keeps_the_setup_banner_and_disables_new_work_item() {
+     let before = host.state();
+     assert_eq!(before["workItemsSetup"], Value::Bool(true), "setup starts from a project with no repository");
+     assert!(before["workItems"].is_null(), "there is no Work Items view before a repository exists");
+ 
+     // Leave the repository the failed attempt leaves: `git init` succeeded, HEAD is unborn, and
+     // the private state path cannot be made (the failure the page must recover from).
+     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+     std::fs::write(root.join(".git").join("intcad-work-items"), b"blocked").unwrap();
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_setup");
+     enter_identity(host.app.new_project_baseline.as_mut().expect("the setup step opens"));
+ 
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     host.frame_at(screen.size(), Vec::new());
+     host.frame_at(screen.size(), Vec::new());
+     let at = ui::scenario::handle_at("dialog:ok").expect("the dialog's OK is visible");
+     host.frame_at(screen.size(), vec![egui::Event::PointerMoved(at)]);
+     for pressed in [true, false] {
+@@ -859,17 +864,17 @@ fn a_failed_baseline_keeps_the_setup_banner_and_disables_new_work_item() {
+     // the browser fixture checks the same state next to this test's JSON.
+ }
+ 
+ #[test]
+ fn new_project_set_identity_action_opens_the_same_form() {
+     let mut host = Host::new();
+     let root = host.project("SetIdentity");
+     ui::tickets::project_changed(&mut host.app);
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_identity");
+     let baseline = host.app.new_project_baseline.as_ref().expect("the identity form opens");
+     assert_eq!(std::fs::canonicalize(&baseline.root).unwrap(), std::fs::canonicalize(&root).unwrap());
+ }
+ 
+ #[test]
+ fn new_project_identity_is_offered_for_an_existing_baseline() {
+     let global = std::env::temp_dir().join(format!("intcad-new-project-identity-baseline-{}", std::process::id()));
+     std::fs::create_dir_all(&global).unwrap();
+@@ -915,17 +920,17 @@ fn new_project_identity_existing_baseline_child() {
+     assert!(git(&root, &["add", "--all"]).status.success());
+     assert!(git(&root, &["commit", "-qm", "baseline with a temporary identity"]).status.success());
+     let head = git_text(&root, &["rev-parse", "HEAD"]);
+     for key in ["user.name", "user.email"] {
+         assert!(git(&root, &["config", "--unset", key]).status.success());
+     }
+ 
+     ui::tickets::project_changed(&mut host.app);
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_identity");
+     let mut baseline = host.app.new_project_baseline.take().expect("the set-identity action opens the form");
+     assert!(baseline.needs_identity, "an existing baseline still offers the identity form");
+     assert!(!baseline.has_work(), "there is no repository or baseline to create");
+     assert!(!baseline.ready());
+     baseline.name = "Bad\nName".into();
+     baseline.email = "local@example.invalid".into();
+     assert!(!baseline.ready(), "control characters never enable OK");
+     let error = baseline.confirm().unwrap_err();
+@@ -2001,17 +2006,17 @@ fn restart_and_finish_history(old_host: &Host, language: &str, root: &Path) {
+     finish_reopened_history(&mut reopened, language, root);
+ }
+ 
+ fn finish_reopened_history(host: &mut Host, language: &str, root: &Path) {
+     assert!(!git(root, &["rev-parse", "--verify", "HEAD"]).status.success());
+     let page = host.state();
+     assert_eq!(page["workItems"]["baselineMissing"], true);
+     assert!(page["workItemsSetupError"].is_null(), "the old process's transient error is gone");
+-    ui::tickets::receive(&mut host.app, &host.ctx, r#"{"type":"ticket_work_items_setup"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_setup");
+     enter_identity(host.app.new_project_baseline.as_mut().unwrap());
+     let size = egui::vec2(1400.0, 1000.0);
+     let (summary, next) = if language == "zh" {
+         ("版本历史已开始设置，但尚未保存初始版本。", "请查看当前预览，然后选择“开始版本历史”。")
+     } else {
+         ("Version history was started, but the first version has not been saved.", "Review the preview, then choose “Start version history”.")
+     };
+     let output = settle_dialog(host, language, size);
+@@ -2580,17 +2585,17 @@ fn new_project_not_now_keeps_the_project_and_the_view_can_start_history_later()
+     let baseline = ui::new_project_baseline::Baseline::new(&root);
+     host.app.new_project_baseline = Some(baseline);
+     // Not now closes the step without confirming.
+     host.app.new_project_baseline = None;
+     assert!(!root.join(".git").exists(), "Not now writes no repository");
+ 
+     let state = host.state();
+     assert_eq!(state["workItemsSetup"], Value::Bool(true), "Tickets offers version history");
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_setup");
+     let baseline = host.app.new_project_baseline.as_mut().expect("the setup step opens");
+     enter_identity(baseline);
+     baseline.confirm().unwrap();
+     ui::tickets::project_changed(&mut host.app);
+ 
+     assert!(root.join(".git").is_dir());
+     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+     let state = host.state();
+@@ -2603,17 +2608,17 @@ fn new_project_repository_without_a_baseline_offers_setup_in_the_view() {
+     let mut host = Host::new();
+     let root = host.project("Unborn");
+     assert!(git(&root, &["init", "-q", "-b", "main"]).status.success());
+     ui::tickets::project_changed(&mut host.app);
+     let state = host.state();
+     assert_eq!(state["workItems"]["baselineMissing"], Value::Bool(true), "the Work Items view names the missing baseline");
+     assert!(state["workItemsSetup"].is_null(), "the setup entry lives in the Work Items view here");
+ 
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_setup"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_setup");
+     let baseline = host.app.new_project_baseline.as_mut().expect("the setup step opens");
+     assert!(!baseline.plan.as_ref().unwrap().create_repository);
+     assert!(baseline.plan.as_ref().unwrap().create_baseline);
+     enter_identity(baseline);
+     baseline.confirm().unwrap();
+     assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1");
+ }
+ 
+@@ -2707,34 +2712,34 @@ fn new_project_identity_mode_child() {
+     let design = repo.join("Part.sc");
+     host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+     host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
+     let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
+     for key in ["user.name", "user.email"] {
+         assert!(git(&root, &["config", "--unset", key]).status.success());
+     }
+     ui::tickets::project_changed(&mut host.app);
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_identity");
+     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
+     assert!(baseline.needs_identity);
+     baseline.name = "Local Person".into();
+     baseline.email = "local@example.invalid".into();
+     assert!(baseline.ready());
+     let applied = baseline.confirm().unwrap();
+     assert!(applied.identity_saved, "identity-only mode reports an identity save");
+     assert_eq!(git_text(&root, &["config", "--local", "user.name"]), "Local Person");
+     assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), prior, "no project-files commit was made");
+     assert!(!git_text(&root, &["ls-files"]).contains(".intcad/project.toml"));
+ 
+     // Identity mode in a project without a repository refuses before writing: the form may not
+     // create a repository or global configuration behind the baseline step's back.
+     let no_repo = host.project("NoRepoIdentity");
+     assert!(!no_repo.join(".git").exists());
+     ui::tickets::project_changed(&mut host.app);
+-    ui::tickets::receive(&mut host.app, &egui::Context::default(), r#"{"type":"ticket_work_items_identity"}"#).unwrap();
++    host.open_tickets_form("ticket_work_items_identity");
+     let mut baseline = host.app.new_project_baseline.take().expect("the identity form opens");
+     assert!(baseline.needs_identity);
+     assert!(!baseline.ready(), "the form cannot confirm without a repository");
+     baseline.name = "No History".into();
+     baseline.email = "no-repo@example.invalid".into();
+     let error = baseline.confirm().unwrap_err();
+     assert!(error.contains("no Git repository") || error.contains("version history"), "{error}");
+     assert!(!no_repo.join(".git").exists(), "identity mode never creates a repository");
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+index fec912b1..58686e53 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+@@ -376,17 +376,17 @@ fn contribution_is_refused_when_signed_out_or_the_page_is_stale() {
+         "item": signed_out.item, "label": "Alice", "request": "plan-out",
+     }));
+     assert!(error.unwrap_err().contains("sign in"), "a signed-out plan is refused");
+     let tip = signed_out.task_tip.clone();
+     let error = signed_out.send(json!({
+         "type": "ticket_work_items_contribution_start", "page": page, "context": context,
+         "item": signed_out.item, "label": "Alice", "directory": "/tmp/elsewhere", "tip": tip, "request": "start-out",
+     }));
+-    assert!(error.unwrap_err().contains("sign in"), "a signed-out start is refused");
++    assert_eq!(error.unwrap_err(), "Sign in to make changes", "a signed-out start is refused");
+ 
+     let mut host = Contribution::new(true);
+     let (context, page, _tip) = host.plan("Alice", "plan-stale");
+     let error = host.send(json!({
+         "type": "ticket_work_items_contribution_plan", "page": "999", "context": context,
+         "item": host.item, "label": "Alice", "request": "plan-old-page",
+     }));
+     assert!(error.unwrap_err().contains("no longer current"), "an old page generation is refused");
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 96d57fc7..514ebe27 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -992,34 +992,27 @@ fn record_missing_identity_child() {
+         baseline.name = "Local Person".into();
+         baseline.email = "local@example.invalid".into();
+     }
+     new_design.click_dialog_ok();
+     new_design.wait_record();
+     assert_eq!(new_design.count(), new_base + 1, "the new untracked design records after identity");
+     assert!(new_design.commit_paths("HEAD").contains(&"New.sc".to_string()), "{:?}", new_design.commit_paths("HEAD"));
+ 
+-    // A signed-out person may still set the repository-local identity and record a save whose
+-    // snapshot was already taken: neither needs the account.
++    // Saving a design is independent of the panel. Setting Git identity from the panel is not.
+     let mut signed_out = Host::with_identity("identity-signed-out", false, false);
+     let signed_out_base = signed_out.count();
+     signed_out.change_design();
+     signed_out.save("file.save", json!({}));
+     assert_eq!(signed_out.state()["workItemsRecord"]["identity"], true);
+     let context = signed_out.context();
+-    signed_out.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+-    {
+-        let baseline = signed_out.app.new_project_baseline.as_mut().expect("the identity form opens signed out");
+-        baseline.name = "Signed Out Person".into();
+-        baseline.email = "signed-out@example.invalid".into();
+-    }
+-    signed_out.click_dialog_ok();
+-    signed_out.wait_record();
+-    assert_eq!(signed_out.count(), signed_out_base + 1, "the snapshot's record retries signed out");
+-    assert_eq!(signed_out.state()["workItemsRecord"]["status"], "recorded");
++    assert_eq!(signed_out.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap_err(), "Sign in to make changes");
++    assert!(signed_out.app.new_project_baseline.is_none());
++    assert_eq!(signed_out.count(), signed_out_base);
++    assert_eq!(signed_out.state()["refusal"], json!({"kind":"sign_in_to_make_changes"}));
+ }
+ 
+ #[test]
+ fn record_reopen_banner_lists_saved_changes_and_record_now_commits() {
+     let mut host = Host::new("banner");
+     let base = host.count();
+     // A design written outside the app (a crash between save and record has the same shape).
+     let mut changed = host.app.session.scratch();
+@@ -1308,19 +1301,19 @@ fn a_read_refresh_without_a_work_items_snapshot_is_a_real_read() {
+ fn record_page_ipc_requires_a_signed_in_host_and_record_now_records() {
+     let mut signed_out = Host::signed_out("ipc-out");
+     let mut changed = signed_out.app.session.scratch();
+     changed.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+     std::fs::write(&signed_out.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+     let context = signed_out.context();
+     let base = signed_out.count();
+     let error = signed_out.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap_err();
+-    assert!(error.contains("sign in"), "{error}");
++    assert_eq!(error, "Sign in to make changes");
+     let error = signed_out.send(json!({"type":"ticket_work_items_record_retry","context":context})).unwrap_err();
+-    assert!(error.contains("sign in"), "{error}");
++    assert_eq!(error, "Sign in to make changes");
+     signed_out.wait_record();
+     assert_eq!(signed_out.count(), base, "a signed-out page cannot record");
+ 
+     let mut host = Host::new("ipc-in");
+     let base = host.count();
+     let mut changed = host.app.session.scratch();
+     changed.execute("solid.sphere", &json!({"diameter": 3})).unwrap();
+     std::fs::write(&host.design, solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+@@ -1468,27 +1461,27 @@ fn forced_recovery_waits_for_its_worker_result_to_admit_a_write() {
+     ui::save_job::end_test_save(&mut host.app);
+ }
+ 
+ #[test]
+ fn recovery_force_is_signed_in_and_has_no_assistant_or_control_route() {
+     let mut signed_out = Host::signed_out("force-out");
+     let context = signed_out.context();
+     let error = signed_out.send(json!({"type":"ticket_work_items_recovery_force","context":context})).unwrap_err();
+-    assert!(error.contains("sign in"), "{error}");
++    assert_eq!(error, "Sign in to make changes");
+ 
+     let mut host = Host::new("force-routes");
+     let message = json!({"type":"ticket_work_items_recovery_force","context":"1"}).to_string();
+     let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
+     assert!(error.contains("unknown") || error.contains("not"), "{error}");
+     assert!(intcad_project::command::find("ticket_work_items_recovery_force").is_none());
+     let signed_out_context = signed_out.context();
+     for route in ["ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard"] {
+         let error = signed_out.send(json!({"type":route,"context":signed_out_context,"action":"test"})).unwrap_err();
+-        assert!(error.contains("sign in"), "{route}: {error}");
++        assert_eq!(error, "Sign in to make changes", "{route}");
+         let message = json!({"type":route,"context":"1","action":"test"}).to_string();
+         assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).is_err(), "{route}");
+         assert!(intcad_project::command::find(route).is_none(), "{route}");
+     }
+ }
+ 
+ fn manual_adoption(host: &mut Host, action: &str, saved: &[u8], worktree: &[u8]) {
+     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+@@ -2767,17 +2760,17 @@ fn a_live_lock_in_another_process_is_never_stolen_from_the_desktop() {
+     assert!(!marker.exists());
+ }
+ 
+ #[test]
+ fn lock_recovery_is_signed_in_and_has_no_assistant_or_control_route() {
+     let mut signed_out = Host::signed_out("lock-out");
+     let context = signed_out.context();
+     let error = signed_out.send(json!({"type":"ticket_work_items_lock_recover","context":context})).unwrap_err();
+-    assert!(error.contains("sign in"), "{error}");
++    assert_eq!(error, "Sign in to make changes");
+ 
+     let mut host = Host::new("lock-routes");
+     let message = json!({"type":"ticket_work_items_lock_recover","context":"1"}).to_string();
+     let error = ui::agent_chat::web::act(&mut host.app, &host.ctx, &message).unwrap_err();
+     assert!(error.contains("unknown") || error.contains("not"), "{error}");
+     assert!(intcad_project::command::find("work_item.recover_lock").is_none());
+     assert!(intcad_project::command::find("ticket_work_items_lock_recover").is_none());
+ }
+@@ -2944,19 +2937,19 @@ fn tickets_ipc_has_one_identity_action_and_it_needs_no_sign_in() {
+     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&output.stdout));
+ }
+ 
+ #[test]
+ fn tickets_identity_child() {
+     if std::env::var_os("INTCAD_RECORD_IDENTITY_IPC_CHILD").is_none() {
+         return;
+     }
+-    let mut host = Host::with_identity("identity-action", false, false);
++    let mut host = Host::with_identity("identity-action", false, true);
+     let context = host.context();
+-    // It only writes the repository's local Git configuration, so the signed-out page may ask.
++    // The signed-in page can open the repository-local identity form.
+     host.send(json!({"type":"ticket_work_items_identity","context":context})).unwrap();
+     let baseline = host.app.new_project_baseline.as_ref().expect("the identity form is open");
+     let available = intcad_project::work_items::WorkItems::identity_available(&host.root);
+     assert!(baseline.identity_mode, "the identity-only form opened (available={available:?}, plan={}, error={:?})",
+         baseline.plan.is_some(), baseline.error);
+     assert!(baseline.needs_identity, "Git has no identity here (available={available:?}, plan={}, error={:?})",
+         baseline.plan.is_some(), baseline.error);
+ 
+diff --git a/desktop/apps/solidcraft/src/prefs_tickets_tests.rs b/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
+index 0ac76031..6faa84b8 100644
+--- a/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
++++ b/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
+@@ -312,22 +312,19 @@ fn signed_out_panel_writes_are_refused_and_the_project_is_unchanged() {
+         "ticket_work_items_recovery_force",
+         "ticket_work_items_recovery_restore",
+         "ticket_work_items_recovery_keep",
+         "ticket_work_items_recovery_discard",
+     ] {
+         let action = json!({"type": kind, "context": context, "root": project.root, "action": "synthetic", "confirm": false});
+         let error = ui::tickets::receive(&mut h.app, &h.ctx, &action.to_string())
+             .unwrap_err();
+-        let expected = if kind == "ticket_work_items_lock_recover" {
+-            "sign in to recover Work Items writes"
+-        } else {
+-            "sign in to record saved Work Items changes"
+-        };
+-        assert_eq!(error, expected, "{kind}");
++        assert_eq!(error, "Sign in to make changes", "{kind}");
++        let state: serde_json::Value = serde_json::from_str(&ui::tickets::page_state(&mut h.app)).unwrap();
++        assert_eq!(state["refusal"], json!({"kind":"sign_in_to_make_changes"}), "{kind}");
+     }
+     let retry = ui::save_job::retry_record(&mut h.app).unwrap_err();
+     assert_eq!(retry.refusal(), Some(intcad_project::work_items::RefusalReason::SignIn), "retry_record is refused by the Work Items write rule");
+     assert_eq!(retry.details(), "sign in to record saved Work Items changes", "retry_record names the sign-in rule");
+     assert_eq!(
+         ui::save_job::record_now(&mut h.app).unwrap_err(),
+         "sign in to record saved Work Items changes",
+         "record_now is refused by the Work Items write rule"
+diff --git a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+new file mode 100644
+index 00000000..5d8bf4d4
+--- /dev/null
++++ b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+@@ -0,0 +1,201 @@
++use super::*;
++use intcad_project::project::{self, tickets};
++
++const SIGN_IN: &str = "Sign in to make changes";
++
++const WRITES: &[&str] = &[
++    "ticket_confirm", "ticket_decline", "ticket_start", "ticket_work_myself", "ticket_done",
++    "ticket_set_state", "ticket_delete", "ticket_purge", "ticket_void", "ticket_goal_void",
++    "ticket_goal_restore", "ticket_restore", "ticket_create", "ticket_edit", "ticket_waits",
++    "ticket_assign_parts", "ticket_attach", "ticket_comment", "ticket_comment_attach",
++    "ticket_work_items_setup", "ticket_work_items_identity",
++    "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
++    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
++    "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
++    "ticket_work_items_third_open", "ticket_work_items_third_import",
++    "ticket_work_items_contribution_start", "ticket_work_items_goal_confirm",
++    "ticket_work_items_delivery_change_confirm", "ticket_work_items_record_retry", "ticket_work_items_record_now",
++    "ticket_work_items_recovery_run", "ticket_work_items_lock_recover", "ticket_work_items_recovery_force",
++    "ticket_work_items_recovery_restore", "ticket_work_items_recovery_keep", "ticket_work_items_recovery_discard",
++];
++
++fn setup(legacy: bool) -> (ProjectFixture, Harness) {
++    let mut project = project_fixture("r23-page");
++    if legacy {
++        // Use a fresh project with a plain Git repository, without any Work Items baseline.
++        let made = project::create(&project.base, "Legacy", "Legacy").unwrap();
++        project.root = made.project.root().to_path_buf();
++        project.design = made.design;
++        git_text(&project.root, &["init", "-q"]);
++        git_text(&project.root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
++            "commit", "--allow-empty", "-qm", "Legacy fixture"]);
++        let person = tickets::Person { account: "synthetic-account".into(), name: "Fixture".into() };
++        let by = tickets::Who::of(tickets::Actor::Person, Some(&person));
++        tickets::create(&project.root, tickets::Draft { title: "Legacy ticket".into(), ..Default::default() }, &by, &tickets::Limit::default()).unwrap();
++        tickets::create_goal(&project.root, tickets::NewGoal {
++            title: "Legacy goal".into(), request: "Make a bracket".into(), ..Default::default()
++        }, &by).unwrap();
++    }
++    let mut h = project_app(Who::SignedOut, &project);
++    h.app.preferences.language = "en".into();
++    assert_eq!(page(&mut h)["workItems"].is_null(), legacy);
++    (project, h)
++}
++
++fn page(h: &mut Harness) -> Value {
++    serde_json::from_str(&ui::tickets::page_state(&mut h.app)).unwrap()
++}
++
++fn receive(h: &mut Harness, message: Value) -> Result<(), String> {
++    ui::tickets::receive(&mut h.app, &h.ctx, &message.to_string())
++}
++
++#[test]
++fn every_page_write_stops_at_the_signed_out_door() {
++    for legacy in [true, false] {
++        let (project, mut h) = setup(legacy);
++        let state = page(&mut h);
++        let ticket = tickets::load(&project.root, "T-1").unwrap();
++        let mut failures = Vec::new();
++        for (index, kind) in WRITES.iter().copied().chain(["ticket_future_write", "goal_future_write"]).enumerate() {
++            let ask = index + 1;
++            let message = json!({
++                "type":kind, "ask":ask, "context":state["workItemsContext"],
++                "id": if kind.starts_with("ticket_goal_") { "G-1" } else { "T-1" },
++                "revision":ticket.revision, "text":"A comment", "title":"Another ticket",
++                "reason":"No longer needed", "to":"blocked", "waits":[], "request":"new-request",
++            });
++            let before = project_evidence(&project.root);
++            let result = receive(&mut h, message);
++            let after = page(&mut h);
++            let expected = json!({"kind":"sign_in_to_make_changes"});
++            if result.as_ref().err().map(String::as_str) != Some(SIGN_IN) || after["refusal"] != expected
++                || after["answered"].as_array().unwrap().last().is_none_or(|a| a["ask"] != ask || a["ok"] != false)
++            {
++                failures.push(format!("{kind}: {result:?}; refusal={}", after["refusal"]));
++            }
++            if project_evidence(&project.root) != before {
++                failures.push(format!("{kind}: project changed"));
++            }
++        }
++        assert!(failures.is_empty(), "legacy={legacy}:\n{}", failures.join("\n"));
++    }
++}
++
++#[test]
++fn panel_read_only_state_tracks_account_without_reopening() {
++    for legacy in [true, false] {
++        let (project, mut h) = setup(legacy);
++        let start = page(&mut h);
++        assert_eq!(start["ticketPanelReadOnly"], true);
++        assert_eq!(start["strings"]["ticketsSignInToChange"], SIGN_IN);
++        assert_eq!(start["strings"]["ticketsSignInAction"], "Sign in");
++        assert_eq!(start["workItemsAccountEntry"], true);
++        let open = if legacy {
++            json!({"type":"ticket_open", "id":"T-1"})
++        } else {
++            json!({"type":"ticket_work_items_open", "id":project.item.item.id, "context": start["workItemsContext"]})
++        };
++        without_project_changes(&project, || receive(&mut h, open)).unwrap();
++        install(&mut h.app, Who::SignedIn);
++        let signed_in = page(&mut h);
++        assert_eq!(signed_in["ticketPanelReadOnly"], false);
++        if legacy {
++            receive(&mut h, json!({"type":"ticket_comment", "id":"T-1", "text":"Signed-in comment", "ask":42})).unwrap();
++            assert!(tickets::record(&project.root, "T-1").unwrap().iter().any(|event|
++                event.note.as_deref() == Some("Signed-in comment") && event.by.as_ref().unwrap().account == "synthetic-account"
++            ));
++        }
++        h.app.account.request(Action::SignOut);
++        let pending = page(&mut h);
++        assert_eq!(pending["ticketPanelReadOnly"], true);
++        assert_eq!(pending["selected"], signed_in["selected"]);
++        install(&mut h.app, Who::SignedOut);
++        assert_eq!(page(&mut h)["ticketPanelReadOnly"], true);
++    }
++}
++
++#[test]
++fn the_same_work_items_comment_is_refused_then_recorded_after_sign_in() {
++    let (project, mut h) = setup(false);
++    let id = &project.item.item.id;
++    let context = page(&mut h)["workItemsContext"].clone();
++    receive(&mut h, json!({"type":"ticket_work_items_open", "id":id, "context":context})).unwrap();
++    let deadline = std::time::Instant::now() + Duration::from_secs(10);
++    let state = loop {
++        let state = page(&mut h);
++        if state["workItems"]["detail"]["definition"].is_object() {
++            break state;
++        }
++        assert!(std::time::Instant::now() < deadline, "{state}");
++        h.app.logic(&h.ctx);
++        std::thread::yield_now();
++    };
++    let branch = format!("refs/heads/task/{id}");
++    let tip = git_text(&project.root, &["rev-parse", &branch]).trim().to_owned();
++    let action = json!({"type":"ticket_work_items_comment", "context":state["workItemsContext"],
++        "id":id, "tip":tip, "text":"Draft from the same open panel", "request":"r23-comment"});
++    assert_eq!(without_project_changes(&project, || receive(&mut h, action.clone())).unwrap_err(), SIGN_IN);
++    install(&mut h.app, Who::SignedIn);
++    receive(&mut h, action).unwrap();
++    let result = page(&mut h);
++    let receipt = &result["workItems"]["comment"];
++    assert_eq!(receipt["status"], "recorded", "{receipt}");
++    assert_eq!(receipt["request"], "r23-comment");
++    assert_eq!(receipt["commit"], git_text(&project.root, &["rev-parse", &branch]).trim());
++    assert_ne!(receipt["commit"], tip);
++}
++
++#[test]
++fn a_deferred_attachment_rechecks_the_account_when_the_picker_returns() {
++    for (kind, id) in [("ticket_attach", json!("T-1")), ("ticket_attach", Value::Null), ("ticket_comment_attach", json!("T-1"))] {
++        let (project, mut h) = setup(true);
++        let path = project.base.join("external.txt");
++        std::fs::write(&path, b"attachment from outside the project").unwrap();
++        let path = path.to_string_lossy().into_owned();
++        h.app.services.pick_file = Some(Box::new(move |_, _| Box::pin(std::future::ready(Some(path.clone())))));
++        install(&mut h.app, Who::SignedIn);
++        receive(&mut h, json!({"type":"ticket_open", "id":"T-1"})).unwrap();
++        receive(&mut h, json!({"type":kind, "id":id})).unwrap();
++        assert!(h.app.file_picker_busy());
++        install(&mut h.app, Who::SignedOut);
++        without_project_changes(&project, || h.app.logic(&h.ctx));
++        assert!(!h.app.file_picker_busy());
++        assert_eq!(page(&mut h)["refusal"], json!({"kind":"sign_in_to_make_changes"}));
++    }
++}
++
++#[test]
++fn page_handler_and_message_classification_stay_in_sync() {
++    let source = include_str!("../../../crates/ui-egui/src/tickets.rs");
++    let (before, table) = source.split_once("fn page_message_access(").expect("a single page-message classification");
++    let (table, after) = table.split_once("\n}\n").expect("the classification function");
++    fn messages(source: &str) -> std::collections::BTreeSet<&str> {
++        source.split(['"', '\'']).filter(|text| {
++            text.starts_with("ticket_") && !text.ends_with('_')
++                && text.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
++        }).collect()
++    }
++    let mut names = messages(before);
++    names.extend(messages(after));
++    for subhandler in [
++        include_str!("../../../crates/ui-egui/src/tickets/goal.rs"),
++        include_str!("../../../crates/ui-egui/src/tickets/contribution.rs"),
++        include_str!("../../../crates/ui-egui/src/tickets/snapshot.rs"),
++        include_str!("../../../packages/assistant-web/src/host.ts"),
++    ] {
++        names.extend(messages(subhandler));
++    }
++    let frontend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/assistant-web/src/tickets");
++    let sources: Vec<_> = std::fs::read_dir(frontend).unwrap()
++        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap()).collect();
++    for source in &sources {
++        names.extend(messages(source));
++    }
++    // `ticket_show` is an Assistant-page message; Tickets uses `ticket_show_parts`.
++    names.remove("ticket_show");
++    let classified = messages(table);
++    assert_eq!(classified, names);
++    let (_, writes) = table.split_once("Some(PageMessageAccess::Read),").unwrap();
++    assert_eq!(messages(writes), WRITES.iter().copied().collect());
++}
+diff --git a/desktop/assets/locales/pending/work-items-signed-out.json b/desktop/assets/locales/pending/work-items-signed-out.json
+new file mode 100644
+index 00000000..e1f22537
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-signed-out.json
+@@ -0,0 +1,20 @@
++{
++  "en": {
++    "ui.tickets_sign_in_to_change": "Sign in to make changes"
++  },
++  "ar": {
++    "ui.tickets_sign_in_to_change": "سجّل الدخول لإجراء تغييرات"
++  },
++  "he": {
++    "ui.tickets_sign_in_to_change": "יש להיכנס לחשבון כדי לבצע שינויים"
++  },
++  "ja": {
++    "ui.tickets_sign_in_to_change": "変更するにはサインインしてください"
++  },
++  "vi": {
++    "ui.tickets_sign_in_to_change": "Đăng nhập để thực hiện thay đổi"
++  },
++  "zh": {
++    "ui.tickets_sign_in_to_change": "登录后才能修改"
++  }
++}
+diff --git a/desktop/crates/project/src/project/tickets.rs b/desktop/crates/project/src/project/tickets.rs
+index 635e8fd4..a40d0f40 100644
+--- a/desktop/crates/project/src/project/tickets.rs
++++ b/desktop/crates/project/src/project/tickets.rs
+@@ -1418,22 +1418,31 @@ fn next_number(root: &Path, filed: Option<u32>, prefix: &str) -> Result<u32, Tic
+         Err(error) => return Err(io(&path, &error)),
+     };
+     Ok(filed.max(recorded).unwrap_or(0).saturating_add(1))
+ }
+ 
+ /// What a person sees when making a ticket with nobody signed in.
+ pub const SIGN_IN: &str = "sign in to make tickets: every ticket keeps who made it (tickets can be read without signing in)";
+ 
++/// Person-authored changes need an account. App-owned bookkeeping and the explicit
++/// CLI Assistant paths retain their own authority and rules.
++fn signed_in_person(by: &Who) -> Result<(), TicketError> {
++    if by.kind == Actor::Person && by.account.trim().is_empty() {
++        return Err(TicketError::Refused("sign in to make changes to tickets and goals".into()));
++    }
++    Ok(())
++}
++
+ /// Refused unless `by` is a signed-in person or a signed-in person's Assistant.
+ fn may_make(by: &Who) -> Result<(), TicketError> {
+     if by.kind == Actor::App {
+         return Err(TicketError::Refused("tickets and goals are made by a person or the Assistant".into()));
+     }
+-    if by.account.is_empty() {
++    if by.account.trim().is_empty() {
+         return Err(TicketError::Refused(SIGN_IN.into()));
+     }
+     Ok(())
+ }
+ 
+ /// The refusal when the free plan is full.
+ fn full() -> TicketError {
+     TicketError::Refused(format!(
+@@ -1585,16 +1594,17 @@ fn new_ticket(root: &Path, draft: Draft, by: &Who, limit: &Limit, state: State,
+ /// not read. A deleted ticket takes no step but its restoring.
+ fn step(
+     root: &Path,
+     id: &str,
+     line: Line,
+     seen: Option<u64>,
+     change: impl FnOnce(&mut Ticket, &mut Line) -> Result<(), TicketError>,
+ ) -> Result<Ticket, TicketError> {
++    signed_in_person(&line.by)?;
+     let _writer = begin_legacy_write(root)?;
+     step_locked(root, load(root, id)?, line, seen, change)
+ }
+ 
+ fn step_locked(
+     root: &Path,
+     mut ticket: Ticket,
+     mut line: Line,
+@@ -1628,17 +1638,17 @@ fn refused(ticket: &Ticket, what: &str) -> TicketError {
+     TicketError::Refused(format!("{} is {}: {what}", ticket.id, ticket.state.as_str().replace('_', " ")))
+ }
+ 
+ /// Refused for the app: only a person or the Assistant changes a ticket.
+ fn not_app(by: &Who) -> Result<(), TicketError> {
+     if by.kind == Actor::App {
+         return Err(TicketError::Refused("a ticket is changed by a person or the Assistant".into()));
+     }
+-    Ok(())
++    signed_in_person(by)
+ }
+ 
+ /// Who may move a ticket from one state to another. This is the one place the rule lives: every
+ /// step that changes a state asks it ([`move_to`]).
+ ///
+ /// - A person and the agent: any move, back as well as forward, a draft's acceptance and a void
+ ///   ticket's restoring included. Done keeps its gate for both ([`why_not_done`]); open waits and
+ ///   the assignee keep a ticket from the Assistant ([`agent_set_state`]).
+@@ -1730,17 +1740,17 @@ pub fn confirm(root: &Path, id: &str, seen: u64, with_subs: bool, by: &Who) -> R
+     Ok(ticket)
+ }
+ 
+ /// Only a person deletes a ticket.
+ fn person_only(by: &Who, what: &str) -> Result<(), TicketError> {
+     if by.kind != Actor::Person {
+         return Err(TicketError::Refused(format!("only a person {what}; the Assistant voids a ticket instead, with the reason")));
+     }
+-    Ok(())
++    signed_in_person(by)
+ }
+ 
+ /// The sub-tickets of `id` that are not deleted: they go to 已删除 with it.
+ fn live_subs(root: &Path, id: &str) -> Result<Vec<String>, TicketError> {
+     Ok(list(root)?.into_iter().filter(|other| other.parent.as_deref() == Some(id) && !other.deleted).map(|other| other.id).collect())
+ }
+ 
+ /// Delete `id`'s live sub-tickets with it, each with its own line, marked as gone with it.
+@@ -2223,16 +2233,17 @@ fn comment_files(root: &Path, paths: &[String]) -> Result<Vec<String>, TicketErr
+ }
+ 
+ /// A comment by a person or the agent on a ticket that is not deleted, in any state, or on a goal:
+ /// its text and files of the project (bring one from outside in with [`take_in`]), one record line
+ /// of its own, never changed afterwards. It writes no ticket and leaves its revision as it is, so
+ /// a person's save made on that revision is still taken. `view`: the agent asks the app to add a
+ /// picture of the 3D view to it ([`comment_view`]).
+ pub fn comment(root: &Path, id: &str, by: &Who, text: &str, files: &[String], view: bool) -> Result<Event, TicketError> {
++    signed_in_person(by)?;
+     let _writer = begin_legacy_write(root)?;
+     if by.kind == Actor::App {
+         return Err(TicketError::Refused("a comment is written by a person or the Assistant".into()));
+     }
+     let (id, uid, revision) = if goal_number(id).is_some() {
+         let goal = load_goal(root, id)?;
+         (goal.id, goal.uid, goal.revision)
+     } else {
+@@ -2381,16 +2392,17 @@ pub fn attach_view(root: &Path, id: &str, png: &[u8]) -> Result<Ticket, TicketEr
+     })
+ }
+ 
+ /// Attach a picked file to an existing ticket as one legacy write, including any copy.
+ pub fn attach_file(root: &Path, id: &str, source: &Path, by: &Who) -> Result<Ticket, TicketError> {
+     if by.kind != Actor::Person {
+         return Err(TicketError::Refused("only a person changes a ticket's attachments".into()));
+     }
++    signed_in_person(by)?;
+     let _writer = begin_legacy_write(root)?;
+     let ticket = load(root, id)?;
+     if ticket.deleted {
+         return Err(TicketError::Refused(format!("{id} is deleted: restore it first")));
+     }
+     let check_capacity = || {
+         if ticket.attachments.len() >= MAX_ATTACHMENTS {
+             return Err(TicketError::Refused(format!("{id} carries {MAX_ATTACHMENTS} attachments already")));
+@@ -2459,16 +2471,17 @@ pub fn create_goal(root: &Path, goal: NewGoal, by: &Who) -> Result<Goal, TicketE
+         updated: at,
+     };
+     commit_goal(root, &goal, None, Line::new(by, "created"))?;
+     Ok(goal)
+ }
+ 
+ /// Load a goal, change it, write it and record the step, as [`step`] does for a ticket.
+ fn goal_step(root: &Path, id: &str, line: Line, change: impl FnOnce(&mut Goal) -> Result<(), TicketError>) -> Result<Goal, TicketError> {
++    signed_in_person(&line.by)?;
+     not_app(&line.by)?;
+     let _writer = begin_legacy_write(root)?;
+     goal_step_locked(root, load_goal(root, id)?, line, change)
+ }
+ 
+ fn goal_step_locked(root: &Path, mut goal: Goal, line: Line, change: impl FnOnce(&mut Goal) -> Result<(), TicketError>) -> Result<Goal, TicketError> {
+     let from = goal.state;
+     change(&mut goal)?;
+@@ -2482,16 +2495,17 @@ fn goal_step_locked(root: &Path, mut goal: Goal, line: Line, change: impl FnOnce
+ fn goal_refused(goal: &Goal, what: &str) -> TicketError {
+     TicketError::Refused(format!("{} is {}: {what}", goal.id, goal.state.as_str()))
+ }
+ 
+ /// Move a goal to open, blocked (with the reason) or void (with the reason), by a person or the
+ /// Assistant. A closed goal opens again only by a new round ([`new_round`]); a goal closes only by
+ /// [`close_goal`]; a move out of void restores it.
+ pub fn goal_state(root: &Path, id: &str, to: GoalState, text: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
++    signed_in_person(by)?;
+     let text = match to {
+         GoalState::Closed => {
+             return Err(TicketError::Invalid(format!("{id} closes with action close and a measured value for each of its checks")));
+         }
+         GoalState::Blocked => Some(said(text, "blocked", SAY_GOAL_BLOCKED)?),
+         GoalState::Void => Some(said(text, "void", SAY_VOID)?),
+         GoalState::Open => note(text.map(str::to_string))?,
+     };
+@@ -2531,16 +2545,17 @@ pub fn restore_goal(root: &Path, id: &str, by: &Who) -> Result<Goal, TicketError
+         goal.void = None;
+         Ok(())
+     })
+ }
+ 
+ /// Change a goal's title, request, checks or linked files, by a person or the Assistant; the
+ /// Assistant gives `why` (required). A save that changes nothing writes nothing.
+ pub fn edit_goal(root: &Path, id: &str, edit: GoalEdit, why: Option<&str>, by: &Who) -> Result<Goal, TicketError> {
++    signed_in_person(by)?;
+     let why = match by.kind {
+         Actor::Agent => Some(said(why, "text", SAY_EDITED)?),
+         _ => note(why.map(str::to_string))?,
+     };
+     let current = load_goal(root, id)?;
+     let mut next = current.clone();
+     if let Some(words) = &edit.title {
+         next.title = title(words)?;
+diff --git a/desktop/crates/project/tests/ticket_store.rs b/desktop/crates/project/tests/ticket_store.rs
+index 06b191e7..ba05c667 100644
+--- a/desktop/crates/project/tests/ticket_store.rs
++++ b/desktop/crates/project/tests/ticket_store.rs
+@@ -1,15 +1,78 @@
+ use std::path::PathBuf;
+ 
+ use intcad_project::project::{self, Project, tickets};
+ use serde_json::json;
+ use solidcraft_engine::{Session, schema::ParamCheck};
+ use tickets::{Draft, Host, Person, State};
+ 
++#[test]
++fn legacy_person_mutators_refuse_anonymous_writers_before_changing_files() {
++    use tickets::{Actor, Close, Edit, GoalEdit, GoalState, Limit, NewGoal, TicketError, Who};
++
++    let scratch = Workspace::new();
++    let made = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
++    let root = made.project.root();
++    let limit = Limit::default();
++    let by = Who::of(Actor::Person, Some(&Person { account: "fixture".into(), name: "Fixture".into() }));
++    let anonymous = Who::of(Actor::Person, None);
++    let new_ticket = || Draft { title: "Original ticket".into(), ..Default::default() };
++    let new_goal = || NewGoal { title: "Original goal".into(), request: "Make a bracket".into(), ..Default::default() };
++    let ticket = tickets::draft(root, new_ticket(), &by, &limit).unwrap();
++    let (id, revision) = (ticket.id.as_str(), ticket.revision);
++    let goal = tickets::create_goal(root, new_goal(), &by).unwrap();
++    let goal = goal.id.as_str();
++    let source = scratch.0.join("attachment.txt");
++    std::fs::write(&source, b"a file to attach").unwrap();
++    let existing = tickets::events(root, None).unwrap();
++    let before_tickets = tickets::list(root).unwrap();
++    let before_goals = tickets::goals(root).unwrap();
++    let mut failures = Vec::new();
++    macro_rules! refuses {
++        ($operation:ident($($arg:expr),* $(,)?)) => {
++            match tickets::$operation($($arg),*) {
++                Err(TicketError::Refused(message)) if message == "sign in to make changes to tickets and goals" => {}
++                other => failures.push(format!("{}: {other:?}", stringify!($operation))),
++            }
++        };
++    }
++    // Creation already had an equivalent guard, with its established creation wording.
++    assert!(matches!(tickets::create(root, new_ticket(), &anonymous, &limit), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
++    assert!(matches!(tickets::draft(root, new_ticket(), &anonymous, &limit), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
++    assert!(matches!(tickets::create_goal(root, new_goal(), &anonymous), Err(TicketError::Refused(message)) if message == tickets::SIGN_IN));
++    refuses!(comment(root, id, &anonymous, "Do not write", &[], false));
++    refuses!(edit(root, id, Some(revision), Edit { title: Some("Changed".into()), ..Default::default() }, &anonymous, None));
++    refuses!(attach_file(root, id, &source, &anonymous));
++    refuses!(confirm(root, id, revision, true, &anonymous));
++    refuses!(decline(root, id, revision, &anonymous));
++    refuses!(start(root, id, revision, &anonymous));
++    refuses!(work_myself(root, id, revision, &anonymous));
++    refuses!(set_state(root, id, revision, State::Blocked, Some("Waiting".into()), &anonymous, &limit));
++    refuses!(agent_set_state(root, id, State::Blocked, Some("Waiting"), &anonymous, &limit));
++    refuses!(done(root, id, revision, &anonymous, &limit));
++    refuses!(void(root, id, Some("Not needed"), &anonymous));
++    refuses!(restore(root, id, &anonymous, &limit));
++    refuses!(delete(root, id, revision, &anonymous));
++    refuses!(purge(root, id, revision, &anonymous));
++    refuses!(finished(root, id, Some("Finished"), &[], false, &anonymous));
++    refuses!(block(root, id, "Waiting", &anonymous));
++    refuses!(unblock(root, id, None, &anonymous));
++    refuses!(goal_state(root, goal, GoalState::Void, Some("Not needed"), &anonymous));
++    refuses!(restore_goal(root, goal, &anonymous));
++    refuses!(edit_goal(root, goal, GoalEdit { title: Some("Changed".into()), ..Default::default() }, None, &anonymous));
++    refuses!(close_goal(root, goal, Close::default(), &anonymous));
++    refuses!(new_round(root, goal, "Another round", &anonymous));
++    assert_eq!(tickets::events(root, None).unwrap(), existing, "{failures:#?}");
++    assert_eq!(tickets::list(root).unwrap(), before_tickets);
++    assert_eq!(tickets::goals(root).unwrap(), before_goals);
++    assert!(!root.join("attachments").join("attachment.txt").exists());
++    assert!(failures.is_empty(), "{failures:#?}");
++}
++
+ #[test]
+ fn guarded_legacy_creation_does_not_write_a_lock_outside_the_project() {
+     use intcad_project::command::TicketTarget;
+     use solidcraft_io::vfs::PathScope;
+ 
+     let scratch = Workspace::new();
+     let active = project::create(&scratch.0, "Bracket", "Bracket").unwrap();
+     let root = active.project.root();
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 2db7e2f3..58751789 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -98,16 +98,18 @@ pub struct Baseline {
+     /// A check found a saved identity; the page's identity refusal and record state must be
+     /// notified through the same hand-off a direct identity save uses.
+     pub identity_saved_pending: bool,
+     /// A confirm just failed: scroll its error into view once the body is laid out.
+     pub scroll_to_confirm_error: bool,
+     /// This form was opened as "Set Git name and email" and may never create a repository or
+     /// commit project files, even when the preview finds pending files.
+     pub identity_mode: bool,
++    /// A Tickets page form must still have a signed-in writer at confirmation.
++    from_tickets: bool,
+     // The refreshed preview cannot tell whether the failed action was an identity save.
+     attempted_identity: bool,
+ }
+ 
+ impl Baseline {
+     /// Preview `root` without writing anything.
+     pub fn new(root: &Path) -> Self {
+         let mut baseline = Self {
+@@ -124,16 +126,17 @@ impl Baseline {
+             confirm_error: None,
+             confirm_details_open: false,
+             confirm_state: ConfirmState::None,
+             check_outcome: CheckOutcome::NotRun,
+             setup_success_pending: false,
+             identity_saved_pending: false,
+             scroll_to_confirm_error: false,
+             identity_mode: false,
++            from_tickets: false,
+             attempted_identity: false,
+         };
+         baseline.reload();
+         baseline
+     }
+ 
+     fn new_identity(root: &Path) -> Self {
+         let mut baseline = Self::new(root);
+@@ -441,16 +444,27 @@ pub fn open(app: &mut SolveApp, root: &Path) {
+ /// This is what the Work Items view calls through the `ticket_work_items_identity` IPC after a
+ /// write or record is refused for a missing identity. It is the same form as the baseline step,
+ /// so there is one place where a person learns what the values are used for. When it was opened
+ /// for a failed save record, the record is tried again after the identity is written.
+ pub fn open_identity(app: &mut SolveApp, root: &Path) {
+     app.new_project_baseline = Some(Baseline::new_identity(root));
+ }
+ 
++pub fn open_from_tickets(app: &mut SolveApp, root: &Path, identity: bool) {
++    if identity {
++        open_identity(app, root);
++    } else {
++        open(app, root);
++    }
++    if let Some(baseline) = app.new_project_baseline.as_mut() {
++        baseline.from_tickets = true;
++    }
++}
++
+ #[derive(Clone, Copy)]
+ enum ReadAction {
+     CheckWrite,
+     RefreshPreview,
+ }
+ 
+ impl ReadAction {
+     fn label(self) -> &'static str {
+@@ -627,17 +641,21 @@ fn dialog_step(baseline: &Baseline, windows: bool) -> DialogStep {
+         }
+     }
+     step
+ }
+ 
+ /// Draw the step when it is open. Called once per frame.
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     let Some(mut baseline) = app.new_project_baseline.take() else { return };
+-    let step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
++    let mut step = dialog_step(&baseline, ctx.os() == egui::os::OperatingSystem::Windows);
++    if baseline.from_tickets && !crate::save_job::signed_in_writer(app) {
++        step.primary_enabled = false;
++        step.next = Some(("baseline_sign_in", tr("ui.tickets_sign_in_to_change").to_owned()));
++    }
+     let title = if baseline.identity_mode {
+         crate::i18n::tr("ui.work_items_baseline_identity_title")
+     } else {
+         crate::i18n::tr("ui.work_items_baseline_title")
+     };
+     let mut read = None;
+     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
+         .cards(2.0)
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index b37e667c..535b27e8 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -2440,16 +2440,19 @@ pub fn test_apply_recovery_for_root(
+ pub fn tick(app: &mut SolveApp) {
+     pump_current_pending_reload(app);
+     observe_work_items(app);
+     if app.tickets.work_items.snapshot().is_some() {
+         return; // Do not run legacy automation for the read-only Work Items view.
+     }
+     let Some(root) = root(app) else { return };
+     refresh(app);
++    if !crate::save_job::signed_in_writer(app) {
++        return;
++    }
+     // Moves are looked for only when the store was read again.
+     if app.tickets.followed != Some(app.tickets.reads) {
+         app.tickets.followed = Some(app.tickets.reads);
+         follow_moves(app, &root);
+     }
+     attach_wanted_view(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+     attach_comment_views(app, |app| crate::control::view_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+     attach_round_pictures(app, |app| crate::control::whole_design_png(app, VIEW_PICTURE.0, VIEW_PICTURE.1));
+@@ -2506,16 +2509,21 @@ fn notice_history_available(app: &SolveApp, item: &str) -> bool {
+ /// how the view's last request went, the model's selection and the picked part, and the view's
+ /// words in the app's language. The page draws the tickets view instead of the conversation when
+ /// it is pushed this.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn page_state(app: &mut SolveApp) -> String {
+     let _language = crate::i18n::scope(&app.preferences.language);
+     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
+     let _words = crate::i18n::reading_order();
++    let read_only = !crate::save_job::signed_in_writer(app);
++    let account_entry = crate::account::account_entry_shown(app);
++    if !read_only && app.tickets.refusal.as_ref().is_some_and(|refusal| refusal["kind"] == "sign_in_to_make_changes") {
++        app.tickets.refusal = None;
++    }
+     observe_work_items(app);
+     if app.tickets.work_items_snapshot.open() {
+         goal::observe(app);
+     }
+     let notice = work_items_record::notice_page(app);
+     let third_editor = app.tickets.third_editor.as_mut()
+         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
+@@ -2526,19 +2534,19 @@ pub fn page_state(app: &mut SolveApp) -> String {
+         }
+         let goal = &app.tickets.work_items_goal;
+         let contribution = &app.tickets.work_items_contribution;
+         let state = serde_json::json!({
+             "view": "tickets", "project": true, "dark": crate::theme::is_dark(),
+             "language": app.preferences.language, "strings": page_strings(),
+             "workItemsContext": app.tickets.work_items.context(),
+             "workItemsSetupError": app.tickets.work_items_setup_error,
+-            "workItemsCanComment": work_items_record::readable_checkout(app).is_some()
+-                && app.account.is_installed() && app.tickets.host.enabled && app.tickets.host.account.is_some(),
+-            "workItemsAccountEntry": crate::account::account_entry_shown(app),
++            "ticketPanelReadOnly": read_only,
++            "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
++            "workItemsAccountEntry": account_entry,
+             "workItemsRecord": crate::save_job::record_page(app),
+             "workItemsUnrecorded": work_items_record::page(app),
+             "workItemsNotice": notice.first,
+             "workItemsAdditionalNotices": notice.additional,
+             "workItemsRecordedNotice": notice.recorded,
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+@@ -2554,16 +2562,17 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsDeliveryChange": goal.reply(true),
+             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+             "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
+             "workItemsSnapshotRefusals": app.tickets.work_items_snapshot.refusals(),
+             "workItemsSnapshotRefusalOverflow": app.tickets.work_items_snapshot.refusal_overflow(),
+             "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
++            "refusal": app.tickets.refusal,
+         });
+         return page_json(state, &app.preferences.language);
+     }
+     let project = root(app).is_some();
+     let work_items_setup = setup_available(app);
+     refresh(app);
+     if app.tickets.selected.as_ref().is_some_and(|id| !app.tickets.tickets.iter().any(|ticket| &ticket.id == id)) {
+         app.tickets.selected = None;
+@@ -2590,16 +2599,18 @@ pub fn page_state(app: &mut SolveApp) -> String {
+         let by = app.tickets.host.assistant();
+         tickets::next_ready(&app.tickets.tickets, &by, working.goal.as_deref()).map(|next| next.id.clone())
+     });
+     let tickets = &app.tickets;
+     let file = |path: &String| attachment(path, &tickets.pictures);
+     let names = Names::of(&tickets.events);
+     let state = serde_json::json!({
+         "view": "tickets",
++        "ticketPanelReadOnly": read_only,
++        "workItemsAccountEntry": account_entry,
+         "workItemsContext": tickets.work_items.context(),
+         "workItemsNotice": notice.first,
+         "workItemsAdditionalNotices": notice.additional,
+         "workItemsRecordedNotice": notice.recorded,
+         "workItemsThirdRetained": tickets.third_retained,
+         "workItemsSetup": work_items_setup,
+         "workItemsSetupError": tickets.work_items_setup_error,
+         "dark": crate::theme::is_dark(),
+@@ -2884,16 +2895,69 @@ fn page_goal(goal: &Goal, all: &[Ticket], pictures: &BTreeMap<String, (String, A
+ const MAX_SENT_LINES: usize = 64;
+ 
+ /// The most a message from the tickets view may hold.
+ #[cfg(not(target_arch = "wasm32"))]
+ const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+ /// The Work Items technical details the page may put on the clipboard in one message.
+ const MAX_COPY_CHARS: usize = 64 * 1024;
+ 
++#[cfg(not(target_arch = "wasm32"))]
++#[derive(PartialEq, Eq)]
++enum PageMessageAccess { Read, Write }
++
++/// Classify at the request boundary, including the delegated handlers. An unclassified
++/// message has no signed-out access. Cancels may remove only the tracked scratch for
++/// the current comparison/editor; the scratch validators still check ownership.
++#[cfg(not(target_arch = "wasm32"))]
++fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
++    match kind {
++        "copy" | "ticket_work_items_sign_in" | "ticket_work_items_notice_dismiss"
++        | "ticket_open" | "ticket_goal_open" | "ticket_close" | "ticket_expand"
++        | "ticket_collapse" | "ticket_filter_clear" | "ticket_attachment" | "ticket_show_parts"
++        // These three only send chat prompts. Assistant execution has its own write guard.
++        | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
++        | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh"
++        | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
++        | "ticket_work_items_history_read" | "ticket_work_items_history_close"
++        | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
++        | "ticket_work_items_result_open" | "ticket_work_items_result_model" | "ticket_work_items_result_close"
++        | "ticket_work_items_compare_preview" | "ticket_work_items_compare_choose"
++        | "ticket_work_items_compare_cancel" | "ticket_work_items_third_cancel"
++        | "ticket_work_items_contribution_plan" | "ticket_work_items_contribution_open"
++        | "ticket_work_items_goal_review" | "ticket_work_items_goal_history" | "ticket_work_items_goal_close"
++        | "ticket_work_items_delivery_change_preview" | "ticket_work_items_delivery_change_close"
++        | "ticket_work_items_record_inspect" => Some(PageMessageAccess::Read),
++        "ticket_confirm" | "ticket_decline" | "ticket_start" | "ticket_work_myself"
++        | "ticket_done" | "ticket_set_state" | "ticket_delete" | "ticket_purge" | "ticket_void"
++        | "ticket_goal_void" | "ticket_goal_restore" | "ticket_restore" | "ticket_create"
++        | "ticket_edit" | "ticket_waits" | "ticket_assign_parts" | "ticket_attach"
++        | "ticket_comment" | "ticket_comment_attach"
++        // These forms can write after confirmation; opening them is a write action.
++        | "ticket_work_items_setup" | "ticket_work_items_identity"
++        | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
++        | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
++        | "ticket_work_items_compare_publish" | "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm"
++        | "ticket_work_items_third_open" | "ticket_work_items_third_import"
++        | "ticket_work_items_contribution_start" | "ticket_work_items_goal_confirm"
++        | "ticket_work_items_delivery_change_confirm" | "ticket_work_items_record_retry" | "ticket_work_items_record_now"
++        | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
++        | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
++        | "ticket_work_items_recovery_discard" => Some(PageMessageAccess::Write),
++        _ => None,
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn page_sign_in_refusal(app: &mut SolveApp) -> String {
++    app.tickets.error = None;
++    app.tickets.refusal = Some(serde_json::json!({"kind": "sign_in_to_make_changes"}));
++    crate::i18n::format_reading("ui.tickets_sign_in_to_change", &[])
++}
++
+ /// One message from the tickets view's own web view, as JSON. Only the tickets view's requests are
+ /// taken here ([`act`]); the Assistant's view has no way to them (its `web::act` refuses them).
+ /// Every message is answered in the next state (`answered`, the latest few): the page's own number for it (`ask`)
+ /// and whether the step was taken, so the page shows a success only for a step that was.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result<(), String> {
+     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
+     let _words = crate::i18n::reading_order();
+@@ -2901,16 +2965,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     let n = app.tickets.answered.last().map_or(1, |(n, _, _)| n.saturating_add(1));
+     if message.len() > MAX_MESSAGE_BYTES {
+         answer(app, (n, None, false));
+         return Err("message too long".into());
+     }
+     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
+     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
++    if page_message_access(kind) != Some(PageMessageAccess::Read) && !crate::save_job::signed_in_writer(app) {
++        answer(app, (n, ask, false));
++        ctx.request_repaint();
++        return Err(page_sign_in_refusal(app));
++    }
+     // The notice's Sign in action leads to the one account entry: the title-bar panel. It never
+     // starts sign-in from a page-originated message; only the panel's own trusted press may.
+     if kind == "ticket_work_items_sign_in" {
+         crate::account::request_account_panel(ctx);
+         return Ok(());
+     }
+     // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
+     if kind == "copy" {
+@@ -3282,27 +3351,27 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+                 field("tip"), field("request"), field("text"));
+             work_items_record::report_new_notice_only_write(app, outcome, account);
+             Ok(())
+         }
+         "ticket_work_items_setup" => {
+             let Some(root) = crate::tickets::root(app) else {
+                 return Err("the open design is not in a project".into());
+             };
+-            crate::new_project_baseline::open(app, &root);
++            crate::new_project_baseline::open_from_tickets(app, &root, false);
+             Ok(())
+         }
+         // The view offers "Set Git name and email" when a Work Items write or a save record is
+         // refused for a missing identity. It opens the same baseline form; on a repository that
+         // already has a baseline the form writes `user.name` and `user.email` locally only.
+         "ticket_work_items_identity" => {
+             let Some(root) = crate::tickets::root(app) else {
+                 return Err("the open design is not in a project".into());
+             };
+-            crate::new_project_baseline::open_identity(app, &root);
++            crate::new_project_baseline::open_from_tickets(app, &root, true);
+             Ok(())
+         }
+         "ticket_work_items_open" | "ticket_work_items_refresh" | "ticket_work_items_close" => {
+             let context = action.get("context").and_then(serde_json::Value::as_str).unwrap_or_default();
+             let accepted = match kind {
+                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
+                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
+                 "ticket_work_items_refresh" => {
+@@ -3615,16 +3684,20 @@ enum Target {
+ /// ticket being created (`None`).
+ #[cfg(not(target_arch = "wasm32"))]
+ fn attach(app: &mut SolveApp, to: Option<Target>) {
+     app.pick_file(
+         tr("ui.tickets_attachments"),
+         &["pdf", "png", "jpg", "jpeg", "gif", "webp", "step", "stp", "dxf", "txt", "md"],
+         move |app, path| {
+             let (Some(path), Some(root)) = (path, root(app)) else { return };
++            if !crate::save_job::signed_in_writer(app) {
++                page_sign_in_refusal(app);
++                return;
++            }
+             let comment = match to {
+                 Some(Target::Ticket(id)) => {
+                     let by = app.tickets.host.person();
+                     apply(app, |root| tickets::attach_file(root, &id, std::path::Path::new(&path), &by));
+                     return;
+                 }
+                 Some(Target::Comment(id)) => Some(id),
+                 None => None,
+@@ -3668,16 +3741,20 @@ fn take_for_comment(app: &mut SolveApp, root: &std::path::Path, taken: String) {
+     app.tickets.commenting.push(taken);
+     read_pictures(&mut app.tickets, root);
+ }
+ 
+ /// 当前 3D 视图 in the comment box: `picture` takes the view as it is now, saved under the project's
+ /// `attachments/` and added to the comment being written on ticket `id`.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn comment_view_now(app: &mut SolveApp, id: &str, picture: impl FnOnce(&SolveApp) -> Result<Vec<u8>, String>) {
++    if !crate::save_job::signed_in_writer(app) {
++        page_sign_in_refusal(app);
++        return;
++    }
+     let Some(root) = root(app) else { return };
+     let stored = picture(app).and_then(|png| tickets::store_view(&root, id, &png).map_err(|error| error.to_string()));
+     match stored {
+         Ok(path) => take_for_comment(app, &root, path),
+         Err(error) => app.tickets.error = Some(error),
+     }
+ }
+ 
+@@ -3788,16 +3865,18 @@ fn show_parts(app: &mut SolveApp, id: &str) {
+     }
+ }
+ 
+ /// The tickets view's words, by the names the page gives them (`TicketStringKey` in
+ /// packages/assistant-web/src/host.ts; a test keeps the two equal).
+ #[cfg(not(target_arch = "wasm32"))]
+ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+     [
++        ("ticketsSignInToChange", "ui.tickets_sign_in_to_change"),
++        ("ticketsSignInAction", "account.prompt_sign_in"),
+         ("workItemsTitle", "ui.work_items_title"),
+         ("workItemsNoticeTitle", "ui.work_items_notice_title"),
+         ("workItemsNoticeDelivered", "ui.work_items_notice_delivered"),
+         ("workItemsNoticeUndone", "ui.work_items_notice_undone"),
+         ("workItemsNoticeRestored", "ui.work_items_notice_restored"),
+         ("workItemsNoticeRecorded", "ui.work_items_notice_recorded"),
+         ("workItemsNoticeUncertain", "ui.work_items_notice_uncertain"),
+         ("workItemsNoticeNeedsRecovery", "ui.work_items_notice_needs_recovery"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index aab593aa..36d6397c 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -252,16 +252,17 @@
+   "ownSource": [
+     "src/App.tsx",
+     "src/host.ts",
+     "src/main.tsx",
+     "src/tickets/Board.tsx",
+     "src/tickets/ErrorNotice.tsx",
+     "src/tickets/GitIdentity.tsx",
+     "src/tickets/GoalView.tsx",
++    "src/tickets/ReadOnlyNotice.tsx",
+     "src/tickets/TicketView.tsx",
+     "src/tickets/View.tsx",
+     "src/tickets/WorkItemDefinitionForm.tsx",
+     "src/tickets/WorkItemDefinitionMessages.tsx",
+     "src/tickets/WorkItemRequirementForm.tsx",
+     "src/tickets/WorkItemsComparisonView.tsx",
+     "src/tickets/WorkItemsDeliveryChangeView.tsx",
+     "src/tickets/WorkItemsGoalView.tsx",
+@@ -1539,18 +1540,18 @@
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1970120,
+-      "sha256": "4d9907999a0bb583c3842168796bca9c47ad0acfb8660080da3dc2b242e78469"
++      "bytes": 1972158,
++      "sha256": "5b0c1a68d75fe87dd71b43ffcaee75c065a537fb71b16c3df90de2913fbe045d"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367809,
+       "sha256": "a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd"
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 5f13e5b8..794af0ef 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -460,16 +460,17 @@ export interface TicketEvent {
+   /** A comment's files, or the files the Assistant attached when it said it had finished. */
+   attachments?: TicketAttachment[];
+   revision: number;
+ }
+ 
+ /** The names of the tickets view's words: the list `page_strings` sends in crates/ui-egui/src/tickets.rs. */
+ // prettier-ignore
+ export type TicketStringKey =
++  | 'ticketsSignInToChange' | 'ticketsSignInAction'
+   | 'title' | 'newTicket' | 'empty' | 'noProject' | 'previous' | 'next' | 'more'
+   | 'stateDraft' | 'stateConfirmed' | 'stateInProgress' | 'stateWaiting' | 'stateDone' | 'stateBlocked'
+   | 'properties' | 'part' | 'noPart'
+   | 'requirements' | 'activity' | 'actorPerson' | 'actorAgent' | 'actorApp'
+   | 'didDrafted' | 'didCreated' | 'didEdited' | 'didConfirmed' | 'didStarted'
+   | 'didBlocked' | 'didUnblocked' | 'didDone'
+   | 'confirm' | 'start' | 'done' | 'delete' | 'cancel' | 'create'
+   | 'fieldTitle' | 'fieldText' | 'fieldLines'
+@@ -988,16 +989,18 @@ export interface TicketsState {
+   /** The open design is in a project folder: without one there is nowhere to keep tickets. */
+   project: boolean;
+   /** The project is known but has no repository at its root yet. */
+   workItemsSetup?: boolean;
+   workItemsSetupError?: WorkItemsError | null;
+   workItems?: WorkItemsSnapshot;
+   workItemsContext?: string;
+   workItemsCanComment?: boolean;
++  /** Live host account state, shared by both Tickets surfaces. */
++  ticketPanelReadOnly?: boolean;
+   /** This build shows the title-bar account entry, so a page Sign in action can lead there. */
+   workItemsAccountEntry?: boolean;
+   /** The last saved-design record job, when it belongs to the open checkout. */
+   workItemsRecord?: WorkItemsRecord | null;
+   /** Saved tracked changes left in the checkout without a record. */
+   workItemsUnrecorded?: WorkItemsUnrecorded | null;
+   /** The open project's last terminal write result, above the list/detail until dismissed or
+    * replaced. A project never shows another project's result. */
+@@ -1037,16 +1040,17 @@ export interface TicketsState {
+   error: string | null;
+   /** The same refusal as a kind the page says in the person's words; absent for any other. */
+   refusal?:
+     | { kind: 'stale'; id: string }
+     | { kind: 'subs'; ids: string[] }
+     | { kind: 'waits'; ids: string[] }
+     | { kind: 'busy'; id: string }
+     | { kind: 'offline' }
++    | { kind: 'sign_in_to_make_changes' }
+     | null;
+   /** The open ticket or goal is shown large over the window: the app has widened this view to the window. */
+   expanded?: boolean;
+   /** A part picked in the 3D view or the tree: the list shows only the tickets that bear on it. */
+   filter?: TicketPart | null;
+   /** The parts selected in the model now: a new ticket starts with them. */
+   selection?: TicketPart[];
+   /** Files the app has taken into the project's `attachments/` for the ticket being created. */
+diff --git a/desktop/packages/assistant-web/src/tickets/Board.tsx b/desktop/packages/assistant-web/src/tickets/Board.tsx
+index 8c1ea029..447e8109 100644
+--- a/desktop/packages/assistant-web/src/tickets/Board.tsx
++++ b/desktop/packages/assistant-web/src/tickets/Board.tsx
+@@ -104,17 +104,17 @@ function Line({ ticket, ctx, indent, fold }: { ticket: Full; ctx: Ctx; indent: n
+           <span className="flex size-5 shrink-0 items-center justify-center" title={stateWord(ctx.words, ticket.state)}>
+             <StateMark state={ticket.state} />
+           </span>
+           <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{ticket.id}</span>
+           <span className="min-w-0 truncate text-sm font-medium">{ticket.title}</span>
+           {count && <span className="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground tabular-nums">{count}</span>}
+           {!proposing && <Tail ticket={ticket} ctx={ctx} />}
+         </button>
+-        {proposing && <DraftButtons ticket={ticket} ctx={ctx} />}
++        {proposing && !ctx.state.ticketPanelReadOnly && <DraftButtons ticket={ticket} ctx={ctx} />}
+       </div>
+       {ticket.state === 'blocked' && ticket.blocked && (
+         <p className="-mt-1 pr-4 pb-2.5 text-xs leading-snug break-words text-muted-foreground" style={{ paddingLeft: pad + 28 }}>
+           {ticket.blocked}
+         </p>
+       )}
+     </div>
+   );
+@@ -206,38 +206,38 @@ function SetAside({ state, tickets, onBack }: { state: TicketsState; tickets: Fu
+         {(voided.length > 0 || goals.length > 0) && (
+           <section aria-label={words.voided}>
+             <Bar>
+               <span className="font-medium">{words.voided}</span>
+               <span className="text-muted-foreground">{voided.length + goals.length}</span>
+             </Bar>
+             {goals.map(goal => (
+               <AsideLine key={goal.id} id={goal.id} title={goal.title} why={goal.void ?? null} icon={<GoalIcon className="size-3.5 text-muted-foreground" aria-hidden />}>
+-                <Button size="sm" onClick={() => ask({ type: 'ticket_goal_restore', id: goal.id })}>
++                {!state.ticketPanelReadOnly && <Button size="sm" onClick={() => ask({ type: 'ticket_goal_restore', id: goal.id })}>
+                   {words.restore}
+-                </Button>
++                </Button>}
+               </AsideLine>
+             ))}
+             {voided.map(ticket => (
+               <AsideLine key={ticket.id} id={ticket.id} title={ticket.title} why={ticket.void ?? null} icon={<StateMark state="void" />}>
+-                <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
++                {!state.ticketPanelReadOnly && <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
+                   {words.restore}
+-                </Button>
++                </Button>}
+               </AsideLine>
+             ))}
+           </section>
+         )}
+         {deleted.length > 0 && (
+           <section aria-label={words.deleted}>
+             <Bar>
+               <span className="font-medium">{words.deleted}</span>
+               <span className="text-muted-foreground">{deleted.length}</span>
+             </Bar>
+             {deleted.map(ticket => (
+-              <DeletedLine key={ticket.id} ticket={ticket} tickets={tickets} words={words} />
++              <DeletedLine key={ticket.id} ticket={ticket} tickets={tickets} words={words} readOnly={state.ticketPanelReadOnly} />
+             ))}
+           </section>
+         )}
+       </div>
+     </div>
+   );
+ }
+ 
+@@ -250,27 +250,27 @@ function AsideLine({ id, title, why, icon, children }: { id: string; title: stri
+         <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+         <span className="flex shrink-0 items-center gap-1">{children}</span>
+       </div>
+       {why && <p className="mt-0.5 pl-7 text-xs break-words text-muted-foreground">{why}</p>}
+     </div>
+   );
+ }
+ 
+-function DeletedLine({ ticket, tickets, words }: { ticket: Full; tickets: Full[]; words: Words }) {
++function DeletedLine({ ticket, tickets, words, readOnly }: { ticket: Full; tickets: Full[]; words: Words; readOnly?: boolean }) {
+   const purge = usePurge(ticket, tickets, words);
+   return (
+     <AsideLine id={ticket.id} title={ticket.title} why={null} icon={<StateMark state={ticket.state} />}>
+-      <Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
++      {!readOnly && <><Button size="sm" onClick={() => ask({ type: 'ticket_restore', id: ticket.id })}>
+         {words.restore}
+       </Button>
+       <Button size="icon-sm" variant="ghost" aria-label={words.deleteForever} tooltip={words.deleteForever} onClick={purge.run}>
+         <Trash2 />
+       </Button>
+-      {purge.dialog}
++      {purge.dialog}</>}
+     </AsideLine>
+   );
+ }
+ 
+ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets: Full[]; onNew: () => void }) {
+   const [aside, setAside] = useState(false);
+   const words = state.strings;
+   if (aside) return <SetAside state={state} tickets={tickets} onBack={() => setAside(false)} />;
+@@ -306,17 +306,17 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
+               </DropdownMenu.Item>
+               <DropdownMenu.Separator />
+               <DropdownMenu.Item onClick={() => setAside(true)}>
+                 <Archive />
+                 {words.setAside}
+               </DropdownMenu.Item>
+             </DropdownMenu.Content>
+           </DropdownMenu>
+-          <Button size="sm" icon={<Plus />} onClick={onNew} disabled={!state.project}>
++          <Button size="sm" icon={<Plus />} onClick={onNew} disabled={!state.project || state.ticketPanelReadOnly}>
+             {words.newTicket}
+           </Button>
+         </div>
+       </header>
+       {filter && (
+         <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4 text-sm">
+           <Box className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+           <span className="min-w-0 flex-1 truncate">{fill(words.filterPart, { part: filter.id })}</span>
+@@ -335,17 +335,17 @@ export function Board({ state, tickets, onNew }: { state: TicketsState; tickets:
+             titleSlot={state.project ? words.empty : words.noProject}
+             className="px-6 py-16"
+             actionSlot={
+               state.project && (
+                 <div className="flex flex-wrap justify-center gap-2">
+                   <Button size="sm" icon={<Sparkles />} onClick={() => ask({ type: 'ticket_ask_draft' })}>
+                     {words.askDraft}
+                   </Button>
+-                  <Button size="sm" icon={<Plus />} onClick={onNew}>
++                  <Button size="sm" icon={<Plus />} onClick={onNew} disabled={state.ticketPanelReadOnly}>
+                     {words.newTicket}
+                   </Button>
+                 </div>
+               )
+             }
+           />
+         ) : (
+           <>
+diff --git a/desktop/packages/assistant-web/src/tickets/GitIdentity.tsx b/desktop/packages/assistant-web/src/tickets/GitIdentity.tsx
+index 34130378..9b703d8c 100644
+--- a/desktop/packages/assistant-web/src/tickets/GitIdentity.tsx
++++ b/desktop/packages/assistant-web/src/tickets/GitIdentity.tsx
+@@ -1,14 +1,16 @@
+ // One "Set Git name and email" action wherever a Work Items write was refused for a missing
+ // author identity. The native form writes the repository's local configuration only; it never
+-// creates a repository or a commit, and it needs no sign-in.
++// creates a repository or a commit. The Tickets host requires a signed-in writer.
++import { useContext } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { post } from '../host';
+ import type { TicketsState } from '../host';
++import { WorkItemsCanWrite } from './ErrorNotice';
+ 
+ export function GitIdentity({ context, words }: { context: string; words: TicketsState['strings'] }) {
+   return (
+-    <Button type="button" size="sm" data-git-identity onClick={() => post({ type: 'ticket_work_items_identity', context })}>
++    <Button type="button" size="sm" data-git-identity disabled={!useContext(WorkItemsCanWrite)} onClick={() => post({ type: 'ticket_work_items_identity', context })}>
+       {words.workItemsRecordIdentity}
+     </Button>
+   );
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/GoalView.tsx b/desktop/packages/assistant-web/src/tickets/GoalView.tsx
+index 6ff9ecdb..479129c6 100644
+--- a/desktop/packages/assistant-web/src/tickets/GoalView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/GoalView.tsx
+@@ -2,16 +2,17 @@
+ // check with the value last measured and whether it was met, each revision round (closed: its
+ // picture, numbers and design version; open: what the person asked for it and its change
+ // tickets), the linked files, and the record; its properties beside (large) or under (narrow) it.
+ // A closed goal takes the person's words for its next round.
+ import { Ban, Ellipsis, Goal as GoalIcon, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
+ import type { ReactNode } from 'react';
+ import { useState } from 'react';
+ import type { Goal, GoalCheck, TicketsState } from '../host';
++import { ReadOnlyNotice } from './ReadOnlyNotice';
+ import { ask, pictureUrl, post } from '../host';
+ import { StateMark, goalMark } from './icons';
+ import { Feed, Files, Person, Prop, Reason } from './parts';
+ import { fill, goalWord, moment, refusalText } from './shared';
+ import { LegacyErrorNotice } from './ErrorNotice';
+ import type { Full, Words } from './shared';
+ import { Badge } from '@/ds/components/Badge';
+ import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
+@@ -271,36 +272,36 @@ function Top({ view, large }: { view: View; large: boolean }) {
+           <Button variant="ghost" size="icon-sm" aria-label={words.collapse} tooltip={words.collapse} onClick={() => post({ type: 'ticket_collapse' })}>
+             <Minimize2 />
+           </Button>
+         ) : (
+           <Button variant="ghost" size="icon-sm" aria-label={words.expand} tooltip={words.expand} onClick={() => post({ type: 'ticket_expand', id: goal.id })}>
+             <Maximize2 />
+           </Button>
+         )}
+-        <DropdownMenu>
++        {!view.state.ticketPanelReadOnly && <DropdownMenu>
+           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.more} tooltip={words.more}>
+             <Ellipsis />
+           </DropdownMenu.Trigger>
+           <DropdownMenu.Content align="end">
+             {goal.state === 'void' ? (
+               <DropdownMenu.Item onClick={() => ask({ type: 'ticket_goal_restore', id: goal.id })}>
+                 <RotateCcw />
+                 {words.restore}
+               </DropdownMenu.Item>
+             ) : (
+               <DropdownMenu.Item onClick={() => setVoiding(true)}>
+                 <Ban />
+                 {words.voidIt}
+               </DropdownMenu.Item>
+             )}
+           </DropdownMenu.Content>
+-        </DropdownMenu>
++        </DropdownMenu>}
+       </div>
+-      {voiding && (
++      {voiding && !view.state.ticketPanelReadOnly && (
+         <Reason
+           title={fill(words.voidTitle, { id: goal.title })}
+           placeholder={words.voidWhy}
+           confirm={words.voidIt.replace(/…$/, '')}
+           cancel={words.cancel}
+           required
+           onGive={reason => ask({ type: 'ticket_goal_void', id: goal.id, reason })}
+           onClose={() => setVoiding(false)}
+@@ -313,16 +314,17 @@ function Top({ view, large }: { view: View; large: boolean }) {
+ export function GoalView({ state, goal, tickets, large }: { state: TicketsState; goal: Goal; tickets: Full[]; large: boolean }) {
+   const view: View = { state, words: state.strings, goal, tickets: tickets.filter(ticket => !ticket.deleted) };
+   if (large) {
+     return (
+       <Dialog open onOpenChange={open => !open && post({ type: 'ticket_collapse' })}>
+         <DialogContent size="xl" showCloseButton={false} className="h-[calc(100dvh-4rem)] max-w-5xl overflow-hidden p-0">
+           <DialogTitle className="sr-only">{goal.title}</DialogTitle>
+           <Top view={view} large />
++          <ReadOnlyNotice state={state} />
+           <div className="flex min-h-0 flex-1">
+             <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+               <article className="mx-auto max-w-3xl px-10 py-8">
+                 <Content view={view} narrow={false} />
+               </article>
+             </div>
+             <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-surface-panel px-5 py-6">
+               <h2 className="mb-2 text-xs font-medium text-muted-foreground">{view.words.properties}</h2>
+diff --git a/desktop/packages/assistant-web/src/tickets/ReadOnlyNotice.tsx b/desktop/packages/assistant-web/src/tickets/ReadOnlyNotice.tsx
+new file mode 100644
+index 00000000..27fa926d
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/ReadOnlyNotice.tsx
+@@ -0,0 +1,16 @@
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type { TicketsState } from '../host';
++
++export function ReadOnlyNotice({ state }: { state: TicketsState }) {
++  if (!state.ticketPanelReadOnly) return null;
++  const { strings: words } = state;
++  return (
++    <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2 text-xs">
++      <p className="min-w-0 flex-1">{words.ticketsSignInToChange}</p>
++      {state.workItemsAccountEntry
++        ? <Button type="button" size="sm" onClick={() => post({ type: 'ticket_work_items_sign_in' })}>{words.ticketsSignInAction}</Button>
++        : <p className="text-muted-foreground">{words.workItemsSignInUnavailable}</p>}
++    </div>
++  );
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/TicketView.tsx b/desktop/packages/assistant-web/src/tickets/TicketView.tsx
+index 4ac09f1d..cd2d03c2 100644
+--- a/desktop/packages/assistant-web/src/tickets/TicketView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/TicketView.tsx
+@@ -8,16 +8,17 @@ import { useRef, useState } from 'react';
+ import type { TicketStateName, TicketsState } from '../host';
+ import { ask, pictureUrl, post } from '../host';
+ import { StateMark } from './icons';
+ import { Feed, Files, Person, Prop, Reason } from './parts';
+ import { fill, lines, MAX_COMMENT, MAX_TEXT, MAX_TITLE, moment, names, refusalText, stateWord, subCount, subsOf, walkOrder, whyNotAssistant, whyNotDone } from './shared';
+ import type { Full, Words } from './shared';
+ import { save, useAccept, useDelete, usePurge, useVoid } from './steps';
+ import { LegacyErrorNotice } from './ErrorNotice';
++import { ReadOnlyNotice } from './ReadOnlyNotice';
+ import { Badge } from '@/ds/components/Badge';
+ import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
+ import { Button } from '@/ds/components/Button';
+ import { Dialog, DialogContent, DialogTitle } from '@/ds/components/Dialog';
+ import { DropdownMenu } from '@/ds/components/DropdownMenu';
+ import { Input } from '@/ds/components/Input';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { toast } from '@/ds/components/Toaster';
+@@ -47,20 +48,21 @@ function saveField(id: string, change: { title: string } | { text: string } | {
+   save(id, latest => ({ type: 'ticket_edit', id: latest.id, revision: latest.revision, ...change }), then);
+ }
+ 
+ /**
+  * Text that turns into its editor on a click and saves when the person leaves it; Esc leaves it as
+  * it was. What was typed stays shown until the host has taken it, and a refused save reopens the
+  * editor with it, so nothing typed is lost.
+  */
+-function InPlace({ value, label, multiline, empty, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; onSave: (typed: string, then: (ok: boolean) => void) => void; children: ReactNode }) {
++function InPlace({ value, label, multiline, empty, readOnly, onSave, children }: { value: string; label: string; multiline?: boolean; empty?: string; readOnly?: boolean; onSave: (typed: string, then: (ok: boolean) => void) => void; children: ReactNode }) {
+   const [typing, setTyping] = useState<string | null>(null);
+   const [sent, setSent] = useState<string | null>(null);
+   const begin = () => setTyping(sent ?? value);
++  if (readOnly) return <>{children}</>;
+   if (typing === null) {
+     return (
+       <div role="button" tabIndex={0} aria-label={label} onClick={begin} onKeyDown={event => event.key === 'Enter' && begin()} className="-mx-2 cursor-text rounded-md px-2 py-0.5 hover:bg-fill-subtle focus-visible:bg-fill-subtle focus-visible:outline-none">
+         {sent !== null ? <p className="text-sm break-words whitespace-pre-wrap text-muted-foreground">{sent}</p> : value ? children : <span className="text-sm text-muted-foreground">{empty}</span>}
+       </div>
+     );
+   }
+   const leave = () => {
+@@ -88,21 +90,21 @@ function InPlace({ value, label, multiline, empty, onSave, children }: { value:
+ 
+ /** The state and the menu a person changes it with; a move back asks why, a step not possible now says why beside it. */
+ function StatePicker(view: View) {
+   const { ticket, words } = view;
+   const [back, setBack] = useState<TicketStateName | null>(null);
+   const notDone = ticket.state === 'done' ? null : whyNotDone(ticket, words);
+   const note = reminder(view);
+   const move = (to: TicketStateName, reason?: string) => ask({ type: 'ticket_set_state', id: ticket.id, revision: ticket.revision, to, ...(reason ? { reason } : {}) });
+-  if (ticket.state === 'void') {
++  if (ticket.state === 'void' || view.state.ticketPanelReadOnly) {
+     return (
+       <span className="inline-flex items-center gap-1.5">
+-        <StateMark state="void" />
+-        {stateWord(words, 'void')}
++        <StateMark state={ticket.state} />
++        {stateWord(words, ticket.state)}
+       </span>
+     );
+   }
+   return (
+     <>
+       <DropdownMenu>
+         <DropdownMenu.Trigger variant="ghost" size="sm" aria-label={words.state} className="-ml-2">
+           <StateMark state={ticket.state} />
+@@ -202,59 +204,60 @@ function Properties(view: View) {
+       )}
+       <Prop label={words.part}>
+         {ticket.parts.map(part => (
+           <Chip key={`${part.kind}:${part.id}`} onClick={() => post({ type: 'ticket_show_parts', id: ticket.id })}>
+             <span className="truncate">{part.id}</span>
+           </Chip>
+         ))}
+         {!ticket.parts.length && <span className="text-muted-foreground">{words.noPart}</span>}
+-        <Button variant="ghost" size="icon-sm" aria-label={words.assign} tooltip={picked ? words.assign : words.selectFirst} disabled={!picked} onClick={assign}>
++        {!state.ticketPanelReadOnly && <Button variant="ghost" size="icon-sm" aria-label={words.assign} tooltip={picked ? words.assign : words.selectFirst} disabled={!picked} onClick={assign}>
+           <Plus />
+-        </Button>
++        </Button>}
+         {ticket.design && <span className="w-full text-xs text-muted-foreground">{fill(words.inDesign, { file: ticket.design.split('/').pop() ?? ticket.design })}</span>}
+       </Prop>
+       <Prop label={words.waitsFor}>
+         {ticket.waits.map(id => {
+           const other = tickets.find(candidate => candidate.id === id);
+           return (
+             <Chip key={id} onClick={() => post({ type: 'ticket_open', id })}>
+               {other && <StateMark state={other.state} size={12} />}
+               {id}
+             </Chip>
+           );
+         })}
+-        <DropdownMenu>
++        {!state.ticketPanelReadOnly && <DropdownMenu>
+           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.setWaits} tooltip={words.setWaits}>
+             <Plus />
+           </DropdownMenu.Trigger>
+           <DropdownMenu.Content align="start" className="max-w-72">
+             {candidates.map(other => (
+               <DropdownMenu.CheckboxItem key={other.id} checked={ticket.waits.includes(other.id)} onCheckedChange={() => toggle(other.id)} closeOnClick={false}>
+                 <StateMark state={other.state} />
+                 <span className="shrink-0 text-muted-foreground">{other.id}</span>
+                 <span className="min-w-0 truncate">{other.title}</span>
+               </DropdownMenu.CheckboxItem>
+             ))}
+           </DropdownMenu.Content>
+-        </DropdownMenu>
++        </DropdownMenu>}
+       </Prop>
+       {/* Once done it names who did it; until then who works it. */}
+       <Prop label={done ? words.doneBy : words.worker}>
+         <Person name={done ? (ticket.doneBy ?? ticket.workerName) : ticket.state === 'in_progress' ? ticket.workerName : null} none={words.workerNone} />
+       </Prop>
+     </dl>
+   );
+ }
+ 
+ /** The buttons the ticket's state offers a person; one that cannot be pressed now says why under them. */
+ function Buttons(view: View) {
+   const { ticket, tickets, words, state } = view;
+   const accept = useAccept(ticket, tickets, words);
+   const decline = useDelete(ticket, tickets, words, 'ticket_decline');
++  if (state.ticketPanelReadOnly) return null;
+   let row: ReactNode = null;
+   let why: string | null = null;
+   if (ticket.state === 'draft') {
+     row = (
+       <>
+         <Button size="sm" variant="primary" onClick={accept.run}>
+           {words.confirm}
+         </Button>
+@@ -304,26 +307,27 @@ function Buttons(view: View) {
+ /** The comment box: text, files taken in for it (a file, or the 3D view now), and Comment. */
+ function CommentBox({ ticket, state, words }: View) {
+   const [text, setText] = useState('');
+   const [dropped, setDropped] = useState<string[]>([]);
+   const [sending, setSending] = useState(false);
+   const files = (state.commenting ?? []).filter(file => !dropped.includes(file.path));
+   const empty = !text.trim() && !files.length;
+   const send = () => {
+-    if (empty || sending) return;
++    if (state.ticketPanelReadOnly || empty || sending) return;
+     setSending(true);
+     ask({ type: 'ticket_comment', id: ticket.id, text: text.trim(), attachments: files.map(file => file.path) }, ok => {
+       setSending(false);
+       if (ok) {
+         setText('');
+         setDropped([]);
+       }
+     });
+   };
++  if (state.ticketPanelReadOnly && empty) return null;
+   return (
+     <div className="mt-3 flex flex-col gap-2 rounded-lg border border-border bg-card p-3" data-ticket={ticket.id}>
+       {files.length > 0 && (
+         <div className="flex flex-wrap gap-2" aria-label={words.attachments}>
+           {files.map(file => (
+             <span key={file.path} className="flex min-w-0 items-center gap-1">
+               <Badge variant="neutral" emphasis="subtle" size="sm" icon={file.picture ? <img src={pictureUrl(file.picture)} alt="" className="size-4 rounded-sm object-cover" draggable={false} /> : <FileText aria-hidden />}>
+                 <span className="truncate">{file.name}</span>
+@@ -332,41 +336,42 @@ function CommentBox({ ticket, state, words }: View) {
+                 <X />
+               </Button>
+             </span>
+           ))}
+         </div>
+       )}
+       <textarea
+         value={text}
++        readOnly={state.ticketPanelReadOnly}
+         onChange={event => setText(event.target.value)}
+         onKeyDown={event => event.key === 'Enter' && (event.metaKey || event.ctrlKey) && send()}
+         aria-label={words.comment}
+         placeholder={words.commentPlaceholder}
+         maxLength={MAX_COMMENT}
+         rows={2}
+         className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+       />
+       <div className="flex items-center justify-between">
+-        <DropdownMenu>
++        {!state.ticketPanelReadOnly && <DropdownMenu>
+           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.attach} tooltip={words.attach} className="-ml-1.5">
+             <Plus />
+           </DropdownMenu.Trigger>
+           <DropdownMenu.Content align="start">
+             <DropdownMenu.Item onClick={() => ask({ type: 'ticket_comment_attach', id: ticket.id, view: false })}>
+               <FileText />
+               {words.attachFile}
+             </DropdownMenu.Item>
+             <DropdownMenu.Item onClick={() => ask({ type: 'ticket_comment_attach', id: ticket.id, view: true })}>
+               <Camera />
+               {words.attachViewNow}
+             </DropdownMenu.Item>
+           </DropdownMenu.Content>
+-        </DropdownMenu>
+-        <Button size="sm" onClick={send} disabled={sending || empty}>
++        </DropdownMenu>}
++        <Button size="sm" onClick={send} disabled={state.ticketPanelReadOnly || sending || empty}>
+           {words.comment}
+         </Button>
+       </div>
+     </div>
+   );
+ }
+ 
+ /** A heading with its count beside it. */
+@@ -383,33 +388,34 @@ function Heading({ label, count, big }: { label: string; count?: number | string
+ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAddSub: () => void }) {
+   const { ticket, tickets, words, state } = view;
+   const subs = subsOf(ticket, tickets);
+   return (
+     <>
+       {state.error && (
+         <div className="mb-4"><LegacyErrorNotice text={refusalText(state)} words={words} context={state.workItemsContext ?? undefined} /></div>
+       )}
+-      <InPlace value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
++      <InPlace readOnly={state.ticketPanelReadOnly} value={ticket.title} label={words.fieldTitle} onSave={(title, then) => saveField(ticket.id, { title }, then)}>
+         <h1 className="text-xl leading-tight font-semibold break-words whitespace-pre-wrap sm:text-2xl">{ticket.title}</h1>
+       </InPlace>
+       <Buttons {...view} />
+       {narrow && (
+         <div className="mt-5">
+           <Properties {...view} />
+         </div>
+       )}
+       <div className="mt-6">
+-        <InPlace value={ticket.text} multiline label={words.fieldText} empty={words.addText} onSave={(text, then) => saveField(ticket.id, { text }, then)}>
++        <InPlace readOnly={state.ticketPanelReadOnly} value={ticket.text} multiline label={words.fieldText} empty={words.addText} onSave={(text, then) => saveField(ticket.id, { text }, then)}>
+           <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{ticket.text}</p>
+         </InPlace>
+       </div>
+       <section className="mt-8" aria-label={words.requirements}>
+         <Heading label={words.requirements} count={ticket.requirements.length} />
+         <InPlace
++          readOnly={state.ticketPanelReadOnly}
+           value={ticket.requirements.join('\n')}
+           multiline
+           label={words.requirements}
+           empty={words.fieldLines}
+           onSave={(typed, then) => {
+             const kept = lines(typed);
+             if (kept) saveField(ticket.id, { requirements: kept }, then);
+             else then(false);
+@@ -423,19 +429,19 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
+               </li>
+             ))}
+           </ol>
+         </InPlace>
+       </section>
+       <section className="mt-8" aria-label={words.files}>
+         <Heading label={words.files} count={ticket.attachments.length} />
+         <Files files={ticket.attachments} words={words}>
+-          <Button size="sm" variant="ghost" icon={<Paperclip />} onClick={() => ask({ type: 'ticket_attach', id: ticket.id })}>
++          {!state.ticketPanelReadOnly && <Button size="sm" variant="ghost" icon={<Paperclip />} onClick={() => ask({ type: 'ticket_attach', id: ticket.id })}>
+             {words.linkFile}
+-          </Button>
++          </Button>}
+         </Files>
+       </section>
+       {!ticket.parent && (
+         <section className="mt-8" aria-label={words.subTickets}>
+           <Heading label={words.subTickets} count={subCount(ticket, tickets)} />
+           {subs.length > 0 && (
+             <div className="border-t border-border">
+               {subs.map(sub => (
+@@ -443,19 +449,19 @@ function Content({ view, narrow, onAddSub }: { view: View; narrow: boolean; onAd
+                   <StateMark state={sub.state} />
+                   <span className="shrink-0 text-xs text-muted-foreground">{sub.id}</span>
+                   <span className="min-w-0 truncate font-medium">{sub.title}</span>
+                   <span className="ml-auto shrink-0 text-xs text-muted-foreground">{sub.state === 'done' ? sub.doneBy : sub.state === 'in_progress' ? sub.workerName : sub.assigneeName}</span>
+                 </button>
+               ))}
+             </div>
+           )}
+-          <Button size="sm" variant="ghost" icon={<Plus />} className="mt-1 -ml-2" onClick={onAddSub}>
++          {!state.ticketPanelReadOnly && <Button size="sm" variant="ghost" icon={<Plus />} className="mt-1 -ml-2" onClick={onAddSub}>
+             {words.addSub}
+-          </Button>
++          </Button>}
+         </section>
+       )}
+       <section className="mt-10" aria-label={words.activity}>
+         <Heading label={words.activity} big />
+         <Feed record={state.record} words={words} language={state.language} />
+         {/* One box per ticket: what was typed on one never goes to the next. */}
+         <CommentBox key={ticket.id} {...view} />
+       </section>
+@@ -506,17 +512,17 @@ function Top({ view, large }: { view: View; large: boolean }) {
+           <Button variant="ghost" size="icon-sm" aria-label={words.collapse} tooltip={words.collapse} onClick={() => post({ type: 'ticket_collapse' })}>
+             <Minimize2 />
+           </Button>
+         ) : (
+           <Button variant="ghost" size="icon-sm" aria-label={words.expand} tooltip={words.expand} onClick={() => post({ type: 'ticket_expand', id: ticket.id })}>
+             <Maximize2 />
+           </Button>
+         )}
+-        <DropdownMenu>
++        {!state.ticketPanelReadOnly && <DropdownMenu>
+           <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={words.more} tooltip={words.more}>
+             <Ellipsis />
+           </DropdownMenu.Trigger>
+           <DropdownMenu.Content align="end">
+             {ticket.state !== 'void' && (
+               <DropdownMenu.Item onClick={voiding.run}>
+                 <Ban />
+                 {words.voidIt}
+@@ -526,35 +532,34 @@ function Top({ view, large }: { view: View; large: boolean }) {
+               <Trash2 />
+               {words.delete}
+             </DropdownMenu.Item>
+             <DropdownMenu.Item variant="destructive" onClick={purging.run}>
+               <Trash2 />
+               {words.deleteForever}
+             </DropdownMenu.Item>
+           </DropdownMenu.Content>
+-        </DropdownMenu>
++        </DropdownMenu>}
+       </div>
+-      {voiding.dialog}
+-      {removing.dialog}
+-      {purging.dialog}
++      {!state.ticketPanelReadOnly && <>{voiding.dialog}{removing.dialog}{purging.dialog}</>}
+     </header>
+   );
+ }
+ 
+ export function TicketView({ state, ticket, tickets, large, onAddSub }: { state: TicketsState; ticket: Full; tickets: Full[]; large: boolean; onAddSub: () => void }) {
+   const view: View = { state, words: state.strings, ticket, tickets: tickets.filter(other => !other.deleted) };
+   // Opened large, the focus goes to the content, not the first button of the path.
+   const body = useRef<HTMLDivElement>(null);
+   if (large) {
+     return (
+       <Dialog open onOpenChange={open => !open && post({ type: 'ticket_collapse' })}>
+         <DialogContent size="xl" showCloseButton={false} initialFocus={body} className="h-[calc(100dvh-4rem)] max-w-5xl overflow-hidden p-0">
+           <DialogTitle className="sr-only">{ticket.title}</DialogTitle>
+           <Top view={view} large />
++          <ReadOnlyNotice state={state} />
+           <div className="flex min-h-0 flex-1">
+             <div ref={body} tabIndex={-1} className="min-h-0 min-w-0 flex-1 overflow-y-auto outline-none">
+               <article className="mx-auto max-w-3xl px-10 py-8">
+                 <Content view={view} narrow={false} onAddSub={onAddSub} />
+               </article>
+             </div>
+             <aside className="w-80 shrink-0 overflow-y-auto border-l border-border bg-surface-panel px-5 py-6">
+               <h2 className="mb-2 text-xs font-medium text-muted-foreground">{view.words.properties}</h2>
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index ebd397f0..0c1265ba 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -10,22 +10,23 @@ import { Board } from './Board';
+ import { GoalView } from './GoalView';
+ import { StateMark } from './icons';
+ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
+ import type { Full } from './shared';
+ import { TicketView } from './TicketView';
+ import { AccountEntry, LegacyErrorNotice, RecoveryRunning, WorkItemsCanWrite } from './ErrorNotice';
+ import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+ import { WorkItemsNotices } from './WorkItemsNotice';
++import { ReadOnlyNotice } from './ReadOnlyNotice';
+ import { Button } from '@/ds/components/Button';
+ import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+ import { Field, FieldLabel } from '@/ds/components/Field';
+ import { Input } from '@/ds/components/Input';
+ import { Textarea } from '@/ds/components/Textarea';
+-import { Toaster } from '@/ds/components/Toaster';
++import { Toaster, toast } from '@/ds/components/Toaster';
+ 
+ /** A new ticket, a person's own: title, description, requirement lines, the parts (the model's selection to start with) and files. */
+ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; parent: string | null; tickets: Full[]; onClose: () => void }) {
+   const words = state.strings;
+   const [title, setTitle] = useState('');
+   const [text, setText] = useState('');
+   const [typed, setTyped] = useState('');
+   const [parts, setParts] = useState(state.selection ?? []);
+@@ -111,16 +112,17 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
+ 
+ export function Tickets({ state }: { state: TicketsState }) {
+   // Record the host's answer sequence before child effects can send requests.
+   useLayoutEffect(() => hear(state), [state]);
+   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
+     <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
+     <RecoveryRunning.Provider value={state.workItemsUnrecorded?.recoveryRunning === true}>
+     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
++      readOnly={state.ticketPanelReadOnly === true} readOnlyNotice={<ReadOnlyNotice state={state} />}
+       setupError={state.workItemsSetupError}
+       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+       goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+       contributionPage={state.workItemsContributionPage}
+       contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+       contributionOpenError={state.workItemsContributionOpenError}
+       deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+@@ -131,52 +133,60 @@ export function Tickets({ state }: { state: TicketsState }) {
+       recordedNotice={state.workItemsRecordedNotice} language={state.language}
+       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
+     </RecoveryRunning.Provider>
+     </WorkItemsCanWrite.Provider>
+   </AccountEntry.Provider>;
+   // The legacy board remains for records it alone can show; otherwise the Work
+   // Items surface keeps its own words even before a project or snapshot exists.
+   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
+-  if (!legacy) return <WorkItemsUnavailable state={state} />;
+-  return <LegacyTickets key={state.workItemsContext} state={state} />;
++  return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
++    <WorkItemsCanWrite.Provider value={!state.ticketPanelReadOnly}>
++      {legacy ? <LegacyTickets key={state.workItemsContext} state={state} /> : <WorkItemsUnavailable state={state} />}
++    </WorkItemsCanWrite.Provider>
++  </AccountEntry.Provider>;
+ }
+ 
+ function LegacyTickets({ state }: { state: TicketsState }) {
+   // `undefined`: no form; `null`: a new top ticket; an id: a new sub-ticket of that ticket.
+   const [creating, setCreating] = useState<string | null | undefined>(undefined);
++  useLayoutEffect(() => {
++    // A toast from the previous account can contain a Restore action.
++    if (state.ticketPanelReadOnly) toast.dismiss();
++  }, [state.ticketPanelReadOnly]);
+   const tickets = state.tickets.map(full);
+   const ticket = state.selected ? tickets.find(candidate => candidate.id === state.selected) : undefined;
+   const goal = !ticket && state.goal ? state.goals?.find(candidate => candidate.id === state.goal) : undefined;
+   const large = Boolean((ticket || goal) && state.expanded);
+   return (
+     // Large, the page lies over the app's own window, which the dimmed surround lets through.
+     <div className={`flex h-dvh flex-col overflow-hidden text-foreground ${large ? '' : 'bg-background'}`}>
++      {!large && <ReadOnlyNotice state={state} />}
+       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
+         <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
+           recorded={state.workItemsRecordedNotice} words={state.strings}
+           context={state.workItemsContext ?? ''} language={state.language} />
+       </div>}
+       {state.workItemsSetup && (
+         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{state.strings.workItemsSetupHint}</p>
+-          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
++          <Button size="sm" disabled={state.ticketPanelReadOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+             {state.strings.workItemsSetupAction}
+           </Button>
+         </div>
+       )}
+       {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
+         {state.strings.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
+       </p>}
+       <div className="min-h-0 flex-1 overflow-hidden">
+         {ticket ? (
+           <TicketView state={state} ticket={ticket} tickets={tickets} large={large} onAddSub={() => setCreating(ticket.id)} />
+         ) : goal ? (
+           <GoalView state={state} goal={goal} tickets={tickets} large={large} />
+         ) : (
+           <Board state={state} tickets={tickets} onNew={() => setCreating(null)} />
+         )}
+       </div>
+-      {creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
++      {!state.ticketPanelReadOnly && creating !== undefined && <NewTicket state={state} parent={creating} tickets={tickets} onClose={() => setCreating(undefined)} />}
+       <Toaster theme={state.dark ? 'dark' : 'light'} position="bottom-center" />
+     </div>
+   );
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index d7c4066c..997c402b 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -13,16 +13,17 @@ import { WorkItemsGoalView } from './WorkItemsGoalView';
+ import { WorkItemsNotices } from './WorkItemsNotice';
+ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { WorkItemRequirementForm } from './WorkItemRequirementForm';
+ import { ErrorNotice } from './ErrorNotice';
+ import type { WorkItemsError } from '../host';
+ import { CheckoutNote, Filled } from './parts';
+ import { GitIdentity } from './GitIdentity';
++import { ReadOnlyNotice } from './ReadOnlyNotice';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+ /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
+ function authorLine(template: string, author: string) {
+   const at = template.indexOf('{author}');
+   if (at < 0) return template;
+   return <>{template.slice(0, at)}<bdi>{author}</bdi>{template.slice(at + '{author}'.length)}</>;
+ }
+@@ -31,48 +32,50 @@ function authorLine(template: string, author: string) {
+ export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
+   const words = state.strings;
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+         <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
+         <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
+       </header>
++      <ReadOnlyNotice state={state} />
+       {state.workItemsSetupError && (
+         <div className="shrink-0 border-b border-border bg-card px-3 py-2 text-destructive-foreground">
+           <ErrorNotice error={state.workItemsSetupError} words={words} context={state.workItemsContext ?? undefined} />
+         </div>
+       )}
+       {state.workItemsNotice && <div className="shrink-0 px-4 pt-3">
+         <WorkItemsNotices notice={state.workItemsNotice} additional={state.workItemsAdditionalNotices}
+           recorded={state.workItemsRecordedNotice} words={words} context={state.workItemsContext ?? ''} language={state.language} />
+       </div>}
+       {state.workItemsSetup && (
+         <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+           <p className="min-w-0 flex-1 text-xs text-muted-foreground">{words.workItemsSetupHint}</p>
+-          <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
++          <Button size="sm" disabled={state.ticketPanelReadOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+             {words.workItemsSetupAction}
+           </Button>
+         </div>
+       )}
+       {state.workItemsThirdRetained && <p role="status" className="shrink-0 break-all border-b border-border bg-card px-3 py-2 text-xs">
+         {words.workItemsThirdRetained} <code>{state.workItemsThirdRetained}</code>
+       </p>}
+       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+         <p className="text-sm text-muted-foreground">{state.project ? words.workItemsEmpty : words.workItemsNoProject}</p>
+       </div>
+     </div>
+   );
+ }
+ 
+-export function WorkItemsView({ view, words, canComment, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
++export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotice, setupError, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
+   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
+   notice, additionalNotices, recordedNotice, language }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
++  readOnly: boolean; readOnlyNotice?: React.ReactNode;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+   contributionPage?: TicketsState['workItemsContributionPage'];
+   contributionPlan?: WorkItemsContributionPlanReply | null;
+   contribution?: WorkItemsContributionReply | null;
+@@ -198,16 +201,20 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
+   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
+   const canWrite = canComment && !view.definitionAdmissionError;
+   const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
+     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
+     setRecorded(receipt ?? null);
+     setEditor(null);
+   }, [editor]);
+   const reply = submitted?.request === view.comment?.request ? view.comment : null;
++  useEffect(() => {
++    // The host can refuse at the page door after sign-out, before a comment receipt exists.
++    if (readOnly && submitted && !reply) setSubmitted(null);
++  }, [readOnly, submitted, reply]);
+   const waiting = submitted !== null && !reply;
+   const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
+   const openDefinition = (next: DefinitionEditor) => {
+     if (commentBlocksDefinition) return;
+     // The editor can reread the snapshot and retire a terminal comment reply.
+     // Settle that matching request now, without changing any comment draft.
+     if (reply) setSubmitted(null);
+     setRecorded(null);
+@@ -381,27 +388,28 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
+           <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending || inGoal} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+         {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
+           {words.workItemsRefresh}
+         </Button>}
+       </header>
++      {readOnlyNotice}
+       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
+           words={words} context={context} language={language}
+           onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
+             ? openNoticeHistory : undefined} />
+         <CheckoutNote checkout={view.checkout} words={words} className="mb-3" pending={view.checkoutPending} error={view.checkoutError} context={context} />
+         {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
+         {view.baselineMissing && (
+           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
+-            <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
++            <Button size="sm" disabled={readOnly} onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+               {words.workItemsSetupAction}
+             </Button>
+           </div>
+         )}
+         {error && <div className="mb-3"><ErrorNotice error={error} words={words} context={context} /></div>}
+         {detail?.probeError && <div className="mb-3"><ErrorNotice error={detail.probeError} words={words} context={context} /></div>}
+         {(recordText || record?.status === 'notRecorded') && (
+           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+@@ -745,17 +753,17 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
+                   <p className="break-words text-xs text-muted-foreground">{event.actor} · {event.type}</p>
+                   {event.provenance === 'reported_unverified' && <p className="text-xs">{words.workItemsUnverified}</p>}
+                   {event.text && <p className="whitespace-pre-wrap break-words text-sm">{event.text}</p>}
+                 </li>)}
+               </ul>
+             </section>}
+             {((canComment && tip) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); submit(); }}>
+               <label htmlFor="work-item-comment" className="block text-sm font-medium">{words.workItemsComment}</label>
+-              <Textarea id="work-item-comment" value={draft} disabled={waiting} rows={3} maxLength={4000}
++              <Textarea id="work-item-comment" value={draft} readOnly={!canComment} disabled={waiting} rows={3} maxLength={4000}
+                 onChange={event => updateDraft(detail.id, event.target.value)} />
+               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
+               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+               {reply?.status === 'refused' && <div className="space-y-2">
+                 <ErrorNotice error={reply.error} words={words} context={context} />
+                 {reply.identity && <GitIdentity context={context} words={words} />}
+               </div>}
+                 <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || goalBlocks || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+diff --git a/desktop/packages/assistant-web/src/tickets/shared.ts b/desktop/packages/assistant-web/src/tickets/shared.ts
+index 949a01c9..4bbf6347 100644
+--- a/desktop/packages/assistant-web/src/tickets/shared.ts
++++ b/desktop/packages/assistant-web/src/tickets/shared.ts
+@@ -124,16 +124,18 @@ export function refusalText(state: TicketsState) {
+     case 'subs':
+       return fill(words.whySubs, { n: String(why.ids.length) });
+     case 'waits':
+       return fill(words.whyWaits, { ids: names(why.ids, state.language) });
+     case 'busy':
+       return fill(words.whyBusy, { id: why.id });
+     case 'offline':
+       return words.whyOffline;
++    case 'sign_in_to_make_changes':
++      return words.ticketsSignInToChange;
+   }
+ }
+ 
+ /** Why the Assistant cannot take it: tickets it waits for (the store's list), no agent connected, or another ticket in its hands (one at a time). */
+ export function whyNotAssistant(ticket: Full, state: TicketsState, tickets: Full[]) {
+   const waits = ticket.openWaits;
+   if (waits.length) return fill(state.strings.whyWaits, { ids: names(waits, state.language) });
+   if (state.assistant === false) return state.strings.whyOffline;

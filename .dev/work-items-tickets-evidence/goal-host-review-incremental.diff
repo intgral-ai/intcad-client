@@ -1,0 +1,555 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web.rs b/desktop/apps/solidcraft/src/assistant_web.rs
+--- a/desktop/apps/solidcraft/src/assistant_web.rs
++++ b/desktop/apps/solidcraft/src/assistant_web.rs
+@@ -510,9 +510,6 @@
+             ctx.request_repaint();
+         }
+         self.keep_place(solve, ctx, frame);
+-        if self.page == Page::Tickets {
+-            solidcraft_ui_egui::tickets::goal_visibility(solve, self.shown);
+-        }
+         // WebView2 takes the keyboard when it is clicked, and a press on the rest of the window
+         // does not take it back (Windows): the window is given it. The app sees only the presses
+         // that are not on the view. (The answer names the window that had the keyboard, and
+@@ -549,6 +546,22 @@
+                 };
+                 ctx.request_repaint_after(wait);
+             }
++        }
++        self.finish_goal_frame(solve, ctx);
++    }
++
++    fn finish_goal_frame(&mut self, solve: &mut SolveApp, ctx: &egui::Context) {
++        if self.page == Page::Tickets {
++            // Placement and the final GTK turn can queue a reload or Tickets
++            // action after logic drained IPC. Let logic handle it first.
++            let inbox_settled = !self.inbox.borrow().iter().any(|message| {
++                serde_json::from_str::<serde_json::Value>(message).ok().is_some_and(|value| {
++                    value["type"].as_str().is_some_and(|kind| {
++                        matches!(kind, "ready" | "tickets-page-loading") || kind.starts_with("ticket_work_items_")
++                    })
++                })
++            });
++            solidcraft_ui_egui::tickets::goal_frame(solve, ctx, self.shown, inbox_settled);
+         }
+     }
+ 
+@@ -1210,6 +1223,10 @@
+ }
+ 
+ #[cfg(test)]
++#[path = "assistant_web/goal_tests.rs"]
++mod goal_tests;
++
++#[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+diff --git a/desktop/apps/solidcraft/src/main.rs b/desktop/apps/solidcraft/src/main.rs
+--- a/desktop/apps/solidcraft/src/main.rs
++++ b/desktop/apps/solidcraft/src/main.rs
+@@ -272,16 +272,10 @@
+         self.watch_device();
+         // The design on screen is the one whose commands a crash report replays.
+         self.solve.session.crash_journal = solidcraft_engine::crash::enabled();
+-        // The OS closing the window (Alt+F4, Cmd+Q, the window manager): ask about unsaved
+-        // designs first; the window closes once they are answered (`quit_requested`).
+-        if ctx.input(|i| i.viewport().close_requested()) && !self.solve.quit_requested {
+-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+-            solidcraft_ui_egui::documents::request_quit(&mut self.solve);
+-            // Closed from the taskbar or a window switcher while another app had the focus: the
+-            // "save changes?" prompt is only seen once the window comes forward.
+-            if !self.solve.quit_requested {
+-                self.come_forward.start(std::time::Instant::now());
+-            }
++        if handle_window_close(&mut self.solve, ctx) {
++            // If closed from the taskbar while another app had focus, bring
++            // the unsaved-changes prompt forward.
++            self.come_forward.start(std::time::Instant::now());
+         }
+         self.come_forward.tick(ctx, _frame);
+         #[cfg(target_os = "macos")]
+@@ -539,6 +533,17 @@
+         }
+     }
+     all
++}
++
++/// An OS close first asks about unsaved designs. Returns whether the window is
++/// staying open for that request.
++fn handle_window_close(app: &mut SolveApp, ctx: &egui::Context) -> bool {
++    if !ctx.input(|i| i.viewport().close_requested()) || app.quit_requested {
++        return false;
++    }
++    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
++    solidcraft_ui_egui::documents::request_quit(app);
++    !app.quit_requested
+ }
+ 
+ /// egui's root Ui spans the whole viewport, including native safe areas. Lay out the app
+diff --git a/desktop/crates/ui-egui/src/documents.rs b/desktop/crates/ui-egui/src/documents.rs
+--- a/desktop/crates/ui-egui/src/documents.rs
++++ b/desktop/crates/ui-egui/src/documents.rs
+@@ -800,6 +800,8 @@
+ /// design with unsaved changes, then sets `app.quit_requested` for the host to close the window.
+ /// Cancel, or a Save that didn't save, stays open.
+ pub fn request_quit(app: &mut SolveApp) {
++    #[cfg(not(target_arch = "wasm32"))]
++    crate::tickets::goal_quit_intent(app);
+     if app.file_picker_busy() {
+         return;
+     }
+diff --git a/desktop/crates/ui-egui/src/right_rail.rs b/desktop/crates/ui-egui/src/right_rail.rs
+--- a/desktop/crates/ui-egui/src/right_rail.rs
++++ b/desktop/crates/ui-egui/src/right_rail.rs
+@@ -151,7 +151,12 @@
+ 
+ /// Open `item`'s panel, or close it when it is the open one.
+ pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
+-    app.preferences.right_rail_open = if open(app) == Some(item) { String::new() } else { item.id().to_string() };
++    let previous = open(app);
++    app.preferences.right_rail_open = if previous == Some(item) { String::new() } else { item.id().to_string() };
++    #[cfg(not(target_arch = "wasm32"))]
++    if previous == Some(Item::Tickets) {
++        crate::tickets::goal_visibility(app, false);
++    }
+ }
+ 
+ /// The stored panel width, in range: a preferences file can hold anything.
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -1,5 +1,5 @@
+ //! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
+-use std::{collections::BTreeMap, path::PathBuf, sync::mpsc, thread, time::Duration};
++use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
+ 
+ use intcad_project::work_items::panel::{
+     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+@@ -8,6 +8,10 @@
+ use serde_json::Value;
+ 
+ use super::{SolveApp, pass_host, root, tickets};
++
++// An accepted ID may be replayed after its reply is gone. Never evict a live
++// generation's IDs; a new page generation revokes their entire IPC scope.
++const MAX_REQUESTS_PER_GENERATION: usize = 512;
+ 
+ #[derive(Default)]
+ pub(super) struct State {
+@@ -17,6 +21,7 @@
+     live: Option<Live>,
+     checkout: Option<PathBuf>,
+     worker: Option<Worker>,
++    accepted: BTreeSet<String>,
+     pub(super) reply: Option<Reply>,
+     // Keep a hold even if the person leaves this checkout and returns in the
+     // same desktop session. History is read-only and never lifts the hold.
+@@ -43,6 +48,10 @@
+ 
+     pub(super) fn busy(&self) -> bool {
+         self.worker.is_some()
++    }
++
++    pub(super) fn completion_ready(&self) -> bool {
++        self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
+     }
+ 
+     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
+@@ -104,6 +113,7 @@
+ pub(super) fn invalidate(state: &mut super::State) {
+     dismiss(state);
+     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
++    state.work_items_goal.accepted.clear();
+ }
+ 
+ pub(super) fn reset(state: &mut super::State, ready: bool) {
+@@ -132,6 +142,10 @@
+     app.tickets.work_items_goal.visible
+         && app.tickets.web_host == Some(true)
+         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
++}
++
++fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
++    app.quit_requested || app.docs.quitting.is_some() || ctx.input(|input| input.viewport().close_requested())
+ }
+ 
+ fn observe(app: &mut SolveApp) {
+@@ -186,8 +200,8 @@
+     }
+ }
+ 
+-pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+-    let shown = visible(app);
++pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
++    let shown = visible(app) && !closing(app, ctx);
+     if !shown && app.tickets.work_items_goal.reply.is_some() {
+         invalidate(&mut app.tickets);
+     }
+@@ -195,15 +209,24 @@
+         observe(app);
+     }
+     let goal = &mut app.tickets.work_items_goal;
+-    let Some(worker) = &goal.worker else { return };
+-    if !worker.thread.is_finished() {
++    if !goal.busy() {
++        return;
++    }
++    if !goal.completion_ready() {
+         ctx.request_repaint_after(Duration::from_millis(50));
++        return;
++    }
++    // Logic does not know the result of this turn's rail controls or layout.
++    // Keep a ready worker in the slot until the visible frame resolves that.
++    if shown && !frame_settled {
++        ctx.request_repaint();
+         return;
+     }
+     let worker = goal.worker.take().expect("observed goal worker");
+     if shown {
+         complete(&mut app.tickets, worker);
+     }
++    ctx.request_repaint();
+ }
+ 
+ fn complete(state: &mut super::State, worker: Worker) {
+@@ -280,7 +303,7 @@
+     observe(app);
+     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+     let page = app.tickets.work_items_goal.page();
+-    if !visible(app) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
++    if !visible(app) || closing(app, ctx) || page.as_deref() != Some(field("page")) || app.tickets.work_items.context() != field("context") {
+         return Ok(()); // The view is no longer authoritative.
+     }
+     let state = &mut app.tickets;
+@@ -299,9 +322,14 @@
+         }
+         return Ok(());
+     }
+-    if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request.request == request.request) {
++    let accepted = &mut state.work_items_goal.accepted;
++    if accepted.contains(&request.request) {
+         return Ok(());
+     }
++    if accepted.len() == MAX_REQUESTS_PER_GENERATION {
++        return Err("Tickets goal request limit reached; close and reopen Tickets".into());
++    }
++    accepted.insert(request.request.clone());
+     if state.work_items_goal.busy() || state.work_items_history.is_some()
+         || state.third_editor.is_some() || state.work_items.has_open_comparison()
+     {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -269,14 +269,34 @@
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+-pub fn goal_visibility(app: &mut SolveApp, visible: bool) {
++pub(crate) fn goal_visibility(app: &mut SolveApp, visible: bool) {
+     goal::visibility(app, visible);
+ }
+ 
+-/// Called by the owning WebView after dispatching queued messages, never from paint.
++/// Revoke as soon as Quit is asked for, including when an unsaved prompt keeps
++/// the window open or is canceled before the next frame.
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
++    goal::invalidate(&mut app.tickets);
++}
++
++/// Whether a detached Tickets goal result is ready for the native owner.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn goal_completion_ready(app: &SolveApp) -> bool {
++    app.tickets.work_items_goal.completion_ready()
++}
++
++/// Poll workers while the app is not painting. Only revoked results can be reaped here.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
+-    goal::poll(app, ctx);
++    goal::poll(app, ctx, false);
++}
++
++/// Only this post-layout WebView path may finish a live goal request.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
++    goal::visibility(app, visible);
++    goal::poll(app, ctx, inbox_settled && !ctx.will_discard());
+ }
+ 
+ /// Reap Tickets workers and scratch editors even when Tickets is hidden.
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -0,0 +1,269 @@
++use std::{path::PathBuf, time::{Duration, Instant}};
++
++use intcad_entitlement::Refusal;
++use intcad_project::work_items::{Git, Item, Link, format};
++use serde_json::{Value, json};
++use solidcraft_engine::Session;
++use solidcraft_ui_egui::{self as ui, account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView}};
++
++use super::{AssistantWeb, SolveApp};
++
++const GOAL_REF: &str = "refs/heads/task/goal";
++
++struct Account;
++impl AccountPort for Account {
++    fn view(&self) -> AccountView {
++        AccountView { signed_in: true, account_label: Some("alice".into()), ..AccountView::signed_out() }
++    }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
++    fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
++    fn own_model_view(&self) -> Option<OwnModelView> { None }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { unreachable!() }
++    fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
++}
++
++struct Goal {
++    app: SolveApp,
++    web: AssistantWeb,
++    ctx: egui::Context,
++    root: PathBuf,
++    git: Git,
++    tip: String,
++}
++
++impl Drop for Goal {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.root);
++    }
++}
++
++impl Goal {
++    fn new() -> Self {
++        let root = std::env::temp_dir().join(format!("intcad-goal-host-{}", format::new_id()));
++        std::fs::create_dir(&root).unwrap();
++        let output = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
++        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
++        let git = Git::open(&root).unwrap();
++        git.text(&["config", "user.name", "Goal Host Test"]).unwrap();
++        git.text(&["config", "user.email", "goal-host@example.invalid"]).unwrap();
++        let path = root.join("Box.sc");
++        let mut session = Session::default();
++        session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
++        std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
++        intcad_project::project::attach(&path).unwrap();
++        git.text(&["add", "-A"]).unwrap();
++        git.text(&["commit", "-qm", "checkout"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let mut goal = Item::new("goal".into(), "goal", "Bounded volume".into());
++        goal.links.push(Link { rel: "requires".into(), id: "limit".into(), extra: Default::default() });
++        let mut requirement = Item::new("limit".into(), "requirement", "Volume limit".into());
++        requirement.extra.insert("volume_limit".into(), json!({"path":"Box.sc","max_mm3":25}));
++        let tree = git.tree_from(Some(&head), &[goal, requirement].map(|item| (Item::path(&item.id), Some(format::item_bytes(&item).unwrap())))).unwrap();
++        let tip = git.commit_object(&tree, &[head], "goal").unwrap();
++        git.text(&["update-ref", GOAL_REF, &tip]).unwrap();
++
++        session.path = Some(path.to_string_lossy().into_owned());
++        session.mark_saved();
++        let mut app = SolveApp::new(session, Default::default());
++        app.account = ui::account::State::with_port(Box::new(Account));
++        app.home.open = false;
++        app.preferences.right_rail = true;
++        app.preferences.part_tickets = true;
++        app.preferences.right_rail_open = "tickets".into();
++        ui::tickets::set_host(&mut app, true);
++        let mut web = AssistantWeb::tickets();
++        web.shown = true;
++        let ctx = egui::Context::default();
++        ui::fonts::setup_bundled_fonts(&ctx);
++        web.finish_goal_frame(&mut app, &ctx);
++        web.logic(&mut app, &ctx);
++        web.receive(&mut app, &ctx, r#"{"type":"ready"}"#);
++        let mut fixture = Self { app, web, ctx, root, git, tip };
++        let snapshot = fixture.state();
++        fixture.post(json!({"type":"ticket_work_items_open","context":snapshot["workItemsContext"],"id":"goal"}));
++        fixture
++    }
++
++    fn state(&mut self) -> Value {
++        serde_json::from_str(&ui::tickets::page_state(&mut self.app)).unwrap()
++    }
++
++    fn post(&mut self, payload: Value) {
++        self.web.receive(&mut self.app, &self.ctx, &payload.to_string());
++    }
++
++    fn request(&mut self, operation: &str, id: &str) -> Value {
++        let snapshot = self.state();
++        json!({"type":format!("ticket_work_items_goal_{operation}"), "page":snapshot["workItemsGoalPage"],
++            "context":snapshot["workItemsContext"], "item":"goal", "tip": self.tip, "request":id})
++    }
++
++    fn ready(&self) {
++        let deadline = Instant::now() + Duration::from_secs(15);
++        while !ui::tickets::goal_completion_ready(&self.app) {
++            assert!(Instant::now() < deadline, "the real Git goal worker never completed");
++            std::thread::yield_now();
++        }
++    }
++
++    fn settle(&mut self) {
++        self.ready();
++        self.web.logic(&mut self.app, &self.ctx);
++        self.web.finish_goal_frame(&mut self.app, &self.ctx);
++    }
++
++    fn prepare_confirmation(&mut self) {
++        let review = self.request("review", "review");
++        self.post(review);
++        self.settle();
++        let reply = self.state()["workItemsGoal"]["review"].clone();
++        assert_eq!(reply["canConfirm"], true, "{reply}");
++        let mut confirm = self.request("confirm", "confirm");
++        confirm["review"] = reply["id"].clone();
++        confirm["tree"] = reply["tree"].clone();
++        self.post(confirm);
++        self.ready();
++        self.assert_not_published();
++    }
++
++    fn assert_not_published(&self) {
++        assert_eq!(self.git.resolve(GOAL_REF).unwrap(), self.tip, "the real owner publication gate updated the goal ref");
++    }
++
++    fn frame(&mut self, events: Vec<egui::Event>, os_close: bool, action: impl FnOnce(&mut SolveApp)) {
++        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400., 1000.))),
++            events, ..Default::default() };
++        if os_close {
++            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
++        }
++        let mut action = Some(action);
++        let mut output = self.ctx.run_ui(input, |panel| {
++            crate::handle_window_close(&mut self.app, panel.ctx());
++            self.web.logic(&mut self.app, panel.ctx());
++            if let Some(action) = action.take() { action(&mut self.app); }
++            crate::content_ui(&mut self.app, panel);
++            // Use the frame's real Tickets placement but do not create a system WebView in a test.
++            self.web.shown = ui::tickets::placement(&mut self.app, panel.ctx()).is_some();
++            self.web.finish_goal_frame(&mut self.app, panel.ctx());
++        });
++        output.textures_delta.clear();
++    }
++}
++
++#[test]
++fn tickets_goal_host_ready_worker_cannot_publish_on_the_rail_close_frame() {
++    let mut goal = Goal::new();
++    goal.frame(vec![], false, |_| {});
++    let pos = ui::scenario::handle_at("rail:item:tickets").expect("laid-out Tickets rail button");
++    let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
++    goal.frame(vec![egui::Event::PointerMoved(pos), pointer(true)], false, |_| {});
++    goal.prepare_confirmation();
++    goal.frame(vec![pointer(false)], false, |_| {});
++    assert!(goal.app.preferences.right_rail_open.is_empty(), "the actual egui rail button was closed");
++    goal.assert_not_published();
++    assert_eq!(goal.state()["workItemsGoalBusy"], false);
++    goal.frame(vec![], false, |app| app.preferences.right_rail_open = "tickets".into());
++    goal.assert_not_published();
++}
++
++#[test]
++fn tickets_goal_host_ready_worker_cannot_publish_on_os_close_with_unsaved_prompt() {
++    let mut goal = Goal::new();
++    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    assert!(goal.app.session.is_dirty());
++    goal.prepare_confirmation();
++    goal.frame(vec![], true, |_| {});
++    assert!(!goal.app.quit_requested, "OS close asked about the unsaved design");
++    assert!(ui::documents::any_dirty(&goal.app));
++    goal.assert_not_published();
++    assert_eq!(goal.state()["workItemsGoalBusy"], false);
++    goal.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
++    goal.assert_not_published();
++}
++
++#[test]
++fn tickets_goal_host_ready_worker_cannot_publish_when_app_requests_quit_this_frame() {
++    let mut goal = Goal::new();
++    goal.prepare_confirmation();
++    goal.frame(vec![], false, |app| app.quit_requested = true);
++    assert!(goal.app.quit_requested);
++    goal.assert_not_published();
++    assert_eq!(goal.state()["workItemsGoalBusy"], false);
++}
++
++#[test]
++fn tickets_goal_host_ready_worker_can_publish_in_the_still_visible_frame() {
++    let mut goal = Goal::new();
++    goal.prepare_confirmation();
++    let (git, original) = (goal.git.clone(), goal.tip.clone());
++    goal.frame(vec![], false, move |_| {
++        assert_eq!(git.resolve(GOAL_REF).unwrap(), original, "logic must not publish before this frame lays out the rail");
++    });
++    let tip = goal.git.resolve(GOAL_REF).unwrap();
++    assert_ne!(tip, goal.tip);
++    assert_eq!(goal.state()["workItemsGoal"]["publication"]["receipt"]["commit"], tip);
++}
++
++#[test]
++fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
++    let mut goal = Goal::new();
++    let first = goal.request("history", "first");
++    goal.post(first.clone());
++    goal.settle();
++    let mut close = first.clone();
++    close["type"] = "ticket_work_items_goal_close".into();
++    goal.post(close);
++    for i in 1..512 {
++        let mut request = first.clone();
++        request["request"] = format!("invalid-pin-{i}").into();
++        request["tip"] = "wrong pin".into();
++        goal.post(request);
++    }
++    let full = goal.state()["workItemsGoal"].clone();
++    let new = goal.request("history", "new-at-capacity");
++    goal.post(new);
++    goal.post(first.clone());
++    let after = goal.state();
++    assert_eq!(after["workItemsGoal"], full);
++    assert_eq!(after["workItemsGoalBusy"], false);
++    goal.post(json!({"type":"ready"}));
++    goal.post(first);
++    assert_eq!(goal.state()["workItemsGoalBusy"], false, "old page token is still rejected");
++    let fresh = goal.request("history", "first");
++    goal.post(fresh);
++    goal.settle();
++    assert_eq!(goal.state()["workItemsGoal"]["status"], "history");
++}
++
++fn retired_request_cannot_replace_a_new_ready_review(operation: &str, terminal_status: &str) {
++    let mut goal = Goal::new();
++    let first = goal.request(operation, "first");
++    goal.post(first.clone());
++    goal.settle();
++    assert_eq!(goal.state()["workItemsGoal"]["status"], terminal_status);
++    let mut close = first.clone();
++    close["type"] = "ticket_work_items_goal_close".into();
++    goal.post(close);
++    assert!(goal.state()["workItemsGoal"].is_null());
++    let fresh = goal.request("review", "fresh");
++    goal.post(fresh);
++    goal.settle();
++    let ready = goal.state()["workItemsGoal"].clone();
++    assert_eq!(ready["status"], "ready");
++    goal.post(first);
++    let after = goal.state();
++    assert_eq!(after["workItemsGoal"], ready, "late duplicate {operation} replaced the newer review");
++    assert_eq!(after["workItemsGoalBusy"], false, "late duplicate {operation} started a worker");
++}
++
++#[test]
++fn tickets_goal_host_retired_review_cannot_replace_a_new_ready_review() {
++    retired_request_cannot_replace_a_new_ready_review("review", "ready");
++}
++
++#[test]
++fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
++    retired_request_cannot_replace_a_new_ready_review("history", "history");
++}

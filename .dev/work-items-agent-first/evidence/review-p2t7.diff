@@ -1,0 +1,888 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index b373a233..efe0a081 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -389,14 +389,14 @@ crates/ui-egui/src/agent_chat/host_ai/provider.rs	679f62b75f70e10f4509bb9eac3c21
+ crates/ui-egui/src/agent_chat/host_ai/stream.rs	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/task.rs	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/types.rs	1a5f562bcd6518e44261d22bfd28a0572568aab985bf75194c5a51693473e33b	913ec94ac26a8eb09728dd9450e6ec24c840cd5cb1d842c6d4b8c715a54f9059	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	a1a6d9c2e1f06cf0c4fd6c637e6574b7b12d2cceb0780b2b01efeffef0c09802	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	a5509d5a557e1e5c1e666728b249e329e39b327ccf5e975e4f2628faffe3dba6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/agent_chat/markdown.rs	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/markdown_view.rs	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9b62239d0a1a68edc6e6d9b74e0af2bdf	6673d29726a87d4bb710ce1e46bef3a1dc19e62bcae1ec49fb4edf57a5a98284	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	9b86c661a4257be79b2a10ca18ea84696e18da821f073db86e86c74ca8ab6586	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	ce0d1c39f1948ec73f5b99fe36f5272f43c1e179f613300df53792950e7e94af	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	bc4690fbcf68a71db0894c093ddef4fc0c3ecb83edf7d75b3eb9b377cdf90fe4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -440,7 +440,7 @@ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93e
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	2ea336342c670412d25d0d2f31e3cc2e30b794a772c7bcba7162f3e739d063f8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	69fff7fd2363225d4cccb73651a876425a7be9e6a4bc4168b03b39273344a6e5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	467b19fee5199647f6a501f3d885c81d9cb294e8f185cdc01eb27b2dfb0e2345	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -483,7 +483,7 @@ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	2e2e2fedfb59ef59b2d1e4122951b7823f41065091fb8a60be09128ac2d7dad6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	98d1af134e8511bcdeda2c3fbbb4aa0da69ab0a6d35d9a4adbacbd250cef740f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -706,7 +706,7 @@ crates/ui-egui/src/view_confirm.rs	ee3806ef83155472adf3c3c249cb1ca3c5254a188ef9f
+ crates/ui-egui/src/view_gizmo.rs	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/view_pick.rs	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport.rs	613ca316c1f4dbd61093ca8ce0627013eb61ec76c7fba433aa2401ebea93625a	4a75aed77d8670992b1b8a00e2e096f05d69e04262d8c2717b6f5ea50eaaedc2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/work_items_session/dispatch.rs	-	ba229bc27badfbec07caef68e907acfe00849de92fd3c5254ef87066b9f0cb1d	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
++crates/ui-egui/src/work_items_session/dispatch.rs	-	3d21b21dc6f6320b7633a43ce42fe0905de53a771f670f7937253c4152c095fb	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
+ crates/ui-egui/src/viewport_details.rs	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_layout.rs	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_status.rs	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1194,14 +1194,14 @@ crates/project/src/command/project.rs	77282fb0dedbd2305bfa6aef994985f4a037826920
+ crates/project/src/command/ticket.rs	f5f804c50ccdae715a55ed969a9319bb5d0187689c72c4233c23ccb1b532d88f	081131e04e08ce3c95fa64b69296f11f80eedaf0c4350cb51d8511b897883111	derived	Approved frozen command or typed schema; source crates/engine/src/cmd/ticket.rs
+ crates/project/src/schema/project.rs	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	c76d6375b8edac7e153dc3cb8c68d862196cf7659d038cda891b3af1ce5323d1	derived	Approved frozen command or typed schema; source crates/engine/src/schema/project.rs
+ crates/project/src/schema/ticket.rs	2585078f9249d63a5a9280a6a24cc54d6cfdef033f6771156093ccb5b97f28ba	86c85ef653042d64eba2e3c5914354d33e7c71d1272472a41973f2c7b6adde3b	derived	Approved frozen command or typed schema; source crates/engine/src/schema/ticket.rs
+-crates/project/src/command/mod.rs	-	97a1baffcb2137da928dc2ef031e6477705a4d29f3ab56974acd3ae83a48a318	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
++crates/project/src/command/mod.rs	-	e1d74ff5aa2c067825035f203536692229158e34f52227b2ab3b8b2d64c69cae	locally-authored	Private command dispatch with typed parameter checks; caller owns admission
+ crates/project/src/command/ticket_target.rs	-	491464e064d5e8ba5dd93ad99cd17a21548da2dfaf21a0d716f1a3fa2410a835	locally-authored	Private admission target identity precondition; does not authorize writes
+ crates/mcp/Cargo.toml	3290fbd9bb8383b499d141163803016a8236d14e280c76e677d2691f82f1a1fb	e619a83d2424ec314beb50a16e9783561662729ae24620f23041f7e9ed9592c2	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/account.rs	9b3fe74f4c178d061a81106c14f4b11889ec1b3342d29a052a1f8a9b9fdbd233	9c71d4ccd28a3a426836d0779cc5d54854597af08f054ea1ded8c4f851d56704	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/backend.rs	a810682500f05f81d4f077a3909e4e0ea0ce3942b66ff384765658b1513d1438	16505950fdd016006fb13c08ff4713e3bad4545fbe5a7a59e401e887eb3b4da1	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/backend.rs	a810682500f05f81d4f077a3909e4e0ea0ce3942b66ff384765658b1513d1438	f466ce9cf20352553a8565a18ab259934386b3dbb7f4c56ce68084a9e4f1ec00	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/document_guard.rs	bf6c826ed43202b0bf13a0eb772e8da60b0696f91af8095cafc6b504db83c1d1	b6d1f5eaf57c2f6f96c2a708ee99ca35b81939b81be644e146dd56ef99710125	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/lib.rs	c7608219f9580eb26b63690c574dc18c6e14bd075d817b84e6aa76d8bbd03ee7	0ef1821cf37431e77bceb5a33df4b1cfa6a2aedc67c381da826a8aa686af3b38	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/src/server.rs	b955e9cd47f5fabff962a896c60ec2ca2cae128ab921b75e845585ca43ad92a9	38fe274144910506893a7a1c5283ff4cb8e49591284a9e2299a3cf91c05f009f	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
++crates/mcp/src/server.rs	b955e9cd47f5fabff962a896c60ec2ca2cae128ab921b75e845585ca43ad92a9	8bbe6b3aaa06ab4c8cff8d0aac2f4b978ca8635a67cc989a6e7c0b97c4d5676d	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/skill_reference.rs	0333c2cafcd27d4ea9356c7ae0023f000aff709ba09cc8e840bb09ff3ff2a0ce	0333c2cafcd27d4ea9356c7ae0023f000aff709ba09cc8e840bb09ff3ff2a0ce	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/ticket_tools.rs	50fa004ded06d207dc2b7cc2ac5406a5ca1076dc3596abab5c339505f829e2a9	a2eb0f7bba63dd24a04c5dea2ffabe5d1d1c675a74f8ffe0ab49b86a40424f9d	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ crates/mcp/src/tools.rs	d3816bb945722a23e3aac25cfccf1d9e2ecf757e22ef738e3c0bb58ef45e3834	34e42026fd96a985d0b0eb4b05a547a31234de4934026997f9bb9d9805075d79	derived	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+@@ -1243,7 +1243,7 @@ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafe
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-window-action.json	-	5b97e4e2b0e64ed9451c32afdf82fa55c8700266f74e1d88668ed1a28da825c3	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
++assets/locales/pending/work-items-window-action.json	-	6fa5a49fd51143873ee9e9be4943684fa5ec210c13470e7da7085dfa8e65c768	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	a7e185599403f9158a7e4a06939e86c81aa9a0ee311847bc4cc90edcb0052141	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index d366a7ce..b3127eb2 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4499,6 +4499,7 @@ mod save_bridge_fixture {
+         scope: AuthenticatedHostScope,
+         pub(super) live: Arc<AtomicBool>,
+         pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
++        pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
+     }
+ 
+     impl SaveBridgeAccount {
+@@ -4509,7 +4510,7 @@ mod save_bridge_fixture {
+         pub(super) fn install_for(host: &mut Host, name: &str) -> (Self, AuthenticatedHostScope) {
+             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
+             let authority = Self { root: host.root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
+-                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default() };
++                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default() };
+             let mut budget = BudgetTable::unverified_default();
+             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+             host.app.install_budget(budget);
+@@ -4535,6 +4536,7 @@ mod save_bridge_fixture {
+         fn begin_covered_bridge(&mut self, scope: &AuthenticatedHostScope, operation: &OperationId, _: Duration,
+             _: Option<&ConservativeDeadline>) -> Result<Admission, Refusal> {
+             assert_eq!(scope, &self.scope);
++            self.begun.lock().unwrap().push(operation.clone());
+             Ok(Admission::NewlyAdmitted { operation: operation.clone(),
+                 grant: Grant::from_server(GrantId::new("bridge-save"), Capability::Mcp, MonotonicInstant::from_millis(60_000)) })
+         }
+@@ -4565,6 +4567,153 @@ mod save_bridge_fixture {
+ 
+ use save_bridge_fixture::SaveBridgeAccount;
+ 
++#[test]
++fn window_work_tool_matrix() {
++    use intcad_entitlement::{BillingResult, OperationStore, SettlementIntent};
++    use ui::agent_chat::test_mcp::{Backend, Headless, Remote, Server};
++
++    let mut host = Host::new("window-work-tool-matrix");
++    let goal = inbox_goal(&host, "Tool matrix");
++    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
++    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
++    let (billing, scope) = SaveBridgeAccount::install(&mut host);
++    let rows = [
++        ("list", true), ("inspect", true), ("history", true), ("gate", true), ("open_decisions", true),
++        ("create", false), ("comment", false), ("edit", false), ("link_requirement", false),
++        ("open_decision", false), ("check", false), ("integrate", false), ("integrate_publish", false),
++        ("integrate_cancel", false), ("close_goal", false), ("deliver_goal", false), ("save", false),
++        ("start_contribution", false),
++    ];
++    let offered: std::collections::BTreeMap<_, _> = rows.iter()
++        .map(|(suffix, read)| (format!("work_item.{suffix}"), *read)).collect();
++    let refs = host.git_text(&["show-ref"]);
++    let mut generic_write_count = 0;
++    // The generic desktop and MCP doors stay held even for names dedicated to the Assistant.
++    for id in offered.keys().filter(|id| !offered[*id]).map(String::as_str)
++        .chain(intcad_project::command::RECORD_COMMANDS.iter().filter_map(|(id, access)|
++            (*access == intcad_project::command::RecordAccess::Write && !offered.contains_key(*id)).then_some(*id)))
++        .chain(["work_item.unknown"])
++    {
++        for (method, params) in [
++            ("engine.execute", json!({"command":id,"params":{}})),
++            ("engine.batch", json!({"commands":[{"id":id,"params":{}}]})),
++        ] {
++            let (reply, _turn) = ui::control::test_hold_chat_request(&mut host.app, method, params.clone(), false);
++            host.app.logic(&host.ctx);
++            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{method}: {id}");
++            let mut headless = Headless::default();
++            let mut remote = Remote::new("127.0.0.1:0", None);
++            for backend in [&mut headless as &mut dyn Backend, &mut remote] {
++                assert!(backend.call(method, params.clone()).unwrap_err().contains("ticket writes are not available"), "{method}: {id}");
++            }
++            generic_write_count += usize::from(host.git_text(&["show-ref"]) != refs);
++        }
++    }
++    assert_eq!(generic_write_count, 0);
++
++    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
++    let work_tools = |reply: Value| -> std::collections::BTreeMap<String, bool> {
++        reply["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| {
++            let name = tool["name"].as_str()?;
++            name.starts_with("work_item.").then(|| (name.into(), tool["annotations"]["readOnlyHint"].as_bool().unwrap()))
++        }).collect()
++    };
++    assert!(work_tools(Server::new(Box::new(Headless::default())).handle(list.clone()).unwrap()).is_empty());
++    let disabled = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), false, list.clone());
++    assert!(work_tools(disabled.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
++    let ready = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, list);
++    assert_eq!(work_tools(ready.recv_timeout(Duration::from_secs(5)).unwrap()), offered);
++
++    let call = |id: &str, args: Value| {
++        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":id,"arguments":args}})
++    };
++    for id in intcad_project::command::RECORD_COMMANDS.iter().map(|(id, _)| *id)
++        .filter(|id| id.starts_with("work_item.") && !offered.contains_key(*id))
++        .chain(["work_item.commit", "work_item.waive", "work_item.unknown"])
++    {
++        let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(id, json!({})));
++        assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap()["error"]["code"], -32602, "{id}");
++    }
++
++    let mut signed_out = Host::signed_out("tool-matrix-signed-out");
++    host.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
++    for (suffix, read) in rows {
++        let id = format!("work_item.{suffix}");
++        let refused = ui::agent_chat::test_in_app_tool_request(&mut signed_out.app, scope.clone(), true, call(&id, json!({})));
++        let refusal = settle_matrix_tool(&mut signed_out, refused, None);
++        assert_eq!(refusal["result"]["structuredContent"]["errorDetails"]["code"], "AUTH_REQUIRED", "{id}: {refusal}");
++
++        // The window decoder refuses account, checkout and ref selectors before admission.
++        for field in ["project", "account", "copy", "source", "destination"] {
++            let request = ui::agent_chat::test_in_app_tool_request(
++                &mut host.app, scope.clone(), true, call(&id, json!({(field):"elsewhere"})),
++            );
++            let approval = (!read).then_some(true);
++            let result = settle_matrix_tool(&mut host, request, approval);
++            assert_eq!(result["result"]["isError"], true, "{id} {field}: {result}");
++            assert_eq!(result["result"]["structuredContent"]["errorDetails"]["code"], "INVALID_REQUEST", "{id} {field}: {result}");
++        }
++    }
++    assert_eq!(host.git_text(&["show-ref"]), refs);
++    assert!(billing.begun.lock().unwrap().is_empty());
++
++    let comment = call("work_item.comment", json!({"id":goal,"text":"Paid and approved once"}));
++    let declined = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment.clone());
++    assert_eq!(
++        settle_matrix_tool(&mut host, declined, Some(false))["result"]["structuredContent"]["errorDetails"]["code"],
++        "APPROVAL_REQUIRED"
++    );
++    assert!(billing.begun.lock().unwrap().is_empty());
++    let paid = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, comment);
++    let result = settle_matrix_tool(&mut host, paid, Some(true));
++    assert_eq!(result["result"]["structuredContent"]["ok"], true, "{result}");
++    let operations = billing.begun.lock().unwrap();
++    assert_eq!(operations.len(), 1);
++    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded]);
++    assert_eq!(billing.store().settlement_intent(&operations[0]).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
++    drop(operations);
++    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
++    assert_eq!(events.iter().filter(|event| serde_json::to_string(event).unwrap().contains("Paid and approved once")).count(), 1);
++
++    // Call every advertised read with its normal arguments through the same lane.
++    for (suffix, _) in rows.into_iter().filter(|(_, read)| *read) {
++        let args = if suffix == "inspect" { json!({"id":goal}) } else { json!({}) };
++        let id = format!("work_item.{suffix}");
++        let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope.clone(), true, call(&id, args));
++        let result = settle_matrix_tool(&mut host, request, None);
++        assert_eq!(result["result"]["structuredContent"]["ok"], true, "{id}: {result}");
++    }
++
++    let operations = billing.begun.lock().unwrap();
++    assert_eq!(operations.len(), 6);
++    assert_eq!(operations.iter().map(|op| op.as_str()).collect::<std::collections::BTreeSet<_>>().len(), 6);
++    assert_eq!(*billing.finalized.lock().unwrap(), [BillingResult::Succeeded; 6]);
++    for operation in operations.iter() {
++        assert_eq!(billing.store().settlement_intent(operation).unwrap(), Some(SettlementIntent::Commit(BillingResult::Succeeded)));
++    }
++}
++
++fn settle_matrix_tool(host: &mut Host, reply: std::sync::mpsc::Receiver<Value>, approval: Option<bool>) -> Value {
++    let deadline = Instant::now() + Duration::from_secs(15);
++    let mut approved = false;
++    loop {
++        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
++            assert!(!approved, "repeated approval");
++            let allow = approval.expect("unexpected approval");
++            assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
++            ui::agent_chat::approve(&mut host.app, id, allow);
++            approved = true;
++        }
++        host.app.logic(&host.ctx);
++        if let Ok(result) = reply.try_recv() {
++            assert_eq!(approved, approval.is_some(), "{result}");
++            return result;
++        }
++        assert!(Instant::now() < deadline, "the Assistant tool did not answer");
++        std::thread::yield_now();
++    }
++}
++
+ #[test]
+ fn window_work_inbox_shared_revision() {
+     let mut host = Host::new("shared-inbox");
+diff --git a/desktop/assets/locales/pending/work-items-window-action.json b/desktop/assets/locales/pending/work-items-window-action.json
+index 41b28a40..0035e455 100644
+--- a/desktop/assets/locales/pending/work-items-window-action.json
++++ b/desktop/assets/locales/pending/work-items-window-action.json
+@@ -13,6 +13,7 @@
+     "ui.window_work_action_integrate_ticket": "Integrate the remaining ticket work before continuing.",
+     "ui.window_work_action_gate_blocked": "Review the goal's remaining requirements in Tickets before continuing.",
+     "ui.window_work_action_requirement_confirmation_required": "A person must confirm at least one requirement in the Tickets panel before the assistant can close or deliver this goal.",
++    "ui.window_work_action_unapproved": "The assistant’s request was not approved. Nothing changed. Ask again if you still want it.",
+     "ui.window_work_action_unapproved_tab_switched": "The assistant's request was not carried out because you switched designs. Nothing changed. Ask again if you still want it.",
+     "ui.window_work_contribution_created_not_opened": "The contribution copy was created, but its design did not open. To try again, open the copy from the contribution list in Tickets.",
+     "ui.window_work_action_save_or_discard": "Save or discard the open design's changes before delivering.",
+@@ -32,6 +33,7 @@
+     "ui.window_work_action_integrate_ticket": "请先整合尚未整合的工单成果，再继续。",
+     "ui.window_work_action_gate_blocked": "请先在零件工单中查看目标尚未满足的要求，再继续。",
+     "ui.window_work_action_requirement_confirmation_required": "必须先由用户在零件工单面板中确认至少一项要求，助手才能关闭或交付此目标。",
++    "ui.window_work_action_unapproved": "助手的请求未获批准。没有发生任何更改。如仍需执行，请重新提出请求。",
+     "ui.window_work_action_unapproved_tab_switched": "因切换了设计，助手的请求未执行。没有发生任何更改。如仍需执行，请重新提出请求。",
+     "ui.window_work_contribution_created_not_opened": "贡献副本已创建，但设计未能打开。可在零件工单的贡献列表中打开该副本并重试。",
+     "ui.window_work_action_save_or_discard": "交付前，请保存或放弃打开的设计中的更改。",
+diff --git a/desktop/crates/mcp/src/backend.rs b/desktop/crates/mcp/src/backend.rs
+index b44bbae5..e3dd035b 100644
+--- a/desktop/crates/mcp/src/backend.rs
++++ b/desktop/crates/mcp/src/backend.rs
+@@ -74,6 +74,12 @@ pub trait Backend {
+     fn begin_tool_call(&mut self, _context: Option<&crate::ToolCallContext>, _helper: Option<&str>) {}
+     /// The request using this context has ended. A backend must not forward it again.
+     fn end_tool_call(&mut self) {}
++
++    /// Extra tools on a host-owned lane. Standalone MCP backends have none.
++    fn host_tools(&self) -> Vec<Value> { Vec::new() }
++
++    /// The host owns authorization and settlement for its own tools.
++    fn call_host_tool(&mut self, _name: &str, _args: &Value) -> Option<Value> { None }
+ }
+ 
+ /// Longest reply line accepted from the app.
+diff --git a/desktop/crates/mcp/src/server.rs b/desktop/crates/mcp/src/server.rs
+index 1aac8eb5..6a7a6556 100644
+--- a/desktop/crates/mcp/src/server.rs
++++ b/desktop/crates/mcp/src/server.rs
+@@ -285,6 +285,7 @@ impl Server {
+                 let tools: Vec<Value> = tool_definitions()
+                     .into_iter()
+                     .filter(|tool| tickets || !tool["name"].as_str().is_some_and(crate::ticket_tools::is_ticket_tool))
++                    .chain(self.backend.host_tools())
+                     .collect();
+                 Ok(json!({"tools": tools}))
+             }
+@@ -299,6 +300,13 @@ impl Server {
+                 if let Some(field) = crate::account::provenance_claim(&args) {
+                     return Ok(crate::account::forged_context_result(field));
+                 }
++                if let Some(result) = self.backend.call_host_tool(name, &args) {
++                    return Ok(json!({
++                        "isError": result["ok"] != true,
++                        "content": [{"type":"text","text":result.to_string()}],
++                        "structuredContent": result,
++                    }));
++                }
+                 check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
+                 if let Some(refusal) = crate::account::held_record_tool(name) {
+                     return Ok(refusal);
+diff --git a/desktop/crates/project/src/command/mod.rs b/desktop/crates/project/src/command/mod.rs
+index 6755b03f..d03a13a9 100644
+--- a/desktop/crates/project/src/command/mod.rs
++++ b/desktop/crates/project/src/command/mod.rs
+@@ -74,8 +74,8 @@ pub enum RecordAccess {
+ /// is missing here is still a write at runtime (deny by default); [`tests::every_record_command_is_classified`]
+ /// fails until a new registry command is classified here.
+ ///
+-/// `work_item.gate` and `work_item.open_decisions` arrive with the Assistant's Work Items branch;
+-/// they read only and are listed early so both guards already agree when they land.
++/// The window-only `work_item.save` and `work_item.start_contribution` names are also classified
++/// here so the generic command doors hold them.
+ pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
+     ("ticket.inspect", RecordAccess::Read),
+     ("ticket.list", RecordAccess::Read),
+@@ -118,7 +118,9 @@ pub const RECORD_COMMANDS: &[(&str, RecordAccess)] = &[
+     ("work_item.recover", RecordAccess::Write),
+     ("work_item.restore", RecordAccess::Write),
+     ("work_item.revert", RecordAccess::Write),
++    ("work_item.save", RecordAccess::Write),
+     ("work_item.set_delivery_target", RecordAccess::Write),
++    ("work_item.start_contribution", RecordAccess::Write),
+ ];
+ 
+ /// The canonical id (or, for an id not in the registry, the trimmed ASCII-case-folded spelling
+@@ -231,7 +233,7 @@ mod tests {
+         }
+         for (id, _) in RECORD_COMMANDS {
+             assert!(
+-                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.gate" | "work_item.open_decisions"),
++                registry().any(|spec| spec.id == *id) || matches!(*id, "work_item.save" | "work_item.start_contribution"),
+                 "RECORD_COMMANDS names an id the registry and the Assistant branch do not: {id}"
+             );
+         }
+diff --git a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+index 90ec44eb..e782771a 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+@@ -195,10 +195,11 @@ struct ChatBackend {
+     helper: Option<String>,
+     /// The ACP worker binds each request to the stamp captured by the owning window.
+     acp_document: Option<DocumentStamp>,
++    work_ready: bool,
+ }
+ 
+ impl ChatBackend {
+-    fn raw_call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
++    fn raw_call(&mut self, method: &str, mut params: Value, work_label: Option<&str>) -> Result<Value, String> {
+         let turn = self.state.current()?;
+         let mut stamped = false;
+         if let Some(stamp) = self.acp_document.as_ref()
+@@ -220,11 +221,12 @@ impl ChatBackend {
+         }
+         let call = self.next_call.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+         let id = format!("bridge:{call}");
++        let title = work_label.map(str::to_owned).unwrap_or_else(|| format!("mcp.{method}"));
+         push_event(
+             &self.events,
+             Event::Tool {
+                 id: id.clone(),
+-                title: Some(format!("mcp.{method}")),
++                title: Some(title.clone()),
+                 kind: Some("bridge".into()),
+                 status: Some(ToolStatus::InProgress),
+                 input: None,
+@@ -244,23 +246,24 @@ impl ChatBackend {
+                 Some((Some(trusted), deadline, now)) => ControlRequest::trusted_bridge_forwarded(method, params, trusted, deadline, now),
+                 // A charged call through an authenticated bridge must have its host context.
+                 // Nothing else may quietly mint a substitute operation.
+-                Some((None, ..)) | None if self.provenance.is_some() => {
+-                    push_event(&self.events, bridge_result(&id, method, false, "not run: this call has no host operation context"));
++                Some((None, ..)) | None if self.provenance.is_some() || work_label.is_some() => {
++                    push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("not run: this call has no host operation context")));
+                     return Err("not run: this call has no host operation context".into());
+                 }
+                 _ => ControlRequest::trusted_bridge(method, params),
+             }
+         };
++        request.dedicated_window_work = work_label.is_some();
+         request.chat_turn = Some(turn.active);
+         if self.tools.send(request).is_err() {
+-            push_event(&self.events, bridge_result(&id, method, false, "the agent chat bridge is closed"));
++            push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the agent chat bridge is closed")));
+             return Err("not run: the agent chat bridge is closed".into());
+         }
+         match reply.recv_timeout(CALL_TIMEOUT) {
+             Ok(value) => {
+                 let ok = value.get("ok").and_then(Value::as_bool) == Some(true);
+-                let text = bounded_json(&value);
+-                push_event(&self.events, bridge_result(&id, method, ok, &text));
++                let text = work_label.is_none().then(|| bounded_json(&value));
++                push_event(&self.events, bridge_result(&id, &title, ok, text.as_deref()));
+                 // INT-1531: the app admitted this request on the stamp given here and answers with
+                 // the design's stamp right after it ran, so the call's next request (the measure
+                 // after a write with `expect`) is bound to the state this call left. A change by
+@@ -275,7 +278,7 @@ impl ChatBackend {
+                 Ok(value)
+             }
+             Err(_) => {
+-                push_event(&self.events, bridge_result(&id, method, false, "the Intcad chat bridge did not answer"));
++                push_event(&self.events, bridge_result(&id, &title, false, work_label.is_none().then_some("the Intcad chat bridge did not answer")));
+                 Err("the Intcad chat bridge did not answer".into())
+             }
+         }
+@@ -325,13 +328,13 @@ fn refused_before_work(raw: &Value, error: &str) -> Option<String> {
+ 
+ impl Backend for ChatBackend {
+     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+-        let raw = self.raw_call(method, params)?;
++        let raw = self.raw_call(method, params, None)?;
+         self.legacy(&raw)
+     }
+ 
+     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
+         solidcraft_mcp::validate_guarded_request(method, &params)?;
+-        let raw = self.raw_call(method, params).map_err(GuardedCallError::CommandFailed)?;
++        let raw = self.raw_call(method, params, None).map_err(GuardedCallError::CommandFailed)?;
+         solidcraft_mcp::decode_guarded_reply(&raw)
+     }
+ 
+@@ -364,6 +367,43 @@ impl Backend for ChatBackend {
+         self.forwarded = None;
+         self.helper = None;
+     }
++
++    fn host_tools(&self) -> Vec<Value> {
++        if self.work_ready && self.provenance.is_some() {
++            crate::work_items_session::dispatch::tool_catalog().collect()
++        } else {
++            Vec::new()
++        }
++    }
++
++    fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
++        if !self.work_ready {
++            return None;
++        }
++        let label = crate::work_items_session::dispatch::tool_label(name)?;
++        let context = self.tool_context(name);
++        self.begin_tool_call(context.as_ref(), None);
++        let result = self.raw_call("engine.execute", json!({"command":name,"params":args}), Some(label));
++        self.end_tool_call();
++        Some(result.unwrap_or_else(|_| json!({
++            "ok":false, "error":"The assistant could not send the request to the window.",
++            "errorDetails":{"code":"WINDOW_UNAVAILABLE"}
++        })))
++    }
++}
++
++#[cfg(feature = "test-support")]
++pub(super) fn test_in_app_server(
++    tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
++    work_ready: bool,
++) -> Server {
++    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
++    state.begin(active);
++    Server::with_forwarded_authority(Box::new(ChatBackend {
++        tools, state, events: Arc::default(), next_call: Arc::default(),
++        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
++        work_ready,
++    }))
+ }
+ 
+ /// Serve one ACP reverse request on a worker. The child supplies only the
+@@ -393,6 +433,7 @@ pub(crate) fn serve_acp_cad(
+         forwarded: None,
+         helper: None,
+         acp_document: Some(document),
++        work_ready: false,
+     };
+     let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
+         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
+@@ -427,6 +468,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
+         forwarded: None,
+         helper: None,
+         acp_document: Some(stamp),
++        work_ready: false,
+     })
+ }
+ 
+@@ -522,6 +564,8 @@ impl HostBridge {
+                 forwarded: None,
+                 helper: None,
+                 acp_document: None,
++                // Plan 3 supplies the native readiness check and human controls.
++                work_ready: false,
+             };
+             let reported = Arc::clone(&error);
+             let close_state = Arc::clone(&state);
+@@ -640,14 +684,14 @@ fn push_event(events: &Mutex<VecDeque<Event>>, event: Event) {
+     }
+ }
+ 
+-fn bridge_result(id: &str, method: &str, ok: bool, output: &str) -> Event {
++fn bridge_result(id: &str, title: &str, ok: bool, output: Option<&str>) -> Event {
+     Event::Tool {
+         id: id.to_owned(),
+-        title: Some(format!("mcp.{method}")),
++        title: Some(title.to_owned()),
+         kind: Some("bridge".into()),
+         status: Some(if ok { ToolStatus::Completed } else { ToolStatus::Failed }),
+         input: None,
+-        output: Some(bounded(output)),
++        output: output.map(bounded),
+     }
+ }
+ 
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index a0ae6fee..f2dd2dbd 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -2848,6 +2848,14 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
+     if allow {
+         hand_over(app, h.req);
+     } else {
++        #[cfg(not(target_arch = "wasm32"))]
++        if h.req.dedicated_window_work && h.req.window_work.is_some() && !crate::control::chat_turn_cancelled(h.req.chat_turn.as_deref()) {
++            let message = trf("ui.window_work_action_unapproved", &[]);
++            let _ = h.req.reply.send(json!({
++                "ok":false, "error":message, "errorDetails":{"code":"APPROVAL_REQUIRED","message":message}
++            }));
++            return;
++        }
+         let mut reply = json!({"ok": false, "error": format!("not run: {why}")});
+         // The held request owns its trusted revocation flag. Metadata only selects the carrier;
+         // declining must neither admit the request nor infer authority from why/the current turn.
+@@ -3042,6 +3050,8 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
+                     crate::control::release_unstarted(app, &mut req);
+                 } else if let Some(save) = save {
+                     crate::control::resume_work_save(app, req, save);
++                } else if req.dedicated_window_work && req.window_work.is_some() {
++                    crate::work_items_session::dispatch::submit(app, req);
+                 } else {
+                     app.control_held.push_back(req);
+                 }
+@@ -3056,6 +3066,10 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
+     }
+ }
+ 
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub use solidcraft_mcp as test_mcp;
++
+ /// Feed one backend request into the real chat pump without starting an external agent.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ #[doc(hidden)]
+@@ -3064,9 +3078,26 @@ pub fn test_pump_work_command(
+     command: &str,
+     params: Value,
+ ) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
++    test_work_turn(app);
++    crate::work_items_session::dispatch::test_ready(app);
++    // The fixture models a ready local window; the pump still attaches its actual chat turn.
++    let (mut req, reply) = ControlRequest::trusted_gui(
++        "engine.execute", json!({"command": command, "params": params}),
++    );
++    req.dedicated_window_work = true;
++    let (send, recv) = std::sync::mpsc::channel();
++    send.send(req).ok().unwrap();
++    app.agent_chat.tools_rx = Some(recv);
++    pump_tools(app);
++    reply
++}
++
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
++    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+     app.agent_chat.turn = Some(Turn {
+         id: 1,
+-        active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
++        active: Arc::clone(&active),
+         start_doc: app.session.doc.clone(),
+         start_undo: app.session.undo.len(),
+         changes: 0,
+@@ -3078,19 +3109,35 @@ pub fn test_pump_work_command(
+         edit_requested: true,
+         label: "Work Items test".into(),
+     });
+-    crate::work_items_session::dispatch::test_ready(app);
+-    // The fixture models a ready local window; the pump still attaches its actual chat turn.
+-    let (mut req, reply) = ControlRequest::trusted_gui(
+-        "engine.execute", json!({"command": command, "params": params}),
+-    );
+-    req.dedicated_window_work = true;
+-    let (send, recv) = std::sync::mpsc::channel();
+-    send.send(req).ok().unwrap();
+-    app.agent_chat.tools_rx = Some(recv);
+-    pump_tools(app);
++    active
++}
++
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_in_app_tool_request(
++    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, ready: bool, request: Value,
++) -> std::sync::mpsc::Receiver<Value> {
++    let active = test_work_turn(app);
++    if ready {
++        crate::work_items_session::dispatch::test_ready(app);
++    }
++    let (tools, queue) = std::sync::mpsc::channel();
++    app.agent_chat.tools_rx = Some(queue);
++    let (send, reply) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let answer = host_bridge::test_in_app_server(tools, active, scope, ready).handle(request);
++        let _ = send.send(answer.expect("the fixture sends a request with an id"));
++    });
+     reply
+ }
+ 
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
++    pump_tools(app);
++    app.agent_chat.held.first().map(|held| held.id)
++}
++
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ #[doc(hidden)]
+ pub fn test_run_work_command(app: &mut SolveApp, ctx: &egui::Context, command: &str, params: Value) -> Value {
+@@ -3183,6 +3230,10 @@ fn pump_tools(app: &mut SolveApp) {
+             continue;
+         }
+         let verdict = match raw {
++            gate::Verdict::Run { change: true }
++                if project_command == Some(true) && req.entry == intcad_entitlement::EntryCategory::GuiBridgeMcp => {
++                    gate::Verdict::Ask(gate::describe(&req.method, &req.params))
++                }
+             gate::Verdict::Ask(_) if mode == agents::Mode::All || always => gate::Verdict::Run { change: true },
+             gate::Verdict::Run { change: true } if mode == agents::Mode::Ask && !always => {
+                 gate::Verdict::Ask(gate::describe(&req.method, &req.params))
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index 6429b769..41155133 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -2873,6 +2873,10 @@ pub(crate) struct WindowWorkCompletion {
+ pub(crate) fn admit_window_work(app: &mut SolveApp, mut req: ControlRequest) -> Option<WindowWorkCompletion> {
+     // A controlled entry must be carried by its original journal owner.
+     if !free_entry(req.entry) && req.bridge_effect.is_none() {
++        if req.entry == EntryCategory::GuiBridgeMcp && req.dedicated_window_work && req.window_work.is_some() {
++            queue_bridge_admission(app, req);
++            return None;
++        }
+         release_unstarted(app, &mut req);
+         let _ = req.reply.send(admission_refusal_json(&Refusal::new(
+             RefusalCode::UnsafeToStart, "This project action does not have a window authorization.",
+diff --git a/desktop/crates/ui-egui/src/execution_guard.rs b/desktop/crates/ui-egui/src/execution_guard.rs
+index 398c1a08..7803e6f0 100644
+--- a/desktop/crates/ui-egui/src/execution_guard.rs
++++ b/desktop/crates/ui-egui/src/execution_guard.rs
+@@ -305,13 +305,19 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
+     }).is_some()
+ }
+ 
+-/// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,
+-/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Reads and
++/// Dedicated Work Items tools and generic record writes require an Intcad account,
++/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Generic reads and
+ /// requests without a chat turn (a person's own panel actions, the control channel) pass.
+ fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
+     if req.chat_turn.is_none() {
+         return Ok(());
+     }
++    #[cfg(not(target_arch = "wasm32"))]
++    if req.dedicated_window_work && !crate::save_job::signed_in_writer(app) {
++        return Err(GuardRefusal::SignInRequired {
++            command: control::execute_command(&req.params).unwrap_or_default().into(),
++        });
++    }
+     match first_record_write(&req.method, &req.params, 0) {
+         Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),
+         _ => Ok(()),
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index b8a648ee..fb712a67 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -25,7 +25,7 @@ pub struct WorkFields(Map<String, Value>);
+ // Keep the request parser and the native result discriminants on the same list. Read/write
+ // authority comes from the project's command table, independently of the allowed fields here.
+ macro_rules! work_actions {
+-    ($($kind:ident => $id:literal [$($field:literal),*]),+ $(,)?) => {
++    ($($kind:ident => $id:literal [$($required:literal),*] [$($optional:literal),*]),+ $(,)?) => {
+         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+         enum Kind { $($kind),+ }
+ 
+@@ -34,6 +34,8 @@ macro_rules! work_actions {
+         pub enum WorkAction { $($kind(WorkFields)),+ }
+ 
+         impl Kind {
++            const ALL: &'static [Self] = &[$(Self::$kind),+];
++
+             fn from_command(command: &str) -> Option<Self> {
+                 match command.trim().to_ascii_lowercase().as_str() {
+                     $(concat!("work_item.", $id) => Some(Self::$kind),)+
+@@ -48,9 +50,11 @@ macro_rules! work_actions {
+             }
+ 
+             fn parse(self, input: &Value) -> Result<WorkAction, WorkFailure> {
+-                match self {
+-                    $(Self::$kind => fields(input, &[$($field),*]).map(WorkAction::$kind),)+
+-                }
++                match self { $(Self::$kind => fields(input, &[$($required,)* $($optional),*]).map(WorkAction::$kind),)+ }
++            }
++
++            fn fields(self) -> (&'static [&'static str], &'static [&'static str]) {
++                match self { $(Self::$kind => (&[$($required),*], &[$($optional),*]),)+ }
+             }
+         }
+ 
+@@ -71,24 +75,74 @@ macro_rules! work_actions {
+ }
+ 
+ work_actions! {
+-    List => "list" [],
+-    Inspect => "inspect" ["id"],
+-    History => "history" ["item"],
+-    Gate => "gate" [],
+-    OpenDecisions => "open_decisions" [],
+-    Create => "create" ["kind", "title", "key", "description", "links", "requirement", "decision"],
+-    Comment => "comment" ["id", "text", "action"],
+-    Edit => "edit" ["id", "title", "description", "links", "requirement", "decision", "seen", "why"],
+-    LinkRequirement => "link_requirement" ["requirement", "seen"],
+-    OpenDecision => "open_decision" ["title", "description", "resolves", "alternatives"],
+-    Check => "check" ["item", "inputs", "paths", "revision", "requirements", "result", "measured", "uncovered", "action"],
+-    Integrate => "integrate" ["item"],
+-    IntegratePublish => "integrate_publish" [],
+-    IntegrateCancel => "integrate_cancel" [],
+-    CloseGoal => "close_goal" [],
+-    DeliverGoal => "deliver_goal" [],
+-    Save => "save" [],
+-    StartContribution => "start_contribution" ["item"],
++    List => "list" [] [],
++    Inspect => "inspect" ["id"] [],
++    History => "history" [] ["item"],
++    Gate => "gate" [] [],
++    OpenDecisions => "open_decisions" [] [],
++    Create => "create" ["kind", "title"] ["key", "description", "links", "requirement", "decision"],
++    Comment => "comment" ["id", "text"] ["action"],
++    Edit => "edit" ["id", "seen"] ["title", "description", "links", "requirement", "decision", "why"],
++    LinkRequirement => "link_requirement" ["requirement", "seen"] [],
++    OpenDecision => "open_decision" ["title", "resolves", "alternatives"] ["description"],
++    Check => "check" ["item", "result"] ["inputs", "paths", "requirements", "measured", "uncovered", "action"],
++    Integrate => "integrate" [] ["item"],
++    IntegratePublish => "integrate_publish" [] [],
++    IntegrateCancel => "integrate_cancel" [] [],
++    CloseGoal => "close_goal" [] [],
++    DeliverGoal => "deliver_goal" [] [],
++    Save => "save" [] [],
++    StartContribution => "start_contribution" [] ["item"],
++}
++
++#[derive(PartialEq, Eq)]
++enum ToolEffect { Read, ProjectWrite, Save, StartCopy }
++
++impl Kind {
++    fn effect(self) -> ToolEffect {
++        match self {
++            Self::Save => ToolEffect::Save,
++            Self::StartContribution => ToolEffect::StartCopy,
++            _ if command::record_access(self.command()).is_some_and(|(_, access)| access == RecordAccess::Read) => ToolEffect::Read,
++            _ => ToolEffect::ProjectWrite,
++        }
++    }
++
++    fn label(self) -> &'static str {
++        match self.effect() {
++            ToolEffect::Save => "Save the active design to the project",
++            ToolEffect::StartCopy => "Open a contribution copy in the window",
++            _ => command::find(self.command()).expect("the named tool is a registered project command").label,
++        }
++    }
++
++    fn property(self, field: &str) -> Value {
++        match field {
++            "kind" => json!({"type":"string", "enum":["goal","ticket","requirement","decision"]}),
++            "result" => json!({"type":"string", "enum":["pass","miss","not_checked","manual"]}),
++            "links" | "alternatives" => json!({"type":"array","items":{"type":"object"}}),
++            "paths" | "requirements" | "resolves" | "uncovered" => json!({"type":"array","items":{"type":"string"}}),
++            "requirement" if self != Self::LinkRequirement => json!({"type":"object"}),
++            "decision" | "inputs" => json!({"type":"object"}),
++            "measured" => json!({"type":"number"}),
++            _ => json!({"type":"string"}),
++        }
++    }
++}
++
++pub(crate) fn tool_catalog() -> impl Iterator<Item = Value> {
++    Kind::ALL.iter().copied().map(|kind| {
++        let (required, optional) = kind.fields();
++        let properties: Map<String, Value> = required.iter().chain(optional).map(|field|
++            ((*field).into(), kind.property(field))).collect();
++        json!({"name":kind.command(), "description":kind.label(),
++            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
++            "annotations":{"readOnlyHint":kind.effect() == ToolEffect::Read}})
++    })
++}
++
++pub(crate) fn tool_label(command: &str) -> Option<&'static str> {
++    Kind::from_command(command).filter(|kind| kind.command() == command).map(Kind::label)
+ }
+ 
+ fn fields(input: &Value, allowed: &[&str]) -> Result<WorkFields, WorkFailure> {
+@@ -109,7 +163,7 @@ impl WorkAction {
+     }
+ 
+     fn writes(&self) -> bool {
+-        command::record_write(self.kind().command()).is_some()
++        self.kind().effect() != ToolEffect::Read
+     }
+ }
+ 
+@@ -247,8 +301,7 @@ pub(crate) fn test_ready(app: &mut SolveApp) {
+ }
+ 
+ pub(crate) fn recognized(command: &str) -> Option<bool> {
+-    Kind::from_command(command)?;
+-    Some(command::record_access(command)?.1 == RecordAccess::Write)
++    Kind::from_command(command).map(|kind| kind.effect() != ToolEffect::Read)
+ }
+ 
+ /// Capture the lease before an approval can outlive the context that displayed it.
+@@ -356,7 +409,7 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+         control::execute_command(&req.params).unwrap_or_default(),
+         req.params.get("params").unwrap_or(&Value::Null),
+     );
+-    let (lease, action, phase_destination) = match captured.and_then(|pending| {
++    let (pending, action) = match captured.and_then(|pending| {
+         let action = action?;
+         if app.quit_requested || app.docs.quitting.is_some() {
+             return Err(WorkFailure::new(Reason::Busy));
+@@ -366,7 +419,8 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+         {
+             return Err(WorkFailure::new(Reason::Changed));
+         }
+-        Ok((pending.lease, action, pending.phase_destination))
++        check_save_lease(app, &pending.lease).map_err(|_| WorkFailure::new(Reason::Changed))?;
++        Ok((pending, action))
+     }) {
+         Ok(parts) => parts,
+         Err(error) => {
+@@ -377,9 +431,14 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+     };
+     if action.kind() == Kind::Save {
+         req.params = json!({"command":"file.save","params":{}});
+-        control::start_work_save(app, req, lease);
++        control::start_work_save(app, req, pending.lease);
+         return;
+     }
++    let lease = pending.lease.clone();
++    let phase_destination = pending.phase_destination.clone();
++    if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp {
++        req.window_work = Some(Ok(pending));
++    }
+     let turn = req.chat_turn.clone();
+     let Some(reply) = control::admit_window_work(app, req) else {
+         return;
+@@ -675,6 +734,10 @@ fn execute(
+         Kind::LinkRequirement => {
+             params.insert("goal".into(), json!(goal));
+         }
++        Kind::Check if params.contains_key("paths") => {
++            let branch = lease.branch().ok_or_else(|| WorkFailure::new(Reason::Changed))?;
++            params.insert("revision".into(), json!(format!("refs/heads/{branch}")));
++        }
+         Kind::Create if params.get("kind").and_then(Value::as_str) == Some("goal") => {
+             if phase_destination.as_deref() != Some(goal_destination()?.as_str()) {
+                 return Err(WorkFailure::new(Reason::Changed));

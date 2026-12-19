@@ -1,0 +1,40 @@
+--- a/f4-browser.mjs
++++ b/f4-browser.mjs
+@@ -13,7 +13,7 @@
+ const locales = resolve(dist, '../../../assets/locales/pending');
+ const catalogFiles = ['work-items-shell.json', 'work-items-project.json', 'work-items-definition.json', 'work-items-history.json',
+   'work-items-goal.json', 'work-items-snapshot.json', 'work-items-read-only.json', 'work-items-record.json', 'work-items-errors.json',
+-  'work-items-copy.json', 'work-items-contribution.json', 'work-items-requirement.json', 'work-items-signed-out.json'];
++  'work-items-copy.json', 'work-items-contribution.json', 'work-items-requirement.json', 'work-items-signed-out.json', 'work-items-guards.json'];
+ const catalogs = await Promise.all(catalogFiles.map(async file =>
+   JSON.parse(await readFile(resolve(locales, file), 'utf8').catch(() => '{"en":{},"zh":{}}'))));
+ const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) =>
+@@ -130,8 +130,8 @@
+ 
+     await verify('C3: a refusal before any write at an open task shows no Recover and no usable Publish', async () => {
+       const context = '32';
+-      const error = failure('incomplete', 'This may have been only partly done.', 'Use Recover to check before trying again.',
+-        'switch off the task branch before publishing from Tickets', 'recover');
++      const error = { ...failure('refused', strings.workItemsPublishOpenTask, '',
++        'switch off the task branch before publishing from Tickets', 'none'), refusal: 'publish_open_task' };
+       await push({ workItemsContext: context, workItems: snapshot({ context,
+         checkout: checkout(taskRef, { kind: 'task', contribution: null, label: null }), comparison: comparison(), comparisonError: error }) });
+       await page.getByRole('heading', { name: strings.workItemsCompare, exact: true }).waitFor();
+@@ -211,7 +211,7 @@
+     await verify('C5: the requirement form keeps Submit disabled after a missed receipt until the page reads the goal again', async () => {
+       const context = '36';
+       const goal = { ...goalDetail };
+-      const state = () => ({ workItemsContext: context, workItems: snapshot({ context, detail: goal, checkout: checkout(aliceRef) }) });
++      const state = (readVersion = 1) => ({ workItemsContext: context, workItems: snapshot({ context, readVersion, detail: goal, checkout: checkout(aliceRef) }) });
+       await push(state());
+       await button(strings.workItemsRequirementAdd).click();
+       await page.getByRole('textbox', { name: strings.workItemsRequirementTitle, exact: true }).fill('Volume bound');
+@@ -223,6 +223,8 @@
+       const submit = button(strings.workItemsRequirementCreate);
+       assert.equal(await submit.isDisabled(), true, 'Do not submit again while the receipt is missing');
+       await push(state());
++      assert.equal(await submit.isDisabled(), true, 'an unrelated state push cannot settle the missing receipt');
++      await push(state(2));
+       assert.equal(await submit.isEnabled(), true, 'a later read of the same goal version allows the draft to be sent again');
+       assert.equal(await text(strings.workItemsRequirementUncertain).count(), 0, 'the uncertain notice is settled');
+     });

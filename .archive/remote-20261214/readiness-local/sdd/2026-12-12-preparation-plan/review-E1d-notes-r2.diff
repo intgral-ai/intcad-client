@@ -1,0 +1,258 @@
+# Review package: ca05233..10966b8
+
+## Commits
+10966b8 Refresh v0.1.4 claims for reviewed account, setup and Tickets fixes
+
+## Files changed
+ release-prep/v0.1.4/distribution-record.md | 18 ++++---
+ release-prep/v0.1.4/release-notes.md       | 83 ++++++++++++++++++------------
+ 2 files changed, 60 insertions(+), 41 deletions(-)
+
+## Diff
+diff --git a/release-prep/v0.1.4/distribution-record.md b/release-prep/v0.1.4/distribution-record.md
+index 85f2014..6ede9c9 100644
+--- a/release-prep/v0.1.4/distribution-record.md
++++ b/release-prep/v0.1.4/distribution-record.md
+@@ -17,27 +17,27 @@ approval, as described in
+ For the proposed user-facing text and its claim status, see the
+ [draft release notes](release-notes.md).
+ 
+ ## Gate summary
+ 
+ The following table summarizes each publication gate. If any gate fails,
+ the public release stays unchanged.
+ 
+ | Gate | Required before publication | Observed on 12 December 2026 | Status |
+ | --- | --- | --- | --- |
+-| Candidate source | The protected policy selects the reviewed joint candidate | The policy selects the earlier candidate `acfca17`, not `develop`. Unreviewed local integration snapshots exist, but no snapshot built from reviewed inputs exists yet. | `BLOCKED` |
++| Candidate source | The protected policy selects the reviewed joint candidate | The policy selects the earlier candidate `acfca17`, not `develop`. No snapshot built from reviewed inputs exists yet; one is being built locally. | `BLOCKED` |
+ | Engine and Platform evidence | Current Platform evidence for the Engine that the candidate consumes | Unexpired evidence covers Engine `e8c576e` only. `develop` consumes `bf8988d`. | `BLOCKED` |
+ | Packaging switch | Enabled by an approved change | `enabled: false` | `BLOCKED` |
+ | Packaging approval environment | `intcad-linux-tarball-approval` exists with required reviewers | Absent; the environments API returns only `production` and `staging` | `BLOCKED` |
+ | Private package checks | 8 of 8 pass on one protected three-platform run | 0 of 8 packages built; packaging is disabled | `BLOCKED` |
+ | Account build inputs | Trusted account configuration injected into protected builds | Not injected; the protected build workflow sets none of the account build variables | `BLOCKED` |
+-| Joint acceptance | Every case in [Joint acceptance](2026-12-12-readiness-design.md#joint-acceptance) passes on the candidate | No snapshot built from reviewed inputs exists yet; local smoke runs only | `NOT_RUN` |
++| Joint acceptance | Every case in [Joint acceptance](2026-12-12-readiness-design.md#joint-acceptance) passes on the candidate | No snapshot built from reviewed inputs exists yet; one is being built locally. Local smoke runs only. | `NOT_RUN` |
+ | Updater compatibility | Upgrade from v0.1.3 verified on the packaged candidate | Not attempted; no package can be built while packaging is disabled | `BLOCKED` |
+ | Release notes | Every claim `PASS` | No claim is `PASS` | `BLOCKED` |
+ | Publication | Separate approval, then a release with tag, assets, and signed checksums | Latest public release is `v0.1.3` | `NOT_RUN` |
+ 
+ ## Protected build policy
+ 
+ [The protected policy at Client `main` `e74d528`](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/scripts/desktop_build_policy.py)
+ admits one source, as listed in the following table.
+ 
+ | Input | Pinned value |
+@@ -74,54 +74,58 @@ can't admit even the `acfca17` candidate without new Platform evidence.
+ 
+ ## Packaging and approval environment
+ 
+ At `e74d528`,
+ [`linux_tarball_policy.json`](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/release-drafts/linux_tarball_policy.json)
+ sets `"enabled": false` and names the environment
+ `intcad-linux-tarball-approval`. In
+ [`desktop-build.yml`, the packaging switch job and the Linux tarball job](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/workflows/desktop-build.yml#L926-L975)
+ run the tarball job only when the switch is on; the
+ [Windows native package payload upload](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/workflows/desktop-build.yml#L586-L604)
+-has the same condition. On 12 December 2026, the GitHub environments API for
++has the same condition, and the
++[macOS job reuses that step](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/workflows/desktop-build.yml#L671).
++On 12 December 2026, the GitHub environments API for
+ the Client repository returned only `production` and `staging`. No package
+ has been built: 0 of the 8 private package checks have run.
+ 
+ ## Account build inputs
+ 
+ The desktop reads its account configuration at build time from
+ `INTCAD_WORKOS_PUBLIC_CLIENT_ID`, `INTCAD_AUTHKIT_VERIFICATION_ORIGIN`, and
+ `INTCAD_PRODUCT_HTTPS_ORIGIN`
+ ([`account.rs` at `0c62231`](https://github.com/intgral-ai/intcad-client/blob/0c62231b0cfdf8442292baa37df50bf4f1a615cd/desktop/apps/solidcraft/src/account.rs#L366-L368)).
+ [`desktop-build.yml` at `e74d528`](https://github.com/intgral-ai/intcad-client/blob/e74d5282077dbfd24fe8c51fe0bc902bbe18dfed/.github/workflows/desktop-build.yml)
+ sets none of these variables, and no other file under `.github/` at that
+ revision references them. Protected builds therefore don't receive account
+ build inputs. The local smoke runs below used either no
+ account configuration or synthetic account origins; neither is a trusted
+ build input.
+ 
+ ## Local smoke evidence (non-qualifying)
+ 
+ The first three runs used local builds of Client `develop` at `0c62231` with
+-a clean working tree. The fourth used the unreviewed local fix `9661689` for
+-[#164](https://github.com/intgral-ai/intcad-client/issues/164), which has a
+-review round open. They aren't protected builds, don't use trusted account
++a clean working tree. The fourth used `9661689`, an ancestor of the reviewed
++[#164](https://github.com/intgral-ai/intcad-client/issues/164) fix in draft
++[Client PR #175](https://github.com/intgral-ai/intcad-client/pull/175)
++(head `f54e4c2`, which doesn't change the presentation tested). They aren't
++protected builds, don't use trusted account
+ inputs, don't test the joint candidate, and didn't sign in to a real account.
+ They don't qualify any package. Screenshots and logs stay with the preparer's
+ private evidence; local run IDs are listed for lookup. Step numbers refer to
+ the local desktop acceptance script.
+ 
+ | Platform and package | Build configuration | SHA-256 | Observed | Status by step |
+ | --- | --- | --- | --- | --- |
+ | Linux, direct binary | No account configuration | `d38819060529037cab93c9ecb9d4fe10f1e5440493e4dcb35c94632b9d9ea91d` | The app starts. The title bar has no account entry. The `ui.documents` check returns `AuthUnavailable`. The minimum window width is 960 px; smaller widths weren't verified. Run `20261212T204442Z`. | Steps 3–8 `BLOCKED`; result of steps 1–2 not recorded |
+ | Linux, direct binary | Synthetic account origins; secure storage inaccessible | `aa4de85b6aa324eafe6b4814b472d5d6a69e6fde4ccae439dcd057ab34f22ead` | No account entry at 960, 1100, 1440, or 1600 px. Requests for 700 and 800 px stayed at 960 px. The host log says the sign-out state couldn't be read. Run `20261212T211739Z`. | Account entry `FAIL` ([#164](https://github.com/intgral-ai/intcad-client/issues/164)) |
+ | Windows, GUI-only MSI | Synthetic offline account | MSI `e651251ff7c6e8dabcca39564c3e299a84bed9e87ea20ef91f2106f1dbd51e0a`; `intcad.exe` `5853ad52fafda54e38531e5e7b14e5cb24b1fdbd17be76440aec59834463919d` | The account panel opens and closes from the title bar at 1024×720. Run `20261212T205530Z`. | Steps 1–2 `PASS`; steps 3–8 `BLOCKED` |
+-| Linux, direct binary, fix `9661689` | Configured build with synthetic offline values; secure storage unreadable | `4c0f999618fb614ba807ac154c2add70e2eb88eb02141edabc61fd45b12681fd` | At 1600, 1440, 1100, and 960 px, the Account entry opens a read-only panel with no sign-in control. The 960×600 minimum window size prevented 800 and 700 px. | Read-only panel passed at four widths; 800 and 700 px `BLOCKED`. Candidate evidence only; the fix is unreviewed. |
++| Linux, direct binary, fix `9661689` | Configured build with synthetic offline values; secure storage unreadable | `4c0f999618fb614ba807ac154c2add70e2eb88eb02141edabc61fd45b12681fd` | At 1600, 1440, 1100, and 960 px, the Account entry opens a read-only panel with no sign-in control. The 960×600 minimum window size prevented 800 and 700 px. Run `20261212T214456Z`. | Steps 1–2 `PASS`; steps 3–8 `BLOCKED` (`AuthUnavailable`). Read-only panel passed at four widths; 800 and 700 px `BLOCKED`. |
+ 
+ Real staging upgrade, sign-in, and credit settlement are `BLOCKED` on both
+ platforms: the requester permitted offline checks only. A local staging
+ MSI pair can reproduce an upgrade symptom but can't qualify the formal
+ installer.
+ 
+ ## Release identity
+ 
+ The following items don't exist yet. Fill them in from the published release
+ only:
+diff --git a/release-prep/v0.1.4/release-notes.md b/release-prep/v0.1.4/release-notes.md
+index 790dc21..6b80bdd 100644
+--- a/release-prep/v0.1.4/release-notes.md
++++ b/release-prep/v0.1.4/release-notes.md
+@@ -32,25 +32,26 @@ reword every item whose claim is not `PASS`, then remove the IDs.
+ > #### Account
+ >
+ > - **One account button.** The account button in the title bar opens your
+ >   account panel. You sign in, sign out, switch accounts, and recover from
+ >   sign-in problems in that panel. [RN-01]
+ > - **Sign in with one press.** Select **Sign in with browser**. Your browser
+ >   opens a sign-in page that already shows your code. Check that the code
+ >   matches the code in the panel, then confirm. [RN-02]
+ > - **Email and credits.** When you're signed in, the account panel shows
+ >   your email address and your available credits. [RN-03]
+-> - **Secure storage problems.** If IntCAD can't read your saved sign-in from
+->   your computer's secure storage, the account panel explains this and
+->   suggests what to try, such as unlocking the storage or closing another
+->   copy of IntCAD. The explanation doesn't sign you in or out and doesn't
+->   change your saved sign-in. [RN-04]
++> - **Secure storage problems.** If IntCAD can't read your computer's secure
++>   account storage, the **Account** entry stays in the title bar. Its panel
++>   explains the problem and suggests unlocking your system's credential
++>   store or closing other IntCAD windows, then restarting IntCAD. In this
++>   state, the panel offers no sign-in or account actions and doesn't change
++>   your saved sign-in. [RN-04]
+ >
+ > #### Work Items
+ >
+ > Work Items records goals, tickets, requirements, decisions, and comments
+ > as files in your project's Git history.
+ >
+ > - **Track work with the design.** Open Work Items beside the CAD editor to
+ >   create goals and tickets, add requirements, and comment. Each finished
+ >   action is recorded as a version of the project. [RN-05]
+ > - **Combine work and deliver it.** Compare two people's copies of a design,
+@@ -59,69 +60,83 @@ reword every item whose claim is not `PASS`, then remove the IDs.
+ >   design. You can undo a delivery or restore a single file. [RN-06]
+ > - **Hand a goal to the assistant.** Describe the outcome you want. The
+ >   assistant works on the goal in the conversation and stops to ask you when
+ >   it needs a decision or a confirmation. Only you can confirm requirements,
+ >   choose between alternatives, and accept exceptions. [RN-07]
+ > - **Goal panel.** The sidebar groups work by goal and shows requests for
+ >   you first. Each goal shows its progress, what needs your attention, and
+ >   one next action. [RN-08]
+ > - **Git requirements.** Work Items uses the Git installed on your
+ >   computer: version 2.26 or later. Some actions, such as creating items,
+->   need 2.34 or later. On Windows, if IntCAD can't find Git, it explains how
+->   to install Git for Windows, make it available on `PATH`, and restart
+->   IntCAD. It offers a link to the official download page. IntCAD doesn't
+->   install Git for you. [RN-09]
++>   need 2.34 or later. When you create a project, the **New Project** dialog
++>   checks Git: [RN-09]
++>   - If Git isn't installed, the dialog explains how to install it, make it
++>     available on `PATH`, and restart IntCAD. On Windows, it also offers a
++>     link to the Git for Windows download page, which opens only when you
++>     select it. IntCAD doesn't install Git for you.
++>   - If Git is older than 2.26, the dialog shows the installed version and
++>     how to upgrade. You can't confirm the new project until Git is
++>     upgraded, so nothing is written.
+ > - **Project setup errors.** If creating a project fails, the
+ >   **New Project** dialog explains what happened and what to do next, in
+->   English and Chinese. It keeps the folder and identity that you entered.
+->   Technical details are collapsed and can be copied. If IntCAD can't tell
+->   whether setup finished, it reads the project again before it lets you
+->   retry. [RN-10]
+-> - **Tickets shown by default.** On a new installation, and when you
+->   haven't saved a preference, **Tickets** appears in the right rail. If you
+->   turned off **Show Tickets in the right rail**, it stays off. Showing
+->   **Tickets** doesn't open its panel and doesn't show a rail that you hid.
+->   [RN-11]
+-> - **Permissions don't change.** Showing **Tickets** in the right rail
+->   doesn't change what you or the assistant can record. [RN-12]
++>   English and Chinese. It keeps the folder, name, and email that you
++>   entered. The raw error is in a collapsed **Technical details** section
++>   that you can copy. If a failed confirmation might have written data,
++>   IntCAD doesn't write again until you select **Read the project again**.
++>   [RN-10]
++> - **Tickets shown by default.** **Show Tickets in the right rail** is on
++>   by default. On a new installation, and when no preference is saved,
++>   **Tickets** appears in the right rail. If you turned the setting off, it
++>   stays off. Showing **Tickets** doesn't open its panel and doesn't show a
++>   rail that you hid. [RN-11]
++> - **Assistant changes need sign-in.** The in-app Assistant can change
++>   tickets, goals, or Work Items only while you're signed in to IntCAD.
++>   Reading them doesn't need sign-in: with **Tickets** on, the Assistant can
++>   read ticket state while you're signed out, but it can't change them.
++>   [RN-12]
+ >
+ > #### Known limitations
+ >
+-> - If an earlier build saved **Show Tickets in the right rail** as off,
+->   IntCAD can't tell that setting apart from your own choice, so **Tickets**
+->   stays hidden. To show it, go to **Preferences** > **Layout** and turn on
++> - Earlier versions of IntCAD saved **Show Tickets in the right rail** as off
++>   in every preference file, and IntCAD can't tell that value apart from
++>   your own choice. If an earlier version saved your preferences,
++>   **Tickets** stays hidden after you upgrade. To show it, go to
++>   **Preferences** > **Layout** and turn on
+ >   **Show Tickets in the right rail**. [RN-13]
+ 
+ ## Reviewer table
+ 
+ The following table maps each claim to its source, the evidence that
+ publication still requires, and its status on 12 December 2026. A claim that
+ is not `PASS` must be removed or reworded before publication. "Joint
+ candidate" means the combined local snapshot defined in
+ [Joint acceptance](2026-12-12-readiness-design.md#joint-acceptance), built
+-from reviewed inputs. Unreviewed local integration snapshots exist, but no
+-snapshot built from reviewed inputs exists yet.
++from reviewed inputs. No snapshot built from reviewed inputs exists yet; one
++is being built locally. The reviewed fixes are unmerged draft Client PRs, so
++every claim that depends on them stays `BLOCKED` until that snapshot passes
++real-window acceptance.
+ 
+ | ID | Claim | Source | Evidence still required | Status |
+ | --- | --- | --- | --- | --- |
+-| RN-01 | One title-bar account button and panel | [#139](https://github.com/intgral-ai/intcad-client/issues/139), [PR #149](https://github.com/intgral-ai/intcad-client/pull/149) (merged), `develop` `0c62231` | Joint candidate in real Linux and Windows windows at 1600, 1100, 800, and 700 px, with actual widths recorded; Linux with unavailable storage; macOS owner check ([#72](https://github.com/intgral-ai/intcad-client/issues/72)) | `FAIL`: on Linux at `0c62231` with account configuration and inaccessible storage, the entry is absent at every width tried. Windows GUI-only MSI with a synthetic offline account: open and close `PASS` at 1024×720. Context, not a pass for this claim: on the unreviewed local fix `9661689`, the entry is present at 1600, 1440, 1100, and 960 px (see RN-04). See [local smoke evidence](distribution-record.md#local-smoke-evidence-non-qualifying). |
++| RN-01 | One title-bar account button and panel | [#139](https://github.com/intgral-ai/intcad-client/issues/139), [PR #149](https://github.com/intgral-ai/intcad-client/pull/149) (merged), `develop` `0c62231` | Joint candidate in real Linux and Windows windows at 1600, 1100, 800, and 700 px, with actual widths recorded; Linux with unavailable storage; macOS owner check ([#72](https://github.com/intgral-ai/intcad-client/issues/72)) | `FAIL`: on Linux at `0c62231` with account configuration and inaccessible storage, the entry is absent at every width tried. Windows GUI-only MSI with a synthetic offline account: open and close `PASS` at 1024×720. Context, not a pass for this claim: the reviewed fix in draft [Client PR #175](https://github.com/intgral-ai/intcad-client/pull/175) keeps the entry, and a Linux window at its ancestor `9661689` showed it at 1600, 1440, 1100, and 960 px (see RN-04). See [local smoke evidence](distribution-record.md#local-smoke-evidence-non-qualifying). |
+ | RN-02 | Browser sign-in in one press | [#140](https://github.com/intgral-ai/intcad-client/issues/140), [PR #152](https://github.com/intgral-ai/intcad-client/pull/152) (merged), `develop` `0c62231` | Real sign-in with approved staging inputs on the joint candidate, Linux and Windows; macOS owner check | `BLOCKED`: real sign-in is not permitted in local preparation; no approved staging inputs |
+ | RN-03 | Signed-in email and available credits | [PR #147](https://github.com/intgral-ai/intcad-client/pull/147) (merged), `develop` `0c62231` | Signed-in staging account on the joint candidate, Linux and Windows | `BLOCKED`: as RN-02 |
+-| RN-04 | Read-only explanation when a configured build can't use secure storage | [#164](https://github.com/intgral-ai/intcad-client/issues/164); local fix `9661689` on `0c62231`, not pushed | Reviewed fix; real Linux window with locked or unavailable storage that shows the explanation and grants no new authority; wording checked against the fix | `BLOCKED`: at `0c62231` the entry is absent and only the host log names the cause. `9661689` passed its unit checks, but review found one important issue (malformed build values can be reported as a storage failure), and a review round is still open. A real Linux window check on the unreviewed `9661689` (configured build, unreadable storage, synthetic offline values) passed at 1600, 1440, 1100, and 960 px: the Account entry opens a read-only panel with no sign-in control. 800 and 700 px were blocked by the 960×600 minimum window size. Direct-binary SHA-256 `4c0f999618fb614ba807ac154c2add70e2eb88eb02141edabc61fd45b12681fd`. |
++| RN-04 | Read-only explanation when a configured build can't use secure storage | [#164](https://github.com/intgral-ai/intcad-client/issues/164); reviewed draft [Client PR #175](https://github.com/intgral-ai/intcad-client/pull/175) → `develop`, head `f54e4c2` | Reviewed snapshot that includes #175; real Linux window on it with locked or unavailable storage; Windows and macOS windows; #175 merged | `BLOCKED`: no snapshot built from reviewed inputs. At `0c62231` the entry is absent and only the host log names the cause. #175 passed review and the "Client change L1" check; it also stops a malformed build client ID from being reported as a storage failure. A real Linux window run at its ancestor `9661689` (run `20261212T214456Z`; configured build, unreadable storage, synthetic offline values; direct-binary SHA-256 `4c0f999618fb614ba807ac154c2add70e2eb88eb02141edabc61fd45b12681fd`) showed the Account entry opening a read-only panel with no sign-in control at 1600, 1440, 1100, and 960 px. 800 and 700 px were blocked by the 960×600 minimum window size. Acceptance steps 1–2 `PASS`, 3–8 `BLOCKED` (`AuthUnavailable`). `f54e4c2` doesn't change that presentation. Windows and macOS `NOT_RUN`. |
+ | RN-05 | Create items, comment, and record each action as a version | Draft [PR #101](https://github.com/intgral-ai/intcad-client/pull/101) at `76ad7a9`; draft [PR #145](https://github.com/intgral-ai/intcad-client/pull/145) at `298e46a` | Engineering cases 1–5 on the joint candidate in Linux and Windows windows; both PRs merged. While [#159](https://github.com/intgral-ai/intcad-client/issues/159) (Files panel additions and deletions) stays deferred, narrow "each finished action" | `FAIL`: [Linux binaries, `b591a09`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7638839686), case 4 (adding and deleting files) `FAIL`. Neither PR is merged. |
+ | RN-06 | Combine contributions, deliver, undo, restore one file | Draft PR #101 at `76ad7a9`; draft PR #145 at `298e46a`; [#172](https://github.com/intgral-ai/intcad-client/issues/172) | Cases 6–11 on Linux and Windows; two-project reload test for #172 | `FAIL`: [Windows 11 MSI, `298e46a`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7648828170), case 8 `FAIL` on repeat, case 11 `FAIL`, one-file restore `BLOCKED`. #172 is open. |
+ | RN-07 | Hand a goal to the assistant | `feat/work-items-agent-first` at `f405cce` (interim input); [#154](https://github.com/intgral-ai/intcad-client/issues/154), [#158](https://github.com/intgral-ai/intcad-client/issues/158) | #154 and #158 resolved; assistant cases 1–7 in real Linux and Windows windows | `BLOCKED`: feature incomplete; [assistant writes remain disabled](https://github.com/intgral-ai/intcad-client/issues/154#issuecomment-7651428171) at `f405cce`. Real-window cases `NOT_RUN`. |
+ | RN-08 | Goal panel grouped by goal, requests first | [Work from the goal panel at `cc6b558`](https://github.com/intgral-ai/intcad-doc/blob/cc6b5583e9a0403de261fc9730c82905ef599da6/docs/future/work-items.md#work-from-the-goal-panel), marked "Approved 12 December 2026" | Built panel; independent UX acceptance on Linux and Windows | `BLOCKED`: no reviewed input contains the panel |
+-| RN-09 | Git version requirements and Git for Windows guidance | [#163](https://github.com/intgral-ai/intcad-client/issues/163); floors inspected at `298e46a` (2.26 for every entry point, 2.34 for recording definitions); task C1 | Reviewed C1 fix; missing-Git case on Windows in English and Chinese, with the link and PATH instructions | `BLOCKED`: fix not yet implemented. Git for Windows 2.56.1.2 was installed by hand for an earlier Windows run ([#163](https://github.com/intgral-ai/intcad-client/issues/163)); that run is not evidence for this guidance. |
+-| RN-10 | Plain-language project setup errors | [#170](https://github.com/intgral-ai/intcad-client/issues/170); task C1 on `298e46a` | Missing Git, missing identity, interrupted confirmation, readback, and retry, in English and Chinese, on Linux and Windows | `BLOCKED`: fix not yet implemented |
+-| RN-11 | **Tickets** shown in the right rail on fresh installs and when no preference is saved; explicit choice kept | Task D1 on `298e46a`; [design behavior 5](2026-12-12-readiness-design.md#expected-behavior) | Reviewed D1 fix; preference tests for missing, true, false, layout reset, hidden rail, and forced-off editor; real-window fresh install; UI label confirmed at the D1 revision | `BLOCKED`: fix not yet implemented; at `298e46a` the stored default is off |
+-| RN-12 | Visibility doesn't grant write access | Design behavior 5; assistant write hold at `298e46a` | On the joint candidate with **Tickets** shown: signed-out and unauthorized assistant writes refused | `BLOCKED`: D1 fix not yet implemented |
+-| RN-13 | An older stored `false` keeps **Tickets** hidden; **Show Tickets in the right rail** turns it on | Task D1; design behavior 5 | D1 test with a stored `false`; confirm which earlier builds can store it; UI label confirmed at the D1 revision | `BLOCKED`: D1 fix not yet implemented |
++| RN-09 | Git version requirements; guidance for missing Git and Git older than 2.26 | [#163](https://github.com/intgral-ai/intcad-client/issues/163); reviewed draft [Client PR #177](https://github.com/intgral-ai/intcad-client/pull/177) → `feat/work-items-desktop-actions`, head `8ab9e38`; floors at `298e46a` (2.26 for every entry point, 2.34 for recording definitions) | Reviewed snapshot that includes #177; real Linux and Windows windows in English and Chinese for missing Git (link opens only when selected, `PATH` and restart steps) and Git older than 2.26 (installed version shown, confirmation disabled, nothing written); owners resolve the `intcad-project` follow-up: at `298e46a`, `git init` in `store.rs` L440–443 runs before the version check | `BLOCKED`: no snapshot built from reviewed inputs; #177 not tested in real windows. Git for Windows 2.56.1.2 was installed by hand for an earlier Windows run ([#163](https://github.com/intgral-ai/intcad-client/issues/163)); that run is not evidence for this guidance. |
++| RN-10 | Plain-language project setup errors with readback | [#170](https://github.com/intgral-ai/intcad-client/issues/170); reviewed draft Client PR #177, head `8ab9e38` | Reviewed snapshot that includes #177; missing identity, refused preview, interrupted confirmation, **Read the project again**, and retry, in English and Chinese, on Linux and Windows | `BLOCKED`: no snapshot built from reviewed inputs; #177 not tested in real windows |
++| RN-11 | **Tickets** shown in the right rail on fresh installs and when no preference is saved; explicit choice kept | Reviewed draft [Client PR #176](https://github.com/intgral-ai/intcad-client/pull/176) → `feat/work-items-desktop-actions`, head `12eef8e`: label **Show Tickets in the right rail** (在右侧栏显示工单), note "Adds the project's part tickets to the right rail. On by default." (在右侧栏加入项目的零件工单。默认开启。); [design behavior 5](2026-12-12-readiness-design.md#expected-behavior) | Reviewed snapshot that includes #176; real Linux and Windows windows for a fresh install, saved on and off, layout reset, hidden rail, and forced-off third-result editor | `BLOCKED`: no snapshot built from reviewed inputs; #176 not tested in real windows. At `298e46a` the stored default is off. |
++| RN-12 | In-app Assistant writes to tickets, goals, and Work Items need sign-in; reads don't; visibility grants no write access | Requester decision, 12 December 2026; reviewed draft Client PR #176, head `12eef8e` (refusal `AUTH_REQUIRED`); design behavior 5 | Reviewed snapshot that includes #176; real Linux and Windows windows: a signed-out Assistant write is refused and the project is unchanged on disk; a signed-in write is recorded; a signed-out Assistant can still read ticket state | `BLOCKED`: no snapshot built from reviewed inputs. The guard's decision is tested; a refused write on disk is not, because `298e46a` has no desktop route for one. The panel, `intcad-cli`, and the external MCP hold are unchanged. |
++| RN-13 | Saved preferences from earlier versions keep **Tickets** hidden; **Show Tickets in the right rail** turns it on | Reviewed draft Client PR #176, head `12eef8e`: every earlier build saved `part_tickets: false` with each preference file | Reviewed snapshot that includes #176; real-window upgrade over saved earlier preferences shows **Tickets** hidden, and turning on the setting shows it | `BLOCKED`: no snapshot built from reviewed inputs; #176 not tested in real windows |
+ 
+ The following items are held out of the proposed text:
+ 
+-- **Restore after a Windows upgrade** ([#164](https://github.com/intgral-ai/intcad-client/issues/164)): `BLOCKED`. Reproduction needs
+-  an approved signed-in staging pair; no fix to the restore path is proposed.
++- **Restore after a Windows upgrade** ([#164](https://github.com/intgral-ai/intcad-client/issues/164)): `BLOCKED`. Not reproduced on
++  current code; reproduction needs an approved signed-in staging pair. #175
++  doesn't change the restore path.
+ - **Temporary-directory cleanup in tests** ([#165](https://github.com/intgral-ai/intcad-client/issues/165), draft
+   [Client PR #173](https://github.com/intgral-ai/intcad-client/pull/173) at `e468b85`): test-only, not user-facing.
+ - **Packages, platform signing, updater compatibility, and macOS**: not
+   claimed. See the [distribution record](distribution-record.md).

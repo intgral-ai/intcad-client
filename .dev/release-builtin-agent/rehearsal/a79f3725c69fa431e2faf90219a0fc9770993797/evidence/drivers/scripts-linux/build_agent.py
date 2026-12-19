@@ -1,0 +1,31 @@
+"""R4 agent: package_tools.build_agent for Linux x86-64 with the real lock, on this host."""
+import json
+import time
+
+import r4common as c
+
+import package_tools as tools
+
+lock = tools.load_tool_lock(c.CONTROL / ".github/release-drafts/package_tools.lock.json")
+started = time.monotonic()
+# This host is no GitHub runner image: tools are bound by digest alone.
+build = tools.build_agent("x86_64-unknown-linux-gnu", c.SOURCE, lock, c.R4 / "agent",
+                          image=tools.REFERENCE_HOST)
+elapsed = round(time.monotonic() - started, 1)
+
+
+def plain(value):
+    return {k: (str(v) if hasattr(v, "parts") else v) for k, v in value.items()}
+
+
+record = {
+    "target": build.target, "root": str(build.root), "agentJson": build.agent_json,
+    "agentJsonSha256": build.agent_json_sha256, "fileCount": build.file_count,
+    "inventory": list(build.inventory), "check": plain(build.check), "smoke": plain(build.smoke),
+    "hostImage": [build.host_image.label, build.host_image.image_os,
+                  build.host_image.image_version, build.host_image.architecture],
+    "lockSha256": lock.sha256, "elapsedSeconds": elapsed,
+}
+(c.state_path() / "agent.json").write_text(json.dumps(record, indent=1, sort_keys=True))
+print(json.dumps({k: record[k] for k in ("agentJsonSha256", "fileCount", "elapsedSeconds")}))
+print(json.dumps({"check": record["check"], "smoke": record["smoke"]}, indent=1, default=str)[:3000])

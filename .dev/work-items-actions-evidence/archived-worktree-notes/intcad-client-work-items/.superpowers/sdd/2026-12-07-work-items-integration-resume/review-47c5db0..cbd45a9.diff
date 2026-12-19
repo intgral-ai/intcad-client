@@ -1,0 +1,1018 @@
+# Review package: 47c5db0..HEAD
+
+## Commits
+cbd45a9 Resume and cancel validated conflict sessions from the headless command
+28c3386 Checkpoint and validate pending Work Items integrations
+
+## Files changed
+ desktop/crates/mcp/src/document_guard.rs           |   1 +
+ desktop/crates/mcp/tests/ticket_write_hold.rs      |   1 +
+ desktop/crates/project/src/command/work_items.rs   |  68 +++--
+ desktop/crates/project/src/work_items/integrate.rs | 314 ++++++++++++++++++++-
+ .../crates/project/tests/work_items_commands.rs    |  70 +++++
+ desktop/crates/project/tests/work_items_git.rs     | 135 +++++++++
+ 6 files changed, 559 insertions(+), 30 deletions(-)
+
+## Diff
+diff --git a/desktop/crates/mcp/src/document_guard.rs b/desktop/crates/mcp/src/document_guard.rs
+index b0f9749..bae59fc 100644
+--- a/desktop/crates/mcp/src/document_guard.rs
++++ b/desktop/crates/mcp/src/document_guard.rs
+@@ -111,20 +111,21 @@ pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<&'static
+                     | "goal.create"
+                     | "goal.update"
+                     | "work_item.create"
+                     | "work_item.comment"
+                     | "work_item.commit"
+                     | "work_item.edit"
+                     | "work_item.check"
+                     | "work_item.init"
+                     | "work_item.migrate"
+                     | "work_item.integrate"
++                    | "work_item.integrate_cancel"
+                     | "work_item.deliver"
+                     | "work_item.publish"
+                     | "work_item.revert"
+                     | "work_item.restore"
+                     | "work_item.recover"
+             )
+         })
+     }
+     fn scan(method: &str, value: &Value, depth: u8) -> Option<&'static str> {
+         if depth > 32 {
+diff --git a/desktop/crates/mcp/tests/ticket_write_hold.rs b/desktop/crates/mcp/tests/ticket_write_hold.rs
+index 5b65c08..ce0fd0d 100644
+--- a/desktop/crates/mcp/tests/ticket_write_hold.rs
++++ b/desktop/crates/mcp/tests/ticket_write_hold.rs
+@@ -19,20 +19,21 @@ fn remote_refuses_nested_ticket_writes_instead_of_replaying_a_batch() {
+         "goal.create",
+         "goal.update",
+         "work_item.create",
+         "work_item.comment",
+         "work_item.commit",
+         "work_item.edit",
+         "work_item.check",
+         "work_item.init",
+         "work_item.migrate",
+         "work_item.integrate",
++        "work_item.integrate_cancel",
+         "work_item.deliver",
+         "work_item.publish",
+         "work_item.revert",
+         "work_item.restore",
+         "work_item.recover",
+     ] {
+         let wrapped = format!(" {} ", id.to_ascii_uppercase());
+         for (method, params) in [
+             ("command", json!({"id":wrapped})),
+             ("engine.batch", json!({"commands":[{"command":"execute","params":{"id":wrapped}}]})),
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 1244034..6d4732c 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -34,21 +34,24 @@ pub static COMMANDS: &[CommandSpec] = &[
+         .doc_only()
+         .params("path?; additionalPaths? → createRepository, createBaseline, baselineFiles, pending, exclusions, confirmation; writes nothing"),
+     CommandSpec::new("work_item.init", "Initialize Work Items", |s, host, p| init(s, host, p))
+         .doc_only()
+         .params("path?; additionalPaths?; confirmation from work_item.init_preview → commit; creates only the reviewed baseline"),
+     CommandSpec::new("work_item.migrate", "Import the Legacy Ticket Store", |s, host, p| migrate(s, host, p))
+         .doc_only()
+         .params("path? → import, receipt, items, events, requirements, refs, unresolved, missingAttachments, rerun"),
+     CommandSpec::new("work_item.integrate", "Integrate a Contribution", |s, host, p| integrate(s, host, p))
+         .doc_only()
+-        .params("source; target; item? (required for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts"),
++        .params("source + target, or integrationId; item? (set at start for delivery review); resolutions?: [{path, choice: current | incoming | third, text?}]; path? → candidate and review id, or conflicts and integrationId"),
++    CommandSpec::new("work_item.integrate_cancel", "Cancel a Pending Integration", |s, host, p| integrate_cancel(s, host, p))
++        .doc_only()
++        .params("integrationId; path? → cancelled"),
+     CommandSpec::new("work_item.deliver", "Deliver a Candidate", |s, host, p| deliver(s, host, p))
+         .doc_only()
+         .params("review; item; source; target; expectedTarget; candidate; actor; decision: approved; path? → commit, receipt, candidate"),
+     CommandSpec::new("work_item.history", "Delivery History", |s, host, p| history(s, host, p))
+         .doc_only()
+         .params("item; ref? (default: the current branch); path? → receipts"),
+     CommandSpec::new("work_item.revert", "Undo a Delivery or Merge", |s, host, p| revert(s, host, p))
+         .doc_only()
+         .params("ref; commit; mainline?: the parent to keep for a merge; path? → commit"),
+     CommandSpec::new("work_item.restore", "Restore Selected Paths", |s, host, p| restore(s, host, p))
+@@ -342,31 +345,30 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+         json!({
+             "import": report.import, "receipt": report.receipt, "receiptCommit": report.receipt_commit,
+             "items": report.items, "events": report.events, "requirements": report.requirements,
+             "refs": report.refs, "unresolved": report.unresolved, "missingAttachments": report.missing_attachments, "rerun": report.rerun
+         }),
+         "work_item.migrate",
+     )
+ }
+ 
+ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    let root = root(s, host, p, "work_item.integrate")?;
+-    let source = str_(p, "source").ok_or_else(|| bad("work_item.integrate", "missing `source`"))?;
+-    let target = str_(p, "target").ok_or_else(|| bad("work_item.integrate", "missing `target`"))?;
+-    let resolutions = p
+-        .get("resolutions")
+-        .and_then(Value::as_array)
+-        .cloned()
+-        .unwrap_or_default();
+-    let mut integration = work_items::integrate::Integration::start(&root, source, target)
+-        .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+-    for resolution in &resolutions {
++    const ID: &str = "work_item.integrate";
++    let root = root(s, host, p, ID)?;
++    let optional_text = |name: &str| p.get(name).map(|value| {
++        value.as_str().ok_or_else(|| bad(ID, format!("`{name}` must be text")))
++    }).transpose();
++    let item = optional_text("item")?;
++    let resolutions = p.get("resolutions").map(|value| value.as_array().map(Vec::as_slice)
++        .ok_or_else(|| bad(ID, "`resolutions` must be an array"))).transpose()?.unwrap_or_default();
++    let mut choices = std::collections::BTreeMap::new();
++    for resolution in resolutions {
+         let path = resolution
+             .get("path")
+             .and_then(Value::as_str)
+             .ok_or_else(|| bad("work_item.integrate", "each resolution needs `path`"))?;
+         let choice = match resolution.get("choice").and_then(Value::as_str) {
+             Some("current") => work_items::Choice::Current,
+             Some("incoming") => work_items::Choice::Incoming,
+             Some("third") => {
+                 let text = resolution
+                     .get("text")
+@@ -379,50 +381,80 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             other => {
+                 return Err(bad(
+                     "work_item.integrate",
+                     format!(
+                         "unknown choice `{}`; use current, incoming or third",
+                         other.unwrap_or("(missing)")
+                     ),
+                 ));
+             }
+         };
+-        integration
+-            .resolve(path, choice)
+-            .map_err(|error| bad("work_item.integrate", error.to_string()))?;
++        if choices.insert(path, choice).is_some() {
++            return Err(bad(ID, format!("duplicate resolution for `{path}`")));
++        }
++    }
++    let mut integration = if let Some(id) = optional_text("integrationId")? {
++        if p.get("source").is_some() || p.get("target").is_some() {
++            return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
++        }
++        work_items::integrate::Integration::resume(&root, id)
++    } else {
++        let source = optional_text("source")?.ok_or_else(|| bad(ID, "missing `source`"))?;
++        let target = optional_text("target")?.ok_or_else(|| bad(ID, "missing `target`"))?;
++        work_items::integrate::Integration::start(&root, source, target)
++    }.map_err(|error| bad(ID, error.to_string()))?;
++    integration.bind_review_item(item).map_err(|error| bad(ID, error.to_string()))?;
++    let initial = integration.conflicts().map_err(|error| bad(ID, error.to_string()))?;
++    for path in choices.keys() {
++        work_items::action::safe_path(path).map_err(|error| bad(ID, error.to_string()))?;
++        if !initial.iter().any(|conflict| conflict.path == *path) {
++            return Err(bad(ID, format!("`{path}` is not a conflicted path")));
++        }
++    }
++    for (path, choice) in choices {
++        integration.resolve(path, choice).map_err(|error| bad(ID, error.to_string()))?;
+     }
+     let conflicts = integration
+         .conflicts()
+         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+     if !conflicts.is_empty() {
+         let listed: Vec<Value> = conflicts.iter().map(|conflict| json!({
+             "path": conflict.path,
+             "stages": conflict.stages.iter().map(|stage| json!({"stage": stage.stage, "mode": stage.mode, "object": stage.object, "bytes": stage.bytes})).collect::<Vec<_>>()
+         })).collect();
+-        let _ = integration.cancel();
++        let id = integration.checkpoint().map_err(|error| bad(ID, error.to_string()))?;
+         return reply(
+-            json!({"conflicts": listed, "candidate": Value::Null}),
++            json!({"integrationId": id, "conflicts": listed, "candidate": Value::Null}),
+             "work_item.integrate",
+         );
+     }
+     let candidate = integration
+-        .finish_review(str_(p, "item"), &format!("Work Items: integrate {source} into {target}\n"))
++        .finish_review(None, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
+         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+     reply(
+         json!({
+         "candidate": candidate.tree, "review": candidate.review, "commit": candidate.commit, "parents": candidate.parents,
+             "source": candidate.source, "target": candidate.target, "base": candidate.base
+         }),
+         "work_item.integrate",
+     )
+ }
+ 
++fn integrate_cancel(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    const ID: &str = "work_item.integrate_cancel";
++    let root = root(s, host, p, ID)?;
++    let id = str_(p, "integrationId").ok_or_else(|| bad(ID, "missing `integrationId`"))?;
++    work_items::integrate::Integration::resume(&root, id)
++        .and_then(|mut integration| integration.cancel()).map_err(|error| bad(ID, error.to_string()))?;
++    reply(json!({"integrationId": id, "cancelled": true}), ID)
++}
++
+ fn deliver(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.deliver")?;
+     let confirm = work_items::Confirm {
+         review: str_(p, "review")
+             .ok_or_else(|| bad("work_item.deliver", "missing the frozen `review` from work_item.integrate"))?
+             .to_string(),
+         item: str_(p, "item")
+             .ok_or_else(|| bad("work_item.deliver", "missing `item`"))?
+             .to_string(),
+         source: str_(p, "source")
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 686b893..5f31474 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -1,17 +1,18 @@
+ //! Isolated integration of one contribution into a target, with explicit per-path choices.
+ 
+ use std::fmt;
+-use std::io::Write;
++use std::io::{Read, Write};
+ use std::path::{Path, PathBuf};
+ 
+ use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
+ 
+ use super::action::{ActionError, safe_path};
+ use super::format;
+ use super::git::{Git, GitError};
+ use super::lock::{Lock, LockError};
+ 
+ /// Why integration could not produce a candidate.
+ #[derive(Debug)]
+ pub enum IntegrationError {
+     /// Git was unavailable or refused a command.
+@@ -128,28 +129,54 @@ pub(super) struct FrozenReview {
+     pub target: String,
+     pub commit: String,
+     pub tree: String,
+     pub parents: Vec<String>,
+ }
+ 
+ /// An in-progress integration, held in its own detached worktree.
+ #[derive(Debug)]
+ pub struct Integration {
+     git: Git,
++    id: String,
+     worktree: PathBuf,
+     source: String,
+     source_tip: String,
+     target: String,
+     target_tip: String,
+     base: String,
++    item: Option<String>,
++    registration: Option<String>,
++    last_snapshot: Option<Snapshot>,
+     lock: Option<Lock>,
+     finished: bool,
++    preserve: bool,
++}
++
++#[derive(Serialize, Deserialize)]
++struct Checkpoint {
++    version: u32,
++    source: String,
++    source_tip: String,
++    target: String,
++    target_tip: String,
++    base: String,
++    #[serde(default)]
++    item: Option<String>,
++    registration: String,
++    snapshot: Snapshot,
++}
++
++#[derive(Debug, PartialEq, Serialize, Deserialize)]
++struct Snapshot {
++    index: String,
++    files: String,
++    merge: Vec<Option<String>>,
+ }
+ 
+ impl Integration {
+     /// Start a clean integration worktree from the target and merge the contribution without
+     /// committing. Conflicts are reported, never resolved silently.
+     pub fn start(root: &Path, source: &str, target: &str) -> Result<Self, IntegrationError> {
+         let git = Git::open(root)?;
+         let lock = Lock::acquire(&git)?;
+         let unsafe_configuration = git.unsafe_configuration()?;
+         if !unsafe_configuration.is_empty() {
+@@ -162,49 +189,194 @@ impl Integration {
+         let (target, target_tip) = resolve_ref(&git, target)?;
+         if source == target {
+             return Err(IntegrationError::Invalid("source and target are the same ref".into()));
+         }
+         let base = git
+             .text(&["merge-base", &target_tip, &source_tip])
+             .map_err(|_| IntegrationError::Unrelated {
+                 source: source.clone(),
+                 target: target.clone(),
+             })?;
+-        let worktree = git.private("worktrees")?.join(format::new_id());
++        let id = format::new_id();
++        let worktree = git.private("worktrees")?.join(&id);
+         git.worktree_add(&worktree, &target_tip)?;
+-        let integration = Self {
++        let mut integration = Self {
+             git,
++            id,
+             worktree,
+             source,
+             source_tip,
+             target,
+             target_tip,
+             base,
++            item: None,
++            registration: None,
++            last_snapshot: None,
+             lock: Some(lock),
+             finished: false,
++            preserve: false,
+         };
++        let admin = owned_worktree(&integration.git, &integration.worktree)?;
++        let registration = format::new_id();
++        std::fs::write(admin.join("intcad-integration-owner"), &registration)
++            .map_err(|error| IntegrationError::Io(error.to_string()))?;
++        integration.registration = Some(registration);
+         let merge = run_in(
+             &integration.worktree,
+             &["merge", "--no-ff", "--no-commit", "--no-edit", &integration.source_tip],
+         )?;
+         let conflicts = integration.conflicts()?;
+         if !merge.status.success() && conflicts.is_empty() {
+             let message = String::from_utf8_lossy(&merge.stderr).trim().to_string();
+             return Err(IntegrationError::Git(GitError::Failed {
+                 command: "merge".into(),
+                 status: merge.status.code(),
+                 stderr: message,
+             }));
+         }
++        integration.last_snapshot = Some(snapshot(&integration.worktree, &admin)?);
+         Ok(integration)
+     }
+ 
++    /// Keep this exact merge and release the project writer lock.
++    pub fn checkpoint(mut self) -> Result<String, IntegrationError> {
++        // Even a failed checkpoint must leave partial resolutions available for inspection.
++        self.preserve = true;
++        let admin = self.verify_registration()?;
++        self.check_parents(&admin)?;
++        self.verify_snapshot(&admin)?;
++        let record = Checkpoint {
++            version: 1,
++            source: self.source.clone(),
++            source_tip: self.source_tip.clone(),
++            target: self.target.clone(),
++            target_tip: self.target_tip.clone(),
++            base: self.base.clone(),
++            item: self.item.clone(),
++            registration: self.registration.clone().expect("started integration has an owner"),
++            snapshot: self.last_snapshot.take().expect("started integration has a snapshot"),
++        };
++        let path = self.checkpoint_path();
++        let temporary = path.with_extension(format!("{}.tmp", format::new_id()));
++        let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
++        let write = (|| -> std::io::Result<()> {
++            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
++            file.write_all(&bytes)?;
++            file.sync_all()?;
++            drop(file);
++            std::fs::rename(&temporary, &path)
++        })();
++        if let Err(error) = write {
++            let _ = std::fs::remove_file(&temporary);
++            return Err(IntegrationError::Io(format!("could not save integration checkpoint: {error}")));
++        }
++        #[cfg(unix)]
++        std::fs::File::open(path.parent().expect("checkpoint has a parent"))
++            .and_then(|file| file.sync_all()).map_err(|error| IntegrationError::Io(error.to_string()))?;
++        Ok(self.id.clone())
++    }
++
++    /// Reopen the owned detached worktree without running another merge.
++    pub fn resume(root: &Path, id: &str) -> Result<Self, IntegrationError> {
++        format::safe_id(id).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++        let git = Git::open(root)?;
++        let lock = Lock::acquire(&git)?;
++        if !git.unsafe_configuration()?.is_empty() {
++            return Err(IntegrationError::Invalid("repository configuration changed; integration is disabled until it is trusted".into()));
++        }
++        let parent = git.git_dir().join("intcad-work-items/worktrees");
++        let worktree = parent.join(id);
++        let record_path = parent.join(format!("{id}.json"));
++        let admin = owned_worktree(&git, &worktree)?;
++        let bytes = read_regular(&record_path)?;
++        let record: Checkpoint = serde_json::from_slice(&bytes)
++            .map_err(|error| IntegrationError::Invalid(format!("invalid integration checkpoint `{id}`: {error}")))?;
++        if record.version != 1 {
++            return Err(IntegrationError::Invalid("unsupported integration checkpoint version".into()));
++        }
++        let integration = Self {
++            git, id: id.into(), worktree, lock: Some(lock), finished: false, preserve: true,
++            source: record.source, source_tip: record.source_tip,
++            target: record.target, target_tip: record.target_tip, base: record.base, item: record.item,
++            registration: Some(record.registration), last_snapshot: Some(record.snapshot),
++        };
++        integration.verify_registration()?;
++        integration.check_parents(&admin)?;
++        integration.verify_snapshot(&admin)?;
++        integration.conflicts()?;
++        Ok(integration)
++    }
++
++    pub(crate) fn bind_review_item(&mut self, item: Option<&str>) -> Result<(), IntegrationError> {
++        if self.preserve {
++            if item.is_some() && self.item.as_deref() != item {
++                return Err(IntegrationError::Invalid("the review item cannot change while resuming an integration".into()));
++            }
++        } else if let Some(item) = item {
++            format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++            self.item = Some(item.into());
++        }
++        Ok(())
++    }
++
++    fn checkpoint_path(&self) -> PathBuf {
++        self.worktree.with_file_name(format!("{}.json", self.id))
++    }
++
++    fn verify_registration(&self) -> Result<PathBuf, IntegrationError> {
++        let admin = owned_worktree(&self.git, &self.worktree)?;
++        if let Some(owner) = &self.registration
++            && read_regular(&admin.join("intcad-integration-owner"))? != owner.as_bytes()
++        {
++            return Err(IntegrationError::Invalid("the integration worktree registration was replaced".into()));
++        }
++        Ok(admin)
++    }
++
++    fn verify_snapshot(&self, admin: &Path) -> Result<(), IntegrationError> {
++        let current = snapshot(&self.worktree, admin)?;
++        if self.last_snapshot.as_ref() != Some(&current) {
++            return Err(IntegrationError::Invalid("the pending integration index, files or merge state changed; the scratch worktree was preserved".into()));
++        }
++        Ok(())
++    }
++
++    fn verify_before_edit(&mut self) -> Result<PathBuf, IntegrationError> {
++        let result = self.verify_registration().and_then(|admin| {
++            self.verify_snapshot(&admin)?;
++            Ok(admin)
++        });
++        if result.is_err() {
++            self.preserve = true;
++        }
++        result
++    }
++
++    fn check_parents(&self, admin: &Path) -> Result<(), IntegrationError> {
++        for (reference, expected) in [(&self.source, &self.source_tip), (&self.target, &self.target_tip)] {
++            if !(reference.starts_with("refs/heads/") || reference.starts_with("refs/remotes/"))
++                || self.git.ref_target(reference)?.as_deref() != Some(expected)
++            {
++                return Err(IntegrationError::Invalid(format!("`{reference}` moved since integration started; the checkpoint was not resumed")));
++            }
++        }
++        let head = read_regular(&admin.join("HEAD"))?;
++        let merge_head = read_regular(&admin.join("MERGE_HEAD"))?;
++        if head.strip_suffix(b"\n") != Some(self.target_tip.as_bytes())
++            || merge_head.strip_suffix(b"\n") != Some(self.source_tip.as_bytes())
++            || self.git.text(&["merge-base", &self.target_tip, &self.source_tip])? != self.base
++        {
++            return Err(IntegrationError::Invalid("the pending integration parents or merge state changed".into()));
++        }
++        Ok(())
++    }
++
+     /// The worktree this integration may be inspected in.
+     pub fn worktree(&self) -> &Path {
+         &self.worktree
+     }
+     /// The contribution's tip.
+     pub fn source_tip(&self) -> &str {
+         &self.source_tip
+     }
+     /// The target's tip at start.
+     pub fn target_tip(&self) -> &str {
+@@ -224,40 +396,42 @@ impl Integration {
+         conflicts_in(&self.worktree, &self.git)
+     }
+ 
+     /// Resolve one path with an explicit choice.
+     pub fn resolve(
+         &mut self,
+         path: &str,
+         choice: Choice,
+     ) -> Result<Vec<Conflict>, IntegrationError> {
+         safe_path(path).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
++        let admin = self.verify_before_edit()?;
+         let conflicts = self.conflicts()?;
+         let conflict = conflicts.iter().find(|conflict| conflict.path == path)
+             .ok_or_else(|| IntegrationError::Invalid(format!("`{path}` is not a conflicted path")))?;
+         let destination = self.worktree.join(path);
+         match &choice {
+             Choice::Current | Choice::Incoming => {
+                 let (stage, flag) = if matches!(choice, Choice::Current) {
+                     (2, "--ours")
+                 } else {
+                     (3, "--theirs")
+                 };
+                 if !conflict.stages.iter().any(|entry| entry.stage == stage) {
+                     let remove = run_in(&self.worktree, &["--literal-pathspecs", "rm", "-f", "--", path])?;
+                     if !remove.status.success() {
+                         return Err(IntegrationError::Git(GitError::Failed {
+                             command: "rm".into(),
+                             status: remove.status.code(),
+                             stderr: String::from_utf8_lossy(&remove.stderr).into_owned(),
+                         }));
+                     }
++                    self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+                     return self.conflicts();
+                 }
+                 let checkout = run_in(&self.worktree, &["--literal-pathspecs", "checkout", flag, "--", path])?;
+                 if !checkout.status.success() {
+                     return Err(IntegrationError::Invalid(format!(
+                         "`{path}` is not a conflicted path, or Git could not take it: {}",
+                         String::from_utf8_lossy(&checkout.stderr).trim()
+                     )));
+                 }
+             }
+@@ -275,30 +449,34 @@ impl Integration {
+             }
+         }
+         let add = run_in(&self.worktree, &["add", "--", &format!(":(literal){path}")])?;
+         if !add.status.success() {
+             return Err(IntegrationError::Git(GitError::Failed {
+                 command: "add".into(),
+                 status: add.status.code(),
+                 stderr: String::from_utf8_lossy(&add.stderr).into_owned(),
+             }));
+         }
++        self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+         self.conflicts()
+     }
+ 
+     /// Freeze the resolved tree and record a two-parent candidate commit under a private ref.
+     pub fn finish(&mut self, message: &str) -> Result<Candidate, IntegrationError> {
+         self.finish_review(None, message)
+     }
+ 
+     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
+     pub fn finish_review(&mut self, item: Option<&str>, message: &str) -> Result<Candidate, IntegrationError> {
++        self.bind_review_item(item)?;
++        self.verify_before_edit()?;
++        let item = self.item.as_deref();
+         if let Some(item) = item {
+             format::safe_id(item).map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+         }
+         let conflicts = self.conflicts()?;
+         if !conflicts.is_empty() {
+             return Err(IntegrationError::Unresolved(
+                 conflicts
+                     .iter()
+                     .map(|conflict| conflict.path.clone())
+                     .collect(),
+@@ -336,60 +514,172 @@ impl Integration {
+         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+             .map_err(|error| IntegrationError::Io(error.to_string()))?;
+         file.write_all(&bytes).and_then(|()| file.sync_all())
+             .map_err(|error| IntegrationError::Io(error.to_string()))?;
+         self.git.update_ref(&super::git::RefUpdate {
+             name: candidate_ref,
+             new: commit.clone(),
+             old: "0".repeat(40),
+         })?;
+         self.finished = true;
++        self.preserve = false;
+         Ok(Candidate {
+             review,
+             commit,
+             tree,
+             source: self.source.clone(),
+             target: self.target.clone(),
+             base: self.base.clone(),
+             parents,
+             conflicts,
+         })
+     }
+ 
+     /// Abandon the integration. The target and the contribution are untouched.
+     pub fn cancel(&mut self) -> Result<(), IntegrationError> {
+         self.close()?;
+         Ok(())
+     }
+ 
+     fn close(&mut self) -> Result<(), IntegrationError> {
+-        if !self.finished {
+-            let _ = run_in(&self.worktree, &["merge", "--abort"]);
++        if self.lock.is_none() {
++            return Ok(());
++        }
++        self.verify_registration()?;
++        let path = self.checkpoint_path();
++        let retired = path.with_extension(format!("{}.retired", format::new_id()));
++        let had_checkpoint = match std::fs::rename(&path, &retired) {
++            Ok(()) => true,
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
++            Err(error) => return Err(IntegrationError::Io(error.to_string())),
++        };
++        if let Err(error) = self.git.worktree_remove(&self.worktree) {
++            if had_checkpoint {
++                std::fs::rename(&retired, &path).map_err(|error| IntegrationError::Io(error.to_string()))?;
++            }
++            return Err(error.into());
+         }
+-        let removal = self.git.worktree_remove(&self.worktree);
+         self.lock.take();
+-        removal?;
++        if had_checkpoint {
++            let _ = std::fs::remove_file(retired);
++        }
+         Ok(())
+     }
+ }
+ 
+ impl Drop for Integration {
+     fn drop(&mut self) {
+-        if self.worktree.exists() {
+-            let _ = run_in(&self.worktree, &["merge", "--abort"]);
+-            let _ = self.git.worktree_remove(&self.worktree);
++        if !self.preserve {
++            let _ = self.close();
+         }
+-        self.lock.take();
+-        let _ = self.git.output(&["worktree", "prune"]);
+     }
+ }
+ 
++fn read_regular(path: &Path) -> Result<Vec<u8>, IntegrationError> {
++    if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
++        return Err(IntegrationError::Invalid(format!("expected a regular integration state file at `{}`", path.display())));
++    }
++    std::fs::read(path).map_err(|error| IntegrationError::Io(format!("could not read `{}`: {error}", path.display())))
++}
++
++fn owned_worktree(git: &Git, path: &Path) -> Result<PathBuf, IntegrationError> {
++    let invalid = || IntegrationError::Invalid("the pending worktree is missing or is not owned by this project".into());
++    let canonical = |p: &Path| std::fs::canonicalize(p).map_err(|_| invalid());
++    let expected_parent = canonical(git.git_dir())?.join("intcad-work-items/worktrees");
++    let expected = expected_parent.join(path.file_name().ok_or_else(invalid)?);
++    if canonical(path)? != expected || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
++        return Err(invalid());
++    }
++    let pointer = read_regular(&path.join(".git"))?;
++    let text = std::str::from_utf8(&pointer).map_err(|_| invalid())?;
++    let pointer = text.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ").ok_or_else(invalid)?;
++    let admin = canonical(&path.join(pointer))?;
++    let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
++    if admin.parent() != Some(common.join("worktrees").as_path()) {
++        return Err(invalid());
++    }
++    let backlink = read_regular(&admin.join("gitdir"))?;
++    let backlink = std::str::from_utf8(&backlink).map_err(|_| invalid())?.trim_end_matches(['\r', '\n']);
++    if canonical(&admin.join(backlink))? != expected.join(".git") {
++        return Err(invalid());
++    }
++    Ok(admin)
++}
++
++fn index_digest(worktree: &Path, admin: &Path) -> Result<String, IntegrationError> {
++    // Split-index contents can change without changing the main index file.
++    let shared = run_text(worktree, &["rev-parse", "--shared-index-path"])?;
++    if !shared.is_empty() {
++        return Err(IntegrationError::Invalid("integration checkpoints do not support a split index".into()));
++    }
++    Ok(format!("{:x}", Sha256::digest(read_regular(&admin.join("index"))?)))
++}
++
++fn snapshot(worktree: &Path, admin: &Path) -> Result<Snapshot, IntegrationError> {
++    let mut merge = Vec::new();
++    for name in ["HEAD", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "ORIG_HEAD"] {
++        let path = admin.join(name);
++        match std::fs::symlink_metadata(&path) {
++            Ok(_) => merge.push(Some(format!("{:x}", Sha256::digest(read_regular(&path)?)))),
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => merge.push(None),
++            Err(error) => return Err(IntegrationError::Io(error.to_string())),
++        }
++    }
++    Ok(Snapshot { index: index_digest(worktree, admin)?, files: worktree_digest(worktree)?, merge })
++}
++
++fn worktree_digest(root: &Path) -> Result<String, IntegrationError> {
++    fn scan(root: &Path, directory: &Path, digest: &mut Sha256) -> std::io::Result<()> {
++        let mut entries = std::fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
++        entries.sort_by_key(std::fs::DirEntry::file_name);
++        for entry in entries {
++            if directory == root && entry.file_name() == ".git" { continue; }
++            let path = entry.path();
++            let meta = std::fs::symlink_metadata(&path)?;
++            let relative = path.strip_prefix(root).expect("scan stays under root");
++            let name = relative.as_os_str().as_encoded_bytes();
++            digest.update((name.len() as u64).to_le_bytes());
++            digest.update(name);
++            #[cfg(unix)]
++            {
++                use std::os::unix::fs::PermissionsExt;
++                digest.update(meta.permissions().mode().to_le_bytes());
++            }
++            if meta.is_dir() {
++                digest.update(b"d");
++                scan(root, &path, digest)?;
++            } else if meta.is_file() {
++                digest.update(b"f");
++                let mut file = std::fs::File::open(&path)?;
++                let mut contents = Sha256::new();
++                let mut buffer = [0; 65536];
++                loop {
++                    let n = file.read(&mut buffer)?;
++                    if n == 0 { break; }
++                    contents.update(&buffer[..n]);
++                }
++                digest.update(contents.finalize());
++            } else if meta.is_symlink() {
++                digest.update(b"l");
++                let link = std::fs::read_link(&path)?;
++                digest.update(Sha256::digest(link.as_os_str().as_encoded_bytes()));
++            } else {
++                return Err(std::io::Error::other(format!("unsupported scratch entry `{}`", path.display())));
++            }
++        }
++        Ok(())
++    }
++    let mut digest = Sha256::new();
++    scan(root, root, &mut digest).map_err(|error| IntegrationError::Io(format!("could not verify scratch files: {error}")))?;
++    Ok(format!("{:x}", digest.finalize()))
++}
++
+ fn resolve_ref(git: &Git, name: &str) -> Result<(String, String), IntegrationError> {
+     let candidates = [
+         name.to_string(),
+         format!("refs/heads/{name}"),
+         format!("refs/remotes/{name}"),
+         format!("refs/heads/task/{name}"),
+     ];
+     for candidate in candidates {
+         if (candidate.starts_with("refs/heads/") || candidate.starts_with("refs/remotes/"))
+             && let Some(tip) = git.ref_target(&candidate)?
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index f8bb928..97e40ac 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -141,20 +141,90 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
+     assert!(reported.get("result").is_none());
+ 
+     let inspected = command::execute(
+         &mut session, &host, "work_item.inspect", &json!({"id":id}),
+     ).unwrap().unwrap();
+     assert_eq!(inspected["events"][0]["type"], "check_report");
+     assert_eq!(inspected["events"][0]["check"]["result"], "pass");
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn integration_command_resumes_only_the_named_checkpoint() {
++    let (path, mut session) = project();
++    let host = Host { enabled: true, ..Default::default() };
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let write = |text: &[u8]| {
++        for name in ["first.txt", "second.txt"] { std::fs::write(path.join(name), text).unwrap(); }
++        git.text(&["add", "--", "first.txt", "second.txt"]).unwrap();
++        git.text(&["commit", "-qm", "write both files"]).unwrap();
++    };
++    write(b"base\n");
++    git.text(&["checkout", "-qb", "incoming"]).unwrap();
++    write(b"incoming\n");
++    let source = git.resolve("HEAD").unwrap();
++    git.text(&["checkout", "-q", "main"]).unwrap();
++    write(b"current\n");
++    let target = git.resolve("HEAD").unwrap();
++    let begin = json!({"source":"incoming", "target":"main"});
++    let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
++    assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
++    let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
++    let mut reopened = Session::default();
++    reopened.path = session.path.clone();
++    let run = |session: &mut Session, p| command::execute(session, &host, "work_item.integrate", &p).unwrap();
++    assert!(run(&mut reopened, json!({"integrationId":id, "source":"incoming", "target":"main"})).is_err());
++    assert!(run(&mut reopened, json!({"integrationId":id, "item":"substituted"})).is_err());
++    let child = Command::new(std::env::current_exe().unwrap())
++        .args(["--ignored", "--exact", "resume_checkpoint_in_child", "--nocapture"])
++        .env("INTCAD_TEST_RESUME_ROOT", &path).env("INTCAD_TEST_RESUME_ID", id)
++        .output().unwrap();
++    let output = String::from_utf8(child.stdout).unwrap();
++    assert!(child.status.success(), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
++    let partial: serde_json::Value = serde_json::from_str(output.lines()
++        .find_map(|line| line.strip_prefix("RESUMED: ")).expect("child returned a checkpoint reply")).unwrap();
++    assert_eq!(partial["integrationId"], id);
++    assert_eq!(partial["conflicts"].as_array().unwrap().len(), 1);
++    assert_eq!(partial["conflicts"][0]["path"], "second.txt");
++    git.text(&["update-ref", "refs/heads/incoming", &target, &source]).unwrap();
++    let stale = run(&mut reopened, json!({"integrationId":id})).unwrap_err();
++    assert!(stale.to_string().contains("moved"), "{stale}");
++    git.text(&["update-ref", "refs/heads/incoming", &source, &target]).unwrap();
++    let done = run(&mut reopened, json!({"integrationId":id, "resolutions":[{"path":"second.txt","choice":"current"}]})).unwrap();
++    let commit = done["commit"].as_str().unwrap();
++    assert_eq!(git.parents(commit).unwrap(), [target.clone(), source.clone()]);
++    assert_eq!(git.blob(commit, "first.txt").unwrap().unwrap(), b"incoming\n");
++    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
++    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
++
++    let stopped = run(&mut reopened, begin).unwrap();
++    let stop_id = &stopped["integrationId"];
++    let result = command::execute(&mut reopened, &host, "work_item.integrate_cancel", &json!({"integrationId":stop_id})).unwrap().unwrap();
++    assert_eq!(result["cancelled"], true);
++    assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++#[ignore = "run in a fresh process by integration_command_resumes_only_the_named_checkpoint"]
++fn resume_checkpoint_in_child() {
++    let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
++    let id = std::env::var("INTCAD_TEST_RESUME_ID").unwrap();
++    let mut session = Session::default();
++    session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
++    let host = Host { enabled: true, ..Default::default() };
++    let reply = command::execute(&mut session, &host, "work_item.integrate",
++        &json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
++    ).unwrap().unwrap();
++    println!("RESUMED: {reply}");
++}
++
+ #[test]
+ fn initialization_command_requires_the_confirmation_from_its_preview() {
+     let (path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+     assert!(refused.is_err());
+ 
+     let preview = command::execute(&mut session, &host, "work_item.init_preview", &json!({})).unwrap().unwrap();
+     let confirmation = preview["confirmation"].as_str().unwrap();
+     let result = command::execute(
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index f532c46..ed896cb 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -734,20 +734,155 @@ fn integration_refuses_unrepresentable_conflicts_and_cleans_the_scratch_worktree
+     std::fs::write(&invalid, b"modified\n").unwrap();
+     repo.commit_all("edit non-UTF-8 record");
+     let worktrees = repo.run(&["worktree", "list", "--porcelain"]);
+ 
+     let error = integrate::Integration::start(&repo.path, "remove-record", "main").unwrap_err();
+     assert!(error.to_string().contains("UTF-8"), "{error}");
+     assert_eq!(repo.run(&["worktree", "list", "--porcelain"]), worktrees);
+     assert_eq!(repo.read("record-\u{fffd}.txt"), b"separate record\n");
+ }
+ 
++#[test]
++fn integration_resume_preserves_one_of_two_resolutions() {
++    let (repo, git, source, target) = resumable_conflicts("resume-resolutions");
++    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++    integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
++    let scratch = integration.worktree().to_path_buf();
++    let id = integration.checkpoint().unwrap();
++
++    let mut resumed = integrate::Integration::resume(&repo.path, &id).unwrap();
++    assert_eq!(resumed.worktree(), scratch);
++    assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), b"incoming\n");
++    assert_eq!(resumed.conflicts().unwrap().iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["second.txt"]);
++    resumed.resolve("second.txt", integrate::Choice::Current).unwrap();
++    let candidate = resumed.finish("resolved\n").unwrap();
++    assert_eq!(candidate.parents, [target.clone(), source.clone()]);
++    assert_eq!(git.blob(&candidate.commit, "first.txt").unwrap().unwrap(), b"incoming\n");
++    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
++    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
++    drop(resumed);
++    assert!(!scratch.exists());
++}
++
++#[test]
++fn integration_resume_refuses_external_changes() {
++    for case in ["source", "target", "index", "files", "manifest", "registration", "merge-head", "merge-mode"] {
++        let (repo, git, source, target) = resumable_conflicts(case);
++        let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++        integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
++        let scratch = integration.worktree().to_path_buf();
++        let id = integration.checkpoint().unwrap();
++        let mut expected_source = source.clone();
++        let mut expected_target = target.clone();
++        match case {
++            "source" => {
++                repo.run(&["update-ref", "refs/heads/incoming", &target, &source]);
++                expected_source = target.clone();
++            }
++            "target" => {
++                repo.run(&["update-ref", "refs/heads/main", &source, &target]);
++                expected_target = source.clone();
++            }
++            "index" => {
++                let output = std::process::Command::new("git").current_dir(&scratch)
++                    .args(["update-index", "--chmod=+x", "first.txt"]).output().unwrap();
++                assert!(output.status.success(), "{:?}", output);
++            }
++            "files" => std::fs::write(scratch.join("first.txt"), b"external\n").unwrap(),
++            "manifest" => std::fs::write(scratch.with_file_name(format!("{id}.json")), b"{").unwrap(),
++            "registration" => std::fs::write(scratch.join(".git"), format!("gitdir: {}\n", git.git_dir().display())).unwrap(),
++            "merge-head" | "merge-mode" => {
++                let pointer = std::fs::read_to_string(scratch.join(".git")).unwrap();
++                let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
++                if case == "merge-head" {
++                    std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap();
++                } else {
++                    std::fs::remove_file(admin.join("MERGE_MODE")).unwrap();
++                }
++            }
++            _ => unreachable!(),
++        }
++        let before = std::fs::read(scratch.join("first.txt")).unwrap();
++        assert!(integrate::Integration::resume(&repo.path, &id).is_err(), "{case}");
++        assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), before, "{case}");
++        assert_eq!(git.resolve("refs/heads/main").unwrap(), expected_target);
++        assert_eq!(git.resolve("refs/heads/incoming").unwrap(), expected_source);
++    }
++}
++
++#[test]
++fn integration_checkpoint_preserves_stale_or_externally_edited_work() {
++    for case in ["source", "files"] {
++        let (repo, _, source, target) = resumable_conflicts(case);
++        let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++        integration.resolve("first.txt", integrate::Choice::Incoming).unwrap();
++        let scratch = integration.worktree().to_path_buf();
++        if case == "source" {
++            repo.run(&["update-ref", "refs/heads/incoming", &target, &source]);
++        } else {
++            std::fs::write(scratch.join("first.txt"), b"external edit\n").unwrap();
++        }
++        let before = std::fs::read(scratch.join("first.txt")).unwrap();
++        assert!(integration.checkpoint().is_err(), "{case}");
++        assert_eq!(std::fs::read(scratch.join("first.txt")).unwrap(), before, "{case}");
++    }
++}
++
++#[test]
++fn integration_cancel_refuses_a_replacement_at_the_same_path() {
++    let (repo, git, _, target) = resumable_conflicts("resume-replacement");
++    let mut integration = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++    let scratch = integration.worktree().to_path_buf();
++    let displaced = scratch.with_extension("displaced");
++    repo.run(&["worktree", "move", scratch.to_str().unwrap(), displaced.to_str().unwrap()]);
++    git.worktree_add(&scratch, &target).unwrap();
++
++    assert!(integration.cancel().is_err());
++    drop(integration);
++    assert!(scratch.join("first.txt").is_file());
++    assert!(displaced.join("first.txt").is_file());
++}
++
++#[test]
++fn integration_cancel_does_not_touch_other_worktrees() {
++    let (repo, git, source, target) = resumable_conflicts("resume-cancel");
++    let first = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++    let first_path = first.worktree().to_path_buf();
++    let first_id = first.checkpoint().unwrap();
++    let second = integrate::Integration::start(&repo.path, "incoming", "main").unwrap();
++    let second_path = second.worktree().to_path_buf();
++    let second_id = second.checkpoint().unwrap();
++
++    integrate::Integration::resume(&repo.path, &first_id).unwrap().cancel().unwrap();
++    assert!(!first_path.exists());
++    assert!(!first_path.with_file_name(format!("{first_id}.json")).exists());
++    let mut remaining = integrate::Integration::resume(&repo.path, &second_id).unwrap();
++    assert_eq!(remaining.worktree(), second_path);
++    assert_eq!(remaining.conflicts().unwrap().len(), 2);
++    remaining.cancel().unwrap();
++    assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
++    assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
++}
++
++fn resumable_conflicts(label: &str) -> (Repo, Git, String, String) {
++    let (repo, git) = project(label);
++    for path in ["first.txt", "second.txt"] { repo.write(path, b"base\n"); }
++    repo.commit_all("base files");
++    repo.run(&["switch", "-q", "-c", "incoming"]);
++    for path in ["first.txt", "second.txt"] { repo.write(path, b"incoming\n"); }
++    let source = repo.commit_all("incoming changes");
++    repo.run(&["switch", "-q", "main"]);
++    for path in ["first.txt", "second.txt"] { repo.write(path, b"current\n"); }
++    let target = repo.commit_all("current changes");
++    (repo, git, source, target)
++}
++
+ #[test]
+ fn integration_can_choose_the_deleted_side_without_moving_either_branch() {
+     let (repo, git) = project("integrate-deleted-side");
+     repo.write("record.txt", b"before\n");
+     repo.commit_all("add record");
+     repo.run(&["switch", "-q", "-c", "remove-record"]);
+     repo.run(&["rm", "record.txt"]);
+     let source = repo.commit_all("remove record");
+     repo.run(&["switch", "-q", "main"]);
+     repo.write("record.txt", b"modified\n");

@@ -1,0 +1,481 @@
+# Review package: c0e78301..272727fd
+
+## Commits
+272727fd Require Flatpak runtime evidence and verify the DMG stage
+
+## Files changed
+ .github/release-drafts/package_assemble_fanout.py  |  68 ++++++++--
+ .github/release-drafts/package_assemble_native.py  |   2 +
+ .../test_package_assemble_same_run.py              | 145 ++++++++++++++++++++-
+ 3 files changed, 202 insertions(+), 13 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/package_assemble_fanout.py b/.github/release-drafts/package_assemble_fanout.py
+index b736562e..11779263 100644
+--- a/.github/release-drafts/package_assemble_fanout.py
++++ b/.github/release-drafts/package_assemble_fanout.py
+@@ -488,60 +488,57 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
+     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
+     its arguments. ``release``/``agent`` are the waiting-run pair or the
+     verified same-run ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the
+     tree ``package_assemble.stage`` wrote and ``tarball`` what
+     ``predict_tarball`` returned; both are required. The Flatpak also requires
+     ``git_tree``, what ``build_git_tree`` returned (or its artifact, read
+     back): it must be exactly ``flatpak_git.GIT_FILES``.
+     """
+     intake._require(kind in KIT, f"unknown package kind {kind!r}")
+     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+-    base._arguments(release, agent, work, source)
++    same_run = base._arguments(release, agent, work, source)
+     intake._require(type(staged) is base.Staged,
+                     "a fan-out lane needs the staged tree its tarball was made from")
+     intake._require(type(tarball) is Tarball,
+                     "a fan-out lane needs the predicted tarball")
+     context = base._context(release)
+     base._require_selected_lane(context, "linux")
+     facts = base._linux_facts(release, context)
+     agent_build, pins = base._prepare_agent(
+         agent, context, lane="linux", local_reference=local_reference)
+     binding = context.binding
++    if not same_run:
++        _require_runtime_check(kind, False, staged, tools, runtime_check)
+     candidate = package_inputs.read_candidate(source, release)
+     rows = base._agent(agent_build, local_reference)
+     version = binding["version"]
+     # linux_tar_formats.stage_for_format looks for the policy version's name.
+     intake._require(version == producer.payload.PRODUCT_VERSION,
+                     "release version is not the build policy's product version, "
+                     "whose tarball the fan-out lanes look for")
+-    intake._require(
+-        runtime_check is None or (
+-            kind == "flatpak" and type(runtime_check) is RuntimeCheck
+-            and runtime_check.subject == "staged-tree"
+-            and runtime_check.staged_identity == staged.identity
+-            and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
+-        "runtime check is not of this staged tree in the pinned runtime")
+     if kind == "flatpak":
+         intake._require(git_tree is not None,
+                         "the Flatpak needs the Git tree built in the pinned Sdk")
+         git_archive = flatpak_git.verify_git_tree(git_tree)
+     else:
+         intake._require(git_tree is None, "only the Flatpak takes a Git tree")
+         git_archive = None
+     members = _kit_plan(kind, tools, git_archive)
+     optional = _arch_dependencies(candidate) if kind == "arch" else None
+     if image is None:
+         image = package_tools.host_image(tools)
+     base._verify_staged(
+         staged, base._identity(context, agent_build, rows, candidate,
+                                local_reference, pins=pins, facts=facts))
+     base._check_stage_build_info(context, "linux", staged.stage)
++    if same_run:
++        _require_runtime_check(kind, True, staged, tools, runtime_check)
+     files = dict(staged.files)
+     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
+ 
+     root = work / kind
+     base._new_directory(root)
+     kit, evidence = root / "kit", root / "evidence"
+     base._fetch_kit(members, tools, root / "tools", opener, image, zstd)
+     base._mkdir(kit)
+     for name, member in members.items():
+         base._write(kit / name, member["raw"], member["mode"])
+@@ -628,20 +625,75 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
+                     "kit member differs from the package document")
+     return FanoutArtifacts(
+         kind=kind, root=root, kit=kit, approval=kit / "approval.json",
+         approval_sha256=pin, approval_artifact=f"intcad-{kind}-approval",
+         kit_archive=kit_archive, kit_archive_sha256=kit_digest,
+         evidence=MappingProxyType(paths), tarball=tarball,
+         files=MappingProxyType(files), file_count=len(files),
+         total_bytes=sum(row["size"] for row in files.values()))
+ 
+ 
++def _require_runtime_check(kind, same_run, staged, tools, runtime_check):
++    """Require the Flatpak runtime evidence; same-run needs a full match."""
++    if not same_run:
++        # Old rehearsal/lane compatibility: a record is optional, but if
++        # supplied it must already be for this staged tree and pinned runtime.
++        intake._require(
++            runtime_check is None or (
++                kind == "flatpak" and type(runtime_check) is RuntimeCheck
++                and runtime_check.subject == "staged-tree"
++                and runtime_check.staged_identity == staged.identity
++                and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"]),
++            "runtime check is not of this staged tree in the pinned runtime")
++        return
++    if kind != "flatpak":
++        intake._require(runtime_check is None,
++                        "only the Flatpak lane takes a runtime check")
++        return
++    intake._require(
++        type(runtime_check) is RuntimeCheck
++        and runtime_check.subject == "staged-tree"
++        and runtime_check.bundle_sha256 is None
++        and runtime_check.staged_identity == staged.identity
++        and runtime_check.runtime_commit == FLATPAK_RUNTIME_COMMITS["runtime"],
++        "runtime check is not a verified staged-tree record of this tree in "
++        "the pinned runtime")
++    locked = tools.tool("flatpak").executable_sha256
++    intake._require(
++        intake._matches(intake.SHA, runtime_check.flatpak_sha256)
++        and runtime_check.flatpak_sha256 == locked,
++        "runtime check does not name the locked flatpak program")
++    agent = staged.stage / base.AGENT.rstrip("/")
++    addons = sum(
++        1 for name in staged.files
++        if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
++    intake._require(
++        addons > 0 and type(runtime_check.native_addons) is int
++        and runtime_check.native_addons == addons,
++        "runtime check native add-on count differs from the staged tree inventory")
++    try:
++        with producer._regular(agent / "agent.json") as stream:
++            raw = stream.read(1024 * 1024)
++        manifest = json.loads(raw)
++    except (OSError, ValueError, producer.Refused):
++        raise Refused("runtime check cannot read the staged agent manifest") from None
++    intake._require(
++        intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
++        and type(manifest) is dict and type(manifest.get("node")) is str
++        and bool(manifest["node"]),
++        "staged agent manifest differs from its inventory or names no Node",
++    )
++    intake._require(
++        runtime_check.node_version == "v" + manifest["node"],
++        "runtime check Node version differs from the staged agent")
++
++
+ def _runtime_checks(record):
+     """Say PASS only for what ``check_flatpak_runtime`` measured."""
+     if record is None:
+         return {"checks": {"nodeRunsInRuntime": "NOT_RUN",
+                            "nativeAddonsLoadInRuntime": "NOT_RUN",
+                            "agentSmokeInRuntime": "NOT_RUN"},
+                 "checksReason": "the runtime check was not run for this assembly"}
+     return {"checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
+                        # The check runs Node and loads the add-ons; no smoke.
+                        "agentSmokeInRuntime": "NOT_RUN"},
+diff --git a/.github/release-drafts/package_assemble_native.py b/.github/release-drafts/package_assemble_native.py
+index 0f3166af..b51455d9 100644
+--- a/.github/release-drafts/package_assemble_native.py
++++ b/.github/release-drafts/package_assemble_native.py
+@@ -420,20 +420,21 @@ def stage_dmg(lane, agent, tools, work, *, source):
+     is produced by ``assemble_dmg`` on the macOS host.
+     """
+     (context, binding, agent_build, agent_pins, candidate, rows, payload,
+      payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
+          lane, agent, tools, work, source)
+     root = work / "dmg"
+     base._new_directory(root)
+     stage = root / "stage"
+     files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
+                             payload_sha256, pins)
++    _lane(native.verify_installer_tree, stage, files)
+     _lane(native.require_macho, stage, native.seal_targets(files))
+     base._check_stage_build_info(context, "dmg", stage)
+     raw = base._encode(_stage_manifest_document(
+         context, lane, agent_inputs, tools, candidate, rows, files))
+     intake._require(len(raw) <= MAX_STAGE_MANIFEST_BYTES,
+                     "DMG stage manifest exceeds its size limit")
+     manifest = root / STAGE_MANIFEST_NAME
+     base._write(manifest, raw, 0o644)
+     os.utime(manifest, (0, 0))
+     return DmgStage(
+@@ -462,20 +463,21 @@ def assemble_dmg(manifest, lane, agent, tools, work, *, source, opener=None,
+     try:
+         known = intake._read_regular(manifest, MAX_STAGE_MANIFEST_BYTES,
+                                      "DMG stage manifest")
+     except FileNotFoundError:
+         raise Refused("DMG stage manifest is missing") from None
+     root = work / "dmg"
+     base._new_directory(root)
+     stage = root / "stage"
+     files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
+                             payload_sha256, pins)
++    _lane(native.verify_installer_tree, stage, files)
+     _lane(native.require_macho, stage, native.seal_targets(files))
+     base._check_stage_build_info(context, "dmg", stage)
+     expected = base._encode(_stage_manifest_document(
+         context, lane, agent_inputs, tools, candidate, rows, files))
+     intake._require(known == expected,
+                     "DMG stage manifest differs from the freshly reconstructed "
+                     "stage")
+     # Only now may the real macOS-host Apple tools be planned and acquired.
+     if image is None:
+         image = package_tools.host_image(tools)
+diff --git a/.github/release-drafts/test_package_assemble_same_run.py b/.github/release-drafts/test_package_assemble_same_run.py
+index 78100d4e..6b0d7d8d 100644
+--- a/.github/release-drafts/test_package_assemble_same_run.py
++++ b/.github/release-drafts/test_package_assemble_same_run.py
+@@ -87,20 +87,38 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
+ 
+         def node_bytes(target):
+             raw = real_node(target)
+             # The DMG lane's sealing-target check only needs a Mach-O magic.
+             return MACHO + raw if target == MACOS else raw
+ 
+         node_patch = patch.object(
+             agent_tree_fixture, "node_bytes", node_bytes)
+         node_patch.start()
+         self.addCleanup(node_patch.stop)
++        real_tree_files = agent_tree_fixture.tree_files
++
++        def tree_files(target):
++            files = dict(real_tree_files(target))
++            if target == agent_tree_fixture.LINUX:
++                raw, mode = files["agent.json"]
++                manifest = json.loads(raw)
++                manifest["node"] = "22.23.4"
++                files["agent.json"] = (
++                    json.dumps(manifest, sort_keys=True).encode(), mode)
++                files["node_modules/@fixture/native/index.node"] = (
++                    b"\x7fELF fixture addon\n", 0o644)
++            return files
++
++        tree_patch = patch.object(
++            agent_tree_fixture, "tree_files", tree_files)
++        tree_patch.start()
++        self.addCleanup(tree_patch.stop)
+         try:
+             agent_fixture.AGENT_SOURCE_FILES.clear()
+             agent_fixture.AGENT_SOURCE_FILES.update(
+                 {**PACKAGING_SOURCES, **original})
+             super().setUp()
+         finally:
+             agent_fixture.AGENT_SOURCE_FILES.clear()
+             agent_fixture.AGENT_SOURCE_FILES.update(original)
+         pins = patch.object(assemble_module, "PRODUCT_NOTICES", {
+             name: sha(SOURCE_FILES[NOTICES + name])
+@@ -242,20 +260,62 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
+         git_module.write_archive(root, inventory, archive_path)
+         return git_module.GitTree(
+             root=root, files=inventory, archive=archive_path,
+             archive_sha256=sha(archive_path.read_bytes()),
+             archive_bytes=archive_path.stat().st_size)
+ 
+     def pin(self, value):
+         return {"name": value.name, "artifactId": value.artifact_id,
+                 "digest": value.digest, "size": value.size}
+ 
++    def staged_runtime_check(self, staged, **changes):
++        """A RuntimeCheck measured from the staged Linux tree, or a refusal case."""
++        agent_root = staged.stage / assemble_module.AGENT.rstrip("/")
++        manifest = json.loads((agent_root / "agent.json").read_bytes())
++        addons = sum(
++            1 for name in staged.files
++            if name.startswith(assemble_module.AGENT + "node_modules/")
++            and name.endswith(".node"))
++        values = {
++            "subject": "staged-tree",
++            "staged_identity": staged.identity,
++            "runtime_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["runtime"],
++            "node_version": "v" + manifest["node"],
++            "native_addons": addons,
++            "flatpak_sha256": sha(TOOL_BYTES["flatpak"]),
++            "bundle_sha256": None,
++        }
++        values.update(changes)
++        return fanout_module.RuntimeCheck(**values)
++
++    def drifting_stage(self, drift):
++        """Patch native _stage to leave a content or mode drift on disk."""
++        real = native_assemble._stage
++
++        def wrapped(*args, **kwargs):
++            result = real(*args, **kwargs)
++            stage, files = args[2], result[0]
++            if drift == "content":
++                path = stage / "Intcad.app/Contents/PkgInfo"
++                self.assertIn("Intcad.app/Contents/PkgInfo", files)
++                path.write_bytes(b"APPL!!!?")
++            elif drift == "mode":
++                path = stage / "Intcad.app/Contents/Resources/Intcad.icns"
++                self.assertIn("Intcad.app/Contents/Resources/Intcad.icns",
++                              files)
++                path.chmod(0o755)
++            else:
++                raise AssertionError(drift)
++            return result
++
++        return patch.object(native_assemble, "_stage", side_effect=wrapped)
++
+ 
+ class SameRunLinuxTests(SameRunAssemblyFixture):
+     def test_shared_stage_and_four_lanes_consume_the_linux_lane(self):
+         lane, agent = self.inputs("linux")
+         staged = self.stage(lane, agent)
+         self.assertEqual(sha(staged.auxiliary_archive.read_bytes()),
+                          staged.auxiliary_archive_sha256)
+         for kind in ("tar", "deb", "rpm", "appimage"):
+             with self.subTest(kind=kind):
+                 work = self.work_dir(kind)
+@@ -292,20 +352,21 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
+         pin.start()
+         self.addCleanup(pin.stop)
+         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
+         version.start()
+         self.addCleanup(version.stop)
+         for kind in FANOUT:
+             with self.subTest(kind=kind):
+                 options = {"staged": staged, "tarball": tarball}
+                 if kind == "flatpak":
+                     options["git_tree"] = git_tree
++                    options["runtime_check"] = self.staged_runtime_check(staged)
+                 artifacts = self.assemble_lane(
+                     kind, lane, agent, self.work_dir(kind), **options)
+                 toolchain = json.loads(
+                     artifacts.evidence["toolchain"].read_bytes())
+                 self.assertIn("artifactPins", toolchain)
+                 self.assertEqual(artifacts.tarball, tarball)
+                 if kind == "flatpak":
+                     self.assertEqual(
+                         json.loads(artifacts.approval.read_bytes())["extraFiles"],
+                         dict(git_tree.files))
+@@ -317,25 +378,22 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
+         git_tree = self.git_tree()
+         pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
+         pin.start()
+         self.addCleanup(pin.stop)
+         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
+         version.start()
+         self.addCleanup(version.stop)
+         with self.assertRaisesRegex(assemble_module.Refused, "Git tree"):
+             self.assemble_lane("flatpak", lane, agent, self.work_dir("no-git"),
+                                staged=staged, tarball=tarball, git_tree=None)
+-        record = fanout_module.RuntimeCheck(
+-            subject="staged-tree", staged_identity=staged.identity,
+-            runtime_commit=fanout_module.FLATPAK_RUNTIME_COMMITS["runtime"],
+-            node_version="v22.23.4", native_addons=1,
+-            flatpak_sha256=sha(TOOL_BYTES["flatpak"]), bundle_sha256=None)
++        record = self.staged_runtime_check(staged)
++        self.assertGreater(record.native_addons, 0)
+         artifacts = self.assemble_lane(
+             "flatpak", lane, agent, self.work_dir("runtime"),
+             staged=staged, tarball=tarball, git_tree=git_tree,
+             runtime_check=record)
+         self.assertIn("runtimeAbi", artifacts.evidence)
+         with self.assertRaisesRegex(assemble_module.Refused, "runtime check"):
+             self.assemble_lane(
+                 "arch", lane, agent, self.work_dir("bad-runtime"),
+                 staged=staged, tarball=tarball, runtime_check=record)
+         tar = self.assemble_lane(
+@@ -350,20 +408,62 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
+                     tar, lane, self.work_dir("predict"))
+             return
+         predicted = fanout_module.predict_tarball(
+             tar, lane, self.work_dir("predict"))
+         self.assertEqual(predicted.name, tarball.name)
+         self.assertEqual(intake._sha(predicted.path.read_bytes()),
+                          predicted.sha256)
+         # The tar prediction check reads the lane with its verified facts.
+         self.assertEqual(predicted.bytes, predicted.path.stat().st_size)
+ 
++    def test_flatpak_same_run_requires_matching_staged_runtime_check(self):
++        lane, agent = self.inputs("linux")
++        staged = self.stage(lane, agent)
++        tarball = self.tar_from_staged(staged)
++        git_tree = self.git_tree()
++        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
++        pin.start()
++        self.addCleanup(pin.stop)
++        version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
++        version.start()
++        self.addCleanup(version.stop)
++        valid = self.staged_runtime_check(staged)
++        cases = {
++            "missing": None,
++            "bundle record": self.staged_runtime_check(
++                staged, bundle_sha256=sha(b"bundle")),
++            "wrong subject": self.staged_runtime_check(
++                staged, subject="bundle"),
++            "staged identity": self.staged_runtime_check(
++                staged, staged_identity="0" * 64),
++            "runtime commit": self.staged_runtime_check(
++                staged, runtime_commit="0" * 64),
++            "node version": self.staged_runtime_check(
++                staged, node_version="v0.0.0"),
++            "zero addons": self.staged_runtime_check(
++                staged, native_addons=0),
++            "addon count": self.staged_runtime_check(
++                staged, native_addons=valid.native_addons + 1),
++            "flatpak digest": self.staged_runtime_check(
++                staged, flatpak_sha256="sha256:" + "0" * 64),
++            "wrong type": {"checks": "PASS"},
++        }
++        for label, record in cases.items():
++            with self.subTest(label):
++                with self.assertRaisesRegex(assemble_module.Refused,
++                                            "runtime check"):
++                    self.assemble_lane(
++                        "flatpak", lane, agent,
++                        self.work_dir("bad-check-" + label.replace(" ", "-")),
++                        staged=staged, tarball=tarball, git_tree=git_tree,
++                        runtime_check=record)
++
+     def test_same_run_payload_pin_stage_drift_and_wrong_gui_record(self):
+         lane, agent = self.inputs("linux")
+         # A payload whose bytes no longer match the measured artifact pin.
+         original = lane.payload.read_bytes()
+         lane.payload.write_bytes(original + b"\0")
+         with self.assertRaisesRegex(assemble_module.Refused, "artifact pin|payload"):
+             self.stage(lane, agent, "bad-pin")
+         lane.payload.write_bytes(original)
+         staged = self.stage(lane, agent, "good-stage")
+         notice = staged.stage / "share/doc/intcad/NOTICE"
+@@ -544,20 +644,55 @@ class SameRunNativeTests(SameRunAssemblyFixture):
+         for name in identifiers:
+             raw = (system / "usr/bin" / name).read_bytes()
+             self.assertEqual((kit / name).read_bytes(), raw)
+             self.assertEqual(approval["kit"][name]["sha256"], sha(raw))
+             self.assertEqual(rows[name]["trust"]["rule"], "apple-platform")
+             self.assertEqual(rows[name]["trust"]["identifier"],
+                              identifiers[name])
+             self.assertEqual(rows[name]["trust"]["sha256"], sha(raw))
+         self.assertTrue(any("--verify" in argv for argv in shown))
+ 
++    def test_dmg_stage_and_final_verify_full_tree_before_manifest_or_kit(self):
++        lane, agent = self.inputs("dmg")
++        for drift in ("content", "mode"):
++            with self.subTest(phase="stage", drift=drift):
++                work = self.work_dir(f"dmg-stage-drift-{drift}")
++                with self.drifting_stage(drift):
++                    with self.assertRaisesRegex(
++                            assemble_module.Refused,
++                            "installer member|staged tree|differs|staged"):
++                        native_assemble.stage_dmg(
++                            lane, agent, self.tools_lock, work,
++                            source=self.candidate)
++                self.assertFalse(
++                    (work / "dmg" / "stage-manifest.json").exists())
++        staged = native_assemble.stage_dmg(
++            lane, agent, self.tools_lock, self.work_dir("dmg-verify-good"),
++            source=self.candidate)
++        for drift in ("content", "mode"):
++            with self.subTest(phase="final", drift=drift):
++                work = self.work_dir(f"dmg-final-drift-{drift}")
++                with self.drifting_stage(drift), \
++                        patch.object(native_assemble, "_kit_plan",
++                                     side_effect=AssertionError("no kit plan")), \
++                        patch.object(native_assemble, "_fetch_kit",
++                                     side_effect=AssertionError("no kit fetch")):
++                    with self.assertRaisesRegex(
++                            assemble_module.Refused,
++                            "installer member|staged tree|differs|staged"):
++                        native_assemble.assemble_dmg(
++                            staged.manifest, lane, agent, self.tools_lock,
++                            work, source=self.candidate,
++                            opener=self.opener(), image=SEQUOIA)
++                self.assertFalse((work / "dmg" / "kit").exists())
++                self.assertFalse((work / "dmg" / "tools").exists())
++
+     def test_dmg_changed_manifest_is_refused_before_apple_kit(self):
+         lane, agent = self.inputs("dmg")
+         staged = native_assemble.stage_dmg(
+             lane, agent, self.tools_lock, self.work_dir("dmg-good"),
+             source=self.candidate)
+         changed = self.directory / "changed-manifest.json"
+         document = json.loads(staged.manifest.read_bytes())
+         first = next(iter(document["files"]))
+         document["files"][first]["sha256"] = "sha256:" + "0" * 64
+         changed.write_bytes(encode(document))

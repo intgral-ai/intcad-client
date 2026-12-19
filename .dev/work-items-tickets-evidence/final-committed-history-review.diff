@@ -1,0 +1,2557 @@
+ desktop/Cargo.lock                                 |   9 +
+ desktop/Cargo.toml                                 |   1 +
+ desktop/apps/solidcraft/src/main.rs                |   2 +-
+ .../assets/locales/pending/work-items-history.json |  60 ++++
+ desktop/crates/project/Cargo.toml                  |   6 +
+ desktop/crates/project/src/work_items/deliver.rs   | 192 +++++++++-
+ desktop/crates/project/src/work_items/git.rs       | 170 +++++++++
+ .../project/src/work_items/git_history_process.rs  | 183 ++++++++++
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ desktop/crates/project/src/work_items/panel.rs     | 252 ++++++++++++-
+ .../crates/project/tests/work_items_commands.rs    | 400 +++++++++++++++++++++
+ .../project/windows-history-process/Cargo.toml     |   9 +
+ .../project/windows-history-process/src/lib.rs     | 235 ++++++++++++
+ desktop/crates/ui-egui/src/tickets.rs              | 107 +++++-
+ desktop/packages/assistant-web/dist/assistant.js   |   4 +-
+ desktop/packages/assistant-web/inventory.json      |   5 +-
+ desktop/packages/assistant-web/src/host.ts         |  54 ++-
+ .../packages/assistant-web/src/tickets/View.tsx    |   1 +
+ .../src/tickets/WorkItemsHistoryView.tsx           | 148 ++++++++
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |  55 ++-
+ .../plans/2026-12-08-work-items-panel-history.md   |  12 +
+ 21 files changed, 1864 insertions(+), 42 deletions(-)
+diff --git a/desktop/Cargo.lock b/desktop/Cargo.lock
+index 7e6bf74..82489e6 100644
+--- a/desktop/Cargo.lock
++++ b/desktop/Cargo.lock
+@@ -2595,6 +2595,8 @@ dependencies = [
+ name = "intcad-project"
+ version = "0.1.4"
+ dependencies = [
++ "intcad-windows-history-process",
++ "rustix 1.1.6",
+  "schemars",
+  "serde",
+  "serde_json",
+@@ -2623,6 +2625,13 @@ dependencies = [
+  "sha2 0.10.9",
+ ]
+ 
++[[package]]
++name = "intcad-windows-history-process"
++version = "0.1.4"
++dependencies = [
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "itertools"
+ version = "0.15.0"
+diff --git a/desktop/Cargo.toml b/desktop/Cargo.toml
+index 67f8c82..5fa3579 100644
+--- a/desktop/Cargo.toml
++++ b/desktop/Cargo.toml
+@@ -25,6 +25,7 @@ members = [
+     "crates/gpu",
+     "crates/mcp",
+     "crates/project",
++    "crates/project/windows-history-process",
+     "crates/render-provider",
+     "crates/render-resources",
+     "crates/space-mouse",
+diff --git a/desktop/apps/solidcraft/src/main.rs b/desktop/apps/solidcraft/src/main.rs
+index 1c1dae6..6a93a4d 100644
+--- a/desktop/apps/solidcraft/src/main.rs
++++ b/desktop/apps/solidcraft/src/main.rs
+@@ -221,7 +221,7 @@ fn changes_settings(event: &egui::Event) -> bool {
+ 
+ impl eframe::App for App {
+     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+-        solidcraft_ui_egui::tickets::poll_third_editor(&mut self.solve, ctx);
++        solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
+         // Explicit account actions run before any paint, network or controlled dispatch this
+         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
+         // old session's commit authority before the control queue is read below.
+diff --git a/desktop/assets/locales/pending/work-items-history.json b/desktop/assets/locales/pending/work-items-history.json
+new file mode 100644
+index 0000000..2bcb713
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-history.json
+@@ -0,0 +1,60 @@
++{
++  "en": {
++    "ui.work_items_history_open": "Delivery history",
++    "ui.work_items_history_close": "Close history",
++    "ui.work_items_history_scope": "Read-only receipts for this Work Item at a chosen local branch tip. This does not switch branches or close any goals.",
++    "ui.work_items_history_branch": "Local branch",
++    "ui.work_items_history_choose": "Choose a local branch",
++    "ui.work_items_history_reload": "Reload local branches",
++    "ui.work_items_history_inspect": "Inspect pinned history",
++    "ui.work_items_history_targets_pending": "Reading local branches…",
++    "ui.work_items_history_targets_limited": "The branch read reached its limit. A complete list is unavailable.",
++    "ui.work_items_history_targets_unavailable": "Could not read local branches.",
++    "ui.work_items_history_targets_empty": "No local branches are available to inspect.",
++    "ui.work_items_history_pending": "Checking delivery receipts…",
++    "ui.work_items_history_stale": "The selected branch moved or disappeared. Reload local branches and choose a pin again.",
++    "ui.work_items_history_limited": "The history check reached its read limit. Results are not complete.",
++    "ui.work_items_history_incomplete": "The history check could not be completed.",
++    "ui.work_items_history_empty": "No verified delivery receipts at this branch tip.",
++    "ui.work_items_history_commit": "Receipt commit",
++    "ui.work_items_history_path": "Receipt path",
++    "ui.work_items_history_actor": "Recorded actor (unverified)",
++    "ui.work_items_history_target": "Previous target commit",
++    "ui.work_items_history_source": "Source commit",
++    "ui.work_items_history_candidate": "Candidate commit",
++    "ui.work_items_history_decision": "Decision",
++    "ui.work_items_history_present": "Original receipt bytes match at this tip",
++    "ui.work_items_history_absent": "Original receipt bytes are missing or changed at this tip",
++    "ui.work_items_history_undone": "Verified undo active",
++    "ui.work_items_history_not_undone": "No active verified undo"
++  },
++  "zh": {
++    "ui.work_items_history_open": "交付历史",
++    "ui.work_items_history_close": "关闭历史",
++    "ui.work_items_history_scope": "只读检查此工作项在所选本地分支顶端提交处的交付回执。此操作不会切换分支或关闭目标。",
++    "ui.work_items_history_branch": "本地分支",
++    "ui.work_items_history_choose": "选择本地分支",
++    "ui.work_items_history_reload": "重新读取本地分支",
++    "ui.work_items_history_inspect": "检查指定提交的交付历史",
++    "ui.work_items_history_targets_pending": "正在读取本地分支…",
++    "ui.work_items_history_targets_limited": "分支读取已达到限制，无法列出完整的分支。",
++    "ui.work_items_history_targets_unavailable": "无法读取本地分支。",
++    "ui.work_items_history_targets_empty": "没有可供检查的本地分支。",
++    "ui.work_items_history_pending": "正在检查交付回执…",
++    "ui.work_items_history_stale": "所选分支已更新或不存在。请重新读取本地分支并选择要检查的提交。",
++    "ui.work_items_history_limited": "历史检查已达到读取限制，结果不完整。",
++    "ui.work_items_history_incomplete": "无法完成历史检查。",
++    "ui.work_items_history_empty": "此分支的顶端提交处没有已验证的交付回执。",
++    "ui.work_items_history_commit": "回执提交",
++    "ui.work_items_history_path": "回执路径",
++    "ui.work_items_history_actor": "记录中的操作者（身份未验证）",
++    "ui.work_items_history_target": "交付前的目标提交",
++    "ui.work_items_history_source": "来源提交",
++    "ui.work_items_history_candidate": "候选提交",
++    "ui.work_items_history_decision": "决策",
++    "ui.work_items_history_present": "此顶端提交中的回执内容与原始回执相同",
++    "ui.work_items_history_absent": "此顶端提交中的原始回执缺失或内容已改变",
++    "ui.work_items_history_undone": "已验证的撤销当前有效",
++    "ui.work_items_history_not_undone": "当前没有有效的已验证撤销"
++  }
++}
+diff --git a/desktop/crates/project/Cargo.toml b/desktop/crates/project/Cargo.toml
+index 45aeeac..efa66bf 100644
+--- a/desktop/crates/project/Cargo.toml
++++ b/desktop/crates/project/Cargo.toml
+@@ -17,3 +17,9 @@ solidcraft-io.workspace = true
+ thiserror.workspace = true
+ toml.workspace = true
+ zip.workspace = true
++
++[target.'cfg(unix)'.dependencies]
++rustix = { version = "1.1.6", features = ["fs", "process"] }
++
++[target.'cfg(windows)'.dependencies]
++intcad-windows-history-process = { path = "windows-history-process" }
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index bbd4ac0..b677ad4 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -316,6 +316,86 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
+     history_at(&git, item, target_ref, &tip)
+ }
+ 
++pub(super) enum PanelHistoryResult {
++    Verified(History),
++    Stale,
++    Incomplete,
++    Limited,
++}
++
++/// The panel accepts an exact direct ref and full object ID from its snapshot;
++/// unlike CLI history this never resolves a revision expression or follows a ref.
++pub(super) fn panel_history(git: &Git, item: &str, target: &str, tip: &str) -> PanelHistoryResult {
++    at_history_pin(git, target, tip, |git| history_at(git, item, target, tip))
++}
++
++fn at_history_pin(
++    git: &Git, target: &str, tip: &str, scan: impl FnOnce(&Git) -> Result<History, DeliveryError>,
++) -> PanelHistoryResult {
++    use PanelHistoryResult::*;
++    fn read_error(error: DeliveryError) -> PanelHistoryResult {
++        if matches!(error, DeliveryError::Git(GitError::ReadLimited)) { Limited } else { Incomplete }
++    }
++    let matches = |git: &Git| -> Result<bool, GitError> {
++        Ok(git.direct_history_branches(target)?.iter().any(|(name, object)| name == target && object == tip))
++    };
++    let read = git.bounded_history(false);
++    match matches(&read) {
++        Ok(false) => return Stale,
++        Err(error) => return read_error(error.into()),
++        Ok(true) => {}
++    }
++    let result = prepare_history_scan(&read, tip).and_then(|()| scan(&read));
++    match matches(&git.bounded_history(true)) {
++        Ok(false) => Stale,
++        Err(error) => read_error(error.into()),
++        Ok(true) => match result {
++            Ok(history) => Verified(history),
++            Err(error) => read_error(error),
++        },
++    }
++}
++
++fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
++    let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
++    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
++        return Err(incomplete());
++    }
++    // Detect promisor packs even if a remote's promisor config was removed.
++    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
++    match std::fs::read_dir(packs) {
++        Ok(entries) => {
++            for (index, entry) in entries.enumerate() {
++                if index == 4096 {
++                    return Err(GitError::ReadLimited.into());
++                }
++                let entry = entry.map_err(|_| incomplete())?;
++                if Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "promisor") {
++                    return Err(incomplete());
++                }
++            }
++        }
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++        Err(_) => return Err(incomplete()),
++    }
++    if git.text(&["cat-file", "-t", tip])? != "commit" {
++        return Err(incomplete());
++    }
++    // Probe the unfiltered walk first; limiting only path-matching commits is
++    // not a bound when a long history has little or no Work Items activity.
++    let count = git.text(&["rev-list", "--first-parent", "--max-count=2049", "--count", tip])?;
++    if count.parse::<usize>().map_err(|_| incomplete())? > 2048 {
++        return Err(GitError::ReadLimited.into());
++    }
++    Ok(())
++}
++
++fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
++    let (meta, path) = entry.split_once('\t')?;
++    let (mode_kind, oid) = meta.rsplit_once(' ')?;
++    matches!(mode_kind, "100644 blob" | "100755 blob").then_some((oid, path))
++}
++
+ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+     let dir = format::Item::event_dir(item);
+     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
+@@ -323,12 +403,27 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+     let mut seen = BTreeSet::new();
+     for commit in commits.lines().filter(|commit| !commit.is_empty()) {
+         let parents = git.parents(commit)?;
+-        let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?;
+-        for path in paths.split_terminator('\0') {
++        let paths = if git.has_history_budget() {
++            git.text(&["ls-tree", "-r", "-z", commit, "--", &dir])?
++        } else {
++            git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?
++        };
++        for entry in paths.split_terminator('\0') {
++            let (blob, path) = if git.has_history_budget() {
++                let Some((blob, path)) = history_tree_entry(entry) else { continue };
++                (Some(blob), path)
++            } else {
++                (None, entry)
++            };
+             if seen.contains(path) || format::event_id(path, item).is_none() {
+                 continue;
+             }
+-            let Some(bytes) = git.blob(commit, path)? else { continue };
++            let bytes = if let Some(blob) = blob {
++                git.history_blob(blob)?
++            } else {
++                let Some(bytes) = git.blob(commit, path)? else { continue };
++                bytes
++            };
+             let Ok(event) = format::parse_event(&bytes) else { continue };
+             if event.kind != "delivery"
+                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
+@@ -338,11 +433,20 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+                 continue;
+             }
+             seen.insert(path.to_string());
++            let present = if let Some(blob) = blob {
++                // Object IDs prove unchanged bytes without loading a newer payload
++                // or interpreting an unreadable tree as a missing receipt.
++                let entries = git.text(&["ls-tree", "-z", tip, "--", path])?;
++                entries.split_terminator('\0').filter_map(history_tree_entry)
++                    .any(|(object, entry)| entry == path && object == blob)
++            } else {
++                git.blob(tip, path)?.as_deref() == Some(bytes.as_slice())
++            };
+             receipts.push(Receipt {
+                 event,
+                 path: path.to_string(),
+                 commit: commit.to_string(),
+-                present: git.blob(tip, path)?.as_deref() == Some(bytes.as_slice()),
++                present,
+                 undone: false,
+             });
+         }
+@@ -418,6 +522,9 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
+             return Ok(false);
+         }
+         let load = |object| -> Result<Vec<u8>, DeliveryError> {
++            if git.has_history_budget() {
++                return Ok(git.history_blob(object)?);
++            }
+             let output = git.output(&["cat-file", "blob", object])?;
+             if !output.status.success() {
+                 return Err(DeliveryError::Invalid("could not load an undo verification blob".into()));
+@@ -453,6 +560,13 @@ fn modified_blob_pair(metadata: &[u8]) -> Option<(&str, &str, &str)> {
+ }
+ 
+ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bool, DeliveryError> {
++    // Git's merge-file rejects a NUL in the first 8,000 bytes of any input.
++    // Binary deltas can still be verified by exact equality above, but this
++    // text-only fallback cannot prove a non-exact binary undo.
++    const GIT_BINARY_PROBE: usize = 8_000;
++    if git.has_history_budget() && blobs.iter().any(|bytes| bytes[..bytes.len().min(GIT_BINARY_PROBE)].contains(&0)) {
++        return Ok(false);
++    }
+     struct Scratch(std::path::PathBuf);
+     impl Drop for Scratch {
+         fn drop(&mut self) {
+@@ -462,13 +576,28 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
+             let _ = std::fs::remove_dir(&self.0);
+         }
+     }
+-    let dir = std::env::temp_dir().join(format!("intcad-undo-{}", format::new_id()));
+-    let mut builder = std::fs::DirBuilder::new();
++    let temp = if git.has_history_budget() {
++        // Text replay needs scratch files, but never inside the user's project,
++        // its Git metadata, or a linked worktree's common Git directory.
++        let canonical = |path: &Path| std::fs::canonicalize(path).map_err(|error| DeliveryError::Io(error.to_string()));
++        let scratch = canonical(&std::env::temp_dir())?;
++        let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
++        if scratch.starts_with(git.root()) || scratch.starts_with(git.git_dir()) || scratch.starts_with(common) {
++            return Err(DeliveryError::Invalid("undo verification requires a temporary directory outside the checkout".into()));
++        }
++        scratch
++    } else {
++        std::env::temp_dir()
++    };
++    let dir = temp.join(format!("intcad-undo-{}", format::new_id()));
++    let builder = std::fs::DirBuilder::new();
+     #[cfg(unix)]
+-    {
++    let builder = {
+         use std::os::unix::fs::DirBuilderExt;
++        let mut builder = builder;
+         builder.mode(0o700);
+-    }
++        builder
++    };
+     builder.create(&dir).map_err(|error| DeliveryError::Io(error.to_string()))?;
+     let scratch = Scratch(dir);
+     let files = ["current", "base", "incoming"].map(|name| scratch.0.join(name));
+@@ -478,6 +607,9 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
+     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
+     use std::ffi::OsStr;
+     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
++    if git.has_history_budget() && !matches!(output.status.code(), Some(0..=127)) {
++        return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
++    }
+     Ok(output.status.success() && output.stdout == result)
+ }
+ 
+@@ -488,22 +620,40 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path:
+     else {
+         return Ok(false);
+     };
+-    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
++    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
++        && (!git.has_history_budget() || id.len() == commit.len());
+     if parents.first().map(String::as_str) != Some(target)
+         || !reference.starts_with("refs/heads/")
+         || !valid_id(source)
+         || !valid_id(candidate)
+-        || git.object_kind(candidate)?.as_deref() != Some("tree")
+     {
+         return Ok(false);
+     }
++    if git.has_history_budget() {
++        if git.text(&["cat-file", "-t", candidate])? != "tree" || git.text(&["cat-file", "-t", source])? != "commit" {
++            return Ok(false);
++        }
++    } else if git.object_kind(candidate)?.as_deref() != Some("tree") {
++        return Ok(false);
++    }
+     match parents {
+         [_, second] if second == source => {}
+-        [first] if git.output(&["merge-base", "--is-ancestor", source, first])?.status.success() => {}
++        [first] => {
++            let status = git.output(&["merge-base", "--is-ancestor", source, first])?.status;
++            if !status.success() {
++                if git.has_history_budget() && status.code() != Some(1) {
++                    return Err(DeliveryError::Invalid("could not verify the delivery source's ancestry".into()));
++                }
++                return Ok(false);
++            }
++        }
+         _ => return Ok(false),
+     }
+     let tree = git.commit_tree(commit)?;
+     let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", candidate, &tree])?;
++    if git.has_history_budget() && !diff.status.success() {
++        return Err(DeliveryError::Invalid("could not verify the delivery tree delta".into()));
++    }
+     Ok(diff.status.success() && diff.stdout == format!("A\0{path}\0").as_bytes())
+ }
+ 
+@@ -690,3 +840,23 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
+         .map(str::to_string)
+         .collect())
+ }
++
++#[cfg(test)]
++mod panel_history_tests {
++    use super::*;
++
++    #[test]
++    fn panel_history_checks_the_same_direct_pin_again_after_scanning() {
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let target = "refs/heads/release";
++        let tip = git.resolve("HEAD").unwrap();
++        git.text(&["update-ref", target, &tip]).unwrap();
++        let result = at_history_pin(&git, target, &tip, |scan_git| {
++            let history = history_at(scan_git, "item", target, &tip)?;
++            git.text(&["update-ref", "-d", target, &tip]).unwrap();
++            Ok(history)
++        });
++        assert!(matches!(result, PanelHistoryResult::Stale));
++    }
++}
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 12e884b..578825f 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -9,6 +9,10 @@ use std::fmt;
+ use std::io::{BufRead, BufReader, Write};
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Output, Stdio};
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++use super::git_history_process::capture_history_output;
+ 
+ /// A Git command that did not succeed, or Git that is not installed.
+ #[derive(Debug)]
+@@ -25,6 +29,8 @@ pub enum GitError {
+     Repository(String),
+     /// The requested path is not inside this repository.
+     OutsideRepository(String),
++    /// The panel's read-only history budget was exhausted.
++    ReadLimited,
+ }
+ 
+ impl fmt::Display for GitError {
+@@ -48,6 +54,7 @@ impl fmt::Display for GitError {
+                 }
+             }
+             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
++            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
+         }
+     }
+ }
+@@ -97,8 +104,23 @@ pub struct Git {
+     version: Version,
+     index: Option<PathBuf>,
+     exact_local_objects: bool,
++    history_budget: Option<Arc<Mutex<HistoryBudget>>>,
++}
++
++/// Bounds apply to verification as well as traversal, including probes of malformed events.
++/// Each scan has a best-effort 5 s I/O deadline, 512 commands, 16 MiB total stdout/stderr,
++/// and at most 1 s / 1 MiB captured per command. The final ref probe has its own
++/// short deadline so a limited scan can still report a ref race.
++#[derive(Debug)]
++struct HistoryBudget {
++    until: Instant,
++    commands: usize,
++    bytes: usize,
+ }
+ 
++const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
++const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
++
+ impl Git {
+     /// Open an existing repository whose root is exactly `root`. A design inside a larger
+     /// repository is ambiguous for a project and is refused.
+@@ -131,6 +153,7 @@ impl Git {
+             version,
+             index: None,
+             exact_local_objects: false,
++            history_budget: None,
+         })
+     }
+ 
+@@ -204,6 +227,15 @@ impl Git {
+ 
+     /// Run a command and return its complete output without judging the status.
+     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
++        if let Some(budget) = &self.history_budget {
++            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
++            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
++            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
++            let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
++            let output = bounded_history_output(&self.toplevel, args, cap, until)?;
++            budget.bytes -= output.stdout.len() + output.stderr.len();
++            return Ok(output);
++        }
+         run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.exact_local_objects)
+     }
+ 
+@@ -222,6 +254,71 @@ impl Git {
+         self
+     }
+ 
++    pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
++        let mut git = self.clone().exact_local_objects();
++        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
++            until: Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) },
++            commands: if final_probe { 1 } else { 512 },
++            bytes: 16 * HISTORY_COMMAND_BYTES,
++        })));
++        git
++    }
++
++    pub(super) fn has_history_budget(&self) -> bool {
++        self.history_budget.is_some()
++    }
++
++    /// Only real branch names, not symbolic aliases or peeled revisions. Run
++    /// off-thread with a history budget; `--count` also caps picker result rows.
++    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
++        const MAX_PICKER_REFS: usize = 1024;
++        debug_assert!(self.has_history_budget());
++        let count = format!("--count={}", MAX_PICKER_REFS + 1);
++        let output = self.output(&["for-each-ref", &count, "--format=%(refname)%00%(objectname)%00%(symref)", pattern])?;
++        if !output.status.success() {
++            return Err(git_failed("for-each-ref", &output));
++        }
++        // Git can exit 0 after omitting a broken ref. Neither partial output
++        // nor a diagnostic-only result is evidence of a complete branch list.
++        if !output.stderr.is_empty() {
++            return Err(GitError::Repository("Git reported an incomplete local branch list".into()));
++        }
++        if output.stdout.is_empty() {
++            return Ok(Vec::new());
++        }
++        let invalid = || GitError::Repository("could not decode the local Git branch list".into());
++        let rows = output.stdout.strip_suffix(b"\n").ok_or_else(invalid)?;
++        let mut branches = Vec::new();
++        for (index, line) in rows.split(|&byte| byte == b'\n').enumerate() {
++            if index == MAX_PICKER_REFS {
++                return Err(GitError::ReadLimited);
++            }
++            let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).map_err(|_| invalid())?;
++            let (reference, rest) = line.split_once('\0').ok_or_else(invalid)?;
++            let (object, symbolic) = rest.split_once('\0').ok_or_else(invalid)?;
++            if symbolic.is_empty() && reference.starts_with("refs/heads/") {
++                if !matches!(object.len(), 40 | 64) || !object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
++                    return Err(invalid());
++                }
++                branches.push((reference.to_owned(), object.to_owned()));
++            }
++        }
++        Ok(branches)
++    }
++
++    pub(super) fn history_blob(&self, object: &str) -> Result<Vec<u8>, GitError> {
++        let size = self.text(&["cat-file", "-s", object])?.parse::<u64>()
++            .map_err(|_| GitError::Repository("could not read the history blob size".into()))?;
++        if size > HISTORY_COMMAND_BYTES as u64 {
++            return Err(GitError::ReadLimited);
++        }
++        let output = self.output(&["cat-file", "blob", object])?;
++        if !output.status.success() || output.stdout.len() as u64 != size {
++            return Err(git_failed("cat-file blob", &output));
++        }
++        Ok(output.stdout)
++    }
++
+     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
+     /// on a path that promises not to fetch, even on the supported Git floor.
+     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+@@ -872,6 +969,30 @@ fn run_git_with<S: AsRef<OsStr>>(
+         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
+ }
+ 
++fn bounded_history_output<S: AsRef<OsStr>>(
++    directory: &Path, args: &[S], cap: usize, until: Instant,
++) -> Result<Output, GitError> {
++    let mut command = git_command(directory, None, true);
++    command
++        // Do not invoke signature verification, transport helpers (even on old Git),
++        // or use grafts/commit graphs in place of the recorded parent objects.
++        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false", "--literal-pathspecs"])
++        .env("GIT_ALLOW_PROTOCOL", "")
++        .env("GIT_OPTIONAL_LOCKS", "0")
++        .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
++        .env_remove("GIT_SHALLOW_FILE");
++    match args.split_first() {
++        Some((name, rest)) if name.as_ref() == "diff-tree" => {
++            command.arg(name).args(["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]).args(rest);
++        }
++        Some((name, rest)) if name.as_ref() == "log" => {
++            command.arg(name).arg("--no-notes").args(rest);
++        }
++        _ => { command.args(args); }
++    }
++    capture_history_output(&mut command, cap, until)
++}
++
+ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
+     let mut command = Command::new("git");
+     command
+@@ -912,6 +1033,55 @@ fn display_command<S: AsRef<OsStr>>(args: &[S]) -> String {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    #[cfg(any(unix, windows))]
++    #[ignore = "subprocess fixture for the bounded history pipe"]
++    fn history_pipe_child_fixture() {
++        let Ok(role) = std::env::var("INTCAD_TEST_HISTORY_PIPE") else { return };
++        let path = std::env::var_os("INTCAD_TEST_HISTORY_PIPE_PATH").unwrap();
++        if role == "parent" {
++            let _descendant = Command::new(std::env::current_exe().unwrap())
++                .args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored"])
++                .env("INTCAD_TEST_HISTORY_PIPE", "descendant")
++                .spawn().unwrap();
++            std::thread::sleep(Duration::from_secs(4));
++        } else if role == "noisy" {
++            print!("{}", "o".repeat(700));
++            eprint!("{}", "e".repeat(700));
++        } else {
++            std::fs::write(Path::new(&path).join("ready"), b"stdout inherited").unwrap();
++            std::thread::sleep(Duration::from_millis(1500));
++            std::fs::write(Path::new(&path).join("survived"), b"not terminated").unwrap();
++            std::thread::sleep(Duration::from_secs(2));
++        }
++    }
++
++    #[test]
++    #[cfg(any(unix, windows))]
++    fn panel_history_pipe_caps_combined_stdout_and_diagnostics() {
++        let mut command = Command::new(std::env::current_exe().unwrap());
++        command.args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored", "--nocapture"])
++            .env("INTCAD_TEST_HISTORY_PIPE", "noisy").env("INTCAD_TEST_HISTORY_PIPE_PATH", ".");
++        let output = capture_history_output(&mut command, 1024, Instant::now() + Duration::from_secs(2));
++        assert!(matches!(output, Err(GitError::ReadLimited)));
++    }
++
++    #[test]
++    #[cfg(any(unix, windows))]
++    fn panel_history_pipe_deadline_terminates_child_with_inherited_stdout() {
++        let scratch = crate::work_items::test_support::scratch_repo();
++        let mut command = Command::new(std::env::current_exe().unwrap());
++        command.args(["--exact", "work_items::git::tests::history_pipe_child_fixture", "--ignored"])
++            .env("INTCAD_TEST_HISTORY_PIPE", "parent").env("INTCAD_TEST_HISTORY_PIPE_PATH", &scratch);
++        let start = Instant::now();
++        let output = capture_history_output(&mut command, 1024, start + Duration::from_secs(1));
++        assert!(matches!(output, Err(GitError::ReadLimited)));
++        assert!(start.elapsed() < Duration::from_millis(1400), "the inherited pipe must not delay cleanup");
++        assert!(scratch.join("ready").is_file(), "the descendant inherited stdout before the deadline");
++        std::thread::sleep(Duration::from_millis(800));
++        assert!(!scratch.join("survived").exists(), "the descendant must not outlive cleanup");
++    }
++
+     #[test]
+     fn installed_git_is_recent_enough() {
+         assert!(version().unwrap() >= Version(2, 20, 0));
+diff --git a/desktop/crates/project/src/work_items/git_history_process.rs b/desktop/crates/project/src/work_items/git_history_process.rs
+new file mode 100644
+index 0000000..2da0e20
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/git_history_process.rs
+@@ -0,0 +1,183 @@
++//! Bounded pipe capture for the read-only history worker, not a hard OS I/O timeout.
++//!
++//! No blocking reader thread or `Child::wait` on the caller. Spawn, local
++//! filesystem operations and OS process termination are still best effort.
++
++use std::process::{Command, Output};
++use std::time::Instant;
++
++use super::git::GitError;
++
++#[cfg(any(unix, windows))]
++use std::{
++    io::{self, Read},
++    process::{Child, Stdio},
++    sync::atomic::{AtomicUsize, Ordering},
++    time::Duration,
++};
++
++#[cfg(any(unix, windows))]
++static REAPING: AtomicUsize = AtomicUsize::new(0);
++
++#[cfg(any(unix, windows))]
++pub(super) fn capture_history_output(command: &mut Command, cap: usize, until: Instant) -> Result<Output, GitError> {
++    let io_error = |error| GitError::Repository(format!("could not read local Git history: {error}"));
++    if Instant::now() >= until || REAPING.load(Ordering::Acquire) != 0 {
++        return Err(GitError::ReadLimited);
++    }
++    let containment = platform::Containment::prepare(command).map_err(io_error)?;
++    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
++    let mut child = containment.spawn(command).map_err(io_error)?;
++    let result = (|| {
++        let mut out_pipe = platform::prepare_pipe(child.stdout.take().expect("history stdout was piped")).map_err(io_error)?;
++        let mut err_pipe = platform::prepare_pipe(child.stderr.take().expect("history stderr was piped")).map_err(io_error)?;
++        containment.start(&child, until).map_err(|error| match error.kind() {
++            io::ErrorKind::TimedOut => GitError::ReadLimited,
++            _ => io_error(error),
++        })?;
++        let mut stdout = Vec::new();
++        let mut stderr = Vec::new();
++        let (mut out_eof, mut err_eof) = (false, false);
++        loop {
++            let remaining = until.saturating_duration_since(Instant::now());
++            if remaining.is_zero() {
++                return Err(GitError::ReadLimited);
++            }
++            // Alternate reads so neither pipe can starve the other. They
++            // share one capture cap, including successful Git diagnostics.
++            let out = drain(&mut out_pipe, &mut stdout, &mut out_eof, cap - stderr.len())?;
++            let err = drain(&mut err_pipe, &mut stderr, &mut err_eof, cap - stdout.len())?;
++            // Keep the Unix leader's process-group ID reserved while a
++            // descendant can still hold either pipe.
++            if out_eof && err_eof {
++                if let Some(status) = child.try_wait().map_err(io_error)? {
++                    return Ok(Output { status, stdout, stderr });
++                }
++            }
++            if !out && !err {
++                std::thread::sleep(remaining.min(Duration::from_millis(2)));
++            }
++        }
++    })();
++    if result.is_err() {
++        containment.terminate(&mut child);
++        reap(child);
++    }
++    result
++}
++
++#[cfg(any(unix, windows))]
++fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>, eof: &mut bool, cap: usize) -> Result<bool, GitError> {
++    if *eof {
++        return Ok(false);
++    }
++    let mut buffer = [0; 8192];
++    let size = buffer.len().min(cap - bytes.len() + 1);
++    match pipe.read(&mut buffer[..size]) {
++        Ok(0) => {
++            *eof = true;
++            Ok(false)
++        }
++        Ok(read) if read > cap - bytes.len() => Err(GitError::ReadLimited),
++        Ok(read) => {
++            bytes.extend_from_slice(&buffer[..read]);
++            Ok(true)
++        }
++        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
++        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(true),
++        Err(error) => Err(GitError::Repository(format!("could not read local Git history: {error}"))),
++    }
++}
++
++#[cfg(any(unix, windows))]
++fn reap(mut child: Child) {
++    let cleanup = Instant::now() + Duration::from_millis(20);
++    loop {
++        match child.try_wait() {
++            Ok(Some(_)) => return,
++            Ok(None) if Instant::now() < cleanup => std::thread::sleep(Duration::from_millis(1)),
++            _ => break,
++        }
++    }
++    // A child stuck in kernel I/O may not heed termination immediately. Reap
++    // it outside the worker with no open read pipe. Refuse further bounded Git
++    // launches while such cleanup is outstanding rather than piling up children.
++    REAPING.fetch_add(1, Ordering::AcqRel);
++    if std::thread::Builder::new().name("work-item-git-reap".into()).spawn(move || {
++        let _ = child.wait();
++        REAPING.fetch_sub(1, Ordering::AcqRel);
++    }).is_err() {
++        REAPING.fetch_sub(1, Ordering::AcqRel);
++    }
++}
++
++#[cfg(unix)]
++mod platform {
++    use super::*;
++    use std::os::{fd::AsFd, unix::process::CommandExt};
++    use rustix::{fs::{fcntl_getfl, fcntl_setfl, OFlags}, process::{kill_process_group, Pid, Signal}};
++
++    pub(super) struct Containment;
++
++    impl Containment {
++        pub(super) fn prepare(command: &mut Command) -> io::Result<Self> {
++            command.process_group(0);
++            Ok(Self)
++        }
++
++        pub(super) fn spawn(&self, command: &mut Command) -> io::Result<Child> {
++            command.spawn()
++        }
++
++        pub(super) fn start(&self, _: &Child, _: Instant) -> io::Result<()> {
++            Ok(())
++        }
++
++        pub(super) fn terminate(&self, child: &mut Child) {
++            if let Some(group) = Pid::from_raw(child.id() as i32) {
++                let _ = kill_process_group(group, Signal::KILL);
++            }
++        }
++    }
++
++    pub(super) fn prepare_pipe<P: AsFd + Read>(pipe: P) -> io::Result<P> {
++        fcntl_setfl(&pipe, fcntl_getfl(&pipe)? | OFlags::NONBLOCK)?;
++        Ok(pipe)
++    }
++}
++
++#[cfg(windows)]
++mod platform {
++    use super::*;
++    use intcad_windows_history_process::{Job, ReadyPipe};
++
++    pub(super) struct Containment(Job);
++
++    impl Containment {
++        pub(super) fn prepare(_: &mut Command) -> io::Result<Self> {
++            Job::new().map(Self)
++        }
++
++        pub(super) fn spawn(&self, command: &mut Command) -> io::Result<Child> {
++            self.0.spawn_suspended(command)
++        }
++
++        pub(super) fn start(&self, child: &Child, until: Instant) -> io::Result<()> {
++            self.0.start(child, until)
++        }
++
++        pub(super) fn terminate(&self, child: &mut Child) {
++            self.0.terminate();
++            let _ = child.kill(); // also covers a failed job assignment
++        }
++    }
++
++    pub(super) fn prepare_pipe<P: Into<ReadyPipe>>(pipe: P) -> io::Result<ReadyPipe> {
++        Ok(pipe.into())
++    }
++}
++
++#[cfg(not(any(unix, windows)))]
++pub(super) fn capture_history_output(_: &mut Command, _: usize, _: Instant) -> Result<Output, GitError> {
++    Err(GitError::Repository("bounded Git history is not available on this platform".into()))
++}
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index db7833c..f84782d 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -10,6 +10,7 @@ pub mod check;
+ pub mod deliver;
+ pub mod format;
+ pub mod git;
++mod git_history_process;
+ pub mod integrate;
+ pub mod lock;
+ pub mod migrate;
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 2bcf4e7..5a975c7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -6,10 +6,10 @@ use serde::Serialize;
+ 
+ use crate::project::tickets::{Host, MAX_COMMENT};
+ 
+-use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
++use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, GitError, RefUpdate}};
+ use super::panel_compare::{Branch, Comparison, contributions};
+ use super::panel_definition::{self, Request as DefinitionRequest};
+-use super::deliver::is_panel_destination;
++use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+@@ -27,6 +27,160 @@ pub struct Snapshot {
+     comment: Option<CommentReply>,
+     comparison: Option<Comparison>,
+     comparison_error: Option<String>,
++    history: Option<HistoryView>,
++}
++
++/// The correlation tuple shared by a snapshot and its detached worker.
++/// `generation` is a string so it round-trips through JavaScript exactly.
++#[derive(Clone, PartialEq, Eq, Serialize)]
++pub struct HistoryRequest {
++    context: String,
++    generation: String,
++    item: String,
++    target: String,
++    tip: String,
++}
++
++#[derive(Serialize)]
++struct HistoryView {
++    #[serde(flatten)]
++    request: HistoryRequest,
++    #[serde(flatten)]
++    state: HistoryState,
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum HistoryState {
++    Pending,
++    Stale,
++    Limited,
++    Incomplete,
++    Empty,
++    Receipts { receipts: Vec<HistoryReceipt> },
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct HistoryReceipt {
++    commit: String,
++    path: String,
++    actor: String,
++    actor_provenance: &'static str,
++    target: String,
++    source: String,
++    candidate: String,
++    decision: Option<String>,
++    present: bool,
++    undone: bool,
++}
++
++impl HistoryReceipt {
++    fn from_verified(receipt: Receipt) -> Option<Self> {
++        let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
++        Some(Self {
++            commit: receipt.commit, path: receipt.path, actor: receipt.event.actor,
++            actor_provenance: "reported_unverified",
++            target: field("target")?, source: field("source")?, candidate: field("candidate")?,
++            decision: field("decision"), present: receipt.present, undone: receipt.undone,
++        })
++    }
++}
++
++/// Send this job to a bounded background worker. Never run it in snapshot/render
++/// code. It owns Git and the pin, not the panel, document, session, or account.
++pub struct HistoryJob {
++    git: Git,
++    request: HistoryRequest,
++}
++
++/// Pass the result back after observing the live checkout, not the job's root.
++pub struct HistoryCompletion {
++    request: HistoryRequest,
++    state: HistoryState,
++}
++
++impl HistoryRequest {
++    /// Preserve this correlation tuple for scheduler/worker failure.
++    pub fn unavailable(self) -> HistoryCompletion {
++        HistoryCompletion { request: self, state: HistoryState::Incomplete }
++    }
++}
++
++impl HistoryJob {
++    pub fn request(&self) -> &HistoryRequest {
++        &self.request
++    }
++
++    pub fn run(self) -> HistoryCompletion {
++        let request = self.request;
++        let state = match panel_history(&self.git, &request.item, &request.target, &request.tip) {
++            PanelHistoryResult::Stale => HistoryState::Stale,
++            PanelHistoryResult::Limited => HistoryState::Limited,
++            PanelHistoryResult::Incomplete => HistoryState::Incomplete,
++            PanelHistoryResult::Verified(history) if history.receipts.is_empty() => HistoryState::Empty,
++            PanelHistoryResult::Verified(history) => {
++                match history.receipts.into_iter().map(HistoryReceipt::from_verified).collect() {
++                    Some(receipts) => HistoryState::Receipts { receipts },
++                    None => HistoryState::Incomplete,
++                }
++            }
++        };
++        HistoryCompletion { request, state }
++    }
++}
++
++#[derive(Clone, PartialEq, Eq, Serialize)]
++pub struct HistoryTargetsRequest {
++    context: String,
++    generation: String,
++    item: String,
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum HistoryTargets {
++    Idle,
++    Pending { #[serde(flatten)] request: HistoryTargetsRequest },
++    Ready { branches: Vec<Branch> },
++    Empty,
++    Limited,
++    Unavailable,
++}
++
++/// Enumerates direct local history targets off the panel thread.
++pub struct HistoryTargetsJob {
++    git: Git,
++    request: HistoryTargetsRequest,
++}
++
++pub struct HistoryTargetsCompletion {
++    request: HistoryTargetsRequest,
++    targets: HistoryTargets,
++}
++
++impl HistoryTargetsRequest {
++    pub fn unavailable(self) -> HistoryTargetsCompletion {
++        HistoryTargetsCompletion { request: self, targets: HistoryTargets::Unavailable }
++    }
++}
++
++impl HistoryTargetsJob {
++    pub fn request(&self) -> &HistoryTargetsRequest {
++        &self.request
++    }
++
++    pub fn run(self) -> HistoryTargetsCompletion {
++        let targets = match self.git.bounded_history(true).direct_history_branches("refs/heads") {
++            Ok(branches) if branches.is_empty() => HistoryTargets::Empty,
++            Ok(branches) => HistoryTargets::Ready {
++                branches: branches.into_iter().map(|(reference, tip)| Branch { reference, tip }).collect(),
++            },
++            Err(GitError::ReadLimited) => HistoryTargets::Limited,
++            Err(_) => HistoryTargets::Unavailable,
++        };
++        HistoryTargetsCompletion { request: self.request, targets }
++    }
+ }
+ 
+ #[derive(Clone, Serialize)]
+@@ -86,6 +240,8 @@ struct Detail {
+     locations: Vec<Location>,
+     contributions: Vec<Branch>,
+     delivery_targets: Vec<Branch>,
++    #[serde(rename = "historyTargets")]
++    history_targets: HistoryTargets,
+     error: Option<String>,
+ }
+ 
+@@ -95,6 +251,7 @@ struct Detail {
+ pub struct Panel {
+     root: Option<PathBuf>,
+     context: u64,
++    history_generation: u64,
+     snapshot: Option<Snapshot>,
+     discovered: Vec<Discovery>,
+     store: Option<WorkItems>,
+@@ -107,6 +264,78 @@ pub struct Panel {
+ const MAX_DEFINITION_REQUESTS: usize = 512;
+ 
+ impl Panel {
++    /// Begin the picker separately so the panel thread does not enumerate refs.
++    pub fn begin_history_targets(&mut self, context: &str, item: &str) -> Result<HistoryTargetsJob, String> {
++        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
++        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
++        let detail = view.detail.as_mut().filter(|detail| detail.id == item).ok_or("the selected Work Item changed")?;
++        self.history_generation = self.history_generation.checked_add(1).ok_or("history request generations exhausted")?;
++        let request = HistoryTargetsRequest { context: context.into(), generation: self.history_generation.to_string(), item: item.into() };
++        detail.history_targets = HistoryTargets::Pending { request: request.clone() };
++        view.history = None;
++        Ok(HistoryTargetsJob { git: git.clone(), request })
++    }
++
++    /// Observe the live checkout before accepting picker or scan results.
++    pub fn complete_history_targets(&mut self, completion: HistoryTargetsCompletion) -> bool {
++        let Some(detail) = self.snapshot.as_mut().filter(|view| view.context == completion.request.context)
++            .and_then(|view| view.detail.as_mut()).filter(|detail| detail.id == completion.request.item) else {
++            return false;
++        };
++        if !matches!(&detail.history_targets, HistoryTargets::Pending { request } if *request == completion.request) {
++            return false;
++        }
++        detail.history_targets = completion.targets;
++        true
++    }
++
++    /// Admit only the exact selected item, direct ref and full tip shown in the
++    /// snapshot. This performs no Git calls and needs no account or write access.
++    pub fn begin_history(&mut self, context: &str, item: &str, target: &str, tip: &str) -> Result<HistoryJob, String> {
++        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
++        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
++        let detail = view.detail.as_ref().filter(|detail| detail.id == item).ok_or("the selected Work Item changed")?;
++        let HistoryTargets::Ready { branches } = &detail.history_targets else {
++            return Err("load the local history branch choices first".into());
++        };
++        let pin = branches.iter().find(|branch| branch.reference == target && branch.tip == tip)
++            .ok_or("choose a listed local history branch and its displayed tip")?;
++        self.history_generation = self.history_generation.checked_add(1).ok_or("history request generations exhausted")?;
++        let request = HistoryRequest {
++            context: context.into(), generation: self.history_generation.to_string(), item: item.into(),
++            target: pin.reference.clone(), tip: pin.tip.clone(),
++        };
++        view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
++        Ok(HistoryJob { git: git.clone(), request })
++    }
++
++    /// The caller observes the live checkout immediately before delivery. This
++    /// gate performs no Git I/O and discards late or already-consumed results.
++    pub fn complete_history(&mut self, completion: HistoryCompletion) -> bool {
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == completion.request.context
++            && view.detail.as_ref().is_some_and(|detail| detail.id == completion.request.item)) else {
++            return false;
++        };
++        let Some(history) = view.history.as_mut().filter(|history| history.request == completion.request
++            && matches!(history.state, HistoryState::Pending)) else {
++            return false;
++        };
++        history.state = completion.state;
++        true
++    }
++
++    /// Close just the read-only history view. No comparison or editor is changed.
++    pub fn close_history(&mut self, context: &str) -> bool {
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else {
++            return false;
++        };
++        let mut closed = view.history.take().is_some();
++        if let Some(detail) = view.detail.as_mut() {
++            closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
++        }
++        closed
++    }
++
+     /// Create a private writable copy of one pinned stage for the native editor.
+     pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
+         let actor = comparison_account(host)?;
+@@ -253,7 +482,14 @@ impl Panel {
+             view.comparison = None;
+         }
+         if refresh && result.is_ok() {
++            // This internal reread must not drop a terminal reply the page
++            // could not display while the comparison was open.
++            let refusal = self.snapshot.as_mut().and_then(|view| view.comment
++                .take_if(|reply| matches!(reply.result, CommentResult::Refused { .. })));
+             self.refresh(context);
++            if let Some(view) = self.snapshot.as_mut().filter(|view| view.comment.is_none()) {
++                view.comment = refusal;
++            }
+         }
+         result
+     }
+@@ -337,10 +573,14 @@ impl Panel {
+     /// This port is for the trusted native Tickets host only. The request
+     /// cannot choose an actor, a repository, a branch, or an event path.
+     pub fn submit_comment(&mut self, host: &Host, context: &str, id: &str, seen: &str, request: &str, text: &str) {
+-        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else { return };
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else { return };
+         if format::safe_id(request).is_err() || format::safe_id(id).is_err() {
+             return;
+         }
++        let comparing = view.comparison.is_some();
++        if comparing && view.detail.as_ref().is_none_or(|detail| detail.id != id) {
++            return;
++        }
+         if let Some(receipt) = self.comment_receipts.iter().find(|receipt| receipt.request == request) {
+             if view.comment.as_ref().is_none_or(|latest| latest.request == request) {
+                 view.comment = Some(receipt.clone());
+@@ -355,6 +595,8 @@ impl Panel {
+             let selected = view.detail.as_ref().filter(|detail| detail.id == id && detail.definition.is_some());
+             let tip = selected.and_then(|detail| detail.locations.iter().find(|location| location.reference == reference));
+             match (&self.store, tip) {
++                // A comment queued behind a delayed comparison still needs a reply.
++                _ if comparing => refuse("close the open comparison before submitting a comment"),
+                 (Some(store), Some(tip)) if tip.tip == seen => {
+                     let actor = if person.name.trim().is_empty() { person.account.trim() } else { person.name.trim() };
+                     record_comment(store, id, &reference, seen, actor, text)
+@@ -423,6 +665,7 @@ impl Panel {
+             return false;
+         };
+         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
++        view.history = None;
+         true
+     }
+ 
+@@ -481,6 +724,7 @@ impl Panel {
+             return false;
+         };
+         view.detail = None;
++        view.history = None;
+         true
+     }
+ 
+@@ -496,6 +740,7 @@ impl Panel {
+             create_base: None, definition_admission_error: None,
+             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
+             comparison: None, comparison_error: None,
++            history: None,
+         };
+         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
+         let store = WorkItems::open(root).and_then(|store| {
+@@ -783,6 +1028,7 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+     let mut view = Detail {
+         id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
+         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
++        history_targets: HistoryTargets::Idle,
+     };
+     if !discovery.divergent() && discovery.errors().is_empty()
+         && let Some(found) = discovery.found.first()
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 0b36043..ab332e6 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -879,6 +879,75 @@ mod panel_definitions {
+     }
+ }
+ 
++#[test]
++fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writing() {
++    use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
++    let (root, mut session) = project();
++    let git = Git::open(&root).unwrap();
++    let host = Host {
++        enabled: true, account: Some(tickets::Person { account: "native-account".into(), name: "Pat".into() }),
++        ..Default::default()
++    };
++    let created = command::execute(&mut session, &host, "work_item.create",
++        &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
++    let item = created["item"]["id"].as_str().unwrap();
++    let task = format!("refs/heads/task/{item}");
++    let before = git.resolve(&task).unwrap();
++    let source = format!("refs/heads/work/{item}/bob");
++    let tree = git.tree_from(Some(&before), &[("Notes.txt".into(), Some(b"Contribution\n".to_vec()))]).unwrap();
++    let contribution = git.commit_object(&tree, &[before.clone()], "contribution\n").unwrap();
++    git.text(&["update-ref", &source, &contribution]).unwrap();
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    let context = panel.context();
++    let view = |panel: &Panel| serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    assert!(panel.open(&context, item));
++    panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
++    let recorded = view(&panel)["comment"].clone();
++    assert_eq!(recorded["status"], "recorded");
++    let tip = git.resolve(&task).unwrap();
++    assert!(panel.refresh(&context));
++    assert!(view(&panel)["comment"].is_null());
++    panel.start_comparison(&host, &context, &source, &contribution).unwrap();
++    let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
++    let refs = git.text(&["for-each-ref"]).unwrap();
++    let index = std::fs::read(git.git_dir().join("index")).unwrap();
++
++    panel.submit_comment(&host, "old-context", item, &tip, "wrong-context", "Do not record");
++    panel.submit_comment(&host, &context, "other-item", &tip, "wrong-item", "Do not record");
++    panel.submit_comment(&host, &context, item, &tip, "invalid/request", "Do not record");
++    assert!(view(&panel)["comment"].is_null());
++
++    panel.submit_comment(&host, &context, item, &tip, "queued-comment", "Keep this draft");
++    let refused = view(&panel);
++    assert_eq!(refused["comment"], json!({"item": item, "request": "queued-comment", "status": "refused",
++        "error": "close the open comparison before submitting a comment"}));
++    assert_eq!(refused["comparison"]["id"], review);
++    assert_eq!(git.text(&["for-each-ref"]).unwrap(), refs);
++    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
++    panel.cancel_comparison(&context, &review).unwrap();
++    assert_eq!(view(&panel)["comment"], refused["comment"], "closing review must preserve the terminal refusal");
++
++    assert!(panel.refresh(&context));
++    panel.start_comparison(&host, &context, &source, &contribution).unwrap();
++    let review = view(&panel)["comparison"]["id"].as_str().unwrap().to_owned();
++    panel.submit_comment(&host, &context, item, &before, "already-recorded", "Recorded before review");
++    assert_eq!(view(&panel)["comment"], recorded, "review must not replace a cached success with refusal");
++    assert_eq!(git.resolve(&task).unwrap(), tip);
++    panel.submit_comment(&host, &context, item, &tip, "queued-before-publish", "Keep this draft too");
++    let refusal = view(&panel)["comment"].clone();
++    assert_eq!(refusal["status"], "refused");
++    panel.prepare_comparison(&host, &context, &review).unwrap();
++    let candidate = view(&panel)["comparison"]["candidate"]["commit"].as_str().unwrap().to_owned();
++    panel.publish_comparison(&host, &context, &review, &candidate).unwrap();
++    panel.cancel_comparison(&context, &review).unwrap();
++    assert_eq!(view(&panel)["comment"], refusal, "rereading after publishing the comparison must preserve the refusal");
++    assert_eq!(git.resolve(&task).unwrap(), candidate);
++    assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
++    assert!(git.status().unwrap().is_empty());
++    std::fs::remove_dir_all(root).unwrap();
++}
++
+ #[test]
+ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+@@ -1049,6 +1118,10 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
+         ..Default::default()
+     };
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
++    // The preview must not change the object store. Do not let the fixture's
++    // own setup commit launch detached maintenance between the two snapshots.
++    git.text(&["config", "maintenance.auto", "false"]).unwrap();
++    git.text(&["config", "gc.auto", "0"]).unwrap();
+     let call = |session: &mut Session, id, params| command::execute(session, &host, id, &params).unwrap();
+     let legacy = tickets::create(&path, tickets::Draft {
+         title: "Legacy bracket".into(), requirements: vec!["Hole clearance".into()],
+@@ -1379,6 +1452,333 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
++    use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let source_ref = format!("refs/heads/task/{item}");
++    let source = git.resolve(&source_ref).unwrap();
++    let parent = git.resolve(target).unwrap();
++    let candidate = integrate::Integration::start(&root, &source_ref, "main").unwrap()
++        .finish_review(Some(&item), "review\n").unwrap();
++    let delivery = deliver::deliver(&root, &Confirm {
++        item: item.clone(), source: source.clone(), target_ref: target.into(),
++        target: parent.clone(), candidate: candidate.tree.clone(), review: candidate.review,
++    }, "reported-actor", "approved").unwrap();
++    let receipt_bytes = git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap();
++    let comment = Item::event_path(&item, "later-comment");
++    std::fs::write(root.join(&comment), br#"{"v":1,"type":"comment","actor":"other","text":"later"}"#).unwrap();
++    git.text(&["add", "--", &comment]).unwrap();
++    git.text(&["commit", "-qm", "a later comment"]).unwrap();
++    git.text(&["revert", "--no-edit", "-m", "1", &delivery.commit]).unwrap();
++    let tip = git.resolve(target).unwrap();
++    git.text(&["replace", &delivery.commit, &parent]).unwrap();
++    assert!(panel.refresh(&context));
++    load_history_targets(&mut panel, &context, &item);
++    let index = std::fs::read(git.git_dir().join("index")).unwrap();
++    let objects = || git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
++    let before = (git.refs(&["refs"]).unwrap(), objects(), git.text(&["worktree", "list", "--porcelain"]).unwrap());
++    assert!(panel.begin_history(&context, &item, target, "HEAD").is_err());
++    assert!(panel.begin_history(&context, &item, target, &tip[..8]).is_err());
++    assert!(panel.begin_history(&context, "wrong-item", target, &tip).is_err());
++    assert!(panel.begin_history(&context, &item, target, &delivery.commit).is_err());
++    let job = panel.begin_history(&context, &item, target, &tip).unwrap();
++    let fallback = job.request().clone();
++    let request = serde_json::to_value(&fallback).unwrap();
++    assert_eq!(request["context"], context);
++    assert_eq!(request["item"], item);
++    assert_eq!(request["target"], target);
++    assert_eq!(request["tip"], tip);
++    assert!(request["generation"].as_str().is_some());
++    let mut pending = request;
++    pending["status"] = json!("pending");
++    assert_eq!(history_state(&panel), pending);
++    assert!(panel.complete_history(job.run()));
++    assert!(!panel.complete_history(fallback.unavailable()), "a completed generation cannot be overwritten");
++    assert_eq!(history_state(&panel)["status"], "receipts");
++    let row = &history_state(&panel)["receipts"][0];
++    assert_eq!(row, &json!({
++        "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor",
++        "actorProvenance": "reported_unverified", "target": parent, "source": source,
++        "candidate": candidate.tree, "decision": "approved", "present": false, "undone": true,
++    }));
++    assert_eq!(history_state(&panel)["tip"], tip);
++    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
++    assert_eq!((git.refs(&["refs"]).unwrap(), objects(), git.text(&["worktree", "list", "--porcelain"]).unwrap()), before);
++    assert!(git.status().unwrap().is_empty());
++    std::fs::write(root.join(&delivery.receipt), receipt_bytes).unwrap();
++    git.text(&["add", "--", &delivery.receipt]).unwrap();
++    git.text(&["commit", "-qm", "restore only the receipt bytes"]).unwrap();
++    assert!(panel.refresh(&context));
++    load_history_targets(&mut panel, &context, &item);
++    let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++    assert!(panel.complete_history(job.run()));
++    let restored = &history_state(&panel)["receipts"][0];
++    assert_eq!(restored["commit"], delivery.commit);
++    assert_eq!(restored["present"], true);
++    assert_eq!(restored["undone"], true);
++}
++
++fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
++    use intcad_project::work_items::{Git, panel::Panel};
++    let (root, mut session) = project();
++    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
++        "work_item.create", &json!({"kind":"ticket","title":"Read delivery history"}))
++        .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
++    let git = Git::open(&root).unwrap();
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    assert!(panel.open(&panel.context(), &item));
++    let context = panel.context();
++    load_history_targets(&mut panel, &context, &item);
++    (root, git, panel, item)
++}
++
++fn load_history_targets(panel: &mut intcad_project::work_items::panel::Panel, context: &str, item: &str) {
++    let picker = panel.begin_history_targets(context, item).unwrap();
++    assert!(panel.complete_history_targets(picker.run()));
++    assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"]["historyTargets"]["status"], "ready");
++}
++
++fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json::Value {
++    serde_json::to_value(panel.snapshot().unwrap()).unwrap()["history"].clone()
++}
++
++#[test]
++fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
++    let (_root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/release";
++    let tip = git.resolve("HEAD").unwrap();
++    let moved = git.resolve(&format!("refs/heads/task/{item}")).unwrap();
++    let run = |panel: &mut intcad_project::work_items::panel::Panel, next: &[&str]| {
++        git.text(&["update-ref", target, &tip]).unwrap();
++        assert!(panel.refresh(&context));
++        load_history_targets(panel, &context, &item);
++        let job = panel.begin_history(&context, &item, target, &tip).unwrap();
++        git.text(next).unwrap();
++        assert!(panel.complete_history(job.run()));
++        assert_eq!(history_state(panel)["status"], "stale");
++    };
++    run(&mut panel, &["update-ref", target, &moved]);
++    run(&mut panel, &["update-ref", "-d", target]);
++    run(&mut panel, &["symbolic-ref", target, "refs/heads/main"]);
++    assert!(panel.refresh(&context));
++    load_history_targets(&mut panel, &context, &item);
++    assert!(panel.begin_history(&context, &item, target, &tip).is_err(), "aliases are not offered as direct targets");
++}
++
++#[test]
++fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_change() {
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let tip = git.resolve(target).unwrap();
++    let start = |panel: &mut intcad_project::work_items::panel::Panel| {
++        load_history_targets(panel, &context, &item);
++        panel.begin_history(&context, &item, target, &tip).unwrap()
++    };
++    let job = start(&mut panel);
++    assert!(panel.close_history(&context));
++    assert!(!panel.complete_history(job.run()));
++    let job = start(&mut panel);
++    assert!(panel.close(&context));
++    assert!(panel.open(&context, &item));
++    let fresh = start(&mut panel);
++    assert!(!panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "pending");
++    assert!(panel.complete_history(fresh.run()));
++    assert_eq!(history_state(&panel)["status"], "empty");
++    let job = start(&mut panel);
++    assert!(panel.refresh(&context));
++    assert!(!panel.complete_history(job.run()));
++    assert!(history_state(&panel).is_null());
++    let job = start(&mut panel);
++    let (other, _) = project();
++    panel.observe(Some(&other));
++    panel.observe(Some(&root));
++    assert!(!panel.complete_history(job.run()));
++    assert!(history_state(&panel).is_null());
++}
++
++#[test]
++fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
++    use intcad_project::work_items::Item;
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let run = |panel: &mut intcad_project::work_items::panel::Panel| {
++        assert!(panel.refresh(&context));
++        load_history_targets(panel, &context, &item);
++        let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++        assert!(panel.complete_history(job.run()));
++        history_state(panel)["status"].as_str().unwrap().to_owned()
++    };
++    assert_eq!(run(&mut panel), "empty");
++    let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++    git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
++    assert!(panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "incomplete");
++    git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
++    let marker = git.git_dir().join("objects/pack/pack-unavailable.promisor");
++    std::fs::write(&marker, []).unwrap();
++    assert_eq!(run(&mut panel), "incomplete");
++    std::fs::remove_file(marker).unwrap();
++    let tip = git.resolve(target).unwrap();
++    std::fs::write(git.git_dir().join("shallow"), format!("{tip}\n")).unwrap();
++    assert_eq!(run(&mut panel), "incomplete");
++    std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
++    let path = Item::event_path(&item, "oversize");
++    git.text(&["config", "maintenance.auto", "false"]).unwrap();
++    git.text(&["config", "gc.auto", "0"]).unwrap();
++    std::fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
++    std::fs::write(root.join(&path), vec![b'x'; 1024 * 1024 + 1]).unwrap();
++    git.text(&["add", "--", &path]).unwrap();
++    git.text(&["commit", "-qm", "oversized event"]).unwrap();
++    assert_eq!(run(&mut panel), "limited");
++    let tip = git.resolve(target).unwrap();
++    let blob = git.resolve(&format!("{tip}:{path}")).unwrap();
++    std::fs::remove_file(git.git_dir().join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
++    assert!(!git.output(&["cat-file", "-e", &blob]).unwrap().status.success());
++    assert_eq!(run(&mut panel), "incomplete");
++}
++
++#[test]
++fn panel_history_picker_is_deferred_and_reports_only_complete_choices() {
++    let (_root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let main = "refs/heads/main";
++    let tip = git.resolve(main).unwrap();
++    let status = |panel: &intcad_project::work_items::panel::Panel| {
++        serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"]["historyTargets"]["status"].clone()
++    };
++    assert!(panel.refresh(&context));
++    assert_eq!(status(&panel), "idle");
++    assert!(panel.begin_history(&context, &item, main, &tip).is_err());
++    let former = panel.begin_history_targets(&context, &item).unwrap();
++    assert_eq!(status(&panel), "pending");
++    assert!(panel.close_history(&context));
++    assert!(!panel.complete_history_targets(former.run()));
++
++    let former = panel.begin_history_targets(&context, &item).unwrap();
++    assert!(panel.refresh(&context));
++    let picker = panel.begin_history_targets(&context, &item).unwrap();
++    assert!(!panel.complete_history_targets(former.run()));
++    assert_eq!(status(&panel), "pending");
++    let config = git.git_dir().join("config");
++    let original = std::fs::read(&config).unwrap();
++    std::fs::write(&config, b"[invalid").unwrap();
++    assert!(panel.complete_history_targets(picker.run()));
++    assert_eq!(status(&panel), "unavailable");
++    std::fs::write(config, original).unwrap();
++
++    let picker = panel.begin_history_targets(&context, &item).unwrap();
++    let packed = git.git_dir().join("packed-refs");
++    let refs: String = (0..1100).map(|i| format!("{tip} refs/heads/pick-{i:04}\n")).collect();
++    let original_packed = std::fs::read(&packed).ok();
++    std::fs::write(&packed, refs).unwrap();
++    assert!(panel.complete_history_targets(picker.run()));
++    assert_eq!(status(&panel), "limited");
++    assert!(panel.begin_history(&context, &item, main, &tip).is_err());
++    if let Some(original) = original_packed {
++        std::fs::write(packed, original).unwrap();
++    } else {
++        std::fs::remove_file(packed).unwrap();
++    }
++
++    let picker = panel.begin_history_targets(&context, &item).unwrap();
++    git.text(&["update-ref", "-d", main]).unwrap();
++    git.text(&["update-ref", "-d", &format!("refs/heads/task/{item}")]).unwrap();
++    assert!(panel.complete_history_targets(picker.run()));
++    assert_eq!(status(&panel), "empty");
++}
++
++#[test]
++fn panel_history_picker_refuses_git_warnings_with_or_without_valid_refs() {
++    let (_root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let scan = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++    let check = |panel: &mut intcad_project::work_items::panel::Panel, valid| {
++        let raw = git.output(&["for-each-ref", "--format=%(refname)", "refs/heads"]).unwrap();
++        assert!(raw.status.success(), "a broken loose ref is a warning, not an error");
++        assert!(!raw.stderr.is_empty(), "the fixture must produce a ref diagnostic");
++        assert_eq!(!raw.stdout.is_empty(), valid);
++        let picker = panel.begin_history_targets(&context, &item).unwrap();
++        assert!(panel.complete_history_targets(picker.run()));
++        let snapshot = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++        assert_eq!(snapshot["detail"]["historyTargets"], json!({"status":"unavailable"}));
++    };
++    std::fs::write(git.git_dir().join(target), b"not a ref object\n").unwrap();
++    assert!(panel.complete_history(scan.run()));
++    assert_eq!(history_state(&panel)["status"], "incomplete");
++    check(&mut panel, true);
++    git.text(&["update-ref", "-d", &format!("refs/heads/task/{item}")]).unwrap();
++    check(&mut panel, false);
++}
++
++#[test]
++fn panel_history_keeps_the_receipt_when_an_undo_claim_requires_binary_replay() {
++    use intcad_project::work_items::{deliver::{self, Confirm}, integrate};
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let task = format!("refs/heads/task/{item}");
++    std::fs::write(root.join("payload.bin"), b"\0initial\n").unwrap();
++    git.text(&["add", "--", "payload.bin"]).unwrap();
++    git.text(&["commit", "-qm", "binary baseline"]).unwrap();
++    let parent = git.resolve(target).unwrap();
++    let task_old = git.resolve(&task).unwrap();
++    let source_tree = git.tree_from(Some(&parent), &[
++        ("payload.bin".into(), Some(b"\0delivered\n".to_vec())),
++        (intcad_project::work_items::Item::path(&item), git.blob(&task_old, &intcad_project::work_items::Item::path(&item)).unwrap()),
++    ]).unwrap();
++    let source = git.commit_object(&source_tree, &[parent.clone()], "deliver binary\n").unwrap();
++    git.text(&["update-ref", &task, &source]).unwrap();
++    let candidate = integrate::Integration::start(&root, &task, "main").unwrap()
++        .finish_review(Some(&item), "review\n").unwrap();
++    let delivery = deliver::deliver(&root, &Confirm {
++        item: item.clone(), source, target_ref: target.into(), target: parent,
++        candidate: candidate.tree, review: candidate.review,
++    }, "reported-actor", "approved").unwrap();
++    let later = git.tree_from(Some(&delivery.commit), &[("payload.bin".into(), Some(b"\0later edit\n".to_vec()))]).unwrap();
++    let later = git.commit_object(&later, &[delivery.commit.clone()], "later binary edit\n").unwrap();
++    let claimed = git.tree_from(Some(&later), &[
++        ("payload.bin".into(), Some(b"\0claimed inverse\n".to_vec())),
++        (delivery.receipt, None), (intcad_project::work_items::Item::path(&item), None),
++    ]).unwrap();
++    let tip = git.commit_object(&claimed, &[later], &format!("Work-Items-Reverts: {}\n", delivery.commit)).unwrap();
++    git.text(&["update-ref", target, &tip]).unwrap();
++    assert!(panel.refresh(&context));
++    load_history_targets(&mut panel, &context, &item);
++    let job = panel.begin_history(&context, &item, target, &tip).unwrap();
++    assert!(panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "receipts");
++    assert_eq!(history_state(&panel)["receipts"][0]["undone"], false);
++    assert_eq!(history_state(&panel)["receipts"][0]["commit"], delivery.commit);
++}
++
++#[test]
++fn panel_history_bounds_work_even_with_many_small_malformed_events() {
++    use intcad_project::work_items::Item;
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let dir = root.join(Item::event_dir(&item));
++    std::fs::create_dir_all(&dir).unwrap();
++    for i in 0..600 {
++        std::fs::write(dir.join(format!("{i}.json")), b"not an event").unwrap();
++    }
++    git.text(&["add", "--", &Item::event_dir(&item)]).unwrap();
++    git.text(&["commit", "-qm", "many small malformed event files"]).unwrap();
++    assert!(panel.refresh(&context));
++    load_history_targets(&mut panel, &context, &item);
++    let job = panel.begin_history(&context, &item, "refs/heads/main", &git.resolve("HEAD").unwrap()).unwrap();
++    assert!(panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "limited");
++}
++
+ #[test]
+ fn panel_delivery_requires_the_reviewed_target_and_human() {
+     use intcad_project::work_items::{Git, deliver, panel::Panel};
+diff --git a/desktop/crates/project/windows-history-process/Cargo.toml b/desktop/crates/project/windows-history-process/Cargo.toml
+new file mode 100644
+index 0000000..46bda0f
+--- /dev/null
++++ b/desktop/crates/project/windows-history-process/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "intcad-windows-history-process"
++version.workspace = true
++edition.workspace = true
++license.workspace = true
++publish = false
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+diff --git a/desktop/crates/project/windows-history-process/src/lib.rs b/desktop/crates/project/windows-history-process/src/lib.rs
+new file mode 100644
+index 0000000..f80960a
+--- /dev/null
++++ b/desktop/crates/project/windows-history-process/src/lib.rs
+@@ -0,0 +1,235 @@
++//! Windows process containment and bounded, single-reader pipe capture for Git history.
++#![cfg(windows)]
++#![deny(unsafe_code)]
++
++use std::{
++    fs::File,
++    io::{self, Read},
++    mem::{offset_of, size_of},
++    os::windows::{io::{AsRawHandle, FromRawHandle, OwnedHandle}, process::CommandExt},
++    process::{Child, ChildStderr, ChildStdout, Command},
++    ptr::{null, null_mut},
++    time::Instant,
++};
++use windows_sys::Win32::{
++    Foundation::{ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
++    System::{
++        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
++        JobObjects::{
++            AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
++            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
++            SetInformationJobObject, TerminateJobObject,
++        },
++        Pipes::PeekNamedPipe,
++        Threading::{CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME},
++    },
++};
++
++pub struct Job(OwnedHandle);
++
++impl Job {
++    #[allow(unsafe_code)]
++    pub fn new() -> io::Result<Self> {
++        // SAFETY: null attributes and name create a private, non-inheritable job.
++        let job = unsafe { CreateJobObjectW(null(), null()) };
++        if job.is_null() {
++            return Err(io::Error::last_os_error());
++        }
++        // SAFETY: the newly created handle belongs exclusively to us.
++        let job = unsafe { OwnedHandle::from_raw_handle(job) };
++        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
++        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
++        // SAFETY: the private job and correctly sized limit structure are live.
++        if unsafe {
++            SetInformationJobObject(job.as_raw_handle(), JobObjectExtendedLimitInformation,
++                (&raw const limits).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32)
++        } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(Self(job))
++    }
++
++    /// The caller retains the process handle even when subsequent setup fails,
++    /// so it can terminate and reap the still-suspended child.
++    pub fn spawn_suspended(&self, command: &mut Command) -> io::Result<Child> {
++        command.creation_flags(CREATE_SUSPENDED).spawn()
++    }
++
++    pub fn start(&self, child: &Child, until: Instant) -> io::Result<()> {
++        self.start_with(child, until, || Ok(()))
++    }
++
++    #[allow(unsafe_code)]
++    fn start_with(&self, child: &Child, until: Instant, before_resume: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
++        if Instant::now() >= until {
++            return Err(io::ErrorKind::TimedOut.into());
++        }
++        // SAFETY: live process and job handles are borrowed for the call.
++        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        if !self.contains(child)? {
++            return Err(io::Error::other("Git was not assigned to its Windows Job"));
++        }
++        let primary = primary_thread(child.id(), until)?;
++        before_resume()?;
++        if Instant::now() >= until {
++            return Err(io::ErrorKind::TimedOut.into());
++        }
++        // SAFETY: the owned handle identifies the sole thread of the process
++        // we created suspended. It has the required suspend/resume rights.
++        match unsafe { ResumeThread(primary.as_raw_handle()) } {
++            1 => Ok(()),
++            u32::MAX => Err(io::Error::last_os_error()),
++            _ => Err(io::Error::other("unexpected Windows Git primary-thread suspend count")),
++        }
++    }
++
++    #[allow(unsafe_code)]
++    fn contains(&self, child: &Child) -> io::Result<bool> {
++        let mut member = 0;
++        // SAFETY: both handles and the membership output are valid.
++        if unsafe { IsProcessInJob(child.as_raw_handle(), self.0.as_raw_handle(), &mut member) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(member != 0)
++    }
++
++    #[allow(unsafe_code)]
++    pub fn terminate(&self) {
++        // SAFETY: the owned job handle is valid for the call.
++        let _ = unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
++    }
++}
++
++/// The initial thread of a CREATE_SUSPENDED process is its only thread.
++/// Select by owner PID, reject ambiguity, and confirm the opened thread's
++/// owner again. Don't open or resume arbitrary threads from the snapshot.
++#[allow(unsafe_code)]
++fn primary_thread(pid: u32, until: Instant) -> io::Result<OwnedHandle> {
++    // SAFETY: TH32CS_SNAPTHREAD with zero PID requests a system thread snapshot.
++    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
++    if snapshot == INVALID_HANDLE_VALUE {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: the new snapshot handle is owned by us.
++    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
++    let full_size = size_of::<THREADENTRY32>() as u32;
++    let needed = (offset_of!(THREADENTRY32, th32OwnerProcessID) + size_of::<u32>()) as u32;
++    let mut entry = THREADENTRY32 { dwSize: full_size, ..Default::default() };
++    let mut id = None;
++    // SAFETY: the initialized entry is correctly sized and writable.
++    let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
++    loop {
++        if Instant::now() >= until {
++            return Err(io::ErrorKind::TimedOut.into());
++        }
++        if found == 0 {
++            let error = io::Error::last_os_error();
++            if error.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
++                return Err(error);
++            }
++            break;
++        }
++        if entry.dwSize < needed {
++            return Err(io::Error::other("incomplete Windows thread snapshot"));
++        }
++        if entry.th32OwnerProcessID == pid && id.replace(entry.th32ThreadID).is_some() {
++            return Err(io::Error::other("suspended Git has more than one thread"));
++        }
++        entry.dwSize = full_size;
++        // SAFETY: the live snapshot and writable entry remain valid.
++        found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
++    }
++    let id = id.ok_or_else(|| io::Error::other("cannot locate the suspended Git primary thread"))?;
++    // SAFETY: the located thread is opened with only query/resume rights.
++    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION | THREAD_SUSPEND_RESUME, 0, id) };
++    if thread.is_null() {
++        return Err(io::Error::last_os_error());
++    }
++    // SAFETY: the new thread handle is owned by us.
++    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
++    // SAFETY: the thread handle is live and has query rights.
++    if unsafe { GetProcessIdOfThread(thread.as_raw_handle()) } != pid {
++        return Err(io::Error::other("Windows Git primary-thread owner changed"));
++    }
++    Ok(thread)
++}
++
++/// Takes ownership so the returned reader is the sole consumer of this pipe.
++pub struct ReadyPipe(File);
++
++impl From<ChildStdout> for ReadyPipe {
++    fn from(pipe: ChildStdout) -> Self {
++        Self(File::from(OwnedHandle::from(pipe)))
++    }
++}
++
++impl From<ChildStderr> for ReadyPipe {
++    fn from(pipe: ChildStderr) -> Self {
++        Self(File::from(OwnedHandle::from(pipe)))
++    }
++}
++
++impl Read for ReadyPipe {
++    #[allow(unsafe_code)]
++    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
++        if buffer.is_empty() {
++            return Ok(0);
++        }
++        let mut available = 0;
++        // SAFETY: we own the pipe, the counter is valid, and no buffer is requested.
++        if unsafe { PeekNamedPipe(self.0.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()) } == 0 {
++            let error = io::Error::last_os_error();
++            return match error.raw_os_error().map(|code| code as u32) {
++                Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA) => Ok(0),
++                _ => Err(error),
++            };
++        }
++        if available == 0 {
++            return Err(io::ErrorKind::WouldBlock.into());
++        }
++        // No competing reader; read at most the number of bytes already available.
++        let size = buffer.len().min(available as usize);
++        self.0.read(&mut buffer[..size])
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{process::Command, time::{Duration, Instant}};
++
++    #[test]
++    #[ignore = "spawned suspended by the Job ordering regression"]
++    fn wrote_after_resume() {
++        let marker = std::env::var_os("INTCAD_TEST_JOB_MARKER").unwrap();
++        std::fs::write(marker, b"ran").unwrap();
++    }
++
++    #[test]
++    fn windows_history_assigns_the_job_before_the_primary_thread_runs() {
++        let marker = std::env::temp_dir().join(format!("intcad-job-order-{}", std::process::id()));
++        let mut command = Command::new(std::env::current_exe().unwrap());
++        command.args(["--exact", "tests::wrote_after_resume", "--ignored"])
++            .env("INTCAD_TEST_JOB_MARKER", &marker);
++        let until = Instant::now() + Duration::from_secs(5);
++        let job = Job::new().unwrap();
++        let mut child = job.spawn_suspended(&mut command).unwrap();
++        job.start_with(&child, until, || {
++            assert!(job.contains(&child)?);
++            assert!(!marker.exists(), "child code ran before containment");
++            Ok(())
++        }).unwrap();
++        loop {
++            if let Some(status) = child.try_wait().unwrap() {
++                assert!(status.success());
++                break;
++            }
++            assert!(Instant::now() < until, "primary thread was not resumed");
++            std::thread::sleep(Duration::from_millis(10));
++        }
++        assert_eq!(std::fs::read(&marker).unwrap(), b"ran");
++        std::fs::remove_file(marker).unwrap();
++    }
++}
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index f3afc59..e7a6180 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -32,6 +32,29 @@ struct WorkItemsPicture {
+     result: std::sync::mpsc::Receiver<Result<intcad_project::work_items::panel::ComparisonPicture, String>>,
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++enum HistoryCompletion {
++    Targets(intcad_project::work_items::panel::HistoryTargetsCompletion),
++    Scan(intcad_project::work_items::panel::HistoryCompletion),
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl HistoryCompletion {
++    fn apply(self, panel: &mut intcad_project::work_items::panel::Panel) {
++        match self {
++            Self::Targets(result) => { panel.complete_history_targets(result); }
++            Self::Scan(result) => { panel.complete_history(result); }
++        }
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++struct WorkItemsHistory {
++    thread: std::thread::JoinHandle<()>,
++    result: std::sync::mpsc::Receiver<HistoryCompletion>,
++    unavailable: HistoryCompletion,
++}
++
+ /// What the host keeps between frames for a Tickets view.
+ #[derive(Default)]
+ pub struct State {
+@@ -40,6 +63,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_picture: Option<WorkItemsPicture>,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_history: Option<WorkItemsHistory>,
++    #[cfg(not(target_arch = "wasm32"))]
+     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+     #[cfg(not(target_arch = "wasm32"))]
+     third_retained: Option<String>,
+@@ -206,6 +231,12 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+ fn observe_work_items(app: &mut SolveApp) {
+     let root = root(app);
+     app.tickets.work_items.observe(root.as_deref());
++    // A closed selection discards its completion, but not the occupied slot.
++    if app.tickets.work_items_history.as_ref().is_some_and(|worker| worker.thread.is_finished())
++        && let Some(worker) = app.tickets.work_items_history.take()
++    {
++        worker.result.try_recv().unwrap_or(worker.unavailable).apply(&mut app.tickets.work_items);
++    }
+     // The job owns only immutable Git pins. The current native context is
+     // checked after observing the live checkout and before displaying anything.
+     if let Some(picture) = &app.tickets.work_items_picture {
+@@ -220,15 +251,18 @@ fn observe_work_items(app: &mut SolveApp) {
+     }
+ }
+ 
+-/// Reap closed scratch editors even when Tickets is hidden. Switching the
+-/// checkout never imports or removes the old result.
++/// Reap Tickets workers and scratch editors even when Tickets is hidden.
++/// Switching the checkout never imports or removes an old editor result.
+ #[cfg(not(target_arch = "wasm32"))]
+-pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
++pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
+     use intcad_project::work_items::panel::ThirdEditorStatus;
+-    if app.tickets.third_editor.is_none() {
++    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none() {
+         return;
+     }
+     observe_work_items(app);
++    if app.tickets.work_items_history.is_some() {
++        ctx.request_repaint_after(std::time::Duration::from_millis(100));
++    }
+     if let Some(editor) = &mut app.tickets.third_editor {
+         let current = app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison()));
+         if !current {
+@@ -242,6 +276,32 @@ pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
+     }
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++fn start_work_items_history(state: &mut State, context: &str, item: &str, pin: Option<(&str, &str)>) -> Result<(), String> {
++    if state.work_items_history.is_some() || state.work_items.has_open_comparison() {
++        return Err("another Tickets inspection is already running".into());
++    }
++    let (send, result) = std::sync::mpsc::channel();
++    let builder = std::thread::Builder::new().name("work-item-history".into());
++    let (thread, unavailable) = match pin {
++        Some((target, tip)) => {
++            let job = state.work_items.begin_history(context, item, target, tip)?;
++            let unavailable = HistoryCompletion::Scan(job.request().clone().unavailable());
++            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Scan(job.run())); }), unavailable)
++        }
++        None => {
++            let job = state.work_items.begin_history_targets(context, item)?;
++            let unavailable = HistoryCompletion::Targets(job.request().clone().unavailable());
++            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Targets(job.run())); }), unavailable)
++        }
++    };
++    match thread {
++        Ok(thread) => state.work_items_history = Some(WorkItemsHistory { thread, result, unavailable }),
++        Err(_) => unavailable.apply(&mut state.work_items),
++    }
++    Ok(())
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn begin_third_editor(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+     use intcad_project::work_items::panel::ThirdEditorProcess;
+@@ -1169,6 +1229,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
++            "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1452,6 +1513,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     app.tickets.error = None;
+     app.tickets.refusal = None;
+     let done = match kind {
++        "ticket_work_items_history_targets" | "ticket_work_items_history_read" | "ticket_work_items_history_close" => {
++            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
++            let context = field("context");
++            if kind == "ticket_work_items_history_close" {
++                app.tickets.work_items.close_history(context);
++                Ok(())
++            } else {
++                let pin = (kind == "ticket_work_items_history_read").then(|| (field("target"), field("tip")));
++                start_work_items_history(&mut app.tickets, context, field("item"), pin)
++            }
++        }
+         "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
+             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+             let context = field("context");
+@@ -2094,6 +2166,33 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
+         ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
+         ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
++        ("workItemsHistoryOpen", "ui.work_items_history_open"),
++        ("workItemsHistoryClose", "ui.work_items_history_close"),
++        ("workItemsHistoryScope", "ui.work_items_history_scope"),
++        ("workItemsHistoryBranch", "ui.work_items_history_branch"),
++        ("workItemsHistoryChoose", "ui.work_items_history_choose"),
++        ("workItemsHistoryReload", "ui.work_items_history_reload"),
++        ("workItemsHistoryInspect", "ui.work_items_history_inspect"),
++        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending"),
++        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited"),
++        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable"),
++        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty"),
++        ("workItemsHistoryPending", "ui.work_items_history_pending"),
++        ("workItemsHistoryStale", "ui.work_items_history_stale"),
++        ("workItemsHistoryLimited", "ui.work_items_history_limited"),
++        ("workItemsHistoryIncomplete", "ui.work_items_history_incomplete"),
++        ("workItemsHistoryEmpty", "ui.work_items_history_empty"),
++        ("workItemsHistoryCommit", "ui.work_items_history_commit"),
++        ("workItemsHistoryPath", "ui.work_items_history_path"),
++        ("workItemsHistoryActor", "ui.work_items_history_actor"),
++        ("workItemsHistoryTarget", "ui.work_items_history_target"),
++        ("workItemsHistorySource", "ui.work_items_history_source"),
++        ("workItemsHistoryCandidate", "ui.work_items_history_candidate"),
++        ("workItemsHistoryDecision", "ui.work_items_history_decision"),
++        ("workItemsHistoryPresent", "ui.work_items_history_present"),
++        ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
++        ("workItemsHistoryUndone", "ui.work_items_history_undone"),
++        ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index c2e6dee..657cdc4 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -260,6 +260,7 @@
+     "src/tickets/WorkItemDefinitionForm.tsx",
+     "src/tickets/WorkItemDefinitionMessages.tsx",
+     "src/tickets/WorkItemsComparisonView.tsx",
++    "src/tickets/WorkItemsHistoryView.tsx",
+     "src/tickets/WorkItemsView.tsx",
+     "src/tickets/icons.tsx",
+     "src/tickets/parts.tsx",
+@@ -1536,8 +1537,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1895989,
+-      "sha256": "819f0a7446fdab59f379a45dbcab6cc57463622a33102f53866bcc5ab8e25ea1"
++      "bytes": 1902022,
++      "sha256": "71db9a7947340adcf55344823cf07ce3b365c0510ab6b75edd8fd2b0a764fe9d"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index d24e155..31fc21f 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -507,6 +507,13 @@ export type TicketStringKey =
+   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
+   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
+   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
++  | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
++  | 'workItemsHistoryBranch' | 'workItemsHistoryChoose' | 'workItemsHistoryReload' | 'workItemsHistoryInspect'
++  | 'workItemsHistoryTargetsPending' | 'workItemsHistoryTargetsLimited' | 'workItemsHistoryTargetsUnavailable' | 'workItemsHistoryTargetsEmpty'
++  | 'workItemsHistoryPending' | 'workItemsHistoryStale' | 'workItemsHistoryLimited' | 'workItemsHistoryIncomplete' | 'workItemsHistoryEmpty'
++  | 'workItemsHistoryCommit' | 'workItemsHistoryPath' | 'workItemsHistoryActor' | 'workItemsHistoryTarget'
++  | 'workItemsHistorySource' | 'workItemsHistoryCandidate' | 'workItemsHistoryDecision'
++  | 'workItemsHistoryPresent' | 'workItemsHistoryAbsent' | 'workItemsHistoryUndone' | 'workItemsHistoryNotUndone'
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
+@@ -516,6 +523,27 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ interface WorkItemLocation { reference: string; tip: string; error: string | null }
+ 
+ export interface WorkItemDefinitionPin { reference: string; tip: string }
++type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
++export type WorkItemsHistoryTargets =
++  | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
++  | ({ status: 'pending' } & WorkItemsHistoryRequest)
++  | { status: 'ready'; branches: WorkItemDefinitionPin[] };
++export interface WorkItemsHistoryReceipt {
++  commit: string;
++  path: string;
++  actor: string;
++  actorProvenance: 'reported_unverified';
++  target: string;
++  source: string;
++  candidate: string;
++  decision: string | null;
++  present: boolean;
++  undone: boolean;
++}
++export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: string } & (
++  | { status: 'pending' | 'stale' | 'limited' | 'incomplete' | 'empty' }
++  | { status: 'receipts'; receipts: WorkItemsHistoryReceipt[] }
++);
+ export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
+ interface WorkItemDefinitionText { title: string; description: string }
+ interface WorkItemPublication { item: string; reference: string; commit: string }
+@@ -537,6 +565,7 @@ export interface WorkItemsSnapshot {
+     locations: WorkItemLocation[];
+     contributions?: { reference: string; tip: string }[];
+     deliveryTargets?: { reference: string; tip: string }[];
++    historyTargets?: WorkItemsHistoryTargets;
+     error: string | null;
+   } | null;
+   error: string | null;
+@@ -545,6 +574,7 @@ export interface WorkItemsSnapshot {
+   definitionReceipt?: WorkItemDefinitionReceipt | null;
+   comparison?: WorkItemsComparison | null;
+   comparisonError?: string | null;
++  history?: WorkItemsHistory | null;
+   comment?: ({ request: string; item?: string } & (
+     | { status: 'recorded'; commit: string; needs_recovery: boolean }
+     | { status: 'stale' }
+@@ -576,21 +606,30 @@ export interface WorkItemsComparison {
+ 
+ interface WorkItemsReviewFile { path: string; mode: string; object: string | null; canPreview: boolean }
+ 
+-type WorkItemsPanelAction =
++type WorkItemsHistoryAsk =
++  | { type: 'ticket_work_items_history_targets'; context: string; item: string }
++  | { type: 'ticket_work_items_history_read'; context: string; item: string; target: string; tip: string };
++
++export type WorkItemsComparisonOpen =
++  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
++  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
++
++type WorkItemsPanelAction = (
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen
++  | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string; ask?: number }
++  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+   | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
+   | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
+   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
+-  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
+   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
+   | { type: 'ticket_work_items_compare_publish'; context: string; comparison: string; candidate: string }
+-  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string }
+   | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
+   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
+   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
+-  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
++  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
++) & { ask?: number };
+ 
+ export interface TicketsState {
+   view: 'tickets';
+@@ -603,6 +642,7 @@ export interface TicketsState {
+   workItems?: WorkItemsSnapshot;
+   workItemsContext?: string;
+   workItemsCanComment?: boolean;
++  workItemsHistoryBusy?: boolean;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+@@ -708,7 +748,8 @@ let latest: TicketsState | null = null;
+ const ANSWER_WAIT_MS = 10_000;
+ 
+ /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
+-export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
++export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
++  | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+   asked += 1;
+   const number = asked;
+   if (then) {
+@@ -718,6 +759,7 @@ export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type:
+     }, ANSWER_WAIT_MS);
+   }
+   post({ ...action, ask: number });
++  return number;
+ }
+ 
+ /** The tickets view's state as the host last pushed it. */
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 99d7b2d..a79b500 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -114,6 +114,7 @@ export function Tickets({ state }: { state: TicketsState }) {
+   // Each state the host pushes answers the requests it was pushed for.
+   useEffect(() => hear(state), [state]);
+   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
++    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+new file mode 100644
+index 0000000..17323eb
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -0,0 +1,148 @@
++import { ChevronLeft, RefreshCw } from 'lucide-react';
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { ask } from '../host';
++import type { TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
++
++type Words = TicketsState['strings'];
++type Picker = { status: 'starting'; request: number | null } | { status: 'accepted' | 'unavailable' };
++type Scan = { status: 'starting'; request: number; previous?: string }
++  | { status: 'accepted'; generation: string }
++  | { status: 'unavailable' };
++
++export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose }: {
++  view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
++}) {
++  const { context } = view;
++  const heading = useRef<HTMLHeadingElement>(null);
++  const started = useRef(false);
++  const [picker, setPicker] = useState<Picker>({ status: 'starting', request: null });
++  const [selected, setSelected] = useState<WorkItemDefinitionPin | null>(null);
++  const [scan, setScan] = useState<Scan | null>(null);
++  const loadTargets = useCallback(() => {
++    setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
++    setSelected(null);
++    setScan(null);
++  }, [context, item]);
++  useEffect(() => {
++    heading.current?.focus();
++    if (!started.current) {
++      started.current = true;
++      loadTargets();
++    }
++  }, [loadTargets]);
++
++  const pickerSnapshot = view.detail?.id === item ? view.detail.historyTargets : null;
++  const result = view.history;
++  // Do not time out and unlock on missing IPC. The native worker owns its
++  // lifetime. A closed view can drop these request numbers without retrying.
++  useEffect(() => {
++    if (picker.status === 'starting' && picker.request !== null) {
++      const answer = answers?.find(answer => answer.ask === picker.request);
++      if (answer) setPicker({ status: answer.ok && pickerSnapshot && pickerSnapshot.status !== 'idle' ? 'accepted' : 'unavailable' });
++    } else if (picker.status === 'accepted' && pickerSnapshot?.status === 'idle') {
++      setPicker({ status: 'unavailable' });
++      setSelected(null);
++      setScan(null);
++    }
++  }, [answers, picker, pickerSnapshot]);
++  useEffect(() => {
++    if (scan?.status !== 'starting') return;
++    const answer = answers?.find(answer => answer.ask === scan.request);
++    if (!answer) return;
++    // Acknowledgement may already carry a terminal result. Bind to the
++    // generation in that snapshot, not just a ref/tip we may have read before.
++    setScan(answer.ok && result?.context === context && result.item === item && result.generation !== scan.previous
++      && result.target === selected?.reference && result.tip === selected.tip
++      ? { status: 'accepted', generation: result.generation } : { status: 'unavailable' });
++  }, [answers, context, item, result, scan, selected]);
++
++  const targets = picker.status === 'accepted' ? pickerSnapshot : null;
++  const branches = targets?.status === 'ready' ? targets.branches : null;
++  const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
++  const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
++    && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
++  const start = () => {
++    if (!pin || busy || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    setScan({ status: 'starting', previous: result?.generation,
++      request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
++  };
++  const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
++  const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
++  const locked = busy || pendingTargets || pendingScan;
++  const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
++    : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
++    : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
++    : targets.status === 'empty' ? words.workItemsHistoryTargetsEmpty : null;
++  const historyMessage = pendingScan ? words.workItemsHistoryPending
++    : scan?.status === 'unavailable' || history?.status === 'incomplete' ? words.workItemsHistoryIncomplete
++    : history?.status === 'stale' ? words.workItemsHistoryStale
++    : history?.status === 'limited' ? words.workItemsHistoryLimited
++    : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
++  return (
++    <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
++      <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
++        <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
++      </header>
++      <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
++        <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
++          {words.workItemsHistoryOpen}
++        </h1>
++        <p className="break-all font-mono text-xs text-muted-foreground">{item}</p>
++        <p className="text-sm text-muted-foreground">{words.workItemsHistoryScope}</p>
++        <div className="space-y-2 rounded-md border border-border p-3">
++          {branches && <>
++            <label htmlFor="work-item-history-branch" className="block text-xs font-medium">{words.workItemsHistoryBranch}</label>
++            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || history?.status === 'stale'}
++              className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
++              onChange={event => {
++                setSelected(branches.find(branch => branch.reference === event.target.value) ?? null);
++                setScan(null);
++              }}>
++              <option value="">{words.workItemsHistoryChoose}</option>
++              {branches.map(branch => <option value={branch.reference} key={branch.reference}>{branch.reference}</option>)}
++            </select>
++            {pin && <div className="break-all font-mono text-xs text-muted-foreground"><p>{pin.reference}</p><p>{pin.tip}</p></div>}
++          </>}
++          <div className="flex flex-wrap gap-2">
++            <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={locked} onClick={loadTargets}>{words.workItemsHistoryReload}</Button>
++            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || history?.status === 'stale'} onClick={start}>
++              {words.workItemsHistoryInspect}
++            </Button>}
++          </div>
++        </div>
++        <div role="status" className="text-sm">
++          {pickerMessage && <p>{pickerMessage}</p>}
++          {historyMessage && <p>{historyMessage}</p>}
++        </div>
++        {history?.status === 'receipts' && <ul className="space-y-2">
++          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words} />)}
++        </ul>}
++      </section>
++    </div>
++  );
++}
++
++function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: Words }) {
++  const fields = [
++    [words.workItemsHistoryCommit, receipt.commit],
++    [words.workItemsHistoryPath, receipt.path],
++    [words.workItemsHistoryActor, receipt.actor],
++    [words.workItemsHistoryTarget, receipt.target],
++    [words.workItemsHistorySource, receipt.source],
++    [words.workItemsHistoryCandidate, receipt.candidate],
++    ...(receipt.decision !== null ? [[words.workItemsHistoryDecision, receipt.decision]] : []),
++  ];
++  return (
++    <li className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
++      <dl className="space-y-2">
++        {fields.map(([label, value]) => <div key={label}>
++          <dt className="font-medium">{label}</dt>
++          <dd className="break-all font-mono text-muted-foreground">{value}</dd>
++        </div>)}
++      </dl>
++      <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>
++      <p>{receipt.undone ? words.workItemsHistoryUndone : words.workItemsHistoryNotUndone}</p>
++    </li>
++  );
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 4386af1..f1170a4 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -1,18 +1,21 @@
+ import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+ import { useCallback, useEffect, useRef, useState } from 'react';
+-import { post } from '../host';
+-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
++import { ask, post } from '../host';
++import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { WorkItemsComparisonView } from './WorkItemsComparisonView';
++import { WorkItemsHistoryView } from './WorkItemsHistoryView';
+ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+-export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
++export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
++  historyBusy: boolean;
++  answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+ }) {
+   const { context, detail, items } = view;
+@@ -33,6 +36,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   const [deliveryRef, setDeliveryRef] = useState('');
+   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
+   const detailId = detail?.id ?? null;
++  const [historyItem, setHistoryItem] = useState<string | null>(null);
++  const historyButton = useRef<HTMLElement>(null);
++  const returnFromHistory = useRef(false);
++  const [comparisonPending, setComparisonPending] = useState(false);
++  const openComparison = (action: WorkItemsComparisonOpen) => {
++    if (comparisonPending) return;
++    setComparisonPending(true);
++    ask(action, () => setComparisonPending(false));
++  };
+   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
+   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
+   const [refreshing, setRefreshing] = useState(false);
+@@ -50,7 +62,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   }, [editor]);
+   const reply = submitted?.request === view.comment?.request ? view.comment : null;
+   const waiting = submitted !== null && !reply;
+-  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain';
++  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending;
+   const openDefinition = (next: DefinitionEditor) => {
+     if (commentBlocksDefinition) return;
+     // The editor can reread the snapshot and retire a terminal comment reply.
+@@ -87,7 +99,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+     post({ type: 'ticket_work_items_refresh', context });
+   };
+   const submit = () => {
+-    if (!canComment || !detailId || !tip || waiting || refreshing
++    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending
+       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
+     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+     setSubmitted({ id: detailId, request, text: draft });
+@@ -98,6 +110,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+     else if (previous.current) rows.current.get(previous.current)?.focus();
+     previous.current = detailId;
+   }, [detailId]);
++  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
++  useEffect(() => {
++    if (!inHistory && historyItem !== null) setHistoryItem(null);
++    if (!inHistory && returnFromHistory.current) {
++      const trigger = historyButton.current;
++      (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
++      returnFromHistory.current = false;
++    }
++  }, [historyItem, inHistory]);
+   useEffect(() => {
+     if (view.comparison?.formalDelivery) returnToDelivery.current = true;
+     else if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
+@@ -112,17 +133,23 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   }, [view.comparison?.id]);
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
++  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++    onClose={() => {
++      returnFromHistory.current = true;
++      setHistoryItem(null);
++      post({ type: 'ticket_work_items_history_close', context });
++    }} />;
+   const error = view.error ?? detail?.error;
+   const links = detail?.definition?.links ?? [];
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+         {detail && !editor ? (
+-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
++          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
++        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending} onClick={refresh}>
+           {words.workItemsRefresh}
+         </Button>}
+       </header>
+@@ -193,6 +220,8 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+             </h1>
+             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
++            <Button ref={historyButton} size="sm" variant="ghost" disabled={historyBusy || commentBlocksDefinition}
++              onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
+             {canWrite && detail.editTarget && detail.definition && (
+               <Button ref={editDefinition} size="sm" variant="ghost" disabled={commentBlocksDefinition} onClick={() => {
+                 if (!detail.editTarget || !detail.definition) return;
+@@ -211,9 +240,9 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+                   ))}
+                 </select>
+                 {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
+-                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || waiting || reply?.status === 'uncertain'}
++                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || commentBlocksDefinition}
+                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
+-                  onClick={() => deliveryTarget && post({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
++                  onClick={() => deliveryTarget && openComparison({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
+                   {words.workItemsDeliveryOpen}
+                 </button>
+               </div>
+@@ -223,15 +252,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+                 <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>
+                 <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                   ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
+-                  disabled={waiting || reply?.status === 'uncertain'}
+-                  onClick={() => post({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
++                  disabled={commentBlocksDefinition}
++                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                   {words.workItemsCompare}
+                 </button>
+               </div>
+             ))}
+             {links.length ? <ul className="space-y-1 text-sm">
+               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
++                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+               </li>)}
+             </ul> : null}
+             <section className="space-y-2">
+@@ -261,7 +290,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
+               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
+-              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
++               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+                 {words.workItemsSubmitComment}
+               </Button>
+             </form>}
+diff --git a/docs/superpowers/plans/2026-12-08-work-items-panel-history.md b/docs/superpowers/plans/2026-12-08-work-items-panel-history.md
+new file mode 100644
+index 0000000..3b6235b
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-08-work-items-panel-history.md
+@@ -0,0 +1,12 @@
++# Native Work Item delivery history implementation plan
++
++> For agentic workers: use subagent-driven development and test-driven development. Track each task separately.
++
++**Goal:** Add the read-only delivery receipt inspection portion of #98, following accepted Docs `c84f637`. Keep history separate from delivery review and from human goal closure.
++
++**Design:** Use the existing Git receipt/undo verification rather than treating current event files as history. Bind a history request to checkout context, unique generation, selected item, an explicitly selected local direct branch, and the full tip displayed by the panel. Run the scan on a background worker; observe current checkout before accepting results. A moved target is stale, never followed silently. Keep an old receipt visible independently of whether its file is still present and whether verified undo is active. Recorded actor is not verified identity. No checkout, network, Assistant retargeting, historical-model restore, or writes.
++
++- [x] **Native:** Add real-Git red/green tests for an exact pinned target with a verified receipt after subsequent activity, stale/deleted/aliased target, late results after close/refresh/reopen/checkout change, and bounded or incomplete history distinguished from verified empty. Reuse historical receipt and undo verification, using only exact local objects; reject partial/promisor and shallow before walking history, or explicitly report incomplete. Bound scanning cost including output/blob size and work performed; picker and receipt scans both run off the GUI thread. Start/finish validate the same target pin, allowing reads of checked-out targets. Expose only typed history fields; no runtime account dependency. Independent native review passed. Linux: 11 focused / 153 full tests passed, 7 ignored. Windows subprocess tests compile, but runtime behavior is not verified. Process deadlines are best effort, not a guarantee against stalled OS filesystem calls.
++- [x] **Tickets:** Add explicit target/tip selection and a read-only history view with pending, stale, limited/incomplete/empty, and receipt states; show verified undo and current bytes as distinct, and label the actor as unverified. Prevent late response and accidental new writes. Use the resolved EN/ZH catalog and existing panel styling/focus, rebuild the pinned bundle, and add browser regressions. Independent review also verified that a comment racing delayed comparison open gets a correlated refusal without replay.
++- [x] **Verification:** 154 Linux project tests passed, 7 ignored; 3 MCP write-hold tests, desktop and CLI checks, pinned bundle reproduction, browser regressions, vendor notices, attribution and diff checks passed. Windows supervisor tests cross-compiled, not run.
++- [ ] **Delivery:** Run project tests, write holds, native checks, bundle and browser checks plus attribution. Independent task and final reviews before draft push and exact evidence on #98. Do not claim full undo/history acceptance, merge, release, or update accepted Docs pin.

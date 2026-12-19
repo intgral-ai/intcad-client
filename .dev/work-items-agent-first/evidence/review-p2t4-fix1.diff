@@ -1,0 +1,473 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 2d9f132c..7fee749d 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -483,7 +483,7 @@ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	2dacb241d1c74b971dfddf809caad943ea4f9a7339d26c8d0e35f96b9dd54726	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	2e2e2fedfb59ef59b2d1e4122951b7823f41065091fb8a60be09128ac2d7dad6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -516,7 +516,7 @@ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	b16ab132261c376d0a058aa99c88b243e27e708bef6da8c98c2a496f2789186d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	c9ffb2c19a096f9300a826300b9b7d2ad4f134a3b0af2d7b5efa091ed7090caf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -599,7 +599,7 @@ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae59
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	ddb819a6c7184b86fb9811fab4ea600c17c18f7b349274c4f6ecadda52b1f6dc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	d8e64b0ce94c742b4b02c394ab014281c11385b8ab86edcc8970ff28580c1ed8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	15b3bb730a0e6e8f600e6cb0d64767e21ce8732ffc78e0f1bb56517c58432827	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	cceeab76b9aa73b353d358c77320c3024f482f5131f07583a719b4fc04bc0b5b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1323,4 +1323,4 @@ skills/solidcraft-checking/scripts/tests/test_run.py	0e0e1e3753af5f725ab15f70396
+ skills/solidcraft-checking/scripts/tests/test_scb.py	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ skills/solidcraft-checking/templates/test_design.py	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ crates/ui-egui/tests/billing_log.rs	-	b94695bfd44c45c0018d5683a7b1a147e6927ec26e09b65eec5aa05e53310fd3	locally-authored	v0.1.4 billing log lines: the fixed app-log line for each Direct Control admission, settlement, release and deferral; synthetic operation IDs only; no frozen fixture; repo MIT OR Apache-2.0
+-assets/locales/pending/window-work-save.json	-	7002f2964a8f59ef9b5c436fdac9e8a8f4692ea966932094e0cb315142a586a7	locally-authored	Client #158: pending English and Chinese copy for window-owned Assistant save and recording outcomes; repo MIT OR Apache-2.0
++assets/locales/pending/window-work-save.json	-	b5f306e81390cf35e9362050831f64b4ab1709385b2cae85ba6c6f3c9cd4be51	locally-authored	Client #158: pending English and Chinese copy for window-owned Assistant save and recording outcomes; repo MIT OR Apache-2.0
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index d982134f..95ff2da4 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -2054,6 +2054,65 @@ fn a_rejected_read_retry_changes_nothing_and_keeps_pending_decisions() {
+     assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a rejected message dismissed a decision");
+ }
+ 
++#[test]
++fn window_work_save_third_result_editor_saves_and_imports_its_assigned_model() {
++    use intcad_project::work_items::{Git, format, panel::Panel};
++    let mut host = Host::new("third-editor-checkout");
++    let (item, base) = host.create_ticket();
++    let git = Git::open(&host.root).unwrap();
++    let task = format!("refs/heads/task/{item}");
++    let source = format!("refs/heads/work/{item}/{}", format::new_id());
++    let commit = |parent: &str, diameter| {
++        let tree = git.tree_from(Some(parent), &[("Box.sc".into(), Some(design_bytes(diameter)))]).unwrap();
++        git.commit_object(&tree, &[parent.into()], "comparison fixture").unwrap()
++    };
++    let base = commit(&base, 2.0);
++    let current = commit(&base, 3.0);
++    let incoming = commit(&base, 5.0);
++    git.text(&["update-ref", &task, &current]).unwrap();
++    git.text(&["update-ref", &source, &incoming]).unwrap();
++    let refs = git.text(&["for-each-ref", "refs/heads"]).unwrap();
++    let person = intcad_project::project::tickets::Host {
++        enabled: true, account: Some(intcad_project::project::tickets::Person {
++            account: "alice".into(), name: "Alice".into(),
++        }), ..Default::default()
++    };
++    let mut panel = Panel::default();
++    panel.observe(Some(&host.root));
++    let context = panel.context();
++    assert!(panel.open(&context, &item));
++    let job = panel.take_read_job().unwrap();
++    assert!(panel.complete_read(job.run()));
++    panel.start_comparison(&person, &context, &source, &incoming).unwrap();
++    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    let comparison = view["comparison"]["id"].as_str().unwrap();
++    let edit = panel.begin_third_edit(&person, &context, comparison, "Box.sc", 2).unwrap();
++    assert!(edit.starts_with(git.private("worktrees").unwrap()));
++    let path = edit.to_str().unwrap();
++    host.app.bind_work_item_editor(path.into());
++    host.app.run("doc.open", json!({"path":path})).unwrap();
++    host.change_design();
++    assert!(host.app.session.is_dirty());
++    let before = std::fs::read(&edit).unwrap();
++    let (reply, _turn) = ui::control::test_hold_chat_request(
++        &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
++    );
++    host.app.logic(&host.ctx);
++    assert_eq!(reply.try_recv().unwrap()["ok"], false);
++    assert_eq!(std::fs::read(&edit).unwrap(), before);
++    host.save("file.save", json!({}));
++    assert!(!host.app.session.is_dirty(), "the person's save must write the assigned scratch design");
++    let saved = std::fs::read(&edit).unwrap();
++    assert_ne!(saved, before);
++    assert!(ui::save_job::record_status(&host.app).is_none());
++    panel.accept_third_edit(&person, &context, comparison).unwrap();
++    panel.prepare_comparison(&person, &context, comparison).unwrap();
++    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    let candidate = view["comparison"]["candidate"]["commit"].as_str().unwrap();
++    assert_eq!(git.blob(candidate, "Box.sc").unwrap().unwrap(), saved);
++    assert_eq!(git.text(&["for-each-ref", "refs/heads"]).unwrap(), refs);
++}
++
+ #[test]
+ fn record_third_result_editor_save_never_records() {
+     let mut host = Host::new("third-editor");
+@@ -4175,6 +4234,94 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
+     println!("Recorded design blob {} for {recorded_actor:?}; adoption journal retired", host.git_text(&["rev-parse", "HEAD:Box.sc"]));
+ }
+ 
++#[test]
++fn window_work_save_export_rejects_obj_material_sidecar_symlink() {
++    #[cfg(unix)]
++    assert_protected_export_sidecar("obj", "model.mesh", "model.mtl");
++}
++
++#[test]
++fn window_work_save_export_rejects_urdf_mesh_sidecar_symlink() {
++    #[cfg(unix)]
++    assert_protected_export_sidecar("urdf", "my model.urdf", "my_model-base.stl");
++}
++
++#[cfg(unix)]
++fn assert_protected_export_sidecar(format: &str, primary: &str, sidecar: &str) {
++    let mut host = Host::new(format);
++    if format == "obj" {
++        let body = host.app.session.model.state().bodies[0].name.clone();
++        host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
++    }
++    let destination = host.root.join(primary);
++    let target = host.root.join(".intcad/project.toml");
++    let expected = std::fs::read(&target).unwrap();
++    std::os::unix::fs::symlink(&target, host.root.join(sidecar)).unwrap();
++    let response = host.app.run("file.export", json!({"path":destination,"format":format}));
++    assert!(std::fs::read(&target).unwrap() == expected, "{format} wrote through its sidecar");
++    assert!(response.is_err() && !destination.exists(), "{response:?}");
++    std::fs::remove_file(host.root.join(sidecar)).unwrap();
++    assert!(host.app.run("file.export", json!({"path":destination,"format":format})).is_ok());
++    assert!(host.root.join(sidecar).is_file());
++}
++
++#[test]
++fn window_work_save_unbound_chat_refusal_says_to_save_in_the_window() {
++    for (language, expected) in [
++        ("en", "The assistant did not save this design. Save it in the window."),
++        ("zh", "助手未保存此设计。请在窗口中保存。"),
++    ] {
++        let mut host = Host::new(language);
++        host.app.preferences.language = language.into();
++        host.change_design();
++        let (reply, _turn) = ui::control::test_hold_chat_request(
++            &mut host.app, "engine.execute", json!({"command":"file.save","params":{}}), false,
++        );
++        host.app.logic(&host.ctx);
++        assert_eq!(reply.try_recv().unwrap()["error"], expected);
++        assert_eq!(host.app.status.as_ref().unwrap().0, expected);
++    }
++}
++
++#[test]
++fn window_work_save_bridge_releases_known_engine_refusals() {
++    use intcad_entitlement::{BillingResult, OperationStatus, OperationStore, RefusalCode, SettlementIntent};
++    for read_only in [true, false] {
++        let mut host = Host::new("window-save-engine-refused");
++        let (_, lease) = bind_window_save(&mut host);
++        host.app.session.read_only = read_only;
++        if !read_only {
++            host.app.session.disk = solidcraft_engine::io::design_lock::stamp(host.design.to_str().unwrap());
++            std::fs::write(&host.design, design_bytes(7.0)).unwrap();
++            assert!(host.app.session.disk_changed());
++        }
++        let bytes = std::fs::read(&host.design).unwrap();
++        let before = host.head();
++        let (authority, scope) = SaveBridgeAccount::install(&mut host);
++        let (request, reply) = ui::control::test_forwarded_work_save(&scope);
++        let operation = request.operation().unwrap().clone();
++        let (checked, entered) = std::sync::mpsc::channel();
++        let (resume, wait) = std::sync::mpsc::channel();
++        ui::save_job::test_after_save_writer_check(move || { checked.send(()).unwrap(); wait.recv().unwrap(); });
++        ui::control::start_work_save(&mut host.app, request, lease);
++        pump_save_bridge(&mut host, entered, &reply);
++        resume.send(()).unwrap();
++        ui::save_job::tick(&mut host.app, true);
++        let result = reply.recv_timeout(Duration::from_secs(5)).unwrap();
++        assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
++        assert_eq!(host.head(), before);
++        assert_eq!(authority.store().settlement_intent(&operation).unwrap(),
++            Some(SettlementIntent::Release(RefusalCode::UnsafeToStart)), "{result}");
++        assert_eq!(authority.store().load(&operation).unwrap().unwrap().status, OperationStatus::Released);
++        assert_eq!(*authority.finalized.lock().unwrap(), vec![BillingResult::FailedNoEffect]);
++        assert_eq!(result["result"]["status"], "notSaved", "{result}");
++        let message = result["error"].as_str().unwrap();
++        assert!(message.contains(if read_only { "read-only" } else { "changed on disk" }), "{result}");
++        assert!(!message.contains(host.design.to_str().unwrap()));
++        assert_eq!(host.app.status.as_ref().unwrap().0, message);
++    }
++}
++
+ #[test]
+ fn window_work_save_bridge_settles_once_after_the_record() {
+     use intcad_entitlement::{BillingResult, OperationStatus, OperationStore};
+diff --git a/desktop/assets/locales/pending/window-work-save.json b/desktop/assets/locales/pending/window-work-save.json
+index dcb5b142..bdd286b6 100644
+--- a/desktop/assets/locales/pending/window-work-save.json
++++ b/desktop/assets/locales/pending/window-work-save.json
+@@ -1,10 +1,12 @@
+ {
+   "en": {
+-    "ui.window_work_save_unbound": "The assistant did not save this design. Save it in the window or start an approved Work Items session.",
++    "ui.window_work_save_unbound": "The assistant did not save this design. Save it in the window.",
+     "ui.window_work_save_active_only": "The assistant can save only the design open in this window.",
+     "ui.window_work_save_context_changed": "The design was not saved because the window changed. Reopen the design and start a new approved session.",
+     "ui.window_work_save_unavailable": "The assistant could not start a save. Check the open design and any work still in progress.",
+     "ui.window_work_save_cancelled": "The assistant save was cancelled before writing the file.",
++    "ui.window_work_save_read_only": "The assistant did not save the design because it is read-only. Use Save As in the window to make a copy.",
++    "ui.window_work_save_changed_on_disk": "The assistant did not save the design because the file changed on disk. Review the changes in the window before saving.",
+     "ui.window_work_save_recording": "The file was saved. Recording the saved version…",
+     "ui.window_work_save_unverified": "The save could not be verified. Check the file before saving again.",
+     "ui.window_work_save_not_recorded": "The file was saved, but the version was not recorded. Review the saved changes in Work Items before saving again.",
+@@ -13,15 +15,17 @@
+     "ui.window_work_save_earlier_recorded": "The earlier saved version was recorded. Check the open design for changes that still need saving."
+   },
+   "zh": {
+-    "ui.window_work_save_unbound": "助手未保存此设计。请在窗口中保存，或启动获准的工作项会话。",
++    "ui.window_work_save_unbound": "助手未保存此设计。请在窗口中保存。",
+     "ui.window_work_save_active_only": "助手只能保存此窗口中打开的设计。",
+     "ui.window_work_save_context_changed": "窗口已发生变化，设计未保存。请重新打开设计并启动新的获准会话。",
+     "ui.window_work_save_unavailable": "助手无法开始保存。请检查打开的设计及尚未完成的操作。",
+     "ui.window_work_save_cancelled": "助手已取消保存，未写入文件。",
++    "ui.window_work_save_read_only": "设计为只读，助手未保存。请在窗口中使用“另存为”创建副本。",
++    "ui.window_work_save_changed_on_disk": "磁盘上的文件已更改，助手未保存。请先在窗口中查看更改，再保存。",
+     "ui.window_work_save_recording": "文件已保存，正在记录保存的版本…",
+-    "ui.window_work_save_unverified": "无法确认保存结果。请先检查文件，再次保存。",
+-    "ui.window_work_save_not_recorded": "文件已保存，但未记录此版本。请先在工作项中查看已保存的更改，再次保存。",
+-    "ui.window_work_save_record_unverified": "文件已保存，但无法确认版本记录。请先检查工作项，再次保存。",
++    "ui.window_work_save_unverified": "无法确认保存结果。请先检查文件，再保存。",
++    "ui.window_work_save_not_recorded": "文件已保存，但未记录此版本。请先在工作项中查看已保存的更改，再保存。",
++    "ui.window_work_save_record_unverified": "文件已保存，但无法确认版本记录。请先检查工作项，再保存。",
+     "ui.window_work_save_recorded_check": "版本已记录。请先检查工作项，再继续更改。",
+     "ui.window_work_save_earlier_recorded": "此前保存的版本已记录。请检查打开的设计是否还有更改需要保存。"
+   }
+diff --git a/desktop/crates/ui-egui/src/execution_guard.rs b/desktop/crates/ui-egui/src/execution_guard.rs
+index 70cdad95..398c1a08 100644
+--- a/desktop/crates/ui-egui/src/execution_guard.rs
++++ b/desktop/crates/ui-egui/src/execution_guard.rs
+@@ -275,7 +275,7 @@ fn first_matching_command(
+ /// Generic agent/control calls have no approved Work Items save lease. Refuse them before
+ /// dispatch (including scripts that otherwise write directly through the Engine).
+ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
+-    if req.chat_turn.is_none() && control::free_entry(req.entry) {
++    if req.chat_turn.is_none() && control::free_entry(req.entry) && app.work_item_editor.is_none() {
+         return false;
+     }
+     let in_project = |path: &str| {
+@@ -284,7 +284,7 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
+         locate(path).is_some()
+             || intcad_project::path::canonical_with_missing(path).as_deref().and_then(locate).is_some()
+     };
+-    let open_project = || app.session.path.as_deref().is_some_and(in_project);
++    let open_project = || app.work_item_editor.is_some() || app.session.path.as_deref().is_some_and(in_project);
+     let agent = req.chat_turn.is_some() || matches!(req.entry,
+         intcad_entitlement::EntryCategory::Mastra | intcad_entitlement::EntryCategory::GuiBridgeMcp
+         | intcad_entitlement::EntryCategory::ExternalAcpMcp | intcad_entitlement::EntryCategory::HeadlessMcp);
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index 9d355f01..ba42973c 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1507,11 +1507,7 @@ impl SolveApp {
+ 
+     pub(crate) fn guard_work_item_save(&self, command: &str, params: &mut Value) -> Result<(), String> {
+         let Some(path) = self.work_item_editor.as_deref() else { return Ok(()) };
+-        if command != "file.save" || self.session.path.as_deref() != Some(path)
+-            || params.get("path").is_some_and(|value| value.as_str() != Some(path))
+-            || !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+-            || !(params.is_object() || params.is_null())
+-        {
++        if !save_job::assigned_editor_save(path, &self.session, command, params) {
+             return Err("the third-result editor can only save its assigned scratch model".into());
+         }
+         params["cache"] = false.into();
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 0502b8cc..2de1040f 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -15,6 +15,14 @@ use solidcraft_engine::Session;
+ 
+ use crate::SolveApp;
+ 
++/// Only the isolated editor's assigned regular file may use its private write scope.
++pub(crate) fn assigned_editor_save(path: &str, session: &Session, command: &str, params: &Value) -> bool {
++    command == "file.save" && session.path.as_deref() == Some(path)
++        && params.get("path").is_none_or(|value| value.as_str() == Some(path))
++        && (params.is_object() || params.is_null())
++        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
++}
++
+ /// Shared destination check for app saves and exports, including copies used by workers.
+ pub(crate) fn protected_destination(session: &Session, command: &str, params: &Value) -> bool {
+     #[cfg(target_arch = "wasm32")]
+@@ -28,8 +36,59 @@ pub(crate) fn protected_destination(session: &Session, command: &str, params: &V
+             return false;
+         }
+         let explicit = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
+-        explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None })
+-            .map(Path::new).is_some_and(intcad_project::work_items::action::is_protected_file_destination)
++        let Some(path) = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None }) else {
++            return false;
++        };
++        intcad_project::work_items::action::is_protected_file_destination(Path::new(path))
++            || protected_export_sidecar(session, command, path, params)
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> bool {
++    use solidcraft_engine::io::Format;
++    let format = match command {
++        "file.export_obj" => Format::Obj,
++        "file.export_urdf" => Format::Urdf,
++        "file.export" => match Format::from_name(params.get("format").and_then(Value::as_str).unwrap_or(path)) {
++            Ok(format) => format,
++            Err(_) => return false, // The Engine refuses unsupported formats before writing.
++        },
++        _ => return false,
++    };
++    let path = Path::new(path);
++    let unsafe_sidecar = |path: &Path| {
++        intcad_project::work_items::action::is_protected_file_destination(path)
++            || match std::fs::symlink_metadata(path) {
++                Ok(metadata) => metadata.is_symlink(),
++                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
++            }
++    };
++    match format {
++        Format::Obj => unsafe_sidecar(&path.with_extension("mtl")),
++        Format::Urdf => {
++            // The pinned exporter sanitizes `{stem}-{label}` (with optional
++            // collision and uniqueness suffixes). Check every existing name
++            // in that family without generating the meshes twice.
++            let stem = path.file_stem().map(|name| name.to_string_lossy())
++                .unwrap_or_else(|| session.doc.name.as_str().into());
++            let mut prefix: String = stem.chars().map(|ch| match ch {
++                'A'..='Z' => ch.to_ascii_lowercase(),
++                'a'..='z' | '0'..='9' | '_' | '-' => ch,
++                _ => '_',
++            }).collect();
++            prefix.push('-');
++            let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
++            match std::fs::read_dir(dir) {
++                Ok(mut entries) => entries.any(|entry| {
++                    let Ok(entry) = entry else { return true };
++                    let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
++                    name.starts_with(&prefix) && name.ends_with(".stl") && unsafe_sidecar(&entry.path())
++                }),
++                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
++            }
++        }
++        _ => false,
+     }
+ }
+ 
+@@ -76,6 +135,8 @@ enum SaveError {
+     Engine(String),
+     WriterGone,
+     #[cfg(not(target_arch = "wasm32"))]
++    Refused(&'static str),
++    #[cfg(not(target_arch = "wasm32"))]
+     ProtectedDestination,
+     #[cfg(not(target_arch = "wasm32"))]
+     CopyChanged,
+@@ -328,7 +389,8 @@ fn start_with_writer(
+         let given = params.clone();
+         let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
+         // The third-result editor works in its own scratch model; never record its save.
+-        let record = app.work_item_editor.is_none();
++        let editor = app.work_item_editor.clone();
++        let record = editor.is_none();
+         #[cfg(feature = "test-support")]
+         let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
+         #[cfg(feature = "test-support")]
+@@ -341,7 +403,8 @@ fn start_with_writer(
+                 before();
+             }
+             let r = solidcraft_engine::io::vfs::scoped(scope, || {
+-                if protected_destination(&copy, command, &given) {
++                let assigned_editor = editor.as_deref().is_some_and(|path| assigned_editor_save(path, &copy, command, &given));
++                if !assigned_editor && protected_destination(&copy, command, &given) {
+                     return Err(SaveError::ProtectedDestination);
+                 }
+                 if target.as_ref().is_some_and(|target| {
+@@ -362,7 +425,13 @@ fn start_with_writer(
+                 if let Some(after_check) = after_check {
+                     after_check();
+                 }
+-                copy.execute(command, &given).map_err(|error| SaveError::Engine(error.to_string()))
++                copy.execute(command, &given).map_err(|error| {
++                    if target.is_some() && let Some(reason) = engine_save_refusal(&copy, &error) {
++                        SaveError::Refused(reason)
++                    } else {
++                        SaveError::Engine(error.to_string())
++                    }
++                })
+             });
+             let capture = if record && r.is_ok() {
+                 let same_disk_save = || copy.path.as_deref().is_some_and(|path| {
+@@ -412,6 +481,22 @@ fn start_with_writer(
+     false
+ }
+ 
++/// The pinned Engine returns these two no-write refusals as `Other`, with
++/// the exact destination prepended. Match its full reason, never a substring
++/// of a filesystem error or of a filename supplied by the caller.
++#[cfg(not(target_arch = "wasm32"))]
++fn engine_save_refusal(session: &Session, error: &solidcraft_engine::EngineError) -> Option<&'static str> {
++    let solidcraft_engine::EngineError::Other(message) = error else { return None };
++    let reason = message.strip_prefix(session.path.as_deref()?)?.strip_prefix(": ")?;
++    match reason {
++        "the design was opened read-only; save it to another file with file.save_as" =>
++            Some("ui.window_work_save_read_only"),
++        "the file was changed by another program or computer since it was opened or last saved; save to another file with file.save_as, or pass `overwrite: true` to replace it" =>
++            Some("ui.window_work_save_changed_on_disk"),
++        _ => None,
++    }
++}
++
+ #[cfg(feature = "test-support")]
+ thread_local! {
+     static TEST_BEFORE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = std::cell::RefCell::new(None);
+@@ -470,6 +555,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
+             Some((_, Err(SaveError::CopyChanged), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed")),
+             Some((_, Err(SaveError::ProtectedDestination), _)) => work.finish(app, WorkSaveResult::Refused("ui.work_items_save_project_records")),
+             Some((_, Err(SaveError::Cancelled), _)) => work.finish(app, WorkSaveResult::Refused("ui.window_work_save_cancelled")),
++            Some((_, Err(SaveError::Refused(reason)), _)) => work.finish(app, WorkSaveResult::Refused(reason)),
+             Some((_, Err(SaveError::Engine(_)), _)) | None => work.finish(app, WorkSaveResult::SaveUnverified),
+         }
+         return;
+@@ -495,7 +581,9 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
+             crate::i18n::Locale::for_language(&app.preferences.language).format("ui.work_items_save_project_records", &[])
+         ), None, None),
+         #[cfg(not(target_arch = "wasm32"))]
+-        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled), _)) => unreachable!("only bound saves check their authority"),
++        Some((_, Err(SaveError::CopyChanged | SaveError::Cancelled | SaveError::Refused(_)), _)) => {
++            unreachable!("only bound saves return attributed save refusals")
++        }
+         None => (Err(format!("{command}: the save stopped")), None, None),
+     };
+     if let Some(copy) = &copy {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index fdacc14a..7faeed0b 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -820,7 +820,10 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
+     } else {
+         explicit.or(app.session.path.as_deref())
+     }.map(std::path::Path::new);
+-    if crate::save_job::protected_destination(&app.session, command, params) {
++    let assigned_editor = app.work_item_editor.as_deref().is_some_and(|path| {
++        crate::save_job::assigned_editor_save(path, &app.session, command, params)
++    });
++    if !assigned_editor && crate::save_job::protected_destination(&app.session, command, params) {
+         return Some("ui.work_items_save_project_records");
+     }
+     // The two conditions are independent: another checkout's writer must not mask a reload that

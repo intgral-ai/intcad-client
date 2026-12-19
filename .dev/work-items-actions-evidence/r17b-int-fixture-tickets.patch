@@ -1,0 +1,254 @@
+--- a/check-panel.mjs
++++ b/check-panel.mjs
+@@ -8,7 +8,7 @@
+ const dist = resolve(process.argv[2]);
+ const locales = process.argv[3] ? resolve(process.argv[3]) : resolve(dist, '../../../assets/locales/pending');
+ const catalogs = await Promise.all(['work-items-read-only.json', 'work-items-definition.json', 'work-items-history.json', 'work-items-goal.json', 'work-items-snapshot.json', 'work-items-shell.json',
+-  'work-items-contribution.json', 'work-items-copy.json', 'work-items-record.json', 'work-items-errors.json', 'work-items-requirement.json', 'work-items-project.json'].map(async file =>
++  'work-items-contribution.json', 'work-items-copy.json', 'work-items-record.json', 'work-items-errors.json', 'work-items-requirement.json', 'work-items-project.json', 'work-items-notice.json'].map(async file =>
+   JSON.parse(await readFile(resolve(locales, file), 'utf8').catch(error => {
+     if (['work-items-goal.json', 'work-items-snapshot.json'].includes(file) && error.code === 'ENOENT') return '{"en":{},"zh":{}}'; // old bundle/catalog RED replay
+     // Overlays added by the stacked desktop-actions branch; absent on PR #101's own branch.
+@@ -17,7 +17,7 @@
+     throw error;
+   }))));
+ const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) =>
+-  [key.slice(3).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
++  [key.slice(3).replace(/_plain$/, '').replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+ const labels = {
+   workItemsDefRecorded: 'Work Item definition recorded locally.',
+ };
+@@ -102,7 +102,7 @@
+     await focus(button('New Work Item'));
+     await button('New Work Item').click();
+     await focus(title);
+-    await page.getByText(/exclusive editing access/).waitFor();
++    await page.getByText(/Only write when no other program is editing this project folder/).waitFor();
+     await title.fill('Standalone requirement');
+     await description.fill('Pinned text');
+     await page.getByRole('combobox').selectOption('requirement');
+@@ -131,7 +131,7 @@
+     await page.getByText('The last operation did not finish.', { exact: true }).waitFor();
+     await verify('native uncertainty gives recovery guidance before the separately labeled diagnosis', async () => {
+       const alert = page.getByRole('alert').filter({ hasText: 'The last operation did not finish.' });
+-      await alert.getByText(/Use Refresh to check the local branch/).waitFor();
++      await alert.getByText(/Use Refresh to check the project/).waitFor();
+       await alert.getByRole('button', { name: 'Technical details (for reporting a problem)', exact: true }).waitFor();
+       await alert.getByText(/Use Recover to finish it/).waitFor();
+     });
+@@ -449,7 +449,7 @@
+       assert.equal(await loadBranches.isDisabled(), true);
+       state.detail = { ...idle, historyTargets: { status: 'pending', context: '8', item: detail.id, generation: '1' } };
+       await ack(picker, true);
+-      await page.getByRole('status').getByText('Reading local branches…').waitFor();
++      await page.getByRole('status').getByText("Reading the project's saved versions…").waitFor();
+       await page.clock.runFor(11_000);
+       assert.equal(await loadBranches.isDisabled(), true);
+       state.detail = { ...idle, historyTargets: { status: 'ready', branches: [pin, updated] } };
+@@ -497,8 +497,8 @@
+       for (const [status, message] of [
+         ['limited', 'The history check reached its read limit. Results are not complete.'],
+         ['incomplete', 'The history check could not be completed.'],
+-        ['empty', 'No verified delivery receipts at this branch tip.'],
+-        ['stale', 'The selected branch moved or disappeared. Reload local branches and choose a pin again.'],
++        ['empty', 'No verified delivery records at this version.'],
++        ['stale', 'The selected version moved or disappeared. Reload the versions and choose one again.'],
+       ]) {
+         const request = await inspectAgain();
+         state.history = nextScan(status);
+@@ -543,9 +543,9 @@
+       await zhOpen.click();
+       let picker = await lastAction('targets');
+       for (const [status, message] of [
+-        ['unavailable', '无法读取本地分支。'],
+-        ['limited', '分支读取已达到限制，无法列出完整的分支。'],
+-        ['empty', '没有可供检查的本地分支。'],
++        ['unavailable', '无法读取项目的已保存版本。'],
++        ['limited', '版本列表读取已达到限制，无法列出完整列表。'],
++        ['empty', '没有可供检查的已保存版本。'],
+       ]) {
+         state.detail = { ...idle, historyTargets: { status } };
+         await push({ ...zh, answered: [{ ask: picker.ask, ok: true }] });
+@@ -642,7 +642,7 @@
+       await historyOpen.click();
+       const picker = await lastAction('targets');
+       assert.equal(picker.ask, retained.ask);
+-      await page.getByRole('status').getByText('Reading local branches…').waitFor();
++      await page.getByRole('status').getByText("Reading the project's saved versions…").waitFor();
+       state.detail = { ...idle, historyTargets: { status: 'ready', branches: [pin] } };
+       await push({ answered: [retained, newAnswer(picker)] });
+       await branch.selectOption({ label: pin.reference });
+@@ -663,7 +663,7 @@
+       await page.getByRole('status').getByText('Checking delivery receipts…').waitFor();
+       state.history = { ...scan, context: '11', status: 'empty' };
+       await push({ answered: [retained, pickerAck, newAnswer(read, 104)] });
+-      await page.getByRole('status').getByText('No verified delivery receipts at this branch tip.', { exact: true }).waitFor();
++      await page.getByRole('status').getByText('No verified delivery records at this version.', { exact: true }).waitFor();
+     });
+     await verify('WebView restart: comparison keeps its bounded pending guard until the current acknowledgement', async () => {
+       const retained = oldAnswer(1);
+@@ -879,7 +879,7 @@
+       }, workItemsSnapshotRefusals: [{ page: preview.page, request: 'late-snapshot', snapshot: null, status: 'busy' }],
+       workItemsSnapshotRefusalOverflow: true });
+       await verify('undo readiness updates the mounted live status and focuses it', async () => {
+-        await region.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        await region.getByRole('status').getByText('Preview ready. Review the selected evidence before confirming.').waitFor();
+         assert.equal(await undoStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
+       });
+       for (const text of [pin.reference, pin.tip, receipt.commit, receipt.path, receipt.target, receipt.source]) {
+@@ -887,7 +887,7 @@
+       }
+       assert.deepEqual(await region.locator('ol li').allTextContents(), [`Version 1: ${receipt.target}`, `Version 2: ${receipt.source}`]);
+       const confirm = button('Confirm delivery undo');
+-      const exclusive = page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' });
++      const exclusive = page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' });
+       await exclusive.check();
+       assert.equal(await confirm.isDisabled(), true, 'exclusive access does not select a parent');
+       const mainline = page.getByRole('combobox', { name: 'Which version to keep' });
+@@ -933,7 +933,7 @@
+       assert.equal(await mainline.count(), 0);
+       await verify('keyboard restore survives removal of the form and reaches confirmation from the live status', async () => {
+         assert.ok(restoreStatus, 'the live status exists before the form submits');
+-        await restoreRegion.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        await restoreRegion.getByRole('status').getByText('Preview ready. Review the selected evidence before confirming.').waitFor();
+         assert.equal(await restoreStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
+         await page.keyboard.press('Tab');
+         await focus(exclusive);
+@@ -947,7 +947,7 @@
+       assert.equal(restoration.mainline, undefined);
+       await answer(restoration, 'delivery_confirm', 'delivery_result', { result: { status: 'uncertain',
+         target: pin.reference, commit: updated.tip, error: failure('interrupted', 'The last operation did not finish.', 'Use Recover to finish it.', 'native diagnostic') } });
+-      await restoreRegion.getByRole('status').getByText('The change may have been recorded. Inspect the local branch. Do not retry.').waitFor();
++      await restoreRegion.getByRole('status').getByText("The change may have been recorded. Inspect the project's history. Do not retry.").waitFor();
+       await verify('uncertain restore names the affected delivery change commit, not a closure', async () => {
+         await restoreRegion.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
+         assert.equal(await restoreRegion.getByText('Closure commit', { exact: true }).count(), 0);
+@@ -959,7 +959,7 @@
+         await page.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
+       });
+       await push({ ...hold, strings: { ...strings, ...chinese } });
+-      await page.getByRole('status').getByText('此更改可能已记录。请检查本地分支，不要重试。').waitFor();
++      await page.getByRole('status').getByText('此更改可能已记录。请检查项目历史，不要重试。').waitFor();
+       await verify('persistent Chinese uncertainty never labels the delivery commit as a closure', async () => {
+         await page.getByRole('status').getByText('交付更改提交', { exact: true }).waitFor();
+         assert.equal(await page.getByRole('status').getByText(chinese.workItemsGoalCommit, { exact: true }).count(), 0);
+@@ -1033,7 +1033,7 @@
+       const next = await startGoal();
+       assert.notEqual(next.request, missed.request);
+       await goalReply(missed, 'review', 'ready', { review: goalReview });
+-      await page.getByText('Checking the pinned goal…').waitFor();
++      await page.getByText('Checking the selected goal version…').waitFor();
+       await goalReply(next, 'review', 'ready', { review: { ...goalReview, check: null, canConfirm: false, reasons: ['unsupported obligation'] } });
+       await page.getByText('Not checked — unsupported or uncovered', { exact: true }).waitFor();
+       await page.getByText('unsupported obligation', { exact: true }).waitFor();
+@@ -1080,7 +1080,7 @@
+       assert.equal(fresh.page, '2');
+       assert.notEqual(fresh.request, previous.request);
+       await goalReply(previous, 'review', 'ready', { review: goalReview }, { workItemsGoalPage: '2' });
+-      await page.getByText('Checking the pinned goal…').waitFor();
++      await page.getByText('Checking the selected goal version…').waitFor();
+       assert.equal(await goalConfirm.count(), 0);
+       await goalReply(fresh, 'review', 'ready', { review: goalReview }, { workItemsGoalPage: '2' });
+       await goalConfirm.click();
+@@ -1153,7 +1153,7 @@
+       const before = (await sent('ticket_work_items_delivery_change_confirm')).length;
+       for (const [status, message] of [
+         ['no_change', 'No change was needed. Nothing was recorded.'],
+-        ['stale', 'The pinned history or open project is no longer current. Nothing was recorded. Reload local branches and choose a pin again.'],
++        ['stale', 'The chosen history or open project is no longer current. Nothing was recorded. Reload the versions and choose one again.'],
+       ]) {
+         await button('Review delivery undo').click();
+         const { request, context, item, tip } = (await sent('ticket_work_items_delivery_change_preview')).at(-1);
+@@ -1239,7 +1239,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(await latest('preview'), 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = await latest('confirm');
+       const result = { status: 'recorded', target: pin.reference, commit: updated.tip };
+@@ -1265,7 +1265,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(await latest('preview'), 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = await latest('confirm');
+       const commit = '7'.repeat(40);
+@@ -1305,7 +1305,7 @@
+         ] };
+       await resultReply({ status: 'ready', view });
+       for (const text of ['Undo', pin.tip, commit, activity.path, 'Box.sc',
+-        'No Work Item definition exists at this result commit. This undo removed the item\'s first delivery.',
++        'No Work Item definition exists in this resulting version. This undo removed the item\'s first delivery.',
+         'Recorded evidence applicability', 'Portable volume check claim', 'Locally recomputed: miss', 'Stale: input blobs changed',
+         'Reported, not verified: no local evidence commit', 'Each actor is the one recorded in the claim; it is reported, not verified.']) {
+         await region.getByText(text, { exact: true }).first().waitFor();
+@@ -1394,7 +1394,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(preview, 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm one-file restore').press('Enter');
+       const confirm = (await sent('ticket_work_items_delivery_change_confirm')).at(-1);
+       const commit = '9'.repeat(40);
+@@ -1445,9 +1445,9 @@
+       view.definition = null;
+       await push({ ...recorded, workItemsSnapshot: { kind: 'result', page: third.page, request: third.request, status: 'ready', view } });
+       await region.getByText('Partial restore of one file', { exact: true }).waitFor();
+-      await region.getByText('No Work Item definition exists at this result commit. The restore changed only the selected file.', { exact: true }).waitFor();
++      await region.getByText('No Work Item definition exists in this resulting version. The restore changed only the selected file.', { exact: true }).waitFor();
+       assert.equal(await region.getByText('Undo', { exact: true }).count(), 0);
+-      assert.equal(await region.getByText("No Work Item definition exists at this result commit. This undo removed the item's first delivery.", { exact: true }).count(), 0);
++      assert.equal(await region.getByText("No Work Item definition exists in this resulting version. This undo removed the item's first delivery.", { exact: true }).count(), 0);
+       // A locally recomputed check with no measurement is not the goal "not checked" state.
+       view.evidence = [{ path: '.intcad/work-items/local-id/events/unmeasured.json', kind: 'check_measurement',
+         actor: 'intcad.engine', actorProvenance: 'reported_unverified', candidate: null, requirement: null,
+@@ -1460,7 +1460,7 @@
+         workItemsSnapshot: { kind: 'result', page: third.page, request: third.request, status: 'ready', view } });
+       const chineseRegion = page.getByRole('region', { name: '结果版本（只读）' });
+       await chineseRegion.getByText('恢复单个文件（部分恢复）', { exact: true }).waitFor();
+-      await chineseRegion.getByText('此结果提交中没有工作项定义。此次恢复仅更改了选定的文件。', { exact: true }).waitFor();
++      await chineseRegion.getByText('此结果版本中没有工作项定义。此次恢复仅更改了选定的文件。', { exact: true }).waitFor();
+       await chineseRegion.getByText('已在本地重新计算：无法测量（未检查）', { exact: true }).waitFor();
+       await push({ ...recorded, workItemsSnapshot: null });
+     });
+@@ -1476,7 +1476,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(preview, 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = (await sent('ticket_work_items_delivery_change_confirm')).at(-1);
+       const recorded = commit => ({ ...shown, workItemsCanComment: false, workItemsDeliveryChange: {
+@@ -1513,6 +1513,26 @@
+       assert.equal(await page.getByRole('status').getByText(limit, { exact: true }).count(), 0);
+     });
+ 
++    await verify('signed-out uncertain delivery keeps its warning and posts only Sign in', async () => {
++      const summary = 'The app could not check whether the delivery was recorded.';
++      await push({ workItemsCanComment: false, workItemsAccountEntry: true,
++        workItems: { context: '9000', items: [], detail: null },
++        workItemsContext: '9000',
++        workItemsNotice: {
++          root: '/project', operation: 'delivered', title: 'Change needs checking', item: 'local-id',
++          headline: 'Delivery needs checking', summary, outcome: 'uncertain',
++          paths: [], at: 0, target: 'refs/heads/main', commit: '', receiptPath: '', primaryAction: 'recover',
++        },
++      });
++      const notice = page.locator('[data-work-items-notice]');
++      await notice.getByText(summary, { exact: true }).waitFor();
++      assert.equal(await notice.getByRole('button', { name: strings.workItemsNoticeRecover, exact: true }).count(), 0);
++      const start = await page.evaluate(() => window.messages.length);
++      await notice.getByRole('button', { name: strings.workItemsRecordSignIn, exact: true }).press('Enter');
++      assert.deepEqual(await page.evaluate(start => window.messages.slice(start), start),
++        [{ type: 'ticket_work_items_sign_in' }]);
++    });
++
+     assert.deepEqual(errors, []);
+ 
+     assert.deepEqual(reviewFailures, [], 'form review regressions');

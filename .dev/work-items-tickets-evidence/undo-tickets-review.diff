@@ -1,0 +1,978 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index cf9ee35..b38b8e5 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -103,7 +103,7 @@ impl Goal {
+     fn ready(&self) {
+         let deadline = Instant::now() + Duration::from_secs(15);
+         while !ui::tickets::goal_completion_ready(&self.app) {
+-            assert!(Instant::now() < deadline, "the real Git goal worker never completed");
++            assert!(Instant::now() < deadline, "the real Git Tickets review worker never completed");
+             std::thread::yield_now();
+         }
+     }
+@@ -267,3 +267,142 @@ fn tickets_goal_host_retired_review_cannot_replace_a_new_ready_review() {
+ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
+     retired_request_cannot_replace_a_new_ready_review("history", "history");
+ }
++
++const DELIVERY_REF: &str = "refs/heads/main";
++
++fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
++    let mut fixture = Goal::new();
++    let git = fixture.git.clone();
++    let base = git.resolve(DELIVERY_REF).unwrap();
++    let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
++        .finish_review(Some("goal"), "review\n").unwrap();
++    let delivery = deliver::deliver(&fixture.root, &Confirm {
++        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
++        candidate: review.tree, review: review.review,
++    }, "original", "approved").unwrap();
++    git.text(&["checkout", "--detach", &base]).unwrap();
++    let context = fixture.state()["workItemsContext"].clone();
++    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
++    fixture.post(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"}));
++    let until = Instant::now() + Duration::from_secs(10);
++    loop {
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        if fixture.state()["workItems"]["detail"]["historyTargets"]["status"] == "ready" { break; }
++        assert!(Instant::now() < until, "branch picker did not complete: {}", fixture.state()["workItems"]);
++        std::thread::yield_now();
++    }
++    fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
++        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
++    let history = loop {
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        let history = fixture.state()["workItems"]["history"].clone();
++        if history["status"] == "receipts" { break history; }
++        assert!(Instant::now() < until, "receipt scan did not complete: {history}");
++        std::thread::yield_now();
++    };
++    before(&mut fixture);
++    let page = fixture.state()["workItemsGoalPage"].clone();
++    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
++        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
++        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
++    fixture.post(preview);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
++    fixture.settle();
++    let state = fixture.state();
++    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
++    let view = &state["workItemsDeliveryChange"]["review"];
++    assert_eq!(view["commit"], delivery.commit);
++    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
++    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
++        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
++    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    fixture.post(confirm.clone());
++    fixture.ready();
++    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
++    (fixture, delivery.commit, confirm)
++}
++
++#[test]
++fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
++    let mut release = None;
++    let (mut fixture, tip, confirm) = prepare_delivery(|fixture| {
++        fixture.frame(vec![], false, |_| {});
++        let pos = ui::scenario::handle_at("rail:item:tickets").expect("laid-out Tickets rail button");
++        let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
++        fixture.frame(vec![egui::Event::PointerMoved(pos), pointer(true)], false, |_| {});
++        release = Some(pointer(false));
++    });
++    fixture.frame(vec![release.unwrap()], false, |_| {});
++    assert!(fixture.app.preferences.right_rail_open.is_empty(), "the actual egui rail button was closed");
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    fixture.frame(vec![], false, |app| app.preferences.right_rail_open = "tickets".into());
++    fixture.post(confirm);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_drops_ready_confirmation_on_os_close_with_unsaved_prompt() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    fixture.frame(vec![], true, |_| {});
++    assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    fixture.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_records_only_in_the_visible_post_layout_frame() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    let git = fixture.git.clone();
++    fixture.frame(vec![], false, |_| assert_eq!(git.resolve(DELIVERY_REF).unwrap(), tip));
++    let recorded = git.resolve(DELIVERY_REF).unwrap();
++    assert_ne!(recorded, tip);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["commit"], recorded);
++}
++
++#[test]
++fn tickets_delivery_host_drains_queued_review_close_before_completing() {
++    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
++    let mut close = confirm.clone();
++    close["type"] = "ticket_work_items_delivery_change_close".into();
++    fixture.web.inbox.borrow_mut().push(close.to_string());
++    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], true, "the close IPC is still queued");
++    fixture.web.logic(&mut fixture.app, &fixture.ctx);
++    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
++    assert!(fixture.state()["workItemsDeliveryChange"].is_null());
++    fixture.post(confirm);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_reloads_live_account_before_completing() {
++    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
++    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
++    let state = fixture.state();
++    assert!(state["workItemsDeliveryChange"].is_null());
++    assert_eq!(state["workItemsGoalBusy"], false);
++    assert_ne!(state["workItemsGoalPage"], confirm["page"]);
++    assert_eq!(state["workItemsCanComment"], false);
++    assert_eq!(state["workItems"]["history"]["status"], "receipts");
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    let git = fixture.git.clone();
++    fixture.frame(vec![], false, |_| {
++        git.text(&["switch", "-qc", "other-checkout"]).unwrap();
++    });
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
++}
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 9627119..b4d2f64 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -280,7 +280,7 @@ pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
+     goal::invalidate(&mut app.tickets);
+ }
+ 
+-/// Whether a detached Tickets goal result is ready for the native owner.
++/// Whether a detached Tickets review result is ready for the native owner.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn goal_completion_ready(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.completion_ready()
+@@ -292,7 +292,7 @@ pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
+     goal::poll(app, ctx, false);
+ }
+ 
+-/// Only this post-layout WebView path may finish a live goal request.
++/// Only this post-layout WebView path may finish a live review request.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
+     goal::visibility(app, visible);
+@@ -1282,8 +1282,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "workItemsGoalPage": goal.page(),
+             "workItemsGoalBusy": goal.busy(),
+-            "workItemsGoal": goal.reply,
++            "workItemsGoal": goal.reply(false),
+             "workItemsGoalUncertain": goal.uncertain(&work_items),
++            "workItemsDeliveryChange": goal.reply(true),
++            "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1569,16 +1571,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         ctx.request_repaint();
+         return result;
+     }
++    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
++        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
++        ctx.request_repaint();
++        return result;
++    }
+     if app.tickets.work_items_goal.busy()
+         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+     {
+         answer(app, (n, ask, false));
+         ctx.request_repaint();
+-        return Err("a goal operation is still running".into());
++        return Err("a Tickets review is still running".into());
+     }
+     // Old controls have their own receipts. Do not swallow a queued write;
+-    // revoke goal authority before handling it instead.
++    // revoke review authority before handling it instead.
+     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
+         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
+     {
+@@ -2273,6 +2280,42 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
++        ("workItemsChangeUndo", "ui.work_items_change_undo"),
++        ("workItemsChangeRestore", "ui.work_items_change_restore"),
++        ("workItemsChangeClose", "ui.work_items_change_close"),
++        ("workItemsChangePreviewRestore", "ui.work_items_change_preview_restore"),
++        ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
++        ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
++        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
++        ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
++        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
++        ("workItemsChangeVersion", "ui.work_items_change_version"),
++        ("workItemsChangeChooseVersion", "ui.work_items_change_choose_version"),
++        ("workItemsChangeDeliveryVersion", "ui.work_items_change_delivery_version"),
++        ("workItemsChangeParentVersion", "ui.work_items_change_parent_version"),
++        ("workItemsChangePath", "ui.work_items_change_path"),
++        ("workItemsChangeTip", "ui.work_items_change_tip"),
++        ("workItemsChangeParents", "ui.work_items_change_parents"),
++        ("workItemsChangeParent", "ui.work_items_change_parent"),
++        ("workItemsChangeMainline", "ui.work_items_change_mainline"),
++        ("workItemsChangeChooseMainline", "ui.work_items_change_choose_mainline"),
++        ("workItemsChangeExclusive", "ui.work_items_change_exclusive"),
++        ("workItemsChangeReading", "ui.work_items_change_reading"),
++        ("workItemsChangePreparing", "ui.work_items_change_preparing"),
++        ("workItemsChangeRecorded", "ui.work_items_change_recorded"),
++        ("workItemsChangeNoChange", "ui.work_items_change_no_change"),
++        ("workItemsChangeConflict", "ui.work_items_change_conflict"),
++        ("workItemsChangeStale", "ui.work_items_change_stale"),
++        ("workItemsChangeLimited", "ui.work_items_change_limited"),
++        ("workItemsChangeRefused", "ui.work_items_change_refused"),
++        ("workItemsChangeUncertain", "ui.work_items_change_uncertain"),
++        ("workItemsChangeCheckout", "ui.work_items_change_checkout"),
++        ("workItemsChangeDetached", "ui.work_items_change_detached"),
++        ("workItemsChangeCheckoutTip", "ui.work_items_change_checkout_tip"),
++        ("workItemsChangePaths", "ui.work_items_change_paths"),
++        ("workItemsChangeBefore", "ui.work_items_change_before"),
++        ("workItemsChangeAfter", "ui.work_items_change_after"),
++        ("workItemsChangeActualSource", "ui.work_items_change_actual_source"),
+         ("workItemsGoalReview", "ui.work_items_goal_review"),
+         ("workItemsGoalHeading", "ui.work_items_goal_heading"),
+         ("workItemsGoalClose", "ui.work_items_goal_close"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 52c3197..99db2ee 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -1,7 +1,9 @@
+-//! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
++//! Tickets-only review workers. Goal and delivery changes share one owner,
++//! request scope, and post-layout publication gate.
+ use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
+ 
+ use intcad_project::work_items::panel::{
++    DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
+     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+ };
+ use serde::Serialize;
+@@ -22,10 +24,11 @@ pub(super) struct State {
+     checkout: Option<PathBuf>,
+     worker: Option<Worker>,
+     accepted: BTreeSet<String>,
+-    pub(super) reply: Option<Reply>,
++    reply: Option<Reply>,
+     // Keep a hold even if the person leaves this checkout and returns in the
+     // same desktop session. History is read-only and never lifts the hold.
+     uncertain: BTreeMap<(PathBuf, String), Uncertain>,
++    delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
+ }
+ 
+ #[derive(PartialEq, Eq)]
+@@ -59,6 +62,15 @@ impl State {
+         self.hold(item)
+     }
+ 
++    pub(super) fn reply(&self, delivery: bool) -> Option<&Reply> {
++        self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
++    }
++
++    pub(super) fn delivery_hold(&self, snapshot: &Value) -> Option<&DeliveryChangeOutcome> {
++        let target = snapshot["history"]["target"].as_str()?;
++        self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
++    }
++
+     fn hold(&self, item: &str) -> Option<&Uncertain> {
+         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
+     }
+@@ -73,6 +85,12 @@ struct Request {
+     operation: &'static str,
+ }
+ 
++impl Request {
++    fn delivery(&self) -> bool {
++        self.operation.starts_with("delivery_")
++    }
++}
++
+ #[derive(Serialize)]
+ pub(super) struct Reply {
+     #[serde(flatten)]
+@@ -88,6 +106,8 @@ enum Outcome {
+     Ready { review: GoalReviewView, stale: bool },
+     History { closures: Vec<GoalClosure> },
+     Publication { publication: GoalPublication },
++    DeliveryReady { review: DeliveryChangePreview },
++    DeliveryResult { result: DeliveryChangeOutcome },
+     Stale,
+     Failed { error: String },
+ }
+@@ -96,6 +116,8 @@ enum Completion {
+     Review(GoalReviewCompletion),
+     Confirm(GoalConfirmCompletion),
+     History(Result<Vec<GoalClosure>, String>),
++    DeliveryPreview(DeliveryChangePreviewCompletion),
++    DeliveryConfirm(DeliveryChangeConfirmCompletion),
+ }
+ 
+ struct Worker {
+@@ -106,7 +128,9 @@ struct Worker {
+ }
+ 
+ fn dismiss(state: &mut super::State) {
+-    state.work_items.cancel_goal_review(&state.work_items.context());
++    let context = state.work_items.context();
++    state.work_items.cancel_goal_review(&context);
++    state.work_items.cancel_delivery_change(&context);
+     state.work_items_goal.reply = None;
+ }
+ 
+@@ -125,6 +149,10 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
+ /// permanently revoke confirmation when Refresh observes a different pin.
+ pub(super) fn after_refresh(state: &mut super::State) {
+     let Some(reply) = &state.work_items_goal.reply else { return };
++    if reply.request.delivery() {
++        invalidate(state);
++        return;
++    }
+     if matches!(reply.outcome, Outcome::Publication { .. } | Outcome::Stale | Outcome::Failed { .. })
+         || pin_is_selected(state, &reply.request)
+     {
+@@ -241,7 +269,7 @@ fn complete(state: &mut super::State, worker: Worker) {
+     let host = live_host(state);
+     let Ok(completion) = worker.result.try_recv() else {
+         dismiss(state);
+-        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the goal worker stopped".into() } });
++        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+         return;
+     };
+     let outcome = match completion {
+@@ -267,6 +295,19 @@ fn complete(state: &mut super::State, worker: Worker) {
+             Ok(closures) => Outcome::History { closures },
+             Err(error) => Outcome::Failed { error },
+         },
++        Completion::DeliveryPreview(result) => match state.work_items.complete_delivery_change_preview(&host, result) {
++            Ok(review) => Outcome::DeliveryReady { review },
++            Err(result) => Outcome::DeliveryResult { result },
++        },
++        Completion::DeliveryConfirm(completion) => {
++            let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
++            if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
++                && let Some(root) = &state.work_items_goal.checkout
++            {
++                state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
++            }
++            Outcome::DeliveryResult { result }
++        }
+     };
+     state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+ }
+@@ -277,7 +318,7 @@ fn spawn(
+ ) {
+     let (send, result) = mpsc::channel();
+     let repaint = ctx.clone();
+-    let thread = thread::Builder::new().name("work-item-goal".into()).spawn(move || {
++    let thread = thread::Builder::new().name("work-item-review".into()).spawn(move || {
+         let _ = send.send(run());
+         repaint.request_repaint();
+     });
+@@ -287,7 +328,7 @@ fn spawn(
+         Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
+         Err(_) => {
+             dismiss(state);
+-            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the goal worker could not start".into() } });
++            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the Tickets worker could not start".into() } });
+         }
+     }
+ }
+@@ -298,7 +339,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         "confirm" => "confirm",
+         "history" => "history",
+         "close" => "close",
+-        _ => return Err("unknown goal action".into()),
++        "delivery_preview" => "delivery_preview",
++        "delivery_confirm" => "delivery_confirm",
++        "delivery_close" => "delivery_close",
++        _ => return Err("unknown Tickets review action".into()),
+     };
+     observe(app);
+     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+@@ -311,12 +355,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
+     };
+     if request.request.is_empty() || request.request.len() > 128 {
+-        return Err("invalid goal request ID".into());
++        return Err("invalid Tickets request ID".into());
+     }
+-    if operation == "close" {
++    if matches!(operation, "close" | "delivery_close") {
+         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+             reply.request.request == request.request && reply.request.context == request.context
+                 && reply.request.item == request.item && reply.request.tip == request.tip
++                && reply.request.delivery() == request.delivery()
+         }) {
+             dismiss(state);
+         }
+@@ -327,7 +372,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         return Ok(());
+     }
+     if accepted.len() == MAX_REQUESTS_PER_GENERATION {
+-        return Err("Tickets goal request limit reached; close and reopen Tickets".into());
++        return Err("Tickets review request limit reached; close and reopen Tickets".into());
+     }
+     accepted.insert(request.request.clone());
+     if state.work_items_goal.busy() || state.work_items_history.is_some()
+@@ -343,6 +388,54 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     let host = live_host(state);
+     let held = state.work_items_goal.hold(&request.item).is_some();
+     let outcome = match operation {
++        "delivery_preview" => {
++            let change: DeliveryChange = serde_json::from_value(action["change"].clone())
++                .map_err(|_| "invalid delivery change")?;
++            let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
++                let history = &view["history"];
++                [("item", request.item.as_str()), ("context", request.context.as_str()), ("tip", request.tip.as_str()),
++                    ("target", field("target")), ("generation", field("generation"))]
++                    .into_iter().all(|(key, value)| history[key].as_str() == Some(value))
++            });
++            if !selected {
++                return Ok(()); // An obsolete selection may not displace a live review.
++            }
++            dismiss(state);
++            match state.work_items.begin_delivery_change_preview(
++                &host, &request.context, field("generation"), field("commit"), field("receiptPath"), change,
++            ) {
++                Ok(job) => {
++                    spawn(state, request, ctx, || Completion::DeliveryPreview(job.run()));
++                    return Ok(());
++                }
++                Err(result) => Outcome::DeliveryResult { result },
++            }
++        }
++        "delivery_confirm" => {
++            if !state.work_items_goal.reply(true).is_some_and(|reply| {
++                reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
++                    && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
++            }) {
++                return Ok(()); // No exact live review; do not consume another review.
++            }
++            let mainline = match &action["mainline"] {
++                Value::Null => None,
++                Value::Number(value) if value.as_u64() == Some(1) => Some(1),
++                _ => return Err("invalid delivery mainline".into()),
++            };
++            match state.work_items.begin_delivery_change_confirmation(
++                &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
++            ) {
++                Ok(job) => {
++                    spawn(state, request, ctx, || Completion::DeliveryConfirm(job.run()));
++                    return Ok(());
++                }
++                Err(result) => {
++                    dismiss(state);
++                    Outcome::DeliveryResult { result }
++                }
++            }
++        }
+         "review" if !held => {
+             dismiss(state);
+             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 4e7f150..c25df8a 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -517,7 +517,13 @@ export type TicketStringKey =
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
+-  | WorkItemsGoalString;
++  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
++
++type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
++  | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
++  | 'Path' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Preparing'
++  | 'Recorded' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
++  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
+ 
+ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Confirm' | 'History' | 'HistoryHeading'
+   | 'HistoryClose' | 'HistoryStale' | 'Reading' | 'Confirming' | 'HistoryReading' | 'Pass' | 'Miss' | 'Uncovered' | 'Stale' | 'Refused' | 'Recorded'
+@@ -562,6 +568,36 @@ type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
+   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
+   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
+ );
++
++export type WorkItemsDeliveryChange =
++  | { operation: 'undo' }
++  | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string };
++interface WorkItemsDeliveryFile { mode: string; object: string }
++export type WorkItemsDeliveryPreview = WorkItemsDeliveryChange & {
++  id: string; context: string; item: string; generation: string; target: string; tip: string; commit: string;
++  receiptPath: string; actor: string; parents: { number: number; commit: string }[]; sourceCommit: string | null;
++  checkoutRef: string | null; checkoutTip: string;
++  paths: { path: string; before: WorkItemsDeliveryFile | null; after: WorkItemsDeliveryFile | null }[];
++};
++export type WorkItemsDeliveryHold = { target: string; commit: string; error: string };
++export type WorkItemsDeliveryResult =
++  | { status: 'recorded'; target: string; commit: string }
++  | { status: 'no_change' | 'stale' | 'limited' }
++  | { status: 'conflict'; paths: string[] }
++  | { status: 'refused'; error: string }
++  | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
++export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
++  | { status: 'pending' }
++  | { status: 'failed'; error: string }
++  | { status: 'delivery_ready'; review: WorkItemsDeliveryPreview }
++  | { status: 'delivery_result'; result: WorkItemsDeliveryResult }
++);
++type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
++  | { type: 'ticket_work_items_delivery_change_preview'; generation: string; target: string; commit: string;
++      receiptPath: string; change: WorkItemsDeliveryChange }
++  | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
++  | { type: 'ticket_work_items_delivery_change_close' }
++);
+ type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+ export type WorkItemsHistoryTargets =
+   | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+@@ -654,7 +690,7 @@ export type WorkItemsComparisonOpen =
+   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+ 
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+@@ -686,6 +722,8 @@ export interface TicketsState {
+   workItemsGoalBusy?: boolean;
+   workItemsGoal?: WorkItemsGoalReply | null;
+   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
++  workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
++  workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 3c31283..b131f7e 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -117,6 +117,7 @@ export function Tickets({ state }: { state: TicketsState }) {
+     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
++    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+index 4b08ee2..1cbf0e8 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -1,8 +1,9 @@
+ import { ChevronLeft, RefreshCw } from 'lucide-react';
+-import { useCallback, useEffect, useRef, useState } from 'react';
++import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { ask, ticketAnswer } from '../host';
+ import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
++import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
+ 
+ type Words = TicketsState['strings'];
+ type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
+@@ -10,8 +11,10 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
+   | { status: 'accepted'; generation: string }
+   | { status: 'unavailable' };
+ 
+-export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose }: {
++export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
+   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
++  page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
++  nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
+ }) {
+   const { context } = view;
+   const heading = useRef<HTMLHeadingElement>(null);
+@@ -19,10 +22,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+   const [picker, setPicker] = useState<Picker>({ status: 'starting', request: null });
+   const [selected, setSelected] = useState<WorkItemDefinitionPin | null>(null);
+   const [scan, setScan] = useState<Scan | null>(null);
++  const [review, setReview] = useState<{
++    operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
++  } | null>(null);
++  const [pinExpired, setPinExpired] = useState(false);
++  const markPinExpired = useCallback(() => setPinExpired(true), []);
++  const returnFromReview = useRef(false);
++  const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
++  const triggerKey = useRef('');
+   const loadTargets = useCallback(() => {
+     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
+     setSelected(null);
+     setScan(null);
++    setPinExpired(false);
+   }, [context, item]);
+   useEffect(() => {
+     heading.current?.focus();
+@@ -62,14 +74,29 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+   const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
+   const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
+     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
++  const active = signedIn && page && history?.status === 'receipts' && review?.page === page
++    && review.generation === history.generation ? review : null;
++  useLayoutEffect(() => {
++    if (review && !active) {
++      returnFromReview.current = true;
++      setReview(null);
++    }
++    if (!active && returnFromReview.current) {
++      const trigger = reviewButtons.current.get(triggerKey.current);
++      if (trigger && !trigger.disabled) trigger.focus();
++      else heading.current?.focus();
++      returnFromReview.current = false;
++    }
++  }, [active, review]);
+   const start = () => {
+-    if (!pin || busy || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
+     setScan({ status: 'starting', previous: result?.generation,
+       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
+   };
+   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
+   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
+-  const locked = busy || pendingTargets || pendingScan;
++  const locked = busy || reviewBusy || pendingTargets || pendingScan;
++  const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
+   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
+     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
+     : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
+@@ -84,7 +111,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+       <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
+       </header>
+-      <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
++      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
++        target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
++        busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
++          returnFromReview.current = true;
++          setReview(null);
++        }} /> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
+         <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+           {words.workItemsHistoryOpen}
+         </h1>
+@@ -93,7 +125,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+         <div className="space-y-2 rounded-md border border-border p-3">
+           {branches && <>
+             <label htmlFor="work-item-history-branch" className="block text-xs font-medium">{words.workItemsHistoryBranch}</label>
+-            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || history?.status === 'stale'}
++            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || pinExpired || history?.status === 'stale'}
+               className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
+               onChange={event => {
+                 setSelected(branches.find(branch => branch.reference === event.target.value) ?? null);
+@@ -106,7 +138,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+           </>}
+           <div className="flex flex-wrap gap-2">
+             <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={locked} onClick={loadTargets}>{words.workItemsHistoryReload}</Button>
+-            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || history?.status === 'stale'} onClick={start}>
++            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || pinExpired || history?.status === 'stale'} onClick={start}>
+               {words.workItemsHistoryInspect}
+             </Button>}
+           </div>
+@@ -114,16 +146,36 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+         <div role="status" className="text-sm">
+           {pickerMessage && <p>{pickerMessage}</p>}
+           {historyMessage && <p>{historyMessage}</p>}
++          {pinExpired && !historyMessage && <p>{words.workItemsHistoryStale}</p>}
++          {hold && <DeliveryResult words={words} result={{ ...hold, status: 'uncertain' }} />}
+         </div>
+         {history?.status === 'receipts' && <ul className="space-y-2">
+-          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words} />)}
++          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
++            {signedIn && page && <div className="flex flex-wrap gap-2">
++              {(['undo', 'restore'] as const).map(operation => {
++                const key = `${receipt.commit}/${receipt.path}/${operation}`;
++                return <Button key={operation} size="sm" variant="ghost"
++                  ref={element => {
++                    if (element instanceof HTMLButtonElement) reviewButtons.current.set(key, element);
++                    else reviewButtons.current.delete(key);
++                  }}
++                  disabled={locked || pinExpired || !!hold || (operation === 'undo' && receipt.undone)}
++                  onClick={() => {
++                    triggerKey.current = key;
++                    setReview({ operation, receipt, page, generation: history.generation });
++                  }}>
++                  {operation === 'undo' ? words.workItemsChangeUndo : words.workItemsChangeRestore}
++                </Button>;
++              })}
++            </div>}
++          </Receipt>)}
+         </ul>}
+-      </section>
++      </section>}
+     </div>
+   );
+ }
+ 
+-function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: Words }) {
++function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceipt; words: Words; children: React.ReactNode }) {
+   const fields = [
+     [words.workItemsHistoryCommit, receipt.commit],
+     [words.workItemsHistoryPath, receipt.path],
+@@ -143,6 +195,7 @@ function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words:
+       </dl>
+       <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>
+       <p>{receipt.undone ? words.workItemsHistoryUndone : words.workItemsHistoryNotUndone}</p>
++      {children}
+     </li>
+   );
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 03b60f9..a12ed5d 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -14,13 +14,14 @@ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+ export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+-  goalPage, goalBusy, goalReply, goalUncertain }: {
++  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
++  deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
+ }) {
+   const { context, detail, items } = view;
+   const byId = new Map(items.map(row => [row.id, row]));
+@@ -126,7 +127,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+     else if (previous.current) rows.current.get(previous.current)?.focus();
+     previous.current = detailId;
+   }, [detailId]);
+-  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
++  // The shared review worker may belong to this very history screen. Keep
++  // history mounted during preparation, but still gate unrelated entry points.
++  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor
++    && !waiting && !refreshing && reply?.status !== 'uncertain' && !comparisonPending && !inGoal;
+   useEffect(() => {
+     if (!inHistory && historyItem !== null) setHistoryItem(null);
+     if (!inHistory && returnFromHistory.current) {
+@@ -150,6 +154,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++    page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
+     onClose={() => {
+       returnFromHistory.current = true;
+       setHistoryItem(null);
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+new file mode 100644
+index 0000000..89b9da5
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+@@ -0,0 +1,194 @@
++import { useCallback, useLayoutEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type {
++  TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsHistoryReceipt,
++} from '../host';
++
++type Words = TicketsState['strings'];
++type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['version'];
++type Attempt =
++  | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
++  | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
++
++const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
++
++export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation,
++  busy, words, nativeReply, onClose, onPinExpired }: {
++  context: string; page: string; generation: string; item: string; target: string; tip: string;
++  receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
++  nativeReply: TicketsState['workItemsDeliveryChange']; onClose: () => void; onPinExpired: () => void;
++}) {
++  const [attempt, setAttempt] = useState<Attempt | null>(null);
++  const requestInFlight = useRef(false);
++  const heading = useRef<HTMLHeadingElement>(null);
++  const resultFocus = useRef<HTMLDivElement>(null);
++  const [version, setVersion] = useState<Version | ''>('');
++  const [path, setPath] = useState('');
++  const [mainline, setMainline] = useState('');
++  const [exclusive, setExclusive] = useState(false);
++  const undo = operation === 'undo';
++  const reply = attempt && nativeReply?.request === attempt.request && nativeReply.operation === attempt.operation
++    && nativeReply.context === context && nativeReply.item === item && nativeReply.tip === tip ? nativeReply : null;
++  const result = reply?.status === 'delivery_result' ? reply.result : null;
++  const evidence = reply?.status === 'delivery_ready' ? reply.review : attempt?.operation === 'delivery_confirm' ? attempt.review : null;
++  const review = evidence?.context === context && evidence.generation === generation && evidence.item === item
++    && evidence.target === target && evidence.tip === tip && evidence.commit === receipt.commit && evidence.receiptPath === receipt.path
++    && evidence.operation === operation ? evidence : null;
++  const requested = attempt?.operation === 'delivery_preview' ? attempt.change : null;
++  const exactVersion = requested?.operation !== 'restore' || (review?.operation === 'restore'
++    && review.path === requested.path && review.version === requested.version
++    && review.sourceCommit === (requested.version === 'delivery' ? receipt.commit : receipt.target));
++  const mergeUndo = undo && review?.parents.length === 2;
++  const targetParent = mergeUndo ? review.parents[0] : undefined;
++  const pending = attempt !== null && (!reply || reply.status === 'pending');
++  const failed = reply?.status === 'failed' ? reply.error : reply?.status === 'delivery_ready' && (!review || !exactVersion) ? '' : null;
++  const invalidPin = result?.status === 'stale' || result?.status === 'recorded';
++
++  const preview = useCallback((change: WorkItemsDeliveryChange) => {
++    if (requestInFlight.current) return;
++    requestInFlight.current = true;
++    const request = requestId();
++    setAttempt({ request, operation: 'delivery_preview', change });
++    post({ type: 'ticket_work_items_delivery_change_preview', page, context, item, tip, request, generation, target,
++      commit: receipt.commit, receiptPath: receipt.path, change });
++  }, [page, context, item, tip, generation, target, receipt.commit, receipt.path]);
++
++  useLayoutEffect(() => {
++    heading.current?.focus();
++    if (undo) preview({ operation: 'undo' });
++  }, [undo, preview]);
++  useLayoutEffect(() => {
++    if (invalidPin) onPinExpired();
++  }, [invalidPin, onPinExpired]);
++  useLayoutEffect(() => {
++    if (result?.status || failed !== null) resultFocus.current?.focus();
++  }, [result?.status, failed]);
++
++  const close = () => {
++    if (attempt) post({ type: 'ticket_work_items_delivery_change_close', page, context, item, tip, request: attempt.request });
++    onClose();
++  };
++  const canConfirm = reply?.status === 'delivery_ready' && !!review && exactVersion && !busy
++    && exclusive && (!mergeUndo || (targetParent?.number === 1 && mainline === '1'));
++  const confirm = () => {
++    if (!canConfirm || !review || attempt?.operation !== 'delivery_preview') return;
++    const request = requestId();
++    setAttempt({ request, operation: 'delivery_confirm', review });
++    post({ type: 'ticket_work_items_delivery_change_confirm', page, context, item, tip, request, review: review.id,
++      mainline: mergeUndo ? 1 : undefined, exclusive: true });
++  };
++  return (
++    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
++      <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
++        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
++        {undo ? words.workItemsChangeUndo : words.workItemsChangeRestore}
++      </h1>
++      <p className="text-sm">{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
++      {!undo && <p className="text-sm">{words.workItemsChangeRestoreWriteScope}</p>}
++      <dl className="space-y-2 text-xs">
++        <Pin label={words.workItemsHistoryBranch} value={target} />
++        <Pin label={words.workItemsChangeTip} value={tip} />
++        <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
++        <Pin label={words.workItemsHistoryPath} value={receipt.path} />
++        {review && <>
++          <Pin label={words.workItemsGoalActor} value={review.actor} />
++          <Pin label={words.workItemsChangeCheckout} value={review.checkoutRef ?? words.workItemsChangeDetached} />
++          <Pin label={words.workItemsChangeCheckoutTip} value={review.checkoutTip} />
++          {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
++        </>}
++      </dl>
++      {!undo && !attempt && <form className="space-y-3" onSubmit={event => {
++        event.preventDefault();
++        if (version && path.length > 0 && !busy) preview({ operation: 'restore', version, path });
++      }}>
++        <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangeVersion}</span>
++          <select className={fieldClass} value={version} onChange={event => {
++            const value = event.target.value;
++            setVersion(value === 'delivery' || value === 'target_parent' ? value : '');
++          }}>
++            <option value="">{words.workItemsChangeChooseVersion}</option>
++            <option value="delivery">{words.workItemsChangeDeliveryVersion}: {receipt.commit}</option>
++            <option value="target_parent">{words.workItemsChangeParentVersion}: {receipt.target}</option>
++          </select>
++        </label>
++        <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangePath}</span>
++          <input className={fieldClass} value={path} spellCheck={false} onChange={event => setPath(event.target.value)} />
++        </label>
++        <Button type="submit" size="sm" disabled={!version || path.length === 0 || busy}>{words.workItemsChangePreviewRestore}</Button>
++      </form>}
++      {review && <>
++        <div className="space-y-2 text-xs">
++          <h2 className="font-medium">{words.workItemsChangeParents}</h2>
++          <ol className="space-y-1">
++            {review.parents.map(parent => <li key={parent.number}>
++              {words.workItemsChangeParent} {parent.number}: <code className="break-all">{parent.commit}</code>
++            </li>)}
++          </ol>
++        </div>
++        <div className="space-y-2 text-xs">
++          <h2 className="font-medium">{words.workItemsChangePaths}</h2>
++          <ul className="space-y-2">
++            {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
++              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
++              <dl className="space-y-1">
++                <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
++                <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
++              </dl>
++            </li>)}
++          </ul>
++        </div>
++      </>}
++      {(pending || result || failed !== null) && <div ref={resultFocus} tabIndex={-1} role="status" className="space-y-2 text-sm">
++        {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
++        {result && <DeliveryResult result={result} words={words} />}
++        {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <p className="break-all">{failed}</p>}</>}
++      </div>}
++      {reply?.status === 'delivery_ready' && review && exactVersion && <>
++        {targetParent && <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangeMainline}</span>
++          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
++            <option value="">{words.workItemsChangeChooseMainline}</option>
++            <option value="1">{words.workItemsChangeParent} 1: {targetParent.commit}</option>
++          </select>
++        </label>}
++        <label className="flex items-start gap-2 text-sm">
++          <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
++          {words.workItemsChangeExclusive}
++        </label>
++        <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
++          {undo ? words.workItemsChangeConfirmUndo : words.workItemsChangeConfirmRestore}
++        </Button>
++      </>}
++      <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
++    </section>
++  );
++}
++
++function Pin({ label, value }: { label: string; value: string }) {
++  return <div><dt className="font-medium">{label}</dt><dd className="break-all whitespace-pre-wrap font-mono">{value}</dd></div>;
++}
++
++export function DeliveryResult({ result, words }: { result: WorkItemsDeliveryResult; words: Words }) {
++  const message = {
++    recorded: words.workItemsChangeRecorded, no_change: words.workItemsChangeNoChange, conflict: words.workItemsChangeConflict,
++    stale: words.workItemsChangeStale, limited: words.workItemsChangeLimited, refused: words.workItemsChangeRefused,
++    uncertain: words.workItemsChangeUncertain,
++  }[result.status];
++  return <>
++    <p>{message}</p>
++    {(result.status === 'uncertain' || result.status === 'recorded') && <dl className="space-y-2 text-xs">
++      <Pin label={words.workItemsHistoryBranch} value={result.target} />
++      <Pin label={words.workItemsGoalCommit} value={result.commit} />
++    </dl>}
++    {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
++    {(result.status === 'uncertain' || result.status === 'refused') && <p className="break-all">{result.error}</p>}
++  </>;
++}
++
++// The ask counter resets on WebView reload; review actions never reuse it.
++function requestId() {
++  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
++}

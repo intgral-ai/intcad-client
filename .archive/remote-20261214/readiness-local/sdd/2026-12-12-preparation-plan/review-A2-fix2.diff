@@ -1,0 +1,322 @@
+# Review package: 56d116c..744be8c
+
+## Commits
+744be8c3 Give the current restart worker a bounded shutdown wait to persist rotation (#164)
+
+## Files changed
+ desktop/SOURCES.tsv                    |   2 +-
+ desktop/apps/solidcraft/src/account.rs | 129 +++++++++++++++++++++++++++++++--
+ 2 files changed, 123 insertions(+), 8 deletions(-)
+
+## Diff
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 31817f18..7050767a 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1,15 +1,15 @@
+ path	source_sha256_70e6855	desktop_sha256	disposition	rights_basis
+ Cargo.toml	1d73c0db4f6b1451dbdc58870b3515c900fcec2d055d845f7e0833c38af2c49c	510c49571acae06f8a99a4f935949d6a4d085d0af4894f0527f7eb0279285a78	derived	Private desktop migration: workspace member/dependency edges for the frozen first-party UI and the imported agent-task crates; no Server or contract-vector payload; private native Agent configuration dependency wiring; private project and factory rule source-only members; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring; merged Platform PR #9 HTTPS pin; private production solidcraft-cli workspace member
+ apps/solidcraft/Cargo.toml	6c7bd77a3b0ce7a5e51cec5499116db11360159a38e3c995abd79ecb3fb9fc4a	8b70948e0a5a8885430405a4e7084d7d8e76e35794a2eddfcf76340df28c1521	derived	Private desktop migration: restored frozen solidcraft-ui-egui dependency; no Server or contract-vector payload; private native MCP compile and preference wiring; private DFM worker wiring
+ apps/solidcraft/build.rs	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	c6b0531900608cce5dc1fb523baa530497fa4c0486bdda4fdc1feb9ef12c425b	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
++apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	a1815af229e96c8a7de1d6cd749163a7986714421dd554af56e96bdfd8c90e7b	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
+ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc54a6b9a8589c1c12de7627a3b9	locally-authored	Client #137: maps account status snapshots to credits and schedules fetches; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	30da7e4d3d704cd68124c84687a09812342a1907088645923c591e5fb71da3ee	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/device_lost.rs	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	verbatim	first-party production source; repo MIT OR Apache-2.0
+diff --git a/desktop/apps/solidcraft/src/account.rs b/desktop/apps/solidcraft/src/account.rs
+index c115efd0..91f8fb8a 100644
+--- a/desktop/apps/solidcraft/src/account.rs
++++ b/desktop/apps/solidcraft/src/account.rs
+@@ -59,20 +59,22 @@ use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, S
+ const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+ const PRODUCT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+ const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+ const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+ 
+ // Three five-second status requests and two five-second polling gaps, plus five
+ // seconds for local work. The monotonic deadline also covers a stalled worker.
+ const RESTORE_BUDGET: Duration = Duration::from_secs(30);
+ const RESTORE_MAX_FAILURES: u8 = 3;
+ const MAX_RESTART_WORKERS: usize = 4;
++// One five-second WorkOS request plus a second to commit the replacement pair.
++const RESTART_SHUTDOWN_TIMEOUT: Duration = PRODUCT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(1));
+ 
+ struct RestoreWindow {
+     started: Instant,
+     failures: u8,
+     manual: bool,
+ }
+ 
+ #[derive(Default)]
+ struct RestartShared {
+     /// The complete binding of an online-verified original pair. Presentation uses only its
+@@ -82,20 +84,21 @@ struct RestartShared {
+     /// The last bounded check was refused because this build is too old for controlled work.
+     version_unsupported: bool,
+     retry_at: Option<Instant>,
+     /// The bounded check has finished, failed or been retired.
+     done: bool,
+ }
+ 
+ /// One bounded background restart check. It publishes the verified scope so the host can install
+ /// one account service for that exact session; it never invents a scope.
+ struct RestartJob {
++    worker_id: std::thread::ThreadId,
+     cancel: RestartCancellation,
+     shared: Arc<Mutex<RestartShared>>,
+ }
+ 
+ /// The exact local facts a restart may try to verify: the account/installation/session scope plus
+ /// the two stored credentials that make it a complete pair. This is a candidate only; it never
+ /// backs presentation or authority.
+ #[derive(Clone, Debug)]
+ struct RestartBinding {
+     scope: AuthenticatedHostScope,
+@@ -1908,38 +1911,62 @@ impl DesktopAccountPort {
+             drop(shared);
+             if settle {
+                 verifier.recover_settlement(&binding, &worker_cancel);
+                 if let Ok(mut shared) = worker_shared.lock() {
+                     shared.done = true;
+                 }
+             }
+         });
+         match worker {
+             Ok(handle) => {
++                let worker_id = handle.thread().id();
+                 self.restart_workers.push(handle);
+-                self.restart = Some(RestartJob { cancel, shared });
++                self.restart = Some(RestartJob { worker_id, cancel, shared });
+             }
+             Err(_) => {
+                 solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed");
+                 self.identity_check_unavailable();
+             }
+         }
+     }
+ 
+     /// Retire the restart check without waiting on its network request or shared result.
+     fn cancel_restart(&mut self) {
+         self.restore = None;
+         if let Some(job) = self.restart.take() {
+             job.cancel.cancel();
+         }
+     }
+ 
++    fn shutdown_restart(&mut self) {
++        let current = self.restart.as_ref().map(|job| job.worker_id);
++        self.cancel_restart();
++        // Cancellation closes publication, but a refresh already sent may have
++        // consumed the saved token. Let that worker persist its replacement.
++        // A previously retired worker must never consume the shutdown budget.
++        let deadline = Instant::now() + RESTART_SHUTDOWN_TIMEOUT;
++        for worker in self.restart_workers.drain(..) {
++            if Some(worker.thread().id()) != current {
++                continue;
++            }
++            while !worker.is_finished() {
++                let remaining = deadline.saturating_duration_since(Instant::now());
++                if remaining.is_zero() {
++                    solidcraft_engine::note!("account: current sign-in check exceeded the shutdown deadline");
++                    return;
++                }
++                std::thread::sleep(remaining.min(Duration::from_millis(10)));
++            }
++            let _ = worker.join();
++        }
++    }
++
+     fn identity_check_unavailable(&mut self) {
+         if self.restore.is_some() {
+             self.fail_restore();
+         } else {
+             self.runtime.identity_ready.store(false, Ordering::Release);
+             self.view = recovering_view(self.view.account_label.clone(), false);
+         }
+     }
+ 
+     fn fail_restore(&mut self) {
+@@ -2901,24 +2928,21 @@ impl AccountPort for DesktopAccountPort {
+     fn startup_waiting(&self) -> bool {
+         self.restart.as_ref().is_some_and(|job| match job.shared.try_lock() {
+             Ok(shared) => !shared.done || shared.status.is_some(),
+             Err(TryLockError::WouldBlock) => true,
+             Err(TryLockError::Poisoned(_)) => false,
+         })
+     }
+ 
+     fn shutdown(&mut self) {
+         self.runtime.clear_account_service();
+-        self.cancel_restart();
+-        // Retired jobs own their resources and have no result reader. Dropping
+-        // their handles detaches even a stuck transport; cleanup is still joined.
+-        self.restart_workers.clear();
++        self.shutdown_restart();
+         if let Some(mut job) = self.runtime.control_renewal.take() {
+             job.cancel();
+             if let Some(worker) = job.worker.take() {
+                 let _ = worker.join();
+             }
+         }
+         self.join_workers();
+     }
+ }
+ 
+@@ -6377,35 +6401,126 @@ mod tests {
+         assert_eq!(port.view().sign_in_state, SignInState::RecoveryFailed);
+         assert!(port.take_commit_authority().is_none());
+         drop(finish);
+         wait_for_restart_workers(&mut port);
+         port.refresh_status().unwrap();
+         wait_for_restart(&port);
+         assert_eq!(product.requests().len(), 5, "once a slot is free the user can retry");
+         port.shutdown();
+     }
+ 
++    #[test]
++    fn shutdown_preserves_an_in_flight_rotation_for_the_next_startup() {
++        let store = TestStore::default();
++        let root = IdentityScratch::new();
++        let config = test_config();
++        let session = activate_session(&store);
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let identity = identity_fixture_with(
++            &config, &store, &root.0, product, Box::new(GatedRefresh { entered, release: Mutex::new(release) }),
++        );
++        seed_identity(&identity, &session.authenticated_scope().unwrap(), WireCredentials::product_session(&session).unwrap());
++        let mut runtime = AccountRuntime::new(session, None, Some(config.clone()));
++        runtime.identity_root = Some(root.0.clone());
++        runtime.identity = Some(identity);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        let cancel = port.restart.as_ref().unwrap().cancel.clone();
++        std::thread::scope(|scope| {
++            let shutdown = scope.spawn(|| port.shutdown());
++            wait_until("shutdown to retire the result reader", || cancel.is_cancelled());
++            // Hold the response until exit has had a chance to abandon the worker.
++            std::thread::sleep(Duration::from_millis(50));
++            let returned_early = shutdown.is_finished();
++            finish.send(()).unwrap();
++            shutdown.join().unwrap();
++            assert!(!returned_early, "shutdown returned with a consumed token and no replacement");
++        });
++        assert!(port.take_commit_authority().is_none());
++        drop(port);
++
++        // Reopen the same journal and store with no cached lease or seeded login.
++        // FixtureRefresh panics on any replay of the consumed refresh token.
++        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
++        let identity = identity_fixture(&config, &store, &root.0, product.clone());
++        let key = format!("identity/{}/session/2/refresh", fixture_domain(&config).storage_key());
++        assert_eq!(store.get(&key).unwrap().as_deref(), Some("rotated_refresh"));
++        let mut runtime = AccountRuntime::new(CredentialSession::new(Box::new(store)), None, Some(config));
++        runtime.identity_root = Some(root.0.clone());
++        runtime.identity = Some(identity);
++        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_restart(&port);
++        assert!(port.poll().unwrap().signed_in);
++        assert_eq!(product.requests().len(), 1);
++        assert_eq!(product.requests()[0].header("Authorization"), Some("Bearer rotated_bearer"));
++        assert!(port.take_commit_authority().is_some());
++        port.shutdown();
++    }
++
++    #[test]
++    fn shutdown_bounds_the_wait_for_a_current_restart_stalled_in_the_keychain() {
++        let store = TestStore::default();
++        let session = activate_session(&store);
++        let runtime = fixture_runtime(session, test_config(), &store, ScriptedProduct::default());
++        seed_identity(runtime.identity.as_ref().unwrap(), &runtime.authenticated_scope().unwrap(), Secret::new("fixture_bearer"));
++        let startup = runtime.startup();
++        let (finish, release) = channel();
++        store.block_next_get(release);
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_counter(&store.get_waiting, 1);
++        let (done, returned) = channel();
++        std::thread::scope(|scope| {
++            let before = Instant::now();
++            scope.spawn(|| {
++                port.shutdown();
++                let _ = done.send(());
++            });
++            let result = returned.recv_timeout(Duration::from_secs(8));
++            let elapsed = before.elapsed();
++            finish.send(()).unwrap();
++            assert!(result.is_ok(), "a stalled keychain held up exit");
++            assert!(elapsed >= Duration::from_secs(5), "the current worker was detached immediately");
++        });
++        assert!(port.take_commit_authority().is_none());
++    }
++
+     #[test]
+     fn shutdown_does_not_join_a_retired_stalled_restart() {
+         let (entered, started) = channel();
+         let (finish, release) = channel();
+         let release = Mutex::new(release);
+         let mut product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
+         product.on_send(move || {
+             entered.send(()).unwrap();
+             let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(2));
+         });
+         let runtime = restart_runtime(active_session(), product, &RecordingOpener::default());
+         let startup = runtime.startup();
+         let mut port = DesktopAccountPort::new(runtime, &startup);
+         started.recv_timeout(Duration::from_secs(5)).unwrap();
+-        port.cancel_restart();
++        port.restore.as_mut().unwrap().started = Instant::now() - RESTORE_BUDGET;
++        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
++        // A subsequent check can finish and be reaped while the older one is
++        // still stalled. The last remaining handle is not necessarily current.
++        let current = verified_restart_runtime(port.runtime.credentials.clone());
++        port.runtime.identity = current.identity.clone();
++        port.refresh_status().unwrap();
++        wait_for_restart(&port);
++        wait_until("only the retired worker remains", || {
++            port.reap_workers();
++            port.restart_workers.len() == 1
++        });
+         let before = Instant::now();
+         port.shutdown();
+         assert!(before.elapsed() < Duration::from_secs(1), "shutdown waited for a retired transport");
+         finish.send(()).unwrap();
+         assert!(port.take_commit_authority().is_none());
+     }
+ 
+     #[test]
+     fn retiring_a_restart_check_marks_done_immediately_and_drops_the_late_reply() {
+         let (gate_tx, gate_rx) = channel();
+@@ -6418,21 +6533,21 @@ mod tests {
+             worker_entered.fetch_add(1, Ordering::SeqCst);
+             let _ = worker_gate.lock().unwrap().recv();
+         });
+         let opener = RecordingOpener::default();
+         let runtime = restart_runtime(active_session(), product.clone(), &opener);
+         let startup = runtime.startup();
+         let mut port = DesktopAccountPort::new(runtime, &startup);
+ 
+         wait_for_counter(&entered, 1);
+         assert!(port.startup_waiting());
+-        // Shutdown follows this same retirement step before detaching its worker.
++        // Retirement closes the result reader without waiting for the worker.
+         port.cancel_restart();
+         assert!(!port.startup_waiting(), "retirement marks shared done immediately");
+         gate_tx.send(()).unwrap();
+         wait_for_restart_workers(&mut port);
+         port.shutdown();
+         assert!(port.verified_restart_account().is_none(), "the late reply is dropped");
+         assert!(!port.view().signed_in);
+         assert_eq!(product.requests().len(), 1);
+         assert!(opener.urls().is_empty());
+     }

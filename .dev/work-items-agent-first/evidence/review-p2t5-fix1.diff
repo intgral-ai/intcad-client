@@ -1,0 +1,1046 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index ab72c8ff..4a82f117 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -8,7 +8,7 @@ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c0204
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	53a4b258966af6c268dcba924a569649b11e2d3ae936af32f64c970776b86bf5	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state; Client #101 Work Items page goal hooks and page-load reset
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
++apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	ac33c333a0759bad9326cbf7e70b56e21adc81cdb70ab28a554de2cd1b66c881	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -360,7 +360,7 @@ crates/entitlement/src/ports.rs	9cff2214c485d409fcef9617f769cbd28d1748541eb94041
+ crates/entitlement/src/tests.rs	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	verbatim	Private desktop account migration: crates/engine/src/entitlement/tests.rs; no Server or contract-vector payload
+ crates/entitlement/src/types.rs	fb465de8a6720800db334d9e68af699483c7730425be4a02c165cbd03a4463f8	f1784887475e92ac74ece96828c75e87fad1ae1d54cfd17ffb9dd141db9e693e	derived	Private desktop account migration: crates/engine/src/entitlement/types.rs; no Server or contract-vector payload
+ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec240300fe00fde4cc31	locally-authored	Private entitlement crate manifest; no frozen source counterpart
+-crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	b1cfca26854bfad059dc87b03260fe3d0b279a7d58cd78e07144bdb806598e18	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
++crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	08892899dac51ddfaa2fb2827871074fa7d17ff5573e2dd92cceec1d1db88a1d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	aa438b9d1b7371dfe63c1de31a70995e2e3a236aaca569307d862781b170b0f7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+@@ -1210,7 +1210,7 @@ skills/solidcraft-mechanisms/SKILL.md	cc7320809f96c9a8094529b61a87f1e6802141684d
+ skills/solidcraft-mechanisms/reference.md	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/SKILL.md	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/reference.md	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/tests/ticket_write_hold.rs	-	47168afdc1b96f2840300e3b4fbc0e1ee0731397d145ad5050a88124c205e433	locally-authored	Synthetic no-forward regression for held native ticket writes
++crates/mcp/tests/ticket_write_hold.rs	-	861dc4a421bf85c5cbf15a39aac657f08084026c8738e91161577f593f93f95d	locally-authored	Synthetic no-forward regression for held native ticket writes
+ crates/client-dfm/src/lib.rs	-	502584b91d3409d7a2c4c8239601fd758dacf4580dae4a37157dd607fd605ef3	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 06df3a419a2fcda0b39b17807a222e0edb7a82e58d207e808113b6c98849b957
+ crates/client-dfm/src/dfm.rs	-	c5f6a5b7d7dcd0ac65d04d208c38369b1ef6f9750e7fe18ed1bc25f1e6769615	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6563d665ed862f59311e1eda34105403d08829737e3fdfbc145a92b0f69020d7; removed one trailing blank line
+ crates/client-dfm/src/dfm/compile.rs	-	05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6
+@@ -1240,7 +1240,7 @@ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb52205
+ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafee5d175c3395fc4366909d6f8ed6b268cff6e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-inbox.json	-	b816a34d2279dd017dda4a672d0727fe1d32cb07032caab5ce5596c1ca93c6ec	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 30c5ca2e..e395ebe9 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4540,7 +4540,7 @@ fn window_work_inbox_shared_revision() {
+ 
+ #[test]
+ fn window_work_requires_human() {
+-    use ui::control::{ControlRequest, Outcome};
++    use ui::control::ControlRequest;
+     let mut host = Host::new("human-inbox");
+     let (goal, requirements, decision) = inbox_records(&host);
+     let before = host.git_text(&["for-each-ref", "refs/heads"]);
+@@ -4549,13 +4549,16 @@ fn window_work_requires_human() {
+     assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &action.to_string()).is_err(), "Assistant wire message invoked the native response");
+     let store = WorkItems::open(&host.root).unwrap();
+     let seen = store.load(&decision).unwrap().tip;
+-    let params = json!({"command":"work_item.choose_decision","params":{"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"}});
+-    let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+-    for chat in [true, false] {
+-        let (req, _) = ControlRequest::trusted_gui("engine.execute", params.clone());
+-        let mut req = if chat { req.in_chat_turn(turn.clone()) } else { req };
+-        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else { panic!("expected a refusal") };
+-        assert_eq!(reply["ok"], false, "{reply}");
++    for (command, params) in [
++        ("work_item.confirm_requirement", json!({"id":requirements[0],"seen":store.load(&requirements[0]).unwrap().tip})),
++        ("work_item.choose_decision", json!({"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"})),
++        ("work_item.set_delivery_target", json!({"goal":goal,"seen":store.load(&goal).unwrap().tip,"target":"refs/heads/main"})),
++    ] {
++        let (request, reply) = ControlRequest::trusted_gui("engine.execute", json!({"command":command,"params":params}));
++        ui::agent_chat::test_preview_hand_over(&mut host.app, request);
++        let reply = reply.recv_timeout(Duration::from_secs(2)).unwrap();
++        assert_eq!(reply["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{reply}");
++        assert_eq!(reply["errorDetails"]["details"]["capability"], command, "{reply}");
+     }
+     assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
+ 
+@@ -4581,6 +4584,166 @@ fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
+     (goal, requirements, decision)
+ }
+ 
++fn inbox_snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
++    let deadline = Instant::now() + Duration::from_secs(20);
++    loop {
++        ui::tickets::poll_background(&mut host.app, &host.ctx);
++        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
++        let inbox = &sidebar["workItemsInbox"];
++        if ready(inbox) {
++            let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
++            assert_eq!(chat["workItemsInbox"], *inbox);
++            return inbox.clone();
++        }
++        assert!(Instant::now() < deadline, "inbox did not settle: {inbox}");
++        std::thread::sleep(Duration::from_millis(10));
++    }
++}
++
++fn inbox_goal(host: &Host, title: &str) -> String {
++    WorkItems::open(&host.root).unwrap()
++        .create_as(&Actor::human("alice").unwrap(), CreateDraft {
++            kind: "goal".into(), title: title.into(), ..Default::default()
++        }).unwrap().item.id
++}
++
++#[test]
++fn window_work_inbox_budget_12_and_50() {
++    let mut spawns = Vec::new();
++    for size in [12, 50] {
++        let mut host = Host::new(&format!("inbox-budget-{size}"));
++        for index in 0..size {
++            inbox_goal(&host, &format!("Goal {index}"));
++        }
++        let inbox = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++        assert_eq!(inbox["goals"].as_array().unwrap().len(), size, "{inbox}");
++        assert_eq!(inbox["unknown"], false);
++        spawns.push((size, inbox["testSpawnCount"].as_u64()));
++    }
++    eprintln!("Measured inbox Git spawns: {spawns:?}");
++    assert!(spawns.iter().all(|(_, count)| count.is_some_and(|count| count <= 250)), "{spawns:?}");
++}
++
++#[test]
++fn window_work_inbox_budget_retains_read_goals() {
++    use std::{io::Write, process::{Command, Stdio}};
++    let mut host = Host::new("inbox-budget-limit");
++    let goal = inbox_goal(&host, "Still readable");
++    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    assert_eq!(first["goals"][0]["goal"], goal);
++    let main = host.git_text(&["rev-parse", "main"]);
++    let mut bulk = Command::new("git").args(["update-ref", "--stdin"])
++        .current_dir(&host.root).stdin(Stdio::piped()).spawn().unwrap();
++    {
++        let mut input = bulk.stdin.take().unwrap();
++        for index in 0..1100 {
++            writeln!(input, "create refs/heads/task/zz-budget-{index:04} {main}").unwrap();
++        }
++    }
++    assert!(bulk.wait().unwrap().success());
++    let limited = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["unknown"] == true);
++    assert_eq!(limited["goals"][0]["goal"], goal, "{limited}");
++    assert_eq!(limited["goals"][0]["satisfied"], false);
++    assert_eq!(limited["readLimited"], true);
++}
++
++#[test]
++fn window_work_inbox_refresh_hides_old_success() {
++    let mut host = Host::new("inbox-refresh");
++    let goal = inbox_goal(&host, "Previously satisfied");
++    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    assert_eq!(first["goals"][0]["satisfied"], true);
++    WorkItems::open(&host.root).unwrap().open_decision(
++        &Actor::human("alice").unwrap(), "New blocker", "", &[goal],
++        serde_json::from_value(json!([{"id":"one","title":"Review","note":""}])).unwrap(),
++    ).unwrap();
++    std::thread::sleep(Duration::from_millis(2100));
++    let refreshing = inbox_snapshot(&mut host, |_| true);
++    assert_ne!(refreshing["goals"][0]["satisfied"], true, "both views still show stale success: {refreshing}");
++    assert_eq!(refreshing["unknown"], true);
++}
++
++#[test]
++fn window_work_inbox_records_outcome_after_redirect() {
++    use intcad_project::work_items::{integrate::Integration, panel, deliver};
++    let mut host = Host::new("inbox-outcome");
++    let goal = inbox_goal(&host, "Recorded outcome");
++    let store = WorkItems::open(&host.root).unwrap();
++    let actor = Actor::human("alice").unwrap();
++    let main = host.git_text(&["rev-parse", "main"]);
++    host.git_text(&["branch", "next"]);
++    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
++    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
++    drop(integration);
++    panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
++    let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    let seen = store.load(&goal).unwrap().tip;
++    let delivery = deliver::deliver_goal(&host.root, &actor, &goal, &review.review, &main).unwrap();
++    assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
++    let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
++    assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));
++    store.set_delivery_target(&actor, &goal, &seen, "refs/heads/next").unwrap();
++    let redirected = inbox_snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
++    assert_eq!(closed["goals"][0]["outcome"]["kind"], "closed", "{closed}");
++    assert_eq!(redirected["goals"][0]["outcome"]["kind"], "delivered", "{redirected}");
++    assert_eq!(redirected["goals"][0]["outcome"]["actor"], "alice");
++    assert_eq!(redirected["goals"][0]["outcome"]["destination"], "main");
++    deliver::revert(&host.root, &Actor::human("bob").unwrap(), "refs/heads/main", &delivery.commit, Some(1)).unwrap();
++    let undo = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != redirected["generation"]);
++    assert_eq!(undo["goals"][0]["outcome"]["kind"], "undone", "{undo}");
++    assert_eq!(undo["goals"][0]["outcome"]["actor"], "bob");
++}
++
++#[test]
++fn window_work_inbox_scopes_reviewed_waiver_and_refuses_moved_choice() {
++    use intcad_project::work_items::{integrate::Integration, kinds};
++    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
++
++    let mut host = Host::new("inbox-reviewed-waiver");
++    let (goal, requirements, _) = inbox_records(&host);
++    let store = WorkItems::open(&host.root).unwrap();
++    let actor = Actor::human("alice").unwrap();
++    let requirement = &requirements[0];
++    store.confirm_requirement(&actor, requirement, &store.load(requirement).unwrap().tip).unwrap();
++    std::fs::write(host.root.join("notes.txt"), "part of the reviewed destination").unwrap();
++    host.git_text(&["commit", "-qam", "change reviewed tree"]);
++    let main = host.git_text(&["rev-parse", "main"]);
++    let mut integration = Integration::start(&host.root, &WorkItems::task_ref_for(&goal), "refs/heads/main").unwrap();
++    let review = integration.finish_review(Some(&goal), &actor, "Review goal").unwrap();
++    drop(integration);
++    let decision = store.open_decision(&actor, "Waive a requirement", "", &[goal.clone(), requirement.clone()], vec![
++        kinds::Alternative {
++            id: "reviewed".into(), title: "Reviewed result".into(),
++            candidate: Some(review.commit.clone()), review: Some(review.review.clone()), note: String::new(),
++        },
++    ]).unwrap().item.id;
++    let respond = |inbox: &Value| HumanResponse {
++        generation: inbox["generation"].as_u64().unwrap(), item: decision.clone(), goal: goal.clone(),
++        seen: store.load(&decision).unwrap().tip,
++        action: HumanAction::Choose {
++            alternative: "reviewed".into(), reason: "Accept this result only".into(),
++            waive: Some(kinds::Waiver { candidate_tree: review.tree.clone(), requirements: vec![requirement.clone()] }),
++        },
++    };
++    let first = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
++    host.git_text(&["commit", "--allow-empty", "-qm", "move destination after review"]);
++    let changed = host.git_text(&["rev-parse", "main"]);
++    let before = store.load(&decision).unwrap().tip;
++    apply_human(&mut host.app, respond(&first)).unwrap();
++    let moved = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["error"] == "changed");
++    assert_eq!(store.load(&decision).unwrap().tip, before);
++    host.git_text(&["update-ref", "refs/heads/main", &main, &changed]);
++    let ready = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["generation"] != moved["generation"]);
++    apply_human(&mut host.app, respond(&ready)).unwrap();
++    let chosen = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true && inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
++    let goal = &chosen["goals"][0];
++    assert_eq!(goal["reviewedWaivers"][0]["candidateTree"], review.tree, "{goal}");
++    assert_eq!(goal["reviewedWaivers"][0]["review"], review.review);
++    assert_eq!(goal["reviewedWaivers"][0]["requirements"][0], *requirement);
++    assert_ne!(goal["requirements"][0]["verdict"], "waived");
++    assert_eq!(goal["satisfied"], false);
++}
++
+ #[test]
+ fn window_work_inbox_native_responses() {
+     use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
+diff --git a/desktop/apps/solidcraft/src/control_server.rs b/desktop/apps/solidcraft/src/control_server.rs
+index 9543b822..6061fbf3 100644
+--- a/desktop/apps/solidcraft/src/control_server.rs
++++ b/desktop/apps/solidcraft/src/control_server.rs
+@@ -1752,6 +1752,46 @@ mod tests {
+ 
+     // Valid authenticated JSON with an overlong whitespace tail must be rejected by the real
+     // reader before auth/dispatch, not just by the no-LF flood or invalid-token branches.
++    #[test]
++    fn window_work_requires_human_over_control_transport() {
++        use solidcraft_ui_egui::{SolveApp, scenario::Harness};
++        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (tx, rx) = channel::<ControlRequest>();
++        let mut host = Harness::new();
++        let ctx = host.ctx.clone();
++        let server = std::thread::spawn(move || {
++            let (stream, _) = listener.accept().unwrap();
++            serve(stream, "inbox-transport-test", tx, ctx, false);
++        });
++        host.app = std::mem::replace(&mut host.app, SolveApp::new(Default::default(), Default::default())).with_control(rx);
++        crate::assistant_ticket_writes_tests::sign_in_fixture(&mut host.app);
++        let (done, replies) = channel();
++        let client = std::thread::spawn(move || {
++            let mut socket = TcpStream::connect(addr).unwrap();
++            socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++            let mut reader = BufReader::new(socket.try_clone().unwrap());
++            for (id, command) in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target"].into_iter().enumerate() {
++                let request = json!({"token":"inbox-transport-test","id":id,"method":"engine.execute","params":{"command":command,"params":{"id":"goal","seen":"reviewed"}}});
++                writeln!(socket, "{request}").unwrap();
++                let mut line = String::new();
++                reader.read_line(&mut line).unwrap();
++                let reply: Value = serde_json::from_str(&line).unwrap();
++                assert_eq!(reply["errorDetails"]["code"], "UNSUPPORTED_CAPABILITY", "{reply}");
++                assert_eq!(reply["errorDetails"]["details"]["capability"], command, "{reply}");
++            }
++            done.send(()).unwrap();
++        });
++        let deadline = std::time::Instant::now() + Duration::from_secs(10);
++        while let Err(std::sync::mpsc::TryRecvError::Empty) = replies.try_recv() {
++            assert!(std::time::Instant::now() < deadline, "control requests did not settle");
++            host.frames(1);
++            std::thread::sleep(Duration::from_millis(10));
++        }
++        client.join().unwrap();
++        server.join().unwrap();
++    }
++
+     #[test]
+     fn serve_refuses_overlong_valid_json_with_lf_before_ui_queue() {
+         use std::io::Read;
+diff --git a/desktop/assets/locales/pending/work-items-inbox.json b/desktop/assets/locales/pending/work-items-inbox.json
+index ca35afab..08c85580 100644
+--- a/desktop/assets/locales/pending/work-items-inbox.json
++++ b/desktop/assets/locales/pending/work-items-inbox.json
+@@ -3,12 +3,14 @@
+     "ui.work_items_inbox_changed": "This request changed. Review it again before responding.",
+     "ui.work_items_inbox_busy": "Another change is in progress. Try again when it finishes.",
+     "ui.work_items_inbox_unavailable": "The response could not be verified. Check the latest progress before trying again.",
+-    "ui.work_items_inbox_refused": "This response is no longer available."
++    "ui.work_items_inbox_refused": "This response is no longer available.",
++    "ui.work_items_inbox_incomplete": "Could not read everything. The progress shown may be incomplete."
+   },
+   "zh": {
+     "ui.work_items_inbox_changed": "请求已更改。请重新查看后再回应。",
+     "ui.work_items_inbox_busy": "正在处理另一项更改，请稍后重试。",
+     "ui.work_items_inbox_unavailable": "无法确认回应是否已记录。请先查看最新进度，再重试。",
+-    "ui.work_items_inbox_refused": "目前无法提交此回应。"
++    "ui.work_items_inbox_refused": "目前无法提交此回应。",
++    "ui.work_items_inbox_incomplete": "未能读取全部内容。显示的进度可能不完整。"
+   }
+ }
+diff --git a/desktop/crates/mcp/tests/ticket_write_hold.rs b/desktop/crates/mcp/tests/ticket_write_hold.rs
+index 48ab3a64..c40f671b 100644
+--- a/desktop/crates/mcp/tests/ticket_write_hold.rs
++++ b/desktop/crates/mcp/tests/ticket_write_hold.rs
+@@ -13,10 +13,12 @@ fn window_work_requires_human_over_mcp() {
+     for name in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target", "ticket_work_items_human_response"] {
+         let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+             "params":{"name":name,"arguments":{}}})).unwrap();
+-        assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
++        assert_eq!(reply["error"]["code"], -32602, "{reply}");
++        assert_eq!(reply["error"]["message"], format!("unknown tool `{name}`"), "{reply}");
+     }
+     let mut backend = Headless::default();
+-    assert!(backend.call("command", json!({"id":"work_item.choose_decision","params":{}})).is_err());
++    let error = backend.call("command", json!({"command":"work_item.choose_decision","params":{}})).unwrap_err();
++    assert_eq!(error, "ticket writes are not available in this Client candidate (work_item.choose_decision)");
+ }
+ 
+ #[test]
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 8fe07cee..36f74104 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -676,6 +676,23 @@ pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Re
+     history_at(&git, item, target_ref, tip)
+ }
+ 
++/// Index event paths once per destination tip. The index only skips empty histories;
++/// the receipt reader still verifies the original event and any undo.
++pub fn inbox_history_items(git: &Git, tip: &str) -> Result<BTreeSet<String>, DeliveryError> {
++    prepare_history_scan(git, tip)?;
++    let directory = format!(".intcad/{}", format::ROOT);
++    let paths = git.text(&[
++        "log", "--first-parent", "--full-history", "--diff-merges=first-parent", "--format=",
++        "--name-only", "-z", tip, "--", &directory,
++    ])?;
++    let prefix = format!("{directory}/");
++    Ok(paths.split('\0').filter_map(|path| {
++        let path = path.trim_start_matches('\n');
++        let (item, _) = path.strip_prefix(&prefix)?.split_once('/')?;
++        format::event_id(path, item).map(|_| item.to_owned())
++    }).collect())
++}
++
+ pub(super) enum PanelHistoryResult {
+     Verified(History),
+     Stale,
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 58149fed..62076280 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -72,15 +72,15 @@ pub struct GateReport {
+ }
+ 
+ /// One local task ref and the definition read from its tip in the single enumeration.
+-struct LocalTask {
+-    id: String,
+-    tip: String,
++pub struct LocalTask {
++    pub id: String,
++    pub tip: String,
+     /// The tip blob, or `None` when the item file is missing or not a regular file.
+     blob: Option<String>,
+     /// The tip bytes, when the item file is a readable regular file.
+-    bytes: Option<Vec<u8>>,
++    pub bytes: Option<Vec<u8>>,
+     /// The parsed definition, when it parses and its id matches the ref.
+-    item: Option<Item>,
++    pub item: Option<Item>,
+ }
+ 
+ impl LocalTask {
+@@ -164,6 +164,17 @@ pub(super) fn evaluate_at(
+     // One enumeration serves every scan below: tickets, decisions, waivers, unreadable items
+     // and the requirement provenance checks.
+     let tasks = local_tasks(&git)?;
++    evaluate_loaded(&git, goal, (candidate, candidate_tree, &candidate_goal), reviewed_source, &tasks, None)
++}
++
++fn evaluate_loaded(
++    git: &Git,
++    goal: &str,
++    (candidate, candidate_tree, candidate_goal): (String, String, &Item),
++    reviewed_source: Option<&str>,
++    tasks: &[LocalTask],
++    reviewed_waivers: Option<&[ReviewedWaiver]>,
++) -> Result<GateReport, CheckError> {
+     let Some(goal_task) = tasks.iter().find(|task| task.id == goal) else {
+         return Err(CheckError::Missing(format!(
+             "`refs/heads/task/{goal}` does not exist; the goal has no branch to verify"
+@@ -189,40 +200,52 @@ pub(super) fn evaluate_at(
+     };
+     if !goal_task.unreadable() {
+         if let Some(source) = reviewed_source
+-            && !is_ancestor(&git, source, &goal_task.tip)?
++            && !is_ancestor(git, source, &goal_task.tip)?
+         {
+             return Err(CheckError::Format(
+                 "the candidate is not on the goal branch".into(),
+             ));
+         }
+         let anchor = reviewed_source.unwrap_or(goal_task.tip.as_str());
+-        if !is_ancestor(&git, anchor, &candidate)? {
++        if anchor != candidate && !is_ancestor(git, anchor, &candidate)? {
+             return Err(CheckError::Format(
+                 "the candidate is not on the goal branch".into(),
+             ));
+         }
+     }
+ 
+-    let candidate_requires = requires(&candidate_goal);
++    let candidate_requires = requires(candidate_goal);
+     let unreadable_items: Vec<String> = tasks
+         .iter()
+         .filter(|task| task.unreadable())
+         .map(|task| task.id.clone())
+         .collect();
+ 
+-    let (ticket_ids, unintegrated_tickets) = child_tickets(&git, &tasks, goal, &candidate)?;
++    let (ticket_ids, unintegrated_tickets) = child_tickets(git, tasks, goal, &candidate)?;
+     let mut decision_ids = BTreeSet::from([goal.to_string()]);
+     decision_ids.extend(ticket_ids);
+     decision_ids.extend(candidate_requires.iter().cloned());
+     decision_ids.extend(tip_requires.iter().cloned());
+-    let open_decisions = open_decisions(&tasks, &decision_ids);
+-    let waivers = candidate_waivers(&git, &tasks, &candidate_tree)?;
++    let open_decisions = open_decisions(tasks, &decision_ids);
++    let mut waivers = BTreeMap::new();
++    let read;
++    let verified = if let Some(verified) = reviewed_waivers {
++        verified
++    } else {
++        read = recorded_waivers(git, tasks, Some(&candidate_tree))?;
++        &read
++    };
++    for waiver in verified.iter().filter(|waiver| waiver.candidate_tree == candidate_tree) {
++        for requirement in &waiver.requirements {
++            waivers.entry(requirement.clone()).or_insert_with(|| waiver.decision.clone());
++        }
++    }
+ 
+     let mut requirements = Vec::new();
+     let present: BTreeSet<&str> = candidate_requires.iter().map(String::as_str).collect();
+     for requirement in &candidate_requires {
+         let (verdict, check) =
+-            requirement_verdict(&git, &candidate, goal, requirement, &tasks, &waivers)?;
++            requirement_verdict(git, &candidate, goal, requirement, tasks, &waivers)?;
+         requirements.push((requirement.clone(), verdict, check));
+     }
+     for dropped in tip_requires
+@@ -353,16 +376,24 @@ fn read_goal(git: &Git, revision: &str, goal: &str) -> Result<(Item, Vec<u8>), C
+ /// non-commit tip or a missing/non-regular item file is kept as an unreadable entry rather than
+ /// silently skipped or returned as an error.
+ fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
++    read_task_refs(git, task_refs(&git.refs(&["refs/heads/task"])?))
++}
++
++fn task_refs(ref_list: &[(String, String)]) -> Vec<(String, String)> {
+     let mut refs = Vec::new();
+-    for (ref_name, tip) in git.refs(&["refs/heads/task"])? {
+-        let Some((store::Source::Local, id)) = store::task_ref_parts(&ref_name) else {
++    for (ref_name, tip) in ref_list {
++        let Some((store::Source::Local, id)) = store::task_ref_parts(ref_name) else {
+             continue;
+         };
+         if id.is_empty() || id.contains('/') || format::safe_id(&id).is_err() {
+             continue;
+         }
+-        refs.push((id, tip));
++        refs.push((id, tip.clone()));
+     }
++    refs
++}
++
++fn read_task_refs(git: &Git, refs: Vec<(String, String)>) -> Result<Vec<LocalTask>, CheckError> {
+     let tips = refs.iter().map(|(_, tip)| tip.clone()).collect::<Vec<_>>();
+     let kinds = git.batch_kinds(&tips)?;
+     let mut tasks = Vec::with_capacity(refs.len());
+@@ -387,6 +418,32 @@ fn local_tasks(git: &Git) -> Result<Vec<LocalTask>, CheckError> {
+     Ok(tasks)
+ }
+ 
++/// A bounded inventory shared by every goal in the window projection.
++pub fn inbox_tasks(git: &Git, refs: &[(String, String)]) -> Result<(Vec<LocalTask>, bool), CheckError> {
++    check::require_local_evidence(git)?;
++    let refs = task_refs(refs);
++    let mut limited = false;
++    let mut tasks = Vec::new();
++    for chunk in refs.chunks(32) {
++        match read_task_refs(git, chunk.to_vec()) {
++            Ok(batch) => tasks.extend(batch),
++            Err(CheckError::Git(GitError::ReadLimited)) => { limited = true; break; }
++            Err(error) => return Err(error),
++        }
++    }
++    Ok((tasks, limited))
++}
++
++/// Evaluate an already enumerated local goal tip, without another inventory.
++pub fn evaluate_inbox_tip(
++    git: &Git, task: &LocalTask, tasks: &[LocalTask], waivers: &[ReviewedWaiver],
++) -> Result<GateReport, CheckError> {
++    let item = task.item.as_ref().filter(|item| item.kind == "goal")
++        .ok_or_else(|| CheckError::Format("the goal branch definition cannot be read".into()))?;
++    let tree = git.commit_tree(&task.tip)?;
++    evaluate_loaded(git, &item.id, (task.tip.clone(), tree, item), None, tasks, Some(waivers))
++}
++
+ fn requires(item: &Item) -> Vec<String> {
+     let mut seen = BTreeSet::new();
+     let mut ids = Vec::new();
+@@ -462,7 +519,7 @@ fn child_tickets(
+ /// Every local unresolved decision that names one of `ids`, plus a local ref whose item bytes
+ /// cannot be read as that ref's definition but mention one of them. The latter is fail-closed: an
+ /// unreadable or mismatched decision must not silently disappear.
+-fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
++pub fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
+     let mut open = BTreeSet::new();
+     for task in tasks {
+         let Some(bytes) = &task.bytes else {
+@@ -499,12 +556,22 @@ fn open_decisions(tasks: &[LocalTask], ids: &BTreeSet<String>) -> Vec<String> {
+ /// A decision only counts when it parses, is resolved, names the candidate's exact tree, lists
+ /// the requirement, resolves it, and the commit that introduced the current choice is not
+ /// agent-written.
+-fn candidate_waivers(
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ReviewedWaiver {
++    pub decision: String,
++    pub review: Option<String>,
++    pub candidate: Option<String>,
++    pub candidate_tree: String,
++    pub requirements: Vec<String>,
++}
++
++pub fn recorded_waivers(
+     git: &Git,
+     tasks: &[LocalTask],
+-    candidate_tree: &str,
+-) -> Result<BTreeMap<String, String>, CheckError> {
+-    let mut waivers = BTreeMap::new();
++    candidate_tree: Option<&str>,
++) -> Result<Vec<ReviewedWaiver>, CheckError> {
++    let mut waivers = Vec::new();
+     for task in tasks {
+         let (Some(item), Some(bytes)) = (&task.item, &task.bytes) else {
+             continue;
+@@ -521,24 +588,25 @@ fn candidate_waivers(
+         let Some(waiver) = choice.waiver.as_ref() else {
+             continue;
+         };
+-        if waiver.candidate_tree != candidate_tree {
++        if candidate_tree.is_some_and(|tree| waiver.candidate_tree != tree) {
+             continue;
+         }
+         let path = Item::path(&task.id);
+         if !choice_is_person_made(git, &task.tip, &path, &task.id, &choice, MAX_HISTORY)? {
+             continue;
+         }
+-        for requirement in &waiver.requirements {
+-            if !item
+-                .links
+-                .iter()
+-                .any(|link| link.rel == "resolves" && link.id == *requirement)
+-            {
+-                continue;
+-            }
+-            waivers
+-                .entry(requirement.clone())
+-                .or_insert_with(|| task.id.clone());
++        let requirements: Vec<_> = waiver.requirements.iter().filter(|requirement|
++            item.links.iter().any(|link| link.rel == "resolves" && &link.id == *requirement)
++        ).cloned().collect();
++        if !requirements.is_empty() {
++            let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
++            waivers.push(ReviewedWaiver {
++                decision: task.id.clone(),
++                review: alternative.and_then(|alternative| alternative.review.clone()),
++                candidate: alternative.and_then(|alternative| alternative.candidate.clone()),
++                candidate_tree: waiver.candidate_tree.clone(),
++                requirements,
++            });
+         }
+     }
+     Ok(waivers)
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index fa345287..2b666d02 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -26,6 +26,7 @@ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, Comparison
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+ pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
+ pub use super::panel_goal::read_goal_history_for_tip;
++pub use super::panel_goal::inbox_closures;
+ pub use super::panel_history_change::{
+     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index e4d838f0..0408cd44 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1356,6 +1356,25 @@ pub fn read_closure_evidence(
+     read().map_err(|error| error.to_string())
+ }
+ 
++/// Recorded closures in the captured goal tip's history, in history order. Unlike the
++/// applicability view, this also reports valid historical closures after a redirect.
++pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String)>, CheckError> {
++    let mut records = Vec::new();
++    closure_claims(git, tip, item, |commit, path, event| {
++        if event.extra.get("review").is_some_and(Value::is_object) {
++            if let Some(closure) = read_closure(git, tip, item, commit, path, event)? {
++                records.push((closure.commit, closure.actor));
++            }
++        } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)?
++            && closure.status == ClosureEvidenceStatus::Verified
++        {
++            records.push((closure.commit, closure.actor));
++        }
++        Ok(false)
++    })?;
++    Ok(records)
++}
++
+ fn read_gated_closure(
+     git: &Git,
+     item: &str,
+diff --git a/desktop/crates/ui-egui/Cargo.toml b/desktop/crates/ui-egui/Cargo.toml
+index 338e75f1..2582ab91 100644
+--- a/desktop/crates/ui-egui/Cargo.toml
++++ b/desktop/crates/ui-egui/Cargo.toml
+@@ -11,7 +11,7 @@ workspace = true
+ 
+ [features]
+ # Test-only hooks for the desktop host's integration tests.
+-test-support = []
++test-support = ["intcad-project/test-support"]
+ 
+ [dependencies]
+ solidcore-record = { workspace = true }
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 1d95da3a..696ab5f8 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -1,9 +1,9 @@
+ //! One window-owned projection. The two views get the same snapshot; neither wire
+ //! handler is a caller of the native response contract.
+ 
+-use std::{collections::BTreeMap, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
++use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+ 
+-use intcad_project::work_items::{Actor, Found, Git, Item, StoreError, WorkItems, deliver, gate, kinds, panel};
++use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, gate, kinds, panel};
+ use serde::Serialize;
+ 
+ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
+@@ -20,6 +20,11 @@ pub struct InboxSnapshot {
+     pub human_controls_ready: bool,
+     pub loaded: bool,
+     pub unknown: bool,
++    pub refreshing: bool,
++    pub read_limited: bool,
++    pub read_notice: Option<String>,
++    #[cfg(feature = "test-support")]
++    pub test_spawn_count: usize,
+     pub last_response: Option<ResponseOutcome>,
+ }
+ 
+@@ -37,6 +42,7 @@ pub struct GoalProgress {
+     pub satisfied: bool,
+     pub unknown: bool,
+     pub candidate_tree: Option<String>,
++    pub reviewed_waivers: Vec<gate::ReviewedWaiver>,
+     pub target: Option<DeliveryTarget>,
+     pub target_choices: Vec<DeliveryTarget>,
+     pub outcome: Option<RecordedOutcome>,
+@@ -82,9 +88,10 @@ pub struct RecordedOutcome {
+     pub kind: OutcomeKind,
+     pub actor: Option<String>,
+     pub at: Option<String>,
++    pub destination: Option<String>,
+ }
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub enum OutcomeKind { Closed, Delivered, Undone }
+ 
+@@ -174,6 +181,9 @@ struct Projection {
+     goals: Vec<GoalProgress>,
+     requests: Vec<HumanRequest>,
+     unknown: bool,
++    limited: bool,
++    #[cfg(feature = "test-support")]
++    spawn_count: usize,
+ }
+ 
+ fn scope(app: &mut SolveApp) -> Scope {
+@@ -203,7 +213,37 @@ fn observe(app: &mut SolveApp) {
+ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+     observe(app);
+     app.tickets.work_items_inbox.requested = true;
+-    app.tickets.work_items_inbox.snapshot.clone()
++    let state = &app.tickets.work_items_inbox;
++    let mut snapshot = state.snapshot.clone();
++    if state.reading.is_some() {
++        snapshot.refreshing = true;
++        snapshot.loaded = false;
++        suppress_success(&mut snapshot);
++    }
++    snapshot
++}
++
++fn suppress_success(snapshot: &mut InboxSnapshot) {
++    snapshot.unknown = true;
++    for goal in &mut snapshot.goals {
++        goal.unknown = true;
++        goal.satisfied = false;
++        for requirement in &mut goal.requirements {
++            if matches!(requirement.verdict, Verdict::Pass | Verdict::Waived) {
++                requirement.verdict = Verdict::Unknown;
++                requirement.waiver = None;
++            }
++        }
++    }
++}
++
++fn read_failed(state: &mut State, limited: bool) {
++    state.snapshot.generation = generation();
++    state.snapshot.loaded = true;
++    state.snapshot.read_limited = limited;
++    state.snapshot.read_notice = Some(crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
++    suppress_success(&mut state.snapshot);
++    state.refs = None;
+ }
+ 
+ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+@@ -241,26 +281,37 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+         }
+         if *requested == state.snapshot.generation {
+             match result {
+-                Ok(Ok(Some(data))) => {
++                Ok(Ok(Some(mut data))) => {
+                     state.snapshot.generation = generation();
++                    if data.limited {
++                        for previous in &state.snapshot.goals {
++                            if !data.goals.iter().any(|goal| goal.goal == previous.goal)
++                                && data.refs.iter().any(|(name, _)| name == &WorkItems::task_ref_for(&previous.goal))
++                            {
++                                data.goals.push(previous.clone());
++                                data.requests.extend(state.snapshot.requests.iter().filter(|request| request.goal == previous.goal).cloned());
++                            }
++                        }
++                    }
+                     state.snapshot.goals = data.goals;
+                     state.snapshot.requests = data.requests;
+                     state.snapshot.unknown = data.unknown;
+                     state.snapshot.loaded = true;
++                    state.snapshot.read_limited = data.limited;
++                    state.snapshot.read_notice = data.limited.then(|| crate::i18n::tr_reading("ui.work_items_inbox_incomplete").into());
++                    #[cfg(feature = "test-support")]
++                    { state.snapshot.test_spawn_count = data.spawn_count; }
++                    if data.limited {
++                        suppress_success(&mut state.snapshot);
++                    }
+                     state.refs = Some(data.refs);
+                 }
+                 Ok(Ok(None)) => {}
+-                _ => {
+-                    state.snapshot.generation = generation();
+-                    state.snapshot.goals.clear();
+-                    state.snapshot.requests.clear();
+-                    state.snapshot.unknown = true;
+-                    state.snapshot.loaded = true;
+-                    state.refs = None;
+-                }
++                result => read_failed(state, matches!(result, Ok(Err(StoreError::Git(GitError::ReadLimited))))),
+             }
+         }
+         state.reading = None;
++        state.next = Some(Instant::now() + RECHECK);
+     }
+     let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
+     let now = Instant::now();
+@@ -273,18 +324,15 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+         }).is_ok() {
+             state.reading = Some((state.snapshot.generation, read));
+         } else {
+-            state.snapshot.generation = generation();
+-            state.snapshot.goals.clear();
+-            state.snapshot.requests.clear();
+-            state.snapshot.loaded = true;
+-            state.snapshot.unknown = true;
+-            state.refs = None;
++            read_failed(state, false);
+         }
+     }
+     ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
+ }
+ 
+ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
++    #[cfg(feature = "test-support")]
++    intcad_project::work_items::git::reset_test_spawn_count();
+     let copy = scope.live.copy().expect("inbox read has a copy");
+     let store = WorkItems::open_evidence_read(copy.root())?;
+     let git = store.git();
+@@ -293,36 +341,68 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+     if known == Some(&refs) {
+         return Ok(None);
+     }
+-    let targets: Vec<_> = git.direct_history_branches("refs/heads")?.into_iter()
++    let (tasks, mut limited) = gate::inbox_tasks(git, &refs).map_err(check_error)?;
++    let branches = match git.direct_history_branches("refs/heads") {
++        Ok(branches) => branches,
++        Err(GitError::ReadLimited) => { limited = true; Vec::new() }
++        Err(error) => return Err(error.into()),
++    };
++    let targets: Vec<_> = branches.into_iter()
+         .filter(|(reference, _)| kinds::valid_delivery_target(reference))
+         .map(|(reference, tip)| DeliveryTarget {
+             name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
+         }).collect();
+-    let items: BTreeMap<_, _> = store.discover_local()?.into_iter().flat_map(|item| item.found)
+-        .filter_map(|found| found.item.as_ref().map(|item| (item.id.clone(), found.clone()))).collect();
++    let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
++    let mut history = BTreeMap::new();
++    let mut incomplete_history = false;
++    for target in &targets {
++        if history.contains_key(&target.tip) { continue; }
++        match deliver::inbox_history_items(git, &target.tip) {
++            Ok(ids) => { history.insert(target.tip.clone(), ids); }
++            Err(error) => {
++                incomplete_history = true;
++                limited |= matches!(error, deliver::DeliveryError::Git(GitError::ReadLimited));
++            }
++        }
++    }
++    let (waivers, unknown_waivers) = match gate::recorded_waivers(git, &tasks, None) {
++        Ok(waivers) => (waivers, false),
++        Err(error) => {
++            limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
++            (Vec::new(), true)
++        }
++    };
+     let mut goals = Vec::new();
+     let mut requests = Vec::new();
+     let mut unknown = false;
+-    for found in items.values().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
++    for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
+         let item = found.item.as_ref().expect("local goal");
+-        let goal_spec = store.definition_bytes(found)?.and_then(|bytes| kinds::goal(&bytes).ok());
++        let goal_spec = found.bytes.as_deref().and_then(|bytes| kinds::goal(bytes).ok());
+         let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
+             .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
+-        let gate = gate::evaluate(git, &item.id, &found.tip).ok();
+-        let mut goal_unknown = goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
++        let gate = if limited || unknown_waivers { None } else {
++            match gate::evaluate_inbox_tip(git, found, &tasks, &waivers) {
++                Ok(report) => Some(report),
++                Err(error) => {
++                    limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
++                    None
++                }
++            }
++        };
++        let mut goal_unknown = incomplete_history || goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
+         let mut outstanding = false;
+-        let linked: Vec<_> = items.values().filter_map(|found| found.item.as_ref())
++        let linked: Vec<_> = tasks.iter().filter_map(|found| found.item.as_ref())
+             .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
+             .map(|child| child.id.clone()).collect();
+-        let mut related = linked.clone();
+-        related.push(item.id.clone());
++        let mut related: BTreeSet<_> = linked.iter().cloned().collect();
++        related.insert(item.id.clone());
+         let mut requirements = Vec::new();
+         for link in item.links.iter().filter(|link| link.rel == "requires") {
+-            related.push(link.id.clone());
+-            let definition = items.get(&link.id).and_then(|found| {
++            related.insert(link.id.clone());
++            let definition = items.get(link.id.as_str()).and_then(|found| {
+                 let item = found.item.as_ref()?;
+                 if item.kind != "requirement" { return None }
+-                let spec = kinds::requirement(&store.definition_bytes(found).ok()??).ok()?;
++                let spec = kinds::requirement(found.bytes.as_deref()?).ok()?;
+                 Some((found, item, spec))
+             });
+             let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
+@@ -357,22 +437,28 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                 confirmed, constraint,
+             });
+         }
+-        for decision in store.open_decisions_for(&related)? {
++        let decisions = gate.as_ref().map_or_else(|| gate::open_decisions(&tasks, &related), |report| report.open_decisions.clone());
++        for decision in decisions {
+             outstanding = true;
+-            if let Some(decision_item) = &decision.item
+-                && let Some(spec) = store.definition_bytes(&decision)?.and_then(|bytes| kinds::decision(&bytes).ok())
++            if let Some(decision) = items.get(decision.as_str())
++                && let Some(decision_item) = &decision.item
++                && let Some(spec) = decision.bytes.as_deref().and_then(|bytes| kinds::decision(bytes).ok())
+             {
+-                requests.push(request(item, &decision, decision_item, RequestKind::Choose, spec.alternatives));
++                requests.push(request(item, decision, decision_item, RequestKind::Choose, spec.alternatives));
+             } else {
+                 goal_unknown = true;
+             }
+         }
+-        if goal_spec.is_some() && target.is_none() {
++        if goal_spec.is_some() && target.is_none() && !limited {
+             requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
+         }
+-        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref()) {
++        let outcome = match recorded_outcome(git, &item.id, &found.tip, &targets, &history) {
+             Ok(outcome) => outcome,
+-            Err(()) => { goal_unknown = true; None }
++            Err(error) => {
++                limited |= matches!(error, CheckError::Git(GitError::ReadLimited));
++                goal_unknown = true;
++                None
++            }
+         };
+         let session = scope.session.as_ref().filter(|(goal, _)| goal == &item.id).map(|(_, session)| *session);
+         let current_ticket = session.and_then(|_| copy.branch())
+@@ -381,46 +467,74 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
+         let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
++        let reviewed_waivers = waivers.iter().filter(|waiver| {
++            requirements.iter().any(|requirement| waiver.requirements.contains(&requirement.item))
++        }).cloned().collect();
+         unknown |= goal_unknown;
+         goals.push(GoalProgress {
+             goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
+             session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
+-            satisfied, unknown: goal_unknown, candidate_tree, target, target_choices: targets.clone(), outcome,
++            satisfied, unknown: goal_unknown, candidate_tree, reviewed_waivers, target, target_choices: targets.clone(), outcome,
+         });
+     }
+-    if git.refs(&patterns)? != refs {
+-        return Err(StoreError::Refused("the inbox records changed while being read".into()));
++    match git.refs(&patterns) {
++        Ok(current) if current == refs => {}
++        Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
++        Err(GitError::ReadLimited) => limited = true,
++        Err(error) => return Err(error.into()),
++    }
++    Ok(Some(Projection {
++        refs, goals, requests, unknown, limited,
++        #[cfg(feature = "test-support")]
++        spawn_count: intcad_project::work_items::git::test_spawn_count(),
++    }))
++}
++
++fn check_error(error: CheckError) -> StoreError {
++    match error {
++        CheckError::Git(error) => StoreError::Git(error),
++        _ => StoreError::Refused(error.to_string()),
+     }
+-    Ok(Some(Projection { refs, goals, requests, unknown }))
+ }
+ 
+-fn request(goal: &Item, found: &Found, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
++fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
+     HumanRequest {
+         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
+         kind, alternatives, answerable: false,
+     }
+ }
+ 
+-fn recorded_outcome(git: &Git, goal: &str, tip: &str, target: Option<&DeliveryTarget>) -> Result<Option<RecordedOutcome>, ()> {
+-    let at = |commit: &str| git.text(&["log", "-1", "--format=%cI", commit]).ok();
+-    if let Some(target) = target {
+-        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|_| ())?;
+-        if let Some(receipt) = history.receipts.into_iter().rev().find(|receipt| receipt.present || receipt.undone) {
+-            if receipt.undone {
+-                let commit = receipt.undo_change.as_deref().ok_or(())?;
+-                let message = git.text(&["log", "-1", "--format=%B", commit]).map_err(|_| ())?;
++fn recorded_outcome(
++    git: &Git, goal: &str, tip: &str, targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
++) -> Result<Option<RecordedOutcome>, CheckError> {
++    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter()
++        .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
++    for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
++        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
++            deliver::DeliveryError::Git(error) => CheckError::Git(error),
++            _ => CheckError::Format(error.to_string()),
++        })?;
++        for receipt in history.receipts {
++            if let Some(commit) = receipt.undo_change {
++                let message = git.text(&["log", "-1", "--format=%B", &commit])?;
+                 let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
+-                return Ok(Some(RecordedOutcome { kind: OutcomeKind::Undone, actor, at: at(commit) }));
++                let kind = if receipt.undone { OutcomeKind::Undone } else { OutcomeKind::Delivered };
++                records.push((commit, kind, actor, Some(target.name.clone())));
++            } else {
++                records.push((receipt.commit, OutcomeKind::Delivered, Some(receipt.event.actor), Some(target.name.clone())));
+             }
+-            return Ok(Some(RecordedOutcome {
+-                kind: OutcomeKind::Delivered, actor: Some(receipt.event.actor), at: at(&receipt.commit),
+-            }));
+         }
+     }
+-    let history = panel::read_goal_history_for_tip(git, goal, tip).map_err(|_| ())?;
+-    Ok(history.into_iter().find(|closure| closure.present && closure.applicable).map(|closure| RecordedOutcome {
+-        kind: OutcomeKind::Closed, actor: Some(closure.actor), at: at(&closure.commit),
+-    }))
++    let mut latest = None;
++    for (commit, kind, actor, destination) in records {
++        let timestamp = git.text(&["log", "-1", "--format=%ct %cI", &commit])?;
++        let (epoch, at) = timestamp.split_once(' ').ok_or_else(|| CheckError::Format("invalid record time".into()))?;
++        let epoch: i64 = epoch.parse().map_err(|_| CheckError::Format("invalid record time".into()))?;
++        if latest.as_ref().is_none_or(|(order, _)| (epoch, kind) >= *order) {
++            latest = Some(((epoch, kind), RecordedOutcome { kind, actor, at: Some(at.into()), destination }));
++        }
++    }
++    Ok(latest.map(|(_, outcome)| outcome))
+ }
+ 
+ /// Accept a response from a trusted native panel. Success means the response was
+@@ -432,6 +546,9 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     let open = matches!(response.action, HumanAction::OpenItem);
+     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
+     if state.writing.is_some() { return Err(ResponseError::Busy) }
++    if !open && (state.reading.is_some() || state.snapshot.read_notice.is_some()) {
++        return Err(ResponseError::Unavailable);
++    }
+     if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
+     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+     let request = state.snapshot.requests.iter().find(|request| {

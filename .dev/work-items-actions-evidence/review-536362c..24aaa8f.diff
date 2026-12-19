@@ -1,0 +1,491 @@
+24aaa8f Update r16h indexed working hashes
+ca43924 Keep unrelated reads out of the install guard and explicit closes closed
+3ec8437 Test r16h a real automatic close for the superseded A read
+80bdb79 Test r16h keep the second-install save out of the closed design
+ba6a43c Test r16h unrelated busy paths and second-install explicit closures
+ desktop/SOURCES.tsv                                |   6 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 212 ++++++++++++++++++++-
+ desktop/crates/ui-egui/src/file_load.rs            |  13 ++
+ desktop/crates/ui-egui/src/file_tree.rs            |  15 +-
+ desktop/crates/ui-egui/src/tickets.rs              |  30 ++-
+ 5 files changed, 258 insertions(+), 18 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 9cc3e70..bf2123a 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -478,23 +478,23 @@ crates/ui-egui/src/display_lod.rs	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f
+ crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	5d14c571007275434581fdaed808e4a5ab2eaae50a7a98e6988a9adae4beaf80	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	a5be37bb999b05cd643f6e5e586faa15bb26c62ac3ff74bb8acc1ff322cb1a61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	740e756eb5911612ad6e76fbc04e4c4e46e61ba6bf03af97c5514461b233c311	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
++crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	ee448d8fc79725d16b0458097325d3a7b609d150402e1e28851921e03adc7825	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/file_picker.rs	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	69bda47374fd657382850827107e900ef132f4befa3458d92207c71fa18e5471	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
++crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	fbc3a6d4d872d3c7355c75c47ffa4516d3385e53043b66d35e28b2685093c5a4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/file_tree_panel.rs	9a7e1ec5da2142b1fd686d8e613a180138ea3b8dc166e822b51692b98a6bb4a5	043079ebb7530b6d015e6796371459e2aeca04be289768ed2b7c7e9ab530090b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/fonts.rs	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame.rs	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_rate.rs	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_watch.rs	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gizmo.rs	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gpu.rs	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/help.rs	bf8605c5ea7f7ff3d49974009cf3642e75124141d2d1d88861f4fcc5063514d3	d2bae9436c03679df33b75d4fb641867cbec9627ce2d429131b9187a628eb580	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring; INT-1501 approved Client-authored attribution wording embeds the shared statement, prefixes the clipboard text, labels the preserved Engine text as historical upstream and keeps the separate GUI notices unchanged
+ crates/ui-egui/src/history_rows.rs	0b29dc28ca8bca353ffa64abbfc3bf513fc2fab366c917283a6edb22a05c624b	0b29dc28ca8bca353ffa64abbfc3bf513fc2fab366c917283a6edb22a05c624b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/hole_place.rs	4da7a1e418692f4b4604a95baaab878ff4ac6d7960c62032d8799ff479bde995	4da7a1e418692f4b4604a95baaab878ff4ac6d7960c62032d8799ff479bde995	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -627,21 +627,21 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	c5e4fee2fd63ed9dba35c92542c525a7e7895d2c7662667776a786a25ba5b387	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	d6ec1a9e60f3b55fab76d266e80dc641842a53da4562ebdd1b80fd7e58e1f211	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 584a8f9..ce92452 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -2587,47 +2587,245 @@ fn a_pre_install_result_held_across_the_next_install_never_unlocks_a_stale_save(
+         json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})));
+     ui::save_job::tick(&mut goal.app, true);
+     let _ = std::fs::remove_dir_all(b_path.parent().unwrap());
+ }
+ 
+ #[test]
+ fn a_consecutive_install_after_a_closed_a_load_reopens_install2() {
+     let mut goal = Goal::with_branches(&[]);
+     let a_path = goal.root.join("Box.sc");
+     let a_rel = a_path.to_string_lossy().into_owned();
+-    let a_index = ui::documents::open_sessions(&goal.app).into_iter()
+-        .position(|session| session.path.as_deref() == Some(a_rel.as_str()))
+-        .expect("A is open");
+-    ui::documents::close(&mut goal.app, a_index, true);
+-    ui::tickets::test_file_load_busy(&mut goal.app, Some(&a_rel));
++    // Install 1's real reload closes A's tab itself and its read computes before the window
++    // receives it. The close is therefore an automatic one, not a deliberate person's close.
++    let install1 = write_changed_box(&goal, 12, 7, 3);
++    let (a_computed, a_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "closed-a-install-1".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    ui::tickets::tick(&mut goal.app);
++    a_computed.recv_timeout(Duration::from_secs(10))
++        .expect("A's real install-1 read did not compute");
++    assert!(goal.app.file_load.busy_paths().any(|path| path == a_rel),
++        "A's closed tab load is not the actual busy path");
++    // Install 2 changes A again while the pre-install read is held; its admission supersedes it.
+     let install2 = write_changed_box(&goal, 14, 8, 4);
++    assert_ne!(install1, install2);
+     ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted {
+-            action: "closed-a-install".into(), paths: vec!["Box.sc".into()],
++            action: "closed-a-install-2".into(), paths: vec!["Box.sc".into()],
+         },
+     ]);
+-    ui::tickets::test_file_load_busy(&mut goal.app, None);
++    a_release.send(()).unwrap();
+     let until = Instant::now() + Duration::from_secs(20);
+     while ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root)
+         || goal.app.file_load.busy()
+     {
+         ui::tickets::tick(&mut goal.app);
+         goal.app.logic(&goal.ctx);
+         assert!(Instant::now() < until, "A's install-2 reopen did not settle");
+         std::thread::yield_now();
+     }
+     let a_session = ui::documents::open_sessions(&goal.app).into_iter()
+         .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
+         .expect("A reopened after the cancelled pre-install load");
+     assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install2);
+ }
+ 
++#[test]
++fn an_unrelated_busy_path_does_not_pin_the_install_guard_and_its_open_survives() {
++    let mut goal = Goal::with_branches(&[]);
++    let a_path = goal.root.join("Box.sc");
++    let a_rel = a_path.to_string_lossy().into_owned();
++    // An unrelated design open reads real bytes; a real invalid read that never opens a session
++    // queues before it. Both are inside A and busy before the install is admitted.
++    let other_path = goal.root.join("Other.sc");
++    let mut other_session = Session::default();
++    other_session.execute("solid.box", &json!({"length": 4, "width": 5, "height": 6})).unwrap();
++    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
++    let other_bytes = solidcraft_engine::io::write_design(&other_session.doc);
++    std::fs::write(&other_path, &other_bytes).unwrap();
++    let broken_path = goal.root.join("Broken.sc");
++    std::fs::write(&broken_path, b"not a design file\n").unwrap();
++    let broken_rel = broken_path.to_string_lossy().into_owned();
++    let other_rel = other_path.to_string_lossy().into_owned();
++    let (broken_computed, broken_release) = ui::tickets::test_hold_next_file_load_result(&mut goal.app);
++    ui::tickets::test_open_design(&mut goal.app, &broken_path);
++    broken_computed.recv_timeout(Duration::from_secs(10))
++        .expect("the unrelated invalid read did not compute");
++    ui::tickets::test_open_design(&mut goal.app, &other_path);
++    assert!(goal.app.file_load.busy_paths().any(|path| path == broken_rel),
++        "the unrelated invalid read is not the actual busy path");
++    assert!(goal.app.file_load.busy_paths().any(|path| path == other_rel),
++        "the unrelated design open was not queued before the install");
++    // Install 2 writes real changed bytes and admits the relative installed path.
++    let install = write_changed_box(&goal, 14, 8, 4);
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "unrelated-busy-install".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    broken_release.send(()).unwrap();
++    let until = Instant::now() + Duration::from_secs(20);
++    // The first pump must start A's reload; wait for it and every surviving unrelated read.
++    let mut wait = true;
++    while wait {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++        wait = !goal.app.file_load.idle();
++        assert!(Instant::now() < until, "the install or the unrelated reads did not settle");
++        std::thread::yield_now();
++    }
++    // Everyone is idle: an unrelated completion may not pin the guard or start a reload by itself.
++    for _ in 0..5 {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++    }
++    assert!(!goal.app.file_load.busy(), "an idle frame started a reload for an unrelated path");
++    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "an unrelated busy path pinned the install guard on idle frames: {:?}", goal.app.status);
++    let a_session = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(a_rel.as_str()))
++        .expect("A did not reopen with the installed bytes");
++    assert_eq!(solidcraft_engine::io::write_design(&a_session.doc), install,
++        "A did not hold install 2 exactly");
++    assert_eq!(std::fs::read(&a_path).unwrap(), install);
++    // The unrelated successful open survives the install and keeps its own bytes.
++    let other_open = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
++        .expect("the unrelated successful open was cancelled by the install");
++    assert_eq!(solidcraft_engine::io::write_design(&other_open.doc), other_bytes,
++        "the unrelated open did not keep its own bytes");
++    assert!(!ui::documents::open_sessions(&goal.app).iter()
++        .any(|session| session.path.as_deref() == Some(broken_rel.as_str())),
++        "the invalid read opened a session");
++    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
++        &json!({"path": a_rel, "overwrite": true})),
++        "saves stayed blocked after the unrelated work settled: {:?}", goal.app.status);
++    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
++        "the installed checkout stayed unsavable");
++    ui::save_job::tick(&mut goal.app, true);
++}
++
++#[test]
++fn a_second_install_does_not_reopen_an_explicitly_closed_tab() {
++    let mut goal = Goal::with_branches(&[]);
++    let box_path = goal.root.join("Box.sc");
++    let box_rel = box_path.to_string_lossy().into_owned();
++    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
++    let other_rel = other_path.to_string_lossy().into_owned();
++    ui::documents::switch(&mut goal.app, 0);
++    assert_eq!(goal.app.session.path.as_deref(), Some(box_rel.as_str()));
++    // Install 1 changes both designs. Box is dirty, so its decision keeps install 1 pending;
++    // the clean sibling Other reloads by itself.
++    goal.app.session.execute("solid.sphere", &json!({"diameter": 6})).unwrap();
++    let install1_box = write_changed_box(&goal, 12, 7, 3);
++    let mut other_session = Session::default();
++    other_session.execute("solid.box", &json!({"length": 5, "width": 6, "height": 7})).unwrap();
++    std::sync::Arc::make_mut(&mut other_session.doc).name = "Other".into();
++    let install1_other = solidcraft_engine::io::write_design(&other_session.doc);
++    std::fs::write(&other_path, &install1_other).unwrap();
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "closed-sibling-install-1".into(), paths: vec!["Box.sc".into(), "Other.sc".into()],
++        },
++    ]);
++    let until = Instant::now() + Duration::from_secs(20);
++    ui::tickets::tick(&mut goal.app);
++    uiload(&mut goal, &until);
++    ui::tickets::tick(&mut goal.app);
++    uiload(&mut goal, &until);
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "install 1 must stay pending on Box's dirty decision");
++    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
++        "install 1 asks only about the dirty design");
++    let reloaded_other = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
++        .expect("the clean sibling was not reloaded automatically");
++    assert_eq!(solidcraft_engine::io::write_design(&reloaded_other.doc), install1_other,
++        "the automatically closed sibling did not reopen install 1");
++    // While install 1 still waits on Box, the person deliberately closes Other.
++    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(other_rel.as_str()))
++        .expect("the sibling is open");
++    ui::documents::close(&mut goal.app, other_index, true);
++    assert!(!ui::documents::open_sessions(&goal.app).iter()
++        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
++        "the sibling did not close");
++    // Install 2 through the real queue in the same root (not the coalescing test helper).
++    let install2_box = write_changed_box(&goal, 14, 8, 4);
++    assert_ne!(install1_box, install2_box);
++    ui::tickets::test_apply_recovery_for_root(&mut goal.app, &goal.root, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "closed-sibling-install-2".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    let mut wait = true;
++    while wait {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++        wait = !goal.app.file_load.idle();
++        assert!(Instant::now() < until, "install 2's reload did not settle");
++        std::thread::yield_now();
++    }
++    for _ in 0..5 {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++    }
++    assert!(!goal.app.file_load.busy(), "an idle frame started a reload");
++    assert!(!ui::documents::open_sessions(&goal.app).iter()
++        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
++        "install 2 auto-reopened the explicitly closed tab");
++    assert!(!ui::tickets::test_reload_queue(&goal.app).iter()
++        .any(|(path, _)| path == &other_rel),
++        "the explicitly closed tab was queued for a reload");
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "install 2's prompt for Box disappeared");
++    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
++        "install 2 did not renew Box's prompt");
++    assert!(ui::tickets::test_save_blocked(&goal.app, "file.save", &json!({})),
++        "install 2's pending prompt stopped guarding saves");
++    // Answering install 2's prompt releases the guard; the deliberate close stays closed.
++    ui::tickets::test_answer_reload(&mut goal.app, true);
++    while !goal.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root) {
++        ui::tickets::tick(&mut goal.app);
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "install 2's discarded prompt did not settle");
++        std::thread::yield_now();
++    }
++    assert!(!ui::documents::open_sessions(&goal.app).iter()
++        .any(|session| session.path.as_deref() == Some(other_rel.as_str())),
++        "the closed tab reopened while the prompt settled");
++    let box_session = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(box_rel.as_str()))
++        .expect("Box is open");
++    assert_eq!(solidcraft_engine::io::write_design(&box_session.doc), install2_box,
++        "Box did not take install 2's bytes");
++    assert!(!ui::tickets::test_save_blocked(&goal.app, "file.save_as",
++        &json!({"path": other_rel, "overwrite": true})),
++        "saves stayed blocked after install 2's decision");
++    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": goal.root.join("Saved.sc").to_string_lossy(), "overwrite": true})),
++        "the checkout stayed unsavable after the deliberate close");
++    ui::save_job::tick(&mut goal.app, true);
++    // A later explicit reopen works normally and reads install 1's unchanged Other bytes.
++    ui::tickets::test_open_design(&mut goal.app, &other_path);
++    uiload(&mut goal, &until);
++    let reopened = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(other_rel.as_str()))
++        .expect("the explicit reopen did not open the closed design");
++    assert_eq!(solidcraft_engine::io::write_design(&reopened.doc), install1_other,
++        "the explicit reopen did not read the install 1 bytes");
++}
++
+ #[test]
+ fn tickets_recovery_waits_for_a_save_in_this_checkout() {
+     let mut goal = Goal::with_branches(&[]);
+     let _ = goal.state();
+     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+     let uid = goal.app.session.uid;
+     ui::tickets::test_pending_recovery(&mut goal.app, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted { action: "waiting".into(), paths: vec![path] },
+     ]);
+     ui::save_job::begin_test_save(&mut goal.app, uid);
+diff --git a/desktop/crates/ui-egui/src/file_load.rs b/desktop/crates/ui-egui/src/file_load.rs
+index 661763c..8c2d682 100644
+--- a/desktop/crates/ui-egui/src/file_load.rs
++++ b/desktop/crates/ui-egui/src/file_load.rs
+@@ -244,20 +244,33 @@ impl FileLoad {
+         self.running.as_ref().is_some_and(|r| !r.cancelled()) || !self.queued.is_empty()
+     }
+     /// The paths of running and queued file operations, for the Work Items window guard.
+     pub fn busy_paths(&self) -> impl Iterator<Item = &str> {
+         let paths = self.running.iter().map(|running| running.request.path.as_str())
+             .chain(self.queued.iter().map(|request| request.path.as_str()));
+         #[cfg(feature = "test-support")]
+         let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
+         paths
+     }
++    /// The paths of running and queued reads that can open a design tab again. An insert or an
++    /// export does not replace a design's bytes, so a new install must not treat it as stale.
++    pub fn reload_paths(&self) -> impl Iterator<Item = &str> {
++        let paths = self.running.iter()
++            .filter(|running| matches!(running.request.kind, Kind::Open | Kind::Recover { .. }))
++            .map(|running| running.request.path.as_str())
++            .chain(self.queued.iter()
++                .filter(|request| matches!(request.kind, Kind::Open | Kind::Recover { .. }))
++                .map(|request| request.path.as_str()));
++        #[cfg(feature = "test-support")]
++        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
++        paths
++    }
+     /// The running load's progress: (features rebuilt, timeline length).
+     pub fn features(&self) -> Option<(usize, usize)> {
+         self.running.as_ref().map(Running::features)
+     }
+     /// No active or queued request; cancelled import workers may still be unwinding.
+     pub fn idle(&self) -> bool {
+         self.running.is_none() && self.queued.is_empty()
+     }
+     /// Signal cancellation, release the import slot and drop queued requests.
+     pub fn cancel(&mut self) {
+diff --git a/desktop/crates/ui-egui/src/file_tree.rs b/desktop/crates/ui-egui/src/file_tree.rs
+index ea19817..3ae25ca 100644
+--- a/desktop/crates/ui-egui/src/file_tree.rs
++++ b/desktop/crates/ui-egui/src/file_tree.rs
+@@ -1795,39 +1795,42 @@ pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
+     app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
+ }
+ 
+ fn mark_reload_kept(app: &mut SolveApp, path: &str) {
+     if !reload_kept(app, path) {
+         app.file_tree.reload_kept.insert(path.to_string());
+     }
+ }
+ 
+ /// A new install supersedes an earlier Keep, prompt or in-flight load for the same checkout.
+-pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path) {
++pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path, cancel_reloads: bool) {
+     let within = |path: &str| {
+         intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
+     };
+     app.file_tree.reload_kept.retain(|path| !within(path));
+-    app.file_tree.reload_closed.retain(|path| !within(path));
++    // An absence this install caused itself is superseded by the next install. One the person
++    // chose explicitly outlives it: the second loop must not reopen a deliberately closed tab.
++    let automatic = app.file_tree.reload_automatic.clone();
+     app.file_tree.reload_automatic.retain(|path| !within(path));
++    app.file_tree.reload_closed.retain(|path| !within(path)
++        || !automatic.iter().any(|closed| crate::documents::same_path(closed, path)));
+     let removed_modal = matches!(app.file_tree.modal, Some(Modal::DiscardReload))
+         && app.file_tree.reloads.front().is_some_and(|request| within(&request.path));
+     app.file_tree.reloads.retain(|request| !within(&request.path));
+     if removed_modal {
+         app.file_tree.modal = None;
+         show_next_reload(app);
+     }
+     // A load begun before this install can only produce the previous file. Cancel it only when
+-    // every active read is in this checkout; an unrelated read keeps running.
+-    let busy: Vec<String> = app.file_load.busy_paths().map(str::to_string).collect();
+-    let all_in_root = !busy.is_empty() && busy.iter().all(|path| within(path));
+-    if all_in_root {
++    // every active read belongs to this checkout and this install owns it; an unrelated read,
++    // insert or export keeps running.
++    if cancel_reloads {
+         app.file_load.cancel();
+     }
+ }
+ 
+ fn show_next_reload(app: &mut SolveApp) {
+     if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
+         app.file_tree.modal = Some(Modal::DiscardReload);
+     }
+ }
+ 
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 8639267..9957584 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -576,25 +576,45 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
+             intcad_project::path::relative_within(std::path::Path::new(&path), root)
+                 .map(|_| (path, session.uid))
+         })
+         .collect();
+     if let Some(entry) = previous {
+         // A tab the pre-install load already closed is still an admitted session for install 2.
+         for (path, uid) in entry.sessions {
+             sessions.entry(path).or_insert(uid);
+         }
+     }
+-    let stale: std::collections::BTreeSet<String> = app.file_load.busy_paths()
++    // Only a read that could reopen a design this install owns is stale. An unrelated read (or
++    // an insert or export) must neither be marked stale nor cancelled by the admission.
++    let installed: Vec<std::path::PathBuf> = paths.iter().map(|path| {
++        let path = std::path::Path::new(path);
++        if path.is_absolute() { path.to_path_buf() } else { root.join(path) }
++    }).collect();
++    let owned = |path: &str| {
++        sessions.keys().any(|open| crate::documents::same_path(open, path))
++            || installed.iter().any(|file| crate::documents::same_path(&file.to_string_lossy(), path))
++    };
++    let reloads: std::collections::BTreeSet<String> = app.file_load.reload_paths().map(str::to_string).collect();
++    let busy: Vec<String> = app.file_load.busy_paths()
+         .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some())
+         .map(str::to_string)
+         .collect();
+-    crate::file_tree::admit_reload_install(app, root);
++    let busy_total = app.file_load.busy_paths().count();
++    let stale: std::collections::BTreeSet<String> = app.file_load.reload_paths()
++        .filter(|path| intcad_project::path::relative_within(std::path::Path::new(path), root).is_some() && owned(path))
++        .map(str::to_string)
++        .collect();
++    // A pre-install read is superseded only when every active read is one this install owns.
++    let cancel = !busy.is_empty()
++        && busy.len() == busy_total
++        && busy.iter().all(|path| reloads.contains(path) && owned(path));
++    crate::file_tree::admit_reload_install(app, root, cancel);
+     app.tickets.queue_reload_paths(root, paths, sessions, stale);
+ }
+ 
+ /// Whether a save would write a design that a publication, recovery or its queued reload owns.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+     let target = if command == "file.save_as" {
+         params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+     } else {
+         app.session.path.as_deref().map(std::path::PathBuf::from)
+@@ -1973,20 +1993,26 @@ fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry
+             // once, while the guard stays until they do.
+             if entry.reported.insert(path.clone()) {
+                 app.set_status(trf("ui.work_items_reload_failed", &[]), true);
+             }
+             continue;
+         }
+         entry.attempted.insert(path.clone());
+         app.set_status(trf("ui.work_items_reload_retrying", &[]), false);
+         crate::file_load::begin(app, &full, false);
+     }
++    // A read that ended without an admitted session cannot be the previous bytes of a design
++    // this install has to reload. Keeping its mark would pin the guard and block every save.
++    entry.stale.retain(|stale| {
++        entry.sessions.keys().any(|open| crate::documents::same_path(open, stale))
++            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, stale))
++    });
+ }
+ 
+ /// Run the production pending-reload pump for the current checkout.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn pump_current_pending_reload(app: &mut SolveApp) {
+     let key = match root(app) {
+         Some(root) => canonical_root(&root),
+         // With no open design, a single pending checkout can still finish its one automatic
+         // reopen; several roots wait for an explicit choice to avoid opening another project.
+         None if app.tickets.pending_reloads.len() == 1 => {

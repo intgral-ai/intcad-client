@@ -1,0 +1,1808 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 62b1a2ca..ecb87eda 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -528,7 +528,7 @@ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c
+ crates/ui-egui/src/navigation_bar_view.rs	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_cube.rs	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/network_prompt.rs	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	ae0d107855c6a9c6497bf718c555490cfa232be6be2028a2c3b655ddc353e467	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	df42ce100b69c441c76649da7bd551bbc3191567ad816d1080d5ba466f4623ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): New Project refusals explained in en/zh from the error variant and folder, raw text behind Technical details
+ crates/ui-egui/src/occurrence_drag.rs	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/op_auto.rs	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_elsewhere.rs	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -670,7 +670,7 @@ crates/ui-egui/src/ui_kit/name_list.rs	47f65b9b9a28660e59503ded0401a8ec45ba70da9
+ crates/ui-egui/src/ui_kit/navigation.rs	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_menu.rs	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_settings.rs	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	b905a72637cab77e831e724f1543a7561b5a54c7daf0c9bebaffc49896314f5d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	122384129a18041f96e661e66a14baa279199946160aaaaf854f2a7e00d94eb6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): opt-in Window::body_to_top opens a window body at its first line
+ crates/ui-egui/src/ui_kit/preferences.rs	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_assistant.rs	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_cards.rs	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1237,7 +1237,7 @@ assets/locales/pending/work-items-goal.json	-	557acaa4179d092c67dee0c01d20822f23
+ assets/locales/pending/work-items-guards.json	-	976b0581ff9904f44232695f72e6fb61b29091faa3d73b8414343e6ec4a551b7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	d36aaf5f2086829256ab3a1929c215b3150e2327a3357a6629a297af381d2f0d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	b8279f7b5ba0d1f5bd7e60acacbd9f00beb144aa5ca551f77a28ed631ce314e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-project.json	-	5cf6439ae1ad25c2e0cebeb673884c9dbdd01eb85d73b8f33774086d5615c852	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-read-only.json	-	16c57339b0fd7986f15c48f03aa0f848f5b65028fadb002cc48dbcca2fad69ee	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-record.json	-	534914ae62f4a514878b49591d054eadad7b8fefed8ba9e4904d274141edb2db	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index f1886b85..8c15f623 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -45,7 +45,7 @@ impl Host {
+         self.frame_at(egui::vec2(1400.0, 1000.0), events);
+     }
+ 
+-    fn frame_at(&mut self, size: egui::Vec2, events: Vec<egui::Event>) {
++    fn frame_at(&mut self, size: egui::Vec2, events: Vec<egui::Event>) -> egui::FullOutput {
+         let raw = egui::RawInput {
+             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+             events,
+@@ -53,6 +53,132 @@ impl Host {
+         };
+         let mut output = self.ctx.run_ui(raw, |ui| crate::content_ui(&mut self.app, ui));
+         output.textures_delta.clear();
++        output
++    }
++
++    /// Lay the window out twice and return what the second frame painted and asked the platform.
++    fn settle_at(&mut self, size: egui::Vec2) -> egui::FullOutput {
++        self.frame_at(size, Vec::new());
++        self.frame_at(size, Vec::new())
++    }
++
++    /// Click `at` like a person: move there, press and release. Returns every platform command
++    /// (opened links, copied text) those frames produced.
++    fn click_at(&mut self, size: egui::Vec2, at: egui::Pos2) -> Vec<egui::OutputCommand> {
++        let mut commands = self.frame_at(size, vec![egui::Event::PointerMoved(at)]).platform_output.commands;
++        for pressed in [true, false] {
++            let output = self.frame_at(size, vec![egui::Event::PointerButton {
++                pos: at,
++                button: egui::PointerButton::Primary,
++                pressed,
++                modifiers: Default::default(),
++            }]);
++            commands.extend(output.platform_output.commands);
++        }
++        commands.extend(self.frame_at(size, Vec::new()).platform_output.commands);
++        commands
++    }
++}
++
++/// Every string a frame painted. Raw diagnostics must not appear here until Technical details is
++/// expanded.
++fn painted_text(output: &egui::FullOutput) -> String {
++    fn walk(shape: &egui::Shape, out: &mut String) {
++        match shape {
++            egui::Shape::Text(text) => {
++                out.push_str(text.galley.text());
++                out.push('\n');
++            }
++            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
++            _ => {}
++        }
++    }
++    let mut out = String::new();
++    for clipped in &output.shapes {
++        walk(&clipped.shape, &mut out);
++    }
++    out
++}
++
++fn opened_urls(commands: &[egui::OutputCommand]) -> Vec<String> {
++    commands
++        .iter()
++        .filter_map(|command| match command {
++            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
++            _ => None,
++        })
++        .collect()
++}
++
++fn copied_text(commands: &[egui::OutputCommand]) -> Vec<String> {
++    commands
++        .iter()
++        .filter_map(|command| match command {
++            egui::OutputCommand::CopyText(text) => Some(text.clone()),
++            _ => None,
++        })
++        .collect()
++}
++
++/// A handle the last frame drew inside `screen`, so a click lands on it.
++fn visible_handle(name: &str, screen: egui::Rect) -> egui::Pos2 {
++    let at = ui::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} has no handle"));
++    assert!(screen.contains(at), "{name} must be visible and clickable at {:?}: {at:?}", screen.size());
++    at
++}
++
++/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
++/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
++/// every lookup here first proves the id has Chinese text of its own.
++struct Words<'a>(&'a str);
++
++impl Words<'_> {
++    fn translated(&self, id: &str, text: &str, english: &str) {
++        if self.0 == "zh" {
++            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
++        }
++    }
++
++    fn text(&self, id: &'static str) -> &'static str {
++        let text = ui::i18n::Locale::for_language(self.0).text(id);
++        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
++        text
++    }
++
++    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
++        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
++        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
++        text
++    }
++}
++
++/// A directory this test made and owns. It is removed when the last user drops it, including
++/// while a failed assertion unwinds; nothing scans the shared temporary directory for it.
++struct OwnedDir(PathBuf);
++
++impl OwnedDir {
++    fn new(label: &str) -> Self {
++        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++        loop {
++            let path = std::env::temp_dir().join(format!(
++                "intcad-{label}-{}-{}",
++                std::process::id(),
++                N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
++            ));
++            // `create_dir`, not `create_dir_all`: a directory that already exists belongs to
++            // someone else and is skipped, never reused or removed.
++            match std::fs::create_dir(&path) {
++                Ok(()) => return Self(path),
++                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
++                Err(error) => panic!("{}: {error}", path.display()),
++            }
++        }
++    }
++}
++
++impl Drop for OwnedDir {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
+     }
+ }
+ 
+@@ -257,6 +383,226 @@ fn new_project_nested_repository_is_refused_without_writing() {
+     assert_eq!(std::fs::read(&design).unwrap(), b"existing design\n");
+ }
+ 
++/// Click the New Project window's Create and return what the window keeps afterwards.
++fn create_in_window(host: &mut Host, screen: egui::Rect) {
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    host.settle_at(screen.size());
++}
++
++/// The New Project window's refusal, in English and Chinese: a short explanation with the next
++/// action, the raw project error only behind Technical details, Copy exact, and the typed name
++/// and folder kept. `explanation` is the expected text for a language.
++fn check_new_project_refusal(host: &mut Host, screen: egui::Rect, raw: &str, name: &str, folder: &str, explanation: impl Fn(&str) -> String) {
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let painted = painted_text(&host.settle_at(screen.size()));
++        let expected = explanation(language);
++        assert!(painted.contains(&expected), "{language}: the short explanation `{expected}`:\n{painted}");
++        assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
++        let rect = ui::scenario::rect_of("dialog:report:error").expect("the explanation is laid out");
++        assert!(screen.contains_rect(rect), "{language}: the explanation must be visible at 1024x720: {rect:?}");
++        assert!(ui::scenario::rect_of("dialog:new_project:details_text").is_none(), "{language}: Technical details starts collapsed");
++        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains(raw), "{language}: the raw error shows once expanded:\n{painted}");
++        let details = ui::scenario::rect_of("dialog:new_project:details_text").expect("the raw error is laid out");
++        assert!(screen.contains_rect(details), "{language}: {details:?}");
++        let commands = host.click_at(screen.size(), visible_handle("dialog:new_project:copy_details", screen));
++        assert_eq!(copied_text(&commands), vec![raw.to_string()], "{language}: Copy puts exactly the raw error on the clipboard");
++        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
++        let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++        assert_eq!((dialog.name.as_str(), dialog.folder.as_str()), (name, folder), "{language}: the typed name and folder are kept");
++        assert_eq!(dialog.error.as_deref(), Some(raw), "{language}: the raw error is kept for Technical details");
++    }
++    host.app.preferences.language = "en".into();
++}
++
++#[test]
++fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
++    let mut host = Host::new();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++
++    // Inside another IntCAD project.
++    let outer = host.project("Outer");
++    let folder = outer.to_string_lossy().into_owned();
++    let raw = intcad_project::project::create(&outer, "Inner", "Inner").unwrap_err().to_string();
++    let project = intcad_project::project::Project::locate(&outer).expect("the outer project is found").display().to_string();
++    ui::new_project::open(&mut host.app);
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "Inner".into();
++        dialog.folder = folder.clone();
++    }
++    host.app.preferences.language = "en".into();
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
++    assert!(!outer.join("Inner").exists(), "nothing was made");
++    check_new_project_refusal(&mut host, screen, &raw, "Inner", &folder, |language| {
++        Words(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
++    });
++
++    // Inside another Git repository.
++    let plain = host.root.join("in-repository");
++    std::fs::create_dir_all(&plain).unwrap();
++    assert!(git(&plain, &["init", "-q", "-b", "main"]).status.success());
++    let folder = plain.to_string_lossy().into_owned();
++    let raw = intcad_project::project::create(&plain, "InRepository", "InRepository").unwrap_err().to_string();
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "InRepository".into();
++        dialog.folder = folder.clone();
++    }
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
++    assert!(!plain.join("InRepository").exists(), "nothing was made");
++    check_new_project_refusal(&mut host, screen, &raw, "InRepository", &folder, |language| {
++        Words(language).text("ui.work_items_new_project_nested_repository").to_string()
++    });
++
++    // A folder of that name already exists.
++    std::fs::create_dir_all(host.root.join("taken").join("Taken")).unwrap();
++    let folder = host.root.join("taken").to_string_lossy().into_owned();
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "Taken".into();
++        dialog.folder = folder.clone();
++    }
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::Exists), "{:?}", dialog.error);
++    let painted = painted_text(&host.settle_at(screen.size()));
++    let expected = ui::i18n::Locale::for_language("en").text("ui.work_items_new_project_exists").to_string();
++    assert!(painted.contains(&expected), "{painted}");
++    host.app.new_project = None;
++}
++
++#[test]
++fn new_project_beside_refusals_explain_the_design_folder() {
++    let mut host = Host::new();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.app.preferences.language = "en".into();
++
++    // A design in a subfolder of a larger repository.
++    let outer = host.root.join("outer");
++    let sub = outer.join("designs");
++    std::fs::create_dir_all(&sub).unwrap();
++    assert!(git(&outer, &["init", "-q", "-b", "main"]).status.success());
++    let design = sub.join("Beside.sc");
++    std::fs::write(&design, b"existing design\n").unwrap();
++    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
++    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
++    let (name, folder) = {
++        let dialog = host.app.new_project.as_ref().unwrap();
++        (dialog.name.clone(), dialog.folder.clone())
++    };
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
++    assert!(!sub.join(".intcad").exists());
++    check_new_project_refusal(&mut host, screen, &raw, &name, &folder, |language| {
++        Words(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
++    });
++
++    // A design already inside a project.
++    let project_root = host.project("Holder");
++    let design = project_root.join("Holder.sc");
++    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
++    let project = intcad_project::project::Project::locate(&project_root).unwrap().display().to_string();
++    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
++    assert_eq!(dialog.error.as_deref(), Some(raw.as_str()));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    let expected = ui::i18n::Locale::for_language("en").format("ui.work_items_new_project_nested_project_beside", &[("project", &project)]);
++    assert!(painted.contains(&expected), "{painted}");
++    assert!(!painted.contains(&raw), "{painted}");
++    host.app.new_project = None;
++}
++
++/// After Create, the step shows its result first: ready, the branch and the commit, visible
++/// without scrolling at 1024x720 in both languages, and no plan in the future tense.
++#[test]
++fn an_applied_baseline_shows_its_result_first_at_1024x720() {
++    let mut host = Host::new();
++    let root = host.project("Applied");
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    enter_identity(&mut baseline);
++    let plan_root = baseline.plan.as_ref().expect("the preview is available").root.display().to_string();
++    host.app.new_project_baseline = Some(baseline);
++    host.app.preferences.language = "en".into();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    let applied = host.app.new_project_baseline.as_ref().expect("the step shows its result").applied.clone().expect("the baseline was made");
++    assert_eq!(applied.commit.len(), 40);
++
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains(locale.text("ui.work_items_baseline_applied")), "{language}: ready:\n{painted}");
++        assert!(painted.contains(&applied.branch) && painted.contains(&applied.commit), "{language}: branch and commit:\n{painted}");
++        for future in [
++            locale.format("ui.work_items_baseline_repository_create", &[("root", &plan_root)]),
++            locale.text("ui.work_items_baseline_create").to_string(),
++            locale.text("ui.work_items_baseline_intro").to_string(),
++        ] {
++            assert!(!painted.contains(&future), "{language}: no plan in the future tense once applied (`{future}`):\n{painted}");
++        }
++        let footer = ui::scenario::rect_of("dialog:footer").expect("the footer is laid out");
++        for name in ["dialog:report:baseline_applied", "dialog:note:baseline_branch", "dialog:note:baseline_commit_id"] {
++            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
++            assert!(
++                screen.contains_rect(rect) && rect.bottom() <= footer.top() + 0.5,
++                "{language}: {name} must be visible above the footer at 1024x720 without scrolling: {rect:?}, footer {footer:?}"
++            );
++        }
++    }
++}
++
++/// A newly opened version-history step starts at the top, even after an earlier step in the
++/// same window was scrolled down.
++#[test]
++fn a_newly_opened_version_history_step_starts_at_the_top() {
++    let mut host = Host::new();
++    let root = host.project("Scrolled");
++    host.app.preferences.language = "en".into();
++    // A short window, so the baseline list scrolls.
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 420.0));
++    ui::new_project_baseline::open(&mut host.app, &root);
++    host.settle_at(screen.size());
++    let top = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    let window = ui::scenario::rect_of("dialog:window").expect("the window is laid out");
++    host.frame_at(screen.size(), vec![egui::Event::PointerMoved(window.center())]);
++    for _ in 0..3 {
++        host.frame_at(screen.size(), vec![egui::Event::MouseWheel {
++            unit: egui::MouseWheelUnit::Point,
++            delta: egui::vec2(0.0, -400.0),
++            phase: egui::TouchPhase::Move,
++            modifiers: Default::default(),
++        }]);
++    }
++    // Let egui's smoothed wheel input run out (about 0.1 s per 90%), so none of it is left for
++    // the next window to absorb, then take the pointer away.
++    for _ in 0..60 {
++        host.frame_at(screen.size(), Vec::new());
++    }
++    host.frame_at(screen.size(), vec![egui::Event::PointerGone]);
++    let scrolled = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    assert!(scrolled < top - 20.0, "the first step was scrolled down: {top} -> {scrolled}");
++
++    host.app.new_project_baseline = None;
++    host.settle_at(screen.size());
++    ui::new_project_baseline::open(&mut host.app, &root);
++    host.settle_at(screen.size());
++    let reopened = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    assert!((reopened - top).abs() < 1.0, "a new step starts at the top: {top} vs {reopened}");
++}
++
+ #[test]
+ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
+     let mut host = Host::new();
+@@ -363,34 +709,270 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
+     baseline.needs_identity = true;
+     baseline.name = "Alice Designer".into();
+     baseline.email = "alice@example.invalid".into();
+-    baseline.confirm_error = Some(
+-        "`git update-index --add --cacheinfo 100644,e934adfd1b9e6221c1d83189148fb490f7e92f70,.intcad/.gitignore` failed (128): fatal: Unable to create 'C:\\Users\\intcad\\wi99\\Bracket\\.git\\intcad-work-items\\tmp\\20c161bb.index.lock': Invalid argument"
+-            .into(),
+-    );
++    let raw = "`git update-index --add --cacheinfo 100644,e934adfd1b9e6221c1d83189148fb490f7e92f70,.intcad/.gitignore` failed (128): fatal: Unable to create 'C:\\Users\\intcad\\wi99\\Bracket\\.git\\intcad-work-items\\tmp\\20c161bb.index.lock': Invalid argument";
++    baseline.confirm_error = Some(raw.into());
++    // That Windows failure came after blobs were written: the window must ask for a readback.
++    baseline.readback = ui::new_project_baseline::Readback::Required;
+     host.app.new_project_baseline = Some(baseline);
+ 
++    // The interrupted state in English and Chinese: collapsed first, then expanded, then
++    // collapsed again for the next language.
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+-    host.frame_at(screen.size(), Vec::new());
+-    host.frame_at(screen.size(), Vec::new());
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let painted = painted_text(&host.settle_at(screen.size()));
++
++        let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
++        assert!(screen.contains_rect(window), "{language}: the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
++        for (name, rect) in [
++            ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_name")))),
++            ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_email")))),
++            ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
++            ("readback action", ui::scenario::rect_of("dialog:baseline:readback")),
++            ("Technical details", ui::scenario::rect_of("dialog:baseline:details")),
++        ] {
++            let rect = rect.unwrap_or_else(|| panic!("{language}: {name} has no rect"));
++            assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?} in {screen:?}");
++        }
++        for handle in [
++            format!("dialog:{}", locale.text("ui.work_items_baseline_name")),
++            format!("dialog:{}", locale.text("ui.work_items_baseline_email")),
++            "dialog:ok".into(),
++            "dialog:baseline:readback".into(),
++            "dialog:baseline:details".into(),
++        ] {
++            visible_handle(&handle, screen);
++        }
++        assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "{language}: one recovery action, the readback");
++        assert!(
++            painted.contains(locale.text("ui.work_items_baseline_confirm_interrupted")),
++            "{language}: the short explanation is shown:\n{painted}"
++        );
++        assert!(painted.contains(locale.text("ui.work_items_baseline_readback")), "{language}: the readback action is labelled:\n{painted}");
++        assert!(!painted.contains("update-index"), "{language}: the raw error stays behind Technical details:\n{painted}");
++        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: Technical details starts collapsed");
++
++        // Expanded, the raw text and its Copy action fit the same window, and the fields stay.
++        let at = visible_handle("dialog:baseline:details", screen);
++        host.click_at(screen.size(), at);
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains("update-index"), "{language}: Technical details shows the raw error once expanded:\n{painted}");
++        assert!(painted.contains(locale.text("ui.work_items_baseline_copy_details")), "{language}: {painted}");
++        for name in ["dialog:baseline:details_text", "dialog:baseline:copy_details"] {
++            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
++            assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?} in {screen:?}");
++        }
++        visible_handle("dialog:baseline:copy_details", screen);
++        visible_handle("dialog:ok", screen);
++        let baseline = host.app.new_project_baseline.as_ref().expect("the window stays open");
++        assert_eq!((baseline.name.as_str(), baseline.email.as_str()), ("Alice Designer", "alice@example.invalid"));
++        host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
++        assert!(painted_text(&host.settle_at(screen.size())).contains(locale.text("ui.work_items_baseline_details")));
++        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed again");
++    }
++}
+ 
+-    let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
+-    assert!(screen.contains_rect(window), "the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
+-    for (name, rect) in [
+-        ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_name")))),
+-        ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", ui::i18n::tr("ui.work_items_baseline_email")))),
+-        ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+-    ] {
+-        let rect = rect.unwrap_or_else(|| panic!("{name} has no rect"));
+-        assert!(screen.contains_rect(rect), "{name} must be visible at 1024x720: {rect:?} in {screen:?}");
++/// A confirmation that stopped after it could write keeps the folder and the typed identity,
++/// hides its raw error behind a copyable Technical details, and refuses another write until the
++/// project is read back. It never assumes the attempt changed nothing.
++#[test]
++fn an_interrupted_confirmation_requires_a_readback_before_another_write() {
++    let mut host = Host::new();
++    let repo = host.root.join("interrupted");
++    init_repository(&repo);
++    let design = repo.join("Part.sc");
++    host.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
++    host.app.run("file.save_as", json!({"path": design.to_string_lossy()})).unwrap();
++    let root = PathBuf::from(ui::new_project::attach_project(&mut host.app, &design.to_string_lossy()).unwrap());
++    let commits = git_text(&root, &["rev-list", "--count", "HEAD"]);
++    assert_eq!(commits, "1");
++
++    // The temporary index directory is a file: the confirmation takes the writer lock, may write
++    // the identity and writes the blobs, then stops (the Windows `index.lock` symptom).
++    let private = root.join(".git").join("intcad-work-items");
++    std::fs::create_dir_all(&private).unwrap();
++    std::fs::write(private.join("tmp"), b"blocked").unwrap();
++
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    assert!(baseline.plan.as_ref().is_some_and(|plan| plan.create_baseline), "the project files need one commit");
++    baseline.name = "Typed Person".into();
++    baseline.email = "typed@example.invalid".into();
++    assert!(baseline.ready());
++    host.app.new_project_baseline = Some(baseline);
++    host.app.preferences.language = "en".into();
++
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.settle_at(screen.size());
++    let ok = visible_handle("dialog:ok", screen);
++    host.click_at(screen.size(), ok);
++    let painted = painted_text(&host.settle_at(screen.size()));
++
++    let failed = host.app.new_project_baseline.as_ref().expect("the failed step stays open");
++    let raw = failed.confirm_error.clone().expect("the raw error is kept for Technical details");
++    assert!(raw.contains("intcad-work-items"), "{raw}");
++    assert_eq!(failed.readback, ui::new_project_baseline::Readback::Required, "a failure after a possible write asks for a readback");
++    assert!(!failed.ready(), "writes stay disabled until the project is read back");
++    assert_eq!(std::fs::canonicalize(&failed.root).unwrap(), std::fs::canonicalize(&root).unwrap(), "the folder is kept");
++    assert_eq!((failed.name.as_str(), failed.email.as_str()), ("Typed Person", "typed@example.invalid"), "the typed identity is kept");
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), commits, "no commit was made");
++    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_confirm_interrupted")), "{painted}");
++    assert!(!painted.contains(&raw), "the raw error stays behind Technical details:\n{painted}");
++    let summary = ui::scenario::rect_of("dialog:report:baseline_confirm_error").expect("the short explanation is laid out");
++    assert!(screen.contains_rect(summary), "{summary:?}");
++    assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "Technical details starts collapsed");
++
++    // OK does nothing now, and a direct confirm refuses without writing.
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    let mut baseline = host.app.new_project_baseline.take().expect("the step stays open");
++    assert_eq!(baseline.confirm_error.as_deref(), Some(raw.as_str()), "a disabled OK did not try again");
++    let refused = baseline.confirm().unwrap_err();
++    assert!(refused.contains("read"), "{refused}");
++    assert_eq!(baseline.readback, ui::new_project_baseline::Readback::Required);
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), commits, "the refused retry wrote no commit");
++    host.app.new_project_baseline = Some(baseline);
++    host.settle_at(screen.size());
++
++    // Technical details: collapsed until opened, then the exact raw text is copyable.
++    host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(&raw), "the raw error shows once expanded:\n{painted}");
++    let commands = host.click_at(screen.size(), visible_handle("dialog:baseline:copy_details", screen));
++    assert_eq!(copied_text(&commands), vec![raw.clone()], "Copy puts exactly the raw error on the clipboard");
++    assert!(opened_urls(&commands).is_empty());
++
++    // A readback that itself fails keeps writes disabled and offers one recovery action: read
++    // the project again, not also "Check again".
++    let manifest = root.join(".intcad").join("project.toml");
++    let hidden = root.join(".intcad").join("project.toml.hidden");
++    std::fs::rename(&manifest, &hidden).unwrap();
++    host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
++    let unread = host.app.new_project_baseline.as_ref().expect("the step stays open");
++    let readback_error = unread.error.clone().expect("the readback is refused without the project manifest");
++    assert_eq!(unread.readback, ui::new_project_baseline::Readback::Required, "a failed readback is not a readback");
++    assert!(!unread.ready(), "writes stay disabled after a failed readback");
++    assert_eq!((unread.name.as_str(), unread.email.as_str()), ("Typed Person", "typed@example.invalid"));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_readback_failed")), "{painted}");
++    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_confirm_interrupted")), "{painted}");
++    assert!(!painted.contains(ui::i18n::tr("ui.work_items_baseline_preview_failed")), "{painted}");
++    assert!(!painted.contains(&readback_error) && !painted.contains(&raw), "raw errors stay behind Technical details:\n{painted}");
++    visible_handle("dialog:baseline:readback", screen);
++    assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "one recovery action after a failed readback");
++    host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(&readback_error) && painted.contains(&raw), "both raw errors are in Technical details:\n{painted}");
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), commits, "the failed readback wrote nothing");
++    std::fs::rename(&hidden, &manifest).unwrap();
++
++    // Read the project back: the preview is current again and a retry is allowed.
++    host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
++    let read = host.app.new_project_baseline.as_ref().expect("the step stays open");
++    assert_eq!(read.readback, ui::new_project_baseline::Readback::Done);
++    assert!(read.plan.is_some(), "the readback previews the project's current state");
++    assert_eq!((read.name.as_str(), read.email.as_str()), ("Typed Person", "typed@example.invalid"), "the readback keeps the typed identity");
++    assert!(read.ready(), "a retry is allowed after the readback");
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), commits, "reading back wrote nothing");
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(ui::i18n::tr("ui.work_items_baseline_confirm_read_back")), "{painted}");
++    assert!(!painted.contains(&raw), "the readback collapses Technical details again:\n{painted}");
++    assert_eq!(host.state()["workItemsSetupError"], Value::String(raw.clone()), "the page keeps the failure reason after the readback");
++
++    std::fs::remove_file(private.join("tmp")).unwrap();
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    let done = host.app.new_project_baseline.as_ref().expect("the step shows its result");
++    assert!(done.applied.is_some(), "the retry after a readback commits: {:?}", done.confirm_error);
++    assert_eq!(done.readback, ui::new_project_baseline::Readback::NotNeeded);
++    assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2", "exactly one commit after the retry");
++}
++
++/// The confirmation's answer was lost, but the readback finds the baseline made and nothing left
++/// to do: the step says it finished instead of asking for another try, and the page drops the
++/// stale failure reason.
++#[test]
++fn a_readback_that_finds_the_work_done_says_it_finished() {
++    let mut host = Host::new();
++    let root = host.project("Finished");
++    let mut first = ui::new_project_baseline::Baseline::new(&root);
++    enter_identity(&mut first);
++    first.confirm().unwrap();
++    let head = git_text(&root, &["rev-parse", "HEAD"]);
++
++    // The state a failure after `update-ref` leaves: the write landed, the error came anyway.
++    let raw = "`git read-tree` failed (signal): the connection to Git was lost after `update-ref`";
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    baseline.confirm_error = Some(raw.into());
++    baseline.readback = ui::new_project_baseline::Readback::Required;
++    host.app.new_project_baseline = Some(baseline);
++    ui::tickets::work_items_setup_changed(&mut host.app, Some(raw.into()));
++    assert_eq!(host.state()["workItemsSetupError"], Value::String(raw.into()), "the page shows the failure first");
++
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.app.preferences.language = "en".into();
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
++    let read = host.app.new_project_baseline.as_ref().expect("the step stays open");
++    assert_eq!(read.readback, ui::new_project_baseline::Readback::Done);
++    assert!(!read.has_work() && !read.ready(), "nothing is left to do");
++    assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
++        assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
++        assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
++        visible_handle("dialog:baseline:details", screen);
+     }
+-    for handle in [
+-        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_name")),
+-        format!("dialog:{}", ui::i18n::tr("ui.work_items_baseline_email")),
+-        "dialog:ok".into(),
+-    ] {
+-        let at = ui::scenario::handle_at(&handle).unwrap_or_else(|| panic!("{handle} has no visible handle"));
+-        assert!(screen.contains(at), "{handle} must be clickable at 1024x720: {at:?}");
++    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "the readback wrote nothing");
++}
++
++/// A refused preview explains itself in a short sentence with a next action, keeps the raw
++/// reason behind Technical details and the typed identity, and can be checked again.
++#[test]
++fn a_refused_preview_explains_the_next_action_and_checks_again() {
++    let mut host = Host::new();
++    let root = host.project("Nested");
++    // A repository made around the project after it was created: the preview refuses.
++    let outer = root.parent().unwrap().to_path_buf();
++    assert!(git(&outer, &["init", "-q", "-b", "main"]).status.success());
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    let raw = baseline.error.clone().expect("the preview is refused");
++    assert!(raw.contains("inside another Git repository"), "{raw}");
++    assert!(!baseline.git_missing);
++    baseline.name = "Typed Person".into();
++    baseline.email = "typed@example.invalid".into();
++    host.app.new_project_baseline = Some(baseline);
++
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let painted = painted_text(&host.settle_at(screen.size()));
++        let locale = Words(language);
++        assert!(painted.contains(locale.text("ui.work_items_baseline_preview_failed")), "{language}: the short explanation:\n{painted}");
++        assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
++        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
++        visible_handle("dialog:baseline:details", screen);
++        visible_handle("dialog:baseline:check_again", screen);
+     }
++    host.app.preferences.language = "en".into();
++    host.settle_at(screen.size());
++
++    host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(&raw), "{painted}");
++    let commands = host.click_at(screen.size(), visible_handle("dialog:baseline:copy_details", screen));
++    assert_eq!(copied_text(&commands), vec![raw.clone()]);
++
++    // The person removes the outer repository and checks again: the preview is available.
++    std::fs::remove_dir_all(outer.join(".git")).unwrap();
++    host.click_at(screen.size(), visible_handle("dialog:baseline:check_again", screen));
++    let checked = host.app.new_project_baseline.as_ref().expect("the step stays open");
++    assert!(checked.error.is_none(), "{:?}", checked.error);
++    assert!(checked.plan.is_some());
++    assert_eq!((checked.name.as_str(), checked.email.as_str()), ("Typed Person", "typed@example.invalid"));
++    assert!(!root.join(".git").exists(), "checking again writes nothing");
+ }
+ 
+ #[test]
+@@ -528,13 +1110,14 @@ fn new_project_identity_existing_baseline_child() {
+ 
+ #[test]
+ fn new_project_missing_git_is_reported_by_error_kind() {
+-    let empty = std::env::temp_dir().join(format!("intcad-no-git-{}", std::process::id()));
+-    std::fs::create_dir_all(&empty).unwrap();
++    // PATH and HOME name a directory this test owns: removed when the guard drops, also when an
++    // assertion below fails.
++    let empty = OwnedDir::new("no-git");
+     let output = std::process::Command::new(std::env::current_exe().unwrap())
+         .args(["--exact", "assistant_web::new_project_tests::new_project_missing_git_child", "--nocapture", "--test-threads=1"])
+         .env("INTCAD_MISSING_GIT_CHILD", "1")
+-        .env("PATH", &empty)
+-        .env("HOME", &empty)
++        .env("PATH", &empty.0)
++        .env("HOME", &empty.0)
+         .env("GIT_CONFIG_NOSYSTEM", "1")
+         .output()
+         .unwrap();
+@@ -549,6 +1132,9 @@ fn new_project_missing_git_is_reported_by_error_kind() {
+         "the isolated missing-Git test did not run:\n{}",
+         String::from_utf8_lossy(&output.stdout)
+     );
++    let path = empty.0.clone();
++    drop(empty);
++    assert!(!path.exists(), "the empty PATH directory is removed with its owner");
+ }
+ 
+ #[test]
+@@ -560,11 +1146,76 @@ fn new_project_missing_git_child() {
+     let root = host.project("NoGit");
+     assert!(root.join(".intcad/project.toml").is_file(), "project files do not need Git");
+     assert!(root.join("NoGit.sc").is_file());
+-    let baseline = ui::new_project_baseline::Baseline::new(&root);
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
+     assert!(baseline.git_missing, "the missing executable is recognised by error kind");
+     assert!(baseline.plan.is_none());
+-    assert!(baseline.error.as_deref().is_some_and(|error| error.contains("install Git")), "{:?}", baseline.error);
++    let raw = baseline.error.clone().expect("the preview is refused");
++    assert!(raw.contains("install Git"), "{raw}");
+     assert!(!root.join(".git").exists());
++    baseline.name = "Typed Person".into();
++    baseline.email = "typed@example.invalid".into();
++    host.app.new_project_baseline = Some(baseline);
++
++    // The guidance in both languages: Git for Windows from its official site, PATH, a restart,
++    // and the 2.26 floor kept apart from the 2.34 operations. No version is claimed as tested.
++    for language in ["en", "zh"] {
++        let locale = Words(language);
++        let windows = locale.text("ui.work_items_baseline_install_windows");
++        assert!(windows.contains("Git for Windows") && windows.contains("PATH") && windows.contains("Intcad"), "{language}: {windows}");
++        let versions = locale.text("ui.work_items_baseline_git_versions");
++        assert!(versions.contains("2.26") && versions.contains("2.34"), "{language}: {versions}");
++        let other = locale.text("ui.work_items_baseline_install");
++        assert!(other.contains("PATH") && other.contains("Intcad") && !other.contains("Git for Windows"), "{language}: {other}");
++        for text in [windows, versions, other] {
++            assert!(!text.contains("tested") && !text.contains("测试"), "{language}: no version is claimed as tested: {text}");
++        }
++    }
++    assert_eq!(ui::new_project_baseline::GIT_FOR_WINDOWS_URL, "https://gitforwindows.org/");
++
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.ctx.set_os(egui::os::OperatingSystem::Windows);
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
++        let output = host.frame_at(screen.size(), Vec::new());
++        commands.extend(output.platform_output.commands.iter().cloned());
++        let painted = painted_text(&output);
++        assert!(painted.contains(locale.text("ui.work_items_baseline_install_windows")), "{language}: Windows guidance:\n{painted}");
++        assert!(painted.contains(locale.text("ui.work_items_baseline_git_versions")), "{language}: versions:\n{painted}");
++        assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
++        assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
++        visible_handle("dialog:baseline:details", screen);
++        for name in ["dialog:report:baseline_install", "dialog:baseline:git_for_windows"] {
++            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
++            assert!(screen.contains_rect(rect), "{language}: {name} must be visible at 1024x720: {rect:?}");
++        }
++        assert!(opened_urls(&commands).is_empty(), "{language}: nothing opens before the person activates the link");
++
++        let link = visible_handle("dialog:baseline:git_for_windows", screen);
++        let commands = host.click_at(screen.size(), link);
++        assert_eq!(opened_urls(&commands), vec!["https://gitforwindows.org/".to_string()], "{language}: the fixed official link");
++        let baseline = host.app.new_project_baseline.as_ref().expect("the step stays open");
++        assert_eq!((baseline.name.as_str(), baseline.email.as_str()), ("Typed Person", "typed@example.invalid"));
++        assert!(!root.join(".git").exists(), "{language}: nothing is installed or written");
++    }
++
++    // Elsewhere the guidance names PATH and a restart without the Windows download.
++    host.ctx.set_os(egui::os::OperatingSystem::Nix);
++    host.app.preferences.language = "en".into();
++    let output = host.settle_at(screen.size());
++    let painted = painted_text(&output);
++    assert!(painted.contains(ui::i18n::Locale::for_language("en").text("ui.work_items_baseline_install")), "{painted}");
++    assert!(ui::scenario::handle_at("dialog:baseline:git_for_windows").is_none(), "no Windows link off Windows");
++    assert!(opened_urls(&output.platform_output.commands).is_empty());
++
++    // Technical details keeps the exact raw error for copying.
++    host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(&raw), "{painted}");
++    let commands = host.click_at(screen.size(), visible_handle("dialog:baseline:copy_details", screen));
++    assert_eq!(copied_text(&commands), vec![raw.clone()]);
++    host.app.new_project_baseline = None;
+ 
+     // Without Git, an IntCAD project marker still makes the target root ambiguous.
+     let error = intcad_project::project::create(&root, "Nested", "Nested").unwrap_err();
+@@ -572,6 +1223,126 @@ fn new_project_missing_git_child() {
+     assert!(!root.join("Nested").exists(), "no nested project is written");
+ }
+ 
++/// The first executable called `name` on this process's PATH.
++#[cfg(unix)]
++fn find_program(name: &str) -> PathBuf {
++    use std::os::unix::fs::PermissionsExt;
++    let path = std::env::var_os("PATH").expect("the test runs with a PATH");
++    std::env::split_paths(&path)
++        .map(|directory| directory.join(name))
++        .find(|candidate| std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
++        .unwrap_or_else(|| panic!("no `{name}` on PATH"))
++}
++
++/// Git 2.25.9 as Work Items sees it: `git version` answers 2.25.9 and every other command runs
++/// the real Git, so a project without a repository previews successfully.
++#[cfg(unix)]
++#[test]
++fn new_project_outdated_git_disables_confirm_before_any_write() {
++    use std::os::unix::fs::PermissionsExt;
++    let bin = OwnedDir::new("old-git");
++    let wrapper = bin.0.join("git");
++    let script = format!(
++        "#!{}\nfor last; do :; done\nif [ \"$last\" = version ]; then echo 'git version 2.25.9'; exit 0; fi\nexec '{}' \"$@\"\n",
++        find_program("sh").display(),
++        find_program("git").display()
++    );
++    std::fs::write(&wrapper, script).unwrap();
++    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
++    let output = std::process::Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", "assistant_web::new_project_tests::new_project_outdated_git_child", "--nocapture", "--test-threads=1"])
++        .env("INTCAD_OUTDATED_GIT_CHILD", "1")
++        .env("PATH", &bin.0)
++        .output()
++        .unwrap();
++    assert!(
++        output.status.success(),
++        "the isolated outdated-Git test failed:\n{}\n{}",
++        String::from_utf8_lossy(&output.stdout),
++        String::from_utf8_lossy(&output.stderr)
++    );
++    assert!(
++        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
++        "the isolated outdated-Git test did not run:\n{}",
++        String::from_utf8_lossy(&output.stdout)
++    );
++}
++
++#[test]
++fn new_project_outdated_git_child() {
++    use intcad_project::work_items::git::Version;
++    if std::env::var_os("INTCAD_OUTDATED_GIT_CHILD").is_none() {
++        return;
++    }
++    assert_eq!(intcad_project::work_items::git::version().unwrap(), Version(2, 25, 9), "the wrapper reports an old Git");
++    let mut host = Host::new();
++    let root = host.project("OldGit");
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    assert!(baseline.plan.is_some() && baseline.error.is_none(), "a project without a repository previews without opening one");
++    assert!(!baseline.git_missing);
++    assert_eq!(baseline.outdated_git, Some(Version(2, 25, 9)), "the step checks the floor itself");
++    baseline.name = "Typed Person".into();
++    baseline.email = "typed@example.invalid".into();
++    assert!(!baseline.ready(), "confirm stays disabled for a Git older than 2.26");
++    assert!(baseline.confirm().is_err(), "a direct confirm refuses too");
++    assert_eq!(baseline.readback, ui::new_project_baseline::Readback::NotNeeded, "the refusal comes before any write");
++    assert!(!root.join(".git").exists(), "no repository is started for a Git the floor refuses");
++    host.app.new_project_baseline = Some(baseline);
++
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.ctx.set_os(egui::os::OperatingSystem::Windows);
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
++        assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
++        let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
++        assert!(other.contains("2.25.9") && other.contains("2.26") && other.contains("PATH") && !other.contains("Git for Windows"), "{language}: {other}");
++        for text in [&guidance, &other] {
++            assert!(!text.contains("tested") && !text.contains("测试"), "{language}: no version is claimed as tested: {text}");
++        }
++        let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
++        let output = host.frame_at(screen.size(), Vec::new());
++        commands.extend(output.platform_output.commands.iter().cloned());
++        let painted = painted_text(&output);
++        assert!(painted.contains(&guidance), "{language}: the installed version and the Windows guidance:\n{painted}");
++        assert!(painted.contains(locale.text("ui.work_items_baseline_git_versions")), "{language}: the 2.26/2.34 note:\n{painted}");
++        assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none(), "{language}: no Check again for an old Git");
++        let rect = ui::scenario::rect_of("dialog:report:baseline_install").expect("the guidance is laid out");
++        assert!(screen.contains_rect(rect), "{language}: the guidance must be visible at 1024x720: {rect:?}");
++        assert!(opened_urls(&commands).is_empty(), "{language}: nothing opens before the person activates the link");
++        let commands = host.click_at(screen.size(), visible_handle("dialog:baseline:git_for_windows", screen));
++        assert_eq!(opened_urls(&commands), vec!["https://gitforwindows.org/".to_string()], "{language}: the fixed official link");
++        host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++        assert!(!root.join(".git").exists(), "{language}: the disabled OK starts no repository");
++    }
++
++    host.ctx.set_os(egui::os::OperatingSystem::Nix);
++    host.app.preferences.language = "en".into();
++    let painted = painted_text(&host.settle_at(screen.size()));
++    let other = ui::i18n::Locale::for_language("en").format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
++    assert!(painted.contains(&other), "{painted}");
++    assert!(ui::scenario::handle_at("dialog:baseline:git_for_windows").is_none(), "no Windows link off Windows");
++
++    // A repository's preview is refused by the floor itself: the step names the old Git and how
++    // to upgrade, not "check the folder" and Check again.
++    let repo = host.project("OldGitRepository");
++    assert!(git(&repo, &["init", "-q", "-b", "main"]).status.success());
++    let refused = ui::new_project_baseline::Baseline::new(&repo);
++    assert!(refused.error.is_some() && !refused.git_missing, "{:?}", refused.error);
++    assert_eq!(refused.outdated_git, Some(Version(2, 25, 9)));
++    assert!(!refused.ready());
++    let raw = refused.error.clone().unwrap();
++    host.app.new_project_baseline = Some(refused);
++    let painted = painted_text(&host.settle_at(screen.size()));
++    assert!(painted.contains(&other), "{painted}");
++    assert!(!painted.contains(ui::i18n::tr("ui.work_items_baseline_preview_failed")), "{painted}");
++    assert!(!painted.contains(&raw), "{painted}");
++    assert!(ui::scenario::handle_at("dialog:baseline:check_again").is_none());
++    visible_handle("dialog:baseline:details", screen);
++    host.app.new_project_baseline = None;
++}
++
+ #[test]
+ fn new_project_not_now_keeps_the_project_and_the_view_can_start_history_later() {
+     let mut host = Host::new();
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index d3c52f18..f6c8ed90 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -2,9 +2,35 @@
+   "en": {
+     "ui.work_items_baseline_title": "Version history",
+     "ui.work_items_baseline_intro": "Review what version history will create in this project. Nothing is written until you confirm.",
+-    "ui.work_items_baseline_install": "Git is not installed. Install Git, then reopen this step to create version history.",
++    "ui.work_items_baseline_install": "Intcad cannot find Git. Install Git for this system, make sure the git command is on PATH, then restart Intcad. Nothing is installed automatically.",
++    "ui.work_items_baseline_install_windows": "Intcad cannot find Git. Install Git for Windows from its official website, make sure the installer adds Git to PATH, then restart Intcad. Nothing is installed automatically.",
++    "ui.work_items_baseline_install_link": "Open the Git for Windows website (gitforwindows.org)",
++    "ui.work_items_baseline_git_outdated": "This computer has Git {version}, which is too old for version history. Install Git 2.26 or later for this system, make sure the git command on PATH is the new one, then restart Intcad. Nothing is installed automatically.",
++    "ui.work_items_baseline_git_outdated_windows": "This computer has Git {version}, which is too old for version history. Install the current Git for Windows from its official website, make sure the installer puts it on PATH, then restart Intcad. Nothing is installed automatically.",
++    "ui.work_items_baseline_git_versions": "Version history needs Git 2.26 or later. Recording changes in the Work Items panel, such as definitions, goals and tickets, needs Git 2.34 or later.",
++    "ui.work_items_baseline_preview_failed": "Intcad could not preview version history for this folder. Check that the folder still exists and is not inside another Git repository, then choose Check again.",
++    "ui.work_items_baseline_check_again": "Check again",
++    "ui.work_items_baseline_confirm_interrupted": "Version history was not finished. The attempt stopped partway and may already have changed the project, so Intcad will not write to it again until the project has been read back.",
++    "ui.work_items_baseline_readback": "Read the project again",
++    "ui.work_items_baseline_readback_failed": "Intcad could not read the project back. Check that the folder still exists and is not inside another Git repository, then read the project again.",
++    "ui.work_items_baseline_confirm_read_back": "The project was read again, and this window shows its current state. Review it, then try again.",
++    "ui.work_items_baseline_confirm_finished": "The project was read again: version history is set up and nothing is left to do. You can close this window.",
++    "ui.work_items_baseline_identity_finished": "The project was read again: Git already has a name and email for this repository. You can close this window.",
++    "ui.work_items_baseline_confirm_refused": "Nothing was written. See Technical details for the reason, then try again.",
++    "ui.work_items_baseline_details": "Technical details",
++    "ui.work_items_baseline_copy_details": "Copy details",
++    "ui.work_items_baseline_folder": "Folder",
+     "ui.work_items_baseline_repository": "Repository",
+     "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
++    "ui.work_items_baseline_repository_created": "Created a new repository at {root}",
++    "ui.work_items_new_project_nested_project": "The chosen folder is inside the Intcad project at {project}. A project cannot be made inside another project; choose a folder outside it.",
++    "ui.work_items_new_project_nested_project_beside": "This design is already inside the Intcad project at {project}, so it needs no new project. Close this window and keep working in that project.",
++    "ui.work_items_new_project_nested_repository": "The chosen folder is inside another Git repository, and a project there would be ambiguous. Choose a folder outside that repository.",
++    "ui.work_items_new_project_nested_repository_beside": "This design's folder is inside a larger Git repository, and a project here would be ambiguous. Save the design at that repository's root or in a folder outside it, then try again.",
++    "ui.work_items_new_project_exists": "A folder with this name already exists in the chosen folder. Choose another name or folder.",
++    "ui.work_items_new_project_exists_beside": "This design's folder already has unfinished project files (.intcad). Move or remove them, then try again.",
++    "ui.work_items_new_project_failed": "The project could not be created. See Technical details for the reason, then change the name or folder and try again.",
++    "ui.work_items_new_project_failed_beside": "Project files could not be added beside this design. See Technical details for the reason, then try again.",
+     "ui.work_items_baseline_repository_existing": "This project is already a Git repository",
+     "ui.work_items_baseline_commit_label": "First baseline",
+     "ui.work_items_baseline_create": "Create one root commit with the files below",
+@@ -35,9 +61,35 @@
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
+-    "ui.work_items_baseline_install": "未安装 Git。请先安装 Git，再重新打开此步骤以创建版本历史。",
++    "ui.work_items_baseline_install": "Intcad 找不到 Git。请为本系统安装 Git，确认 git 命令已加入 PATH，然后重启 Intcad。不会自动安装任何软件。",
++    "ui.work_items_baseline_install_windows": "Intcad 找不到 Git。请从官方网站安装 Git for Windows，确认安装程序已将 Git 加入 PATH，然后重启 Intcad。不会自动安装任何软件。",
++    "ui.work_items_baseline_install_link": "打开 Git for Windows 官方网站（gitforwindows.org）",
++    "ui.work_items_baseline_git_outdated": "此电脑上的 Git 版本为 {version}，版本过旧，无法用于版本历史。请为本系统安装 Git 2.26 或更高版本，确认 PATH 中的 git 命令是新版本，然后重启 Intcad。不会自动安装任何软件。",
++    "ui.work_items_baseline_git_outdated_windows": "此电脑上的 Git 版本为 {version}，版本过旧，无法用于版本历史。请从官方网站安装最新的 Git for Windows，确认安装程序已将其加入 PATH，然后重启 Intcad。不会自动安装任何软件。",
++    "ui.work_items_baseline_git_versions": "版本历史需要 Git 2.26 或更高版本。在工作项面板中记录更改（例如定义、目标和任务）需要 Git 2.34 或更高版本。",
++    "ui.work_items_baseline_preview_failed": "Intcad 无法预览此文件夹的版本历史。请确认文件夹仍然存在且不在另一个 Git 仓库内，然后选择“重新检查”。",
++    "ui.work_items_baseline_check_again": "重新检查",
++    "ui.work_items_baseline_confirm_interrupted": "版本历史未完成。操作中途停止，可能已经更改了项目，因此在重新读取项目之前，Intcad 不会再次写入。",
++    "ui.work_items_baseline_readback": "重新读取项目",
++    "ui.work_items_baseline_readback_failed": "Intcad 无法重新读取项目。请确认文件夹仍然存在且不在另一个 Git 仓库内，然后再次重新读取项目。",
++    "ui.work_items_baseline_confirm_read_back": "已重新读取项目，此窗口显示其当前状态。请检查后再重试。",
++    "ui.work_items_baseline_confirm_finished": "已重新读取项目：版本历史已设置完成，无需其他操作。可以关闭此窗口。",
++    "ui.work_items_baseline_identity_finished": "已重新读取项目：Git 已有此仓库使用的姓名和邮箱。可以关闭此窗口。",
++    "ui.work_items_baseline_confirm_refused": "未写入任何内容。请在“技术详情”中查看原因，然后重试。",
++    "ui.work_items_baseline_details": "技术详情",
++    "ui.work_items_baseline_copy_details": "复制详情",
++    "ui.work_items_baseline_folder": "文件夹",
+     "ui.work_items_baseline_repository": "仓库",
+     "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
++    "ui.work_items_baseline_repository_created": "新仓库已创建于 {root}",
++    "ui.work_items_new_project_nested_project": "所选文件夹位于 {project} 的 Intcad 项目内。不能在一个项目内再创建项目；请选择该项目以外的文件夹。",
++    "ui.work_items_new_project_nested_project_beside": "此设计已位于 {project} 的 Intcad 项目内，无需新建项目。请关闭此窗口，继续在该项目中工作。",
++    "ui.work_items_new_project_nested_repository": "所选文件夹位于另一个 Git 仓库内，在此创建项目会产生歧义。请选择该仓库以外的文件夹。",
++    "ui.work_items_new_project_nested_repository_beside": "此设计所在的文件夹位于一个更大的 Git 仓库内，在此添加项目会产生歧义。请将设计保存到该仓库的根目录或仓库以外的文件夹，然后重试。",
++    "ui.work_items_new_project_exists": "所选文件夹中已有同名文件夹。请换一个名称或文件夹。",
++    "ui.work_items_new_project_exists_beside": "此设计所在的文件夹中已有未完成的项目文件（.intcad）。请移走或删除后重试。",
++    "ui.work_items_new_project_failed": "无法创建项目。请在“技术详情”中查看原因，修改名称或文件夹后重试。",
++    "ui.work_items_new_project_failed_beside": "无法在此设计旁添加项目文件。请在“技术详情”中查看原因，然后重试。",
+     "ui.work_items_baseline_repository_existing": "此项目已经是 Git 仓库",
+     "ui.work_items_baseline_commit_label": "初始基线",
+     "ui.work_items_baseline_create": "用下列文件创建一个根提交",
+diff --git a/desktop/crates/ui-egui/src/new_project.rs b/desktop/crates/ui-egui/src/new_project.rs
+index bb1bb381..9b750bdd 100644
+--- a/desktop/crates/ui-egui/src/new_project.rs
++++ b/desktop/crates/ui-egui/src/new_project.rs
+@@ -3,9 +3,15 @@
+ //! Create makes the project folder, saves the open design into it and then shows the Work Items
+ //! baseline preview. The project functions are called directly on the owner, never through the
+ //! Engine (`project.create` and `project.attach` are window actions, not Engine commands).
++//!
++//! A refusal is explained in a short, translated sentence with the next action. The project
++//! layer's own text stays behind a collapsed, copyable **Technical details**, and the typed name
++//! and folder are kept. The explanation is chosen from the error's variant and from the folder
++//! on disk (`Project::locate`, a `.git` at or above it), never from the error's text.
+ 
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ 
++use intcad_project::project::{Project, ProjectError};
+ use serde_json::json;
+ 
+ use crate::{SolveApp, new_project_baseline, ui_kit};
+@@ -17,19 +23,51 @@ pub enum Mode {
+     Beside { design: String },
+ }
+ 
++/// Why the project functions refused, as the window explains it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Refusal {
++    /// The folder is inside the IntCAD project rooted here (`Project::locate`, the lookup the
++    /// project layer refuses with).
++    NestedProject(PathBuf),
++    /// The project folder would sit inside a Git repository rooted above it.
++    NestedRepository,
++    /// A folder with the project's name exists (Create), or unfinished `.intcad` files sit beside
++    /// the design (beside a design).
++    Exists,
++    /// Anything else: a general explanation, with the reason under Technical details.
++    Other,
++}
++
+ /// What is being typed, and the last refusal from the project functions.
+ pub struct NewProject {
+     pub name: String,
+     pub folder: String,
+     pub mode: Mode,
++    /// The project layer's own refusal text, shown only under Technical details.
+     pub error: Option<String>,
++    /// What that refusal means for the person; the window explains this one.
++    pub refusal: Option<Refusal>,
++    /// Technical details is expanded. Every new refusal starts collapsed.
++    details_open: bool,
++}
++
++impl NewProject {
++    fn new(name: String, folder: String, mode: Mode) -> Self {
++        Self { name, folder, mode, error: None, refusal: None, details_open: false }
++    }
++
++    fn refused(&mut self, error: &ProjectError, refusal: Refusal) {
++        self.error = Some(error.to_string());
++        self.refusal = Some(refusal);
++        self.details_open = false;
++    }
+ }
+ 
+ /// Open the window with the active design's name and the last chosen folder (else the home
+ /// folder).
+ pub fn open(app: &mut SolveApp) {
+     let folder = app.last_project_folder.clone().or_else(home_folder).unwrap_or_default();
+-    app.new_project = Some(NewProject { name: app.session.doc.name.clone(), folder, mode: Mode::New, error: None });
++    app.new_project = Some(NewProject::new(app.session.doc.name.clone(), folder, Mode::New));
+     app.home.open = false;
+ }
+ 
+@@ -39,7 +77,7 @@ pub fn open_beside(app: &mut SolveApp, design: &str) {
+     let path = Path::new(design);
+     let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("design").to_string();
+     let folder = path.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
+-    app.new_project = Some(NewProject { name, folder, mode: Mode::Beside { design: design.to_string() }, error: None });
++    app.new_project = Some(NewProject::new(name, folder, Mode::Beside { design: design.to_string() }));
+     app.home.open = false;
+ }
+ 
+@@ -51,6 +89,8 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
+         {
+             dialog.folder = path;
+             dialog.error = None;
++            dialog.refusal = None;
++            dialog.details_open = false;
+         }
+     });
+ }
+@@ -58,14 +98,17 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
+ /// Make the project and save the open design into it through the normal save path. A failed save
+ /// removes the folder just made, so a retry never finds half a project.
+ pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, String> {
++    create(app, name, folder).map_err(|error| error.to_string())
++}
++
++fn create(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, ProjectError> {
+     // The project layer writes the files, the desktop save command writes the open design, and
+     // a failed save removes the folder it made. Both this window and `project.create` share the
+     // same helper so their cleanup cannot drift apart.
+     let made = intcad_project::project::create_saved(Path::new(folder), name, name, |design| {
+         app.run("file.save_as", json!({ "path": design.to_string_lossy(), "overwrite": true }))
+             .map(|_| ())
+-    })
+-    .map_err(|error| error.to_string())?;
++    })?;
+     let root = made.project.root().to_string_lossy().into_owned();
+     crate::tickets::project_changed(app);
+     Ok(root)
+@@ -73,12 +116,77 @@ pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<St
+ 
+ /// Add `.intcad/` beside a saved design. The design itself is neither moved nor rewritten.
+ pub fn attach_project(app: &mut SolveApp, design: &str) -> Result<String, String> {
+-    let made = intcad_project::project::attach(Path::new(design)).map_err(|error| error.to_string())?;
++    attach(app, design).map_err(|error| error.to_string())
++}
++
++fn attach(app: &mut SolveApp, design: &str) -> Result<String, ProjectError> {
++    let made = intcad_project::project::attach(Path::new(design))?;
+     let root = made.project.root().to_string_lossy().into_owned();
+     crate::tickets::project_changed(app);
+     Ok(root)
+ }
+ 
++/// Whether `folder` or a folder above it holds `.git`: a repository, or a linked worktree's
++/// `.git` file.
++fn repository_at_or_above(folder: &Path) -> bool {
++    folder.ancestors().any(|at| std::fs::symlink_metadata(at.join(".git")).is_ok())
++}
++
++/// Explain a Create refusal from the error's variant and the chosen folder on disk.
++///
++/// `create` refuses a bad name, an unusable folder spelling, a folder inside a project and a
++/// folder inside a repository all as `Invalid` for the project, and checks the name first. The
++/// folder is therefore read here: a folder inside a project or a repository is refused even once
++/// the name is fixed, so explaining it is never wrong. Anything else is `Other`.
++fn classify_create(parent: &Path, error: &ProjectError) -> Refusal {
++    match error {
++        ProjectError::TargetExists { .. } => Refusal::Exists,
++        ProjectError::Invalid { file, .. } if file == "project" => {
++            if let Some(project) = Project::locate(parent) {
++                Refusal::NestedProject(project)
++            } else if repository_at_or_above(parent) {
++                Refusal::NestedRepository
++            } else {
++                Refusal::Other
++            }
++        }
++        _ => Refusal::Other,
++    }
++}
++
++/// Explain a refusal to add a project beside `design` from the error's variant and the design's
++/// folder on disk. A repository rooted at that folder is allowed; one above it is not.
++fn classify_attach(design: &Path, error: &ProjectError) -> Refusal {
++    let Some(folder) = design.parent() else { return Refusal::Other };
++    match error {
++        ProjectError::AlreadyInProject { .. } => Project::locate(folder).map_or(Refusal::Other, Refusal::NestedProject),
++        ProjectError::TargetExists { .. } => Refusal::Exists,
++        ProjectError::Invalid { file, .. }
++            if file == "project"
++                && std::fs::symlink_metadata(folder.join(".git")).is_err()
++                && folder.parent().is_some_and(repository_at_or_above) =>
++        {
++            Refusal::NestedRepository
++        }
++        _ => Refusal::Other,
++    }
++}
++
++/// The short explanation and next action for a refusal.
++fn explanation(refusal: &Refusal, beside: bool) -> String {
++    let project = |id: &str, root: &Path| crate::i18n::format(id, &[("project", &root.display().to_string())]);
++    match (refusal, beside) {
++        (Refusal::NestedProject(root), false) => project("ui.work_items_new_project_nested_project", root),
++        (Refusal::NestedProject(root), true) => project("ui.work_items_new_project_nested_project_beside", root),
++        (Refusal::NestedRepository, false) => crate::i18n::tr("ui.work_items_new_project_nested_repository").to_owned(),
++        (Refusal::NestedRepository, true) => crate::i18n::tr("ui.work_items_new_project_nested_repository_beside").to_owned(),
++        (Refusal::Exists, false) => crate::i18n::tr("ui.work_items_new_project_exists").to_owned(),
++        (Refusal::Exists, true) => crate::i18n::tr("ui.work_items_new_project_exists_beside").to_owned(),
++        (Refusal::Other, false) => crate::i18n::tr("ui.work_items_new_project_failed").to_owned(),
++        (Refusal::Other, true) => crate::i18n::tr("ui.work_items_new_project_failed_beside").to_owned(),
++    }
++}
++
+ /// Draw the window when it is open. Called once per frame.
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     let Some(mut dialog) = app.new_project.take() else { return };
+@@ -106,7 +214,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+                 ui_kit::text(ui, &hint, ui_kit::Text::Note("beside"));
+             }
+             if let Some(error) = &dialog.error {
+-                ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
++                let refusal = dialog.refusal.clone().unwrap_or(Refusal::Other);
++                ui_kit::text(ui, &explanation(&refusal, beside), ui_kit::Text::Report("error", true));
++                new_project_baseline::technical_details(ui, "new_project", &mut dialog.details_open, error);
+             }
+         });
+     if closed || action == ui_kit::Action::Cancel {
+@@ -115,8 +225,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     if action == ui_kit::Action::Ok {
+         let folder = dialog.folder.trim().to_string();
+         let result = match &dialog.mode {
+-            Mode::New => create_project(app, dialog.name.trim(), &folder),
+-            Mode::Beside { design } => attach_project(app, design),
++            Mode::New => create(app, dialog.name.trim(), &folder).map_err(|error| {
++                let refusal = classify_create(Path::new(&folder), &error);
++                (error, refusal)
++            }),
++            Mode::Beside { design } => attach(app, design).map_err(|error| {
++                let refusal = classify_attach(Path::new(design), &error);
++                (error, refusal)
++            }),
+         };
+         match result {
+             Ok(root) => {
+@@ -126,7 +242,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+                 new_project_baseline::open(app, Path::new(&root));
+                 return;
+             }
+-            Err(error) => dialog.error = Some(error),
++            // The name and folder stay as typed; only the refusal is recorded.
++            Err((error, refusal)) => dialog.refused(&error, refusal),
+         }
+     }
+     app.new_project = Some(dialog);
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 99d42c67..12a563bb 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -5,13 +5,59 @@
+ //! history. Nothing is written until the person confirms. When Git has no identity, the name and
+ //! email typed here are written into the repository's own configuration only; the same form is
+ //! opened as "Set Git name and email" from the Work Items view, including when a baseline exists.
++//!
++//! A refused preview or a failed confirmation shows a short, translated explanation and the next
++//! action. The raw diagnostic stays in a collapsed, copyable **Technical details** section, and
++//! the folder and the typed name and email are kept. A confirmation that failed after it could
++//! write is never taken to have changed nothing: writes stay disabled until [`Baseline::reload`]
++//! reads the project back. When Git cannot run, the step explains how to install it; on Windows
++//! it offers the official Git for Windows site as a link that opens only when activated. A Git
++//! older than the Work Items floor gets the same guidance with its version, and confirm stays
++//! disabled: the step checks the floor itself, because a project without a repository is
++//! previewed without opening one and its confirmation would run `git init` before the floor.
+ 
+ use std::path::{Path, PathBuf};
+ 
+-use intcad_project::work_items::{WorkItems, store::InitPlan};
++use intcad_project::work_items::{WorkItems, git::Version, store::InitPlan};
+ 
++use crate::ui_kit::BackingTooltipExt as _;
+ use crate::{SolveApp, ui_kit};
+ 
++/// The official Git for Windows site. Fixed here, never taken from an error or a setting, and
++/// opened only when the person activates the link; nothing is downloaded or installed for them.
++pub const GIT_FOR_WINDOWS_URL: &str = "https://gitforwindows.org/";
++
++/// The oldest Git every Work Items entry point accepts: the same floor `Git::open` applies
++/// (`intcad-project`'s `WORK_ITEMS_GIT`, which is private to that crate).
++const WORK_ITEMS_GIT: Version = Version(2, 26, 0);
++
++/// The installed Git when it is older than [`WORK_ITEMS_GIT`], compared as an ordered version,
++/// never by reading an error message. A Git whose version cannot be read is left to the preview
++/// and the confirmation, which report it themselves.
++fn outdated_git() -> Option<Version> {
++    intcad_project::work_items::git::version().ok().filter(|version| *version < WORK_ITEMS_GIT)
++}
++
++/// Whether a failed confirmation may have left the project changed.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum Readback {
++    /// No confirmation failed after it could write.
++    #[default]
++    NotNeeded,
++    /// A confirmation failed after it could have written (a repository, the local identity,
++    /// objects or a ref). The preview may be stale: writes stay disabled until `reload`.
++    Required,
++    /// The project was read back after such a failure; the preview shows its current state.
++    Done,
++}
++
++/// What the body asked for this frame, applied after the window is drawn.
++enum Request {
++    /// Read the project again: "Check again" after a refused preview, or the readback after a
++    /// confirmation that may have written.
++    Reload,
++}
++
+ /// A baseline that was created, as the step reports it.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Applied {
+@@ -39,11 +85,19 @@ pub struct Baseline {
+     pub applied: Option<Applied>,
+     /// Why a confirmed baseline was not written; the preview stays for another try.
+     pub confirm_error: Option<String>,
+-    /// A confirm just failed: scroll its error into view once the body is laid out.
+-    pub scroll_to_confirm_error: bool,
+     /// This form was opened as "Set Git name and email" and may never create a repository or
+     /// commit project files, even when the preview finds pending files.
+     pub identity_mode: bool,
++    /// Whether the last failed confirmation requires reading the project back before a write.
++    pub readback: Readback,
++    /// The installed Git, when it is older than 2.26: confirm stays disabled and the step shows
++    /// install or upgrade guidance with this version.
++    pub outdated_git: Option<Version>,
++    /// Technical details is expanded. Every new failure starts collapsed.
++    details_open: bool,
++    /// Show the body from its first line on the next drawn frame: set for a new step, a fresh
++    /// result and a fresh failure, whose explanation sits right under the intro.
++    scroll_to_top: bool,
+ }
+ 
+ impl Baseline {
+@@ -59,8 +113,11 @@ impl Baseline {
+             email: String::new(),
+             applied: None,
+             confirm_error: None,
+-            scroll_to_confirm_error: false,
+             identity_mode: false,
++            readback: Readback::NotNeeded,
++            outdated_git: None,
++            details_open: false,
++            scroll_to_top: true,
+         };
+         baseline.reload();
+         baseline
+@@ -72,12 +129,16 @@ impl Baseline {
+         baseline
+     }
+ 
+-    /// Read the plan again after a failed apply or a changed project, keeping what was typed.
+-    fn reload(&mut self) {
++    /// Read the project back without writing: the preview, whether Git has an identity, and
++    /// whether Git runs at all. The folder and the typed name and email are kept. After a
++    /// confirmation that may have written, a successful read is what allows another write.
++    pub fn reload(&mut self) {
+         self.plan = None;
+         self.error = None;
+         self.git_missing = false;
+         self.needs_identity = false;
++        self.outdated_git = None;
++        self.details_open = false;
+         match WorkItems::plan_init(&self.root) {
+             Ok(plan) => {
+                 // Offer the identity form whenever Git has no author, even when the repository
+@@ -85,6 +146,9 @@ impl Baseline {
+                 // and the desktop needs one place to set it.
+                 self.needs_identity = !WorkItems::identity_available(&self.root).unwrap_or(false);
+                 self.plan = Some(plan);
++                if self.readback == Readback::Required {
++                    self.readback = Readback::Done;
++                }
+             }
+             Err(error) => {
+                 let text = error.to_string();
+@@ -92,6 +156,31 @@ impl Baseline {
+                 self.error = Some(text);
+             }
+         }
++        // A successful preview of a project without a repository never opened one, so the Git
++        // floor was not applied; a refused preview may have been refused by it. Either way an
++        // old Git disables confirm here, before `git init` could leave a repository behind.
++        if !self.git_missing {
++            self.outdated_git = outdated_git();
++        }
++    }
++
++    /// The work a confirmation could still do: in the identity form the identity, otherwise a
++    /// repository, a baseline commit or the identity.
++    fn actionable(&self) -> bool {
++        if self.identity_mode { self.needs_identity } else { self.has_work() || self.needs_identity }
++    }
++
++    /// A readback after a failed confirmation found nothing left to do: the attempt finished
++    /// before its error was reported.
++    fn finished_after_readback(&self) -> bool {
++        self.readback == Readback::Done && self.error.is_none() && self.plan.is_some() && !self.actionable()
++    }
++
++    /// A write was attempted and failed: it may have changed the project, so the stale preview
++    /// is kept (not re-read behind the person's back) and writes wait for [`Self::reload`].
++    fn failed_after_possible_write(&mut self, error: impl ToString) -> String {
++        self.readback = Readback::Required;
++        error.to_string()
+     }
+ 
+     /// Whether the plan itself would create a repository or a baseline commit.
+@@ -125,9 +214,15 @@ impl Baseline {
+             && !email.chars().any(char::is_control)
+     }
+ 
+-    /// Whether the confirm action may run with what was typed.
++    /// Whether the confirm action may run with what was typed. Never while a failed confirmation
++    /// waits for the project to be read back.
+     pub fn ready(&self) -> bool {
+-        if self.applied.is_some() || self.error.is_some() || self.plan.is_none() {
++        if self.applied.is_some()
++            || self.error.is_some()
++            || self.plan.is_none()
++            || self.readback == Readback::Required
++            || self.outdated_git.is_some()
++        {
+             return false;
+         }
+         if self.identity_mode {
+@@ -143,13 +238,28 @@ impl Baseline {
+     /// Apply the previewed initialization. A missing identity is written with
+     /// `git config --local` only; the global configuration is never changed. With an existing
+     /// baseline and no pending project files, this only writes the identity.
++    ///
++    /// The checks before the first Git write refuse without changing anything. Once a write has
++    /// been attempted, any failure may have left a repository, the local identity, objects or a
++    /// ref behind: the step then requires [`Self::reload`] before it writes again.
+     pub fn confirm(&mut self) -> Result<Applied, String> {
+         if self.applied.is_some() {
+             return Ok(self.applied.clone().expect("checked above"));
+         }
++        if self.readback == Readback::Required {
++            return Err("the last attempt may have changed the project; read the project again before writing".into());
++        }
+         let Some(plan) = self.plan.clone() else {
+             return Err(self.error.clone().unwrap_or_else(|| "the baseline preview is unavailable".into()));
+         };
++        // Check the floor again just before writing: Git may have changed since the preview.
++        // An upgrade is only taken from a readback; a newly found old Git refuses at once.
++        if let Some(version) = outdated_git() {
++            self.outdated_git = Some(version);
++        }
++        if let Some(version) = self.outdated_git {
++            return Err(format!("Work Items needs Git {WORK_ITEMS_GIT} or later; this computer has Git {version}"));
++        }
+         if !self.identity_valid() && self.needs_identity {
+             return Err("a Git name and email must not contain control characters or line breaks".into());
+         }
+@@ -161,12 +271,13 @@ impl Baseline {
+             // HEAD. The normal and identity-only forms share this path.
+             let name = self.name.trim().to_string();
+             let email = self.email.trim().to_string();
+-            WorkItems::set_local_identity(&self.root, &name, &email).map_err(|error| {
+-                self.reload();
+-                error.to_string()
+-            })?;
++            // The name and email are two config writes: a failure may have saved one of them.
++            WorkItems::set_local_identity(&self.root, &name, &email)
++                .map_err(|error| self.failed_after_possible_write(error))?;
+             self.needs_identity = false;
+             self.confirm_error = None;
++            self.readback = Readback::NotNeeded;
++            self.scroll_to_top = true;
+             let applied = Applied {
+                 branch: String::new(),
+                 commit: String::new(),
+@@ -192,20 +303,19 @@ impl Baseline {
+         } else {
+             None
+         };
++        // From here on a failure may follow `git init`, the local identity, written objects or a
++        // moved ref; the error does not say which. The stale preview stays until a readback.
+         let store = WorkItems::apply_init_with_identity(
+             &plan,
+             identity.as_ref().map(|(name, email)| (name.as_str(), email.as_str())),
+         )
+-        .map_err(|error| {
+-            // The repository may now exist with no baseline; show its current state so a retry
+-            // works instead of repeating the stale preview.
+-            self.reload();
+-            error.to_string()
+-        })?;
+-        let branch = store.git().branch().map_err(|error| error.to_string())?;
+-        let commit = store.git().resolve("HEAD").map_err(|error| error.to_string())?;
++        .map_err(|error| self.failed_after_possible_write(error))?;
++        let branch = store.git().branch().map_err(|error| self.failed_after_possible_write(error))?;
++        let commit = store.git().resolve("HEAD").map_err(|error| self.failed_after_possible_write(error))?;
+         self.needs_identity = false;
+         self.confirm_error = None;
++        self.readback = Readback::NotNeeded;
++        self.scroll_to_top = true;
+         let applied = Applied { branch, commit, identity_saved: false };
+         self.applied = Some(applied.clone());
+         Ok(applied)
+@@ -232,11 +342,7 @@ pub fn open_identity(app: &mut SolveApp, root: &Path) {
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     let Some(mut baseline) = app.new_project_baseline.take() else { return };
+     let applied = baseline.applied.is_some();
+-    let actionable = if baseline.identity_mode {
+-        baseline.needs_identity
+-    } else {
+-        baseline.has_work() || baseline.needs_identity
+-    };
++    let actionable = baseline.actionable();
+     let title = if baseline.identity_mode {
+         crate::i18n::tr("ui.work_items_baseline_identity_title")
+     } else {
+@@ -249,14 +355,36 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     } else {
+         (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
+     };
++    let mut request = None;
++    // A new step, a fresh result or a fresh failure opens at its first line: the body keeps its
++    // scroll offset under this window's ID, so it would otherwise open where an earlier step was
++    // scrolled to. The request survives a pass egui discards.
++    let to_top = baseline.scroll_to_top;
+     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
+         .cards(2.0)
+         .actions(ok, cancel, None)
+         .fields()
+-        .show(ctx, baseline.ready(), |ui| draw(&mut baseline, ui));
++        .body_to_top(to_top)
++        .show(ctx, baseline.ready(), |ui| request = draw(&mut baseline, ui));
++    if to_top && !ctx.will_discard() {
++        baseline.scroll_to_top = false;
++    }
+     if closed || action == ui_kit::Action::Cancel {
+         return;
+     }
++    if let Some(Request::Reload) = request {
++        // A readback after a failure that may have written also re-reads the Work Items view, as
++        // the failure did, and keeps the failure reason beside its setup banner, unless the
++        // readback found the work finished. An identity-only form never touched the repository's
++        // baseline, so the panel keeps an open comparison or review.
++        let refresh = baseline.readback == Readback::Required && !baseline.identity_mode && !baseline.identity_only();
++        baseline.reload();
++        baseline.scroll_to_top = true;
++        if refresh {
++            let reason = if baseline.finished_after_readback() { None } else { baseline.confirm_error.clone() };
++            crate::tickets::work_items_setup_changed(app, reason);
++        }
++    }
+     if action == ui_kit::Action::Ok && baseline.ready() {
+         match baseline.confirm() {
+             Ok(applied) => {
+@@ -275,7 +403,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+             }
+             Err(error) => {
+                 baseline.confirm_error = Some(error.clone());
+-                baseline.scroll_to_confirm_error = true;
++                baseline.scroll_to_top = true;
++                baseline.details_open = false;
+                 // An identity-only failure wrote nothing into the repository or its baseline,
+                 // so the panel state stays as it was. Any other attempt may have made a
+                 // repository before it failed: re-read the state so the page keeps its setup
+@@ -289,32 +418,129 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     app.new_project_baseline = Some(baseline);
+ }
+ 
++/// How to get a usable Git when it cannot run (`outdated` is `None`) or is older than 2.26 (the
++/// installed version). On Windows: Git for Windows from its official site, on PATH, then a
++/// restart, with the site as a link that opens only when activated. Elsewhere: the same steps
++/// without the Windows download. Both name the 2.26 floor apart from the operations that need
++/// 2.34.
++fn git_guidance(ui: &mut egui::Ui, outdated: Option<Version>) {
++    let windows = ui.ctx().os() == egui::os::OperatingSystem::Windows;
++    let install = match (outdated, windows) {
++        (None, true) => crate::i18n::tr("ui.work_items_baseline_install_windows").to_owned(),
++        (None, false) => crate::i18n::tr("ui.work_items_baseline_install").to_owned(),
++        (Some(version), true) => {
++            crate::i18n::format("ui.work_items_baseline_git_outdated_windows", &[("version", &version.to_string())])
++        }
++        (Some(version), false) => crate::i18n::format("ui.work_items_baseline_git_outdated", &[("version", &version.to_string())]),
++    };
++    ui_kit::text(ui, &install, ui_kit::Text::Report("baseline_install", true));
++    if windows {
++        let t = crate::theme::Tokens::get();
++        let label = crate::i18n::tr("ui.work_items_baseline_install_link");
++        // egui opens the address only on a click or keyboard activation of this link.
++        let response = ui
++            .hyperlink_to(egui::RichText::new(label).size(t.font_label), GIT_FOR_WINDOWS_URL)
++            .backing_on_hover_text(GIT_FOR_WINDOWS_URL);
++        crate::scenario::publish_target("dialog:baseline:git_for_windows", response.rect);
++    }
++    let versions = crate::i18n::tr("ui.work_items_baseline_git_versions");
++    ui_kit::text(ui, versions, ui_kit::Text::Note("baseline_git_versions"));
++}
++
++/// The raw diagnostics, collapsed until the person opens them, with a Copy action for the exact
++/// text. Shared by the New Project window and this step; `key` names the scenario targets
++/// (`dialog:<key>:details`, `…:details_text`, `…:copy_details`).
++pub(crate) fn technical_details(ui: &mut egui::Ui, key: &str, open: &mut bool, raw: &str) {
++    let label = crate::i18n::tr("ui.work_items_baseline_details");
++    let toggle = ui_kit::disclosure_label_button(ui, label, *open);
++    crate::scenario::publish_target(&format!("dialog:{key}:details"), toggle.rect);
++    if toggle.clicked() {
++        *open = !*open;
++    }
++    if !*open {
++        return;
++    }
++    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote(&format!("{key}_details_text")));
++    crate::scenario::publish_rect(&format!("dialog:{key}:details_text"), text.rect);
++    let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_copy_details"), ui_kit::Button::Small);
++    crate::scenario::publish_target(&format!("dialog:{key}:copy_details"), copy.rect);
++    if copy.clicked() {
++        ui.ctx().copy_text(raw.to_owned());
++    }
++}
++
+ /// The preview body: what would be created, the exact files and exclusions, and the identity
+-/// fields when Git has none.
+-fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
++/// fields when Git has none. A failure shows its explanation and next action first.
++fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
++    let mut request = None;
++    if let Some(applied) = baseline.applied.clone() {
++        draw_applied(baseline, &applied, ui);
++        return request;
++    }
+     let intro = if baseline.identity_mode {
+         crate::i18n::tr("ui.work_items_baseline_identity_intro")
+     } else {
+         crate::i18n::tr("ui.work_items_baseline_intro")
+     };
+     ui_kit::text(ui, intro, ui_kit::Text::Note("baseline_intro"));
+-    if let Some(error) = &baseline.error {
+-        if baseline.git_missing {
+-            let install = crate::i18n::tr("ui.work_items_baseline_install");
+-            ui_kit::text(ui, install, ui_kit::Text::Report("baseline_install", true));
++    // Each state offers one recovery action: a restart for a missing or old Git (PATH is read
++    // when Intcad starts), Check again for a refused preview, or the readback below after a
++    // confirmation that may have written, also when that readback itself fails.
++    let git_unusable = baseline.git_missing || baseline.outdated_git.is_some();
++    if baseline.git_missing {
++        git_guidance(ui, None);
++    } else if let Some(version) = baseline.outdated_git {
++        git_guidance(ui, Some(version));
++    } else if baseline.error.is_some() {
++        if baseline.readback == Readback::Required {
++            let explanation = crate::i18n::tr("ui.work_items_baseline_readback_failed");
++            ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_error", true));
++        } else {
++            let explanation = crate::i18n::tr("ui.work_items_baseline_preview_failed");
++            ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_error", true));
++            let again = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_check_again"), ui_kit::Button::Normal);
++            crate::scenario::publish_target("dialog:baseline:check_again", again.rect);
++            if again.clicked() {
++                request = Some(Request::Reload);
++            }
+         }
+-        ui_kit::text(ui, error, ui_kit::Text::Report("baseline_error", true));
+     }
+-    if let Some(error) = &baseline.confirm_error {
++    if baseline.confirm_error.is_some() {
+         // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
+         // of a long baseline list is out of view, and a person who pressed Confirm must see why
+-        // nothing happened. A fresh failure scrolls this first line into view.
+-        let response = ui_kit::text(ui, error, ui_kit::Text::Report("baseline_confirm_error", true));
+-        if baseline.scroll_to_confirm_error {
+-            response.scroll_to_me(Some(egui::Align::TOP));
+-            baseline.scroll_to_confirm_error = false;
++        // nothing happened. A fresh failure opens the body at its first line (`scroll_to_top`).
++        let finished = if baseline.identity_mode {
++            "ui.work_items_baseline_identity_finished"
++        } else {
++            "ui.work_items_baseline_confirm_finished"
++        };
++        let (explanation, alert) = match baseline.readback {
++            Readback::Required => (crate::i18n::tr("ui.work_items_baseline_confirm_interrupted"), true),
++            Readback::Done if baseline.finished_after_readback() => (crate::i18n::tr(finished), false),
++            Readback::Done => (crate::i18n::tr("ui.work_items_baseline_confirm_read_back"), false),
++            Readback::NotNeeded => (crate::i18n::tr("ui.work_items_baseline_confirm_refused"), true),
++        };
++        ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
++        if baseline.readback == Readback::Required && !git_unusable {
++            let read = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_readback"), ui_kit::Button::Normal);
++            crate::scenario::publish_target("dialog:baseline:readback", read.rect);
++            if read.clicked() {
++                request = Some(Request::Reload);
++            }
+         }
+     }
++    let raw: Vec<&str> = [baseline.error.as_deref(), baseline.confirm_error.as_deref()].into_iter().flatten().collect();
++    if !raw.is_empty() {
++        technical_details(ui, "baseline", &mut baseline.details_open, &raw.join("\n"));
++    }
++    // The preview names the folder only when it can be read; a failure still says which folder
++    // the step keeps.
++    if baseline.error.is_some() || baseline.readback == Readback::Required {
++        let folder = baseline.root.display().to_string();
++        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_folder"), |ui| {
++            ui_kit::text(ui, &folder, ui_kit::Text::MonoNote("baseline_folder"));
++        });
++    }
+     if baseline.identity_mode
+         && baseline.plan.as_ref().is_some_and(|plan| plan.create_repository)
+     {
+@@ -338,7 +564,10 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
+             let _ = ui_kit::text_field(ui, &mut baseline.email, "");
+         });
+     }
++    // After a failure that may have written, the preview describes the project as it was before
++    // the attempt: it stays hidden until the readback replaces it.
+     if !baseline.identity_mode
++        && baseline.readback != Readback::Required
+         && let Some(plan) = &baseline.plan
+     {
+         let repository = if plan.create_repository {
+@@ -389,21 +618,36 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) {
+             }
+         }
+     }
+-    if let Some(applied) = &baseline.applied {
+-        if applied.identity_saved {
+-            ui_kit::text(
+-                ui,
+-                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
+-                ui_kit::Text::Report("baseline_identity_applied", false),
+-            );
++    request
++}
++
++/// The result of a confirmation, shown instead of the preview: the plan was written in the future
++/// tense and is done now. Ready, the repository, the branch and the commit come first, so a
++/// 1024x720 window shows them without scrolling.
++fn draw_applied(baseline: &Baseline, applied: &Applied, ui: &mut egui::Ui) {
++    if applied.identity_saved {
++        ui_kit::text(
++            ui,
++            crate::i18n::tr("ui.work_items_baseline_identity_applied"),
++            ui_kit::Text::Report("baseline_identity_applied", false),
++        );
++        return;
++    }
++    ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
++    if let Some(plan) = &baseline.plan {
++        let repository = if plan.create_repository {
++            crate::i18n::format("ui.work_items_baseline_repository_created", &[("root", &plan.root.display().to_string())])
+         } else {
+-            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
+-                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
+-            });
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
+-                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
+-            });
+-        }
++            crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
++        };
++        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
++            ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
++        });
+     }
++    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
++        ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
++    });
++    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
++        ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
++    });
+ }
+diff --git a/desktop/crates/ui-egui/src/ui_kit/panel.rs b/desktop/crates/ui-egui/src/ui_kit/panel.rs
+index 5873059b..80abc0a4 100644
+--- a/desktop/crates/ui-egui/src/ui_kit/panel.rs
++++ b/desktop/crates/ui-egui/src/ui_kit/panel.rs
+@@ -959,6 +959,7 @@ pub struct Window<'a> {
+     page_chrome: bool,
+     left_slot: bool,
+     page_header_in_titlebar: bool,
++    body_to_top: bool,
+ }
+ 
+ impl<'a> Window<'a> {
+@@ -985,9 +986,18 @@ impl<'a> Window<'a> {
+             page_chrome: false,
+             left_slot: false,
+             page_header_in_titlebar: false,
++            body_to_top: false,
+         }
+     }
+ 
++    /// Show the scrolling body from its first line this frame. The body keeps its scroll offset
++    /// under the window's ID, so a new step drawn in the same window would otherwise open where
++    /// the last one was scrolled to.
++    pub(crate) fn body_to_top(mut self, yes: bool) -> Self {
++        self.body_to_top = yes;
++        self
++    }
++
+     /// Pin the card at `align` of the screen, `offset` away (it then no longer moves).
+     pub(crate) fn anchor(mut self, align: egui::Align2, offset: egui::Vec2) -> Self {
+         self.anchor = Some((align, offset));
+@@ -1107,12 +1117,13 @@ impl<'a> Window<'a> {
+                     // Offer the body all the room the screen leaves, not just the height the card
+                     // had last frame: a card first laid out on a tiny page (a browser canvas not
+                     // sized yet) would otherwise keep a body of no height, its buttons hidden (#9472).
+-                    egui::ScrollArea::vertical()
++                    let area = egui::ScrollArea::vertical()
+                         .id_salt("window_body")
+                         .max_height(height)
+                         .min_scrolled_height(height)
+-                        .auto_shrink([false, true])
+-                        .show(ui, body);
++                        .auto_shrink([false, true]);
++                    let area = if self.body_to_top { area.vertical_scroll_offset(0.0) } else { area };
++                    area.show(ui, body);
+                 } else {
+                     body(ui);
+                 }

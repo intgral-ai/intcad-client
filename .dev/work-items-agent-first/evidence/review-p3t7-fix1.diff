@@ -1,0 +1,1157 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 94a1ac8f..ade84d70 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	be1cabadc7b2cd916d5c539288c57f0be167127f81171adee3f8bc9d990fdb7e	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	76c7ad7569ba0e1be1601e7e1e74836b7c81328e7627eeb6e35a732f448f91b8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	dd9ab7e9e1e940757009a1cf1151756ab195d7b4f8079541949b95c43db58337	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,8 +636,8 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	6c63814a4e8c8bc1630e6601a50f69dd0a2929ef17bb1369b7a44a33fdb0ef61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-crates/ui-egui/src/tickets/goal.rs	-	9dd87caeb2975a82f16671f519c24351d908f0c9680b6c4f6070db6bd57e315c	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	72550222a6ca81e33ee2281220cefaf25483fe9ba0971e93cef8064dac6bd79f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets/goal.rs	-	7519dd2399fff49b6b0b2f7f1645a39467ea8f23d5d3781c20826d5a69004a5f	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,7 +1241,7 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	fc416bb24b2f591a648562e7ef3753fee9a90e8718ad5e530b8d70e1f0077f6d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	71eee0c5fc0547518a98e6e54b215018ef8f86e878ff9b7565c9fdef21050a71	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	320c4e6164c1590a349692718b511e19cea0fa34913f23ac725ea02f7dfd45fc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	e64e806abbd0aeff1592b13121f5dd4a1fe19781862aae9a3bc569a1a1fd64ed	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	c32be26587707de47675064e0032081c5b82c0eec349b77448718e679a2782c6	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 11f4999b..7cd406ae 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -185,6 +185,69 @@ fn panel_accept_delivery_records_only_the_action_the_person_chose() {
+     }
+ }
+ 
++#[test]
++fn panel_accept_delivery_is_the_only_goal_publication() {
++    let mut fixture = acceptance_goal();
++    let main = fixture.git.resolve("main").unwrap();
++    let confirm = prepare_formal_comparison(&mut fixture, DELIVERY_REF);
++    let result = fixture.send(confirm);
++    assert!(result.is_err(), "panel_accept_delivery: a goal comparison may not publish");
++    assert_eq!(fixture.git.resolve("main").unwrap(), main);
++}
++
++#[test]
++fn panel_accept_delivery_review_cannot_freeze_after_account_change() {
++    let mut fixture = acceptance_goal();
++    let before = fixture.git.refs(&["refs/intcad/candidates"]).unwrap();
++    let release = ui::tickets::test_stall_next_tickets_worker(&mut fixture.app);
++    let request = fixture.request("accept_review", "parked-acceptance");
++    fixture.send(request).unwrap();
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
++    release.send(()).unwrap();
++    fixture.settle();
++    assert_eq!(fixture.git.refs(&["refs/intcad/candidates"]).unwrap(), before,
++        "panel_accept_delivery: a revoked writer must not freeze a candidate");
++}
++
++#[test]
++fn panel_accept_delivery_later_refuses_dirty_destination() {
++    let mut fixture = acceptance_goal();
++    let request = fixture.request("accept_review", "acceptance");
++    fixture.send(request).unwrap();
++    fixture.settle();
++    let reply = fixture.state()["workItemsGoal"].clone();
++    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
++    std::fs::write(fixture.root.join("Box.sc"), b"saved but unrecorded").unwrap();
++    let mut accept = fixture.request("accept_deliver", "accept-later-dirty");
++    accept["type"] = json!("ticket_work_items_accept_later");
++    accept["review"] = reply["review"]["id"].clone();
++    accept["checked"] = json!([]);
++    fixture.send(accept).unwrap();
++    fixture.settle_publication();
++    assert_eq!(fixture.git.resolve(GOAL_REF).unwrap(), fixture.tip,
++        "panel_accept_delivery: accepting for later must not close against unrecorded changes");
++}
++
++#[test]
++fn panel_accept_delivery_decline_projects_the_recorded_return() {
++    let mut fixture = acceptance_goal();
++    let request = fixture.request("accept_review", "acceptance");
++    fixture.send(request).unwrap();
++    fixture.settle();
++    let reply = fixture.state()["workItemsGoal"].clone();
++    let mut accept = fixture.request("accept_deliver", "return-review");
++    accept["type"] = json!("ticket_work_items_accept_decline");
++    accept["review"] = reply["review"]["id"].clone();
++    accept["reason"] = json!("The mounting edge needs another pass");
++    fixture.send(accept).unwrap();
++    fixture.settle_publication();
++    let inbox = fixture.inbox(|inbox| {
++        inbox["goals"][0]["seen"].as_str().is_some_and(|seen| Some(seen) != reply["tip"].as_str())
++    });
++    assert_eq!(inbox["goals"][0]["outcome"]["kind"], "returned",
++        "panel_accept_delivery: a recorded return must replace the review offer");
++}
++
+ fn acceptance_goal() -> Goal {
+     let mut fixture = Goal::bare();
+     let mut goal = Item::new("goal".into(), "goal", "Finish the box".into());
+@@ -3475,6 +3538,26 @@ fn deliver_checked_out_change(fixture: &mut Goal) -> (String, String, Vec<u8>, V
+ }
+ 
+ fn prepare_notice_comparison(fixture: &mut Goal, target: &str) -> Value {
++    use_non_goal_delivery_item(fixture);
++    prepare_formal_comparison(fixture, target)
++}
++
++fn use_non_goal_delivery_item(fixture: &mut Goal) {
++    // Exercise the foundation comparison writer with a non-goal Work Item.
++    let tip = fixture.git.resolve(GOAL_REF).unwrap();
++    let path = Item::path("goal");
++    let mut item = format::parse_item(&fixture.git.blob(&tip, &path).unwrap().unwrap()).unwrap();
++    if item.kind == "ticket" { return; }
++    item.kind = "ticket".into();
++    item.links.clear();
++    item.extra.clear();
++    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(format::item_bytes(&item).unwrap()))]).unwrap();
++    let commit = fixture.git.commit_object(&tree, &[tip.clone()], "Use a ticket for the comparison fixture").unwrap();
++    fixture.git.text(&["update-ref", GOAL_REF, &commit, &tip]).unwrap();
++    fixture.tip = commit;
++}
++
++fn prepare_formal_comparison(fixture: &mut Goal, target: &str) -> Value {
+     open_goal_page(fixture);
+     let state = fixture.state();
+     let context = state["workItemsContext"].as_str().unwrap().to_string();
+@@ -4515,6 +4598,7 @@ fn tickets_page_detail_lists_each_local_delivery_target_and_opens_the_exact_one(
+ #[test]
+ fn tickets_delivery_removing_the_open_design_closes_its_tab() {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+@@ -5401,6 +5485,7 @@ fn tickets_delivery_and_undo_refuse_unsaved_edits_in_the_checked_out_target() {
+ #[test]
+ fn a_failed_delivery_rescans_recovery_without_refresh() {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+@@ -5431,6 +5516,7 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
+ #[test]
+ fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+@@ -5469,6 +5555,7 @@ fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
+ #[test]
+ fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+@@ -6124,6 +6211,7 @@ fn an_unverified_notice_and_its_hold_outlive_a_newer_delivery() {
+ 
+     const OTHER_TARGET: &str = "refs/heads/release";
+     let mut fixture = Goal::with_branches(&["release"]);
++    use_non_goal_delivery_item(&mut fixture);
+     fixture.app.preferences.language = "en".into();
+     // The checkout already contains this item independently of the delivery. Undoing the
+     // delivery reverses its design change; it does not delete the item from the target.
+@@ -7086,6 +7174,7 @@ fn stale_goal_history_reply_is_a_read_for_the_saved_changes_banner() {
+ #[test]
+ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+@@ -7124,6 +7213,7 @@ fn a_write_admission_for_root_a_is_not_consumed_by_a_scan_of_root_b() {
+ 
+ fn failed_delivery_with_journal() -> Goal {
+     let mut goal = Goal::with_branches(&[]);
++    use_non_goal_delivery_item(&mut goal);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index 5b388abf..cbf43012 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -39,6 +39,8 @@
+     "ui.work_items_accept_manual_checks": "To be checked by you",
+     "ui.work_items_accept_main": "Main design",
+     "ui.work_items_accept_redirected": "Alternate design",
++    "ui.work_items_accept_destination_ambiguous": "The app cannot tell these copies apart by design or saved version. Choose a destination you can identify.",
++    "ui.work_items_accept_feedback_recorded": "Your reason was recorded.",
+     "ui.work_items_accept_update": "This version will update: {design}.",
+     "ui.work_items_accept_blocked": "Resolve the outstanding checks and decisions before accepting.",
+     "ui.work_items_accept_reason": "What still needs work?",
+@@ -166,6 +168,8 @@
+     "ui.work_items_accept_manual_checks": "需要你检查的",
+     "ui.work_items_accept_main": "主设计",
+     "ui.work_items_accept_redirected": "其他设计",
++    "ui.work_items_accept_destination_ambiguous": "应用无法根据设计或已保存的版本区分这些副本。请选择可以辨认的交付去向。",
++    "ui.work_items_accept_feedback_recorded": "已记录你的原因。",
+     "ui.work_items_accept_update": "以下设计将更新为这一版：{design}。",
+     "ui.work_items_accept_blocked": "请先处理未完成的检查和决定，再验收。",
+     "ui.work_items_accept_reason": "还有哪些地方需要修改？",
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 28f22a1f..ed954e85 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1466,6 +1466,7 @@ pub fn commit_on_ref_expecting(
+         message,
+         expect_absent,
+         &[],
++        |_| {},
+     )
+ }
+ 
+@@ -1482,6 +1483,7 @@ pub(super) fn commit_on_ref_expecting_held(
+     message: &str,
+     expect_absent: bool,
+     pins: &[(&str, &str)],
++    began: impl FnOnce(&str),
+ ) -> Result<ActionResult, ActionError> {
+     for (path, _) in changes {
+         safe_path(path)?;
+@@ -1545,6 +1547,7 @@ pub(super) fn commit_on_ref_expecting_held(
+         new: commit.clone(),
+         old: base.unwrap_or_else(|| "0".repeat(40)),
+     };
++    began(&commit);
+     let publication = if pins.is_empty() {
+         git.update_ref(&update)
+     } else {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 90f693aa..b4cd4b07 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -319,6 +319,12 @@ fn deliver_with_review_held(
+         });
+     }
+     let frozen = read_review(git, confirm, &target_ref)?;
++    if shown.is_some() && goal_pins.is_none()
++        && (check::read_definition_at(git, &frozen.source, &confirm.item).map_err(delivery_check)?.0.kind == "goal"
++            || check::read_definition_at(git, &frozen.commit, &confirm.item).map_err(delivery_check)?.0.kind == "goal")
++    {
++        return Err(invalid("open the goal's acceptance review to deliver it"));
++    }
+     for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
+         safe_path(&path)?;
+     }
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 75e607f0..4073a295 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -736,6 +736,12 @@ impl Integration {
+ 
+     /// Freeze a delivery review for one particular item. A generic candidate cannot be delivered.
+     pub fn finish_review(&mut self, item: Option<&str>, actor: &Actor, message: &str) -> Result<Candidate, IntegrationError> {
++        self.finish_review_authorized(item, actor, message, || true)
++    }
++
++    pub(super) fn finish_review_authorized(
++        &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
++    ) -> Result<Candidate, IntegrationError> {
+         super::policy::authorize(actor, &super::policy::Change::Integrate)
+             .map_err(|refusal| IntegrationError::Invalid(refusal.to_string()))?;
+         self.bind_review_item(item)?;
+@@ -787,6 +793,12 @@ impl Integration {
+         self.git.require_identity()?;
+         let message = super::actor::attributed_message(message, actor)
+             .map_err(|error| IntegrationError::Invalid(error.into()))?;
++        if !authorized() {
++            return Err(IntegrationError::Refused {
++                reason: super::RefusalReason::SignIn,
++                message: "sign in again before preparing this delivery review".into(),
++            });
++        }
+         let commit = self.git.commit_object(&tree, &parents, &message)?;
+         let review = format::new_id();
+         let candidate_ref = format!("refs/intcad/candidates/{review}");
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 801e03dd..30cbba74 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -26,8 +26,8 @@ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, Comparison
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+ pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
+ pub use super::panel_goal::read_goal_history_for_tip;
+-pub use super::panel_goal::inbox_closures;
+-pub use super::panel_goal::AcceptanceReview;
++pub use super::panel_goal::inbox_goal_outcomes;
++pub use super::panel_goal::{AcceptanceReview, DeliveryDestination};
+ pub use super::panel_history_change::{
+     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 029d691d..e89ef354 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -33,7 +33,7 @@ pub struct AcceptanceReview {
+     pub tip: String,
+     pub title: String,
+     pub design_name: Option<String>,
+-    pub main_destination: bool,
++    pub destination: DeliveryDestination,
+     pub destination_tip: String,
+     pub can_accept: bool,
+     pub picture: Option<String>,
+@@ -45,9 +45,12 @@ pub struct AcceptanceReview {
+ }
+ 
+ #[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
+ pub struct AcceptanceRow {
+     id: String,
+     title: String,
++    description: String,
++    source_quote: Option<String>,
+     verdict: Value,
+     manual: bool,
+     measured: Option<f64>,
+@@ -55,8 +58,32 @@ pub struct AcceptanceRow {
+     units: Option<String>,
+ }
+ 
++/// Names and recorded version information for the destination, independent of the goal's model.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryDestination {
++    pub main: bool,
++    pub design_name: Option<String>,
++    pub updated_at: Option<String>,
++    pub updated_by: Option<String>,
++}
++
++impl DeliveryDestination {
++    pub fn read(git: &Git, reference: &str, tip: &str, main: Option<&str>) -> Self {
++        let main = main == Some(reference);
++        let design_name = super::contribution::primary_design(git, tip).ok().as_deref()
++            .and_then(|path| Path::new(path).file_stem()).and_then(|name| name.to_str()).map(str::to_owned);
++        let version = (!main).then(|| git.text(&["log", "-1", "--format=%cI%x09%an", tip]).ok()).flatten();
++        let (updated_at, updated_by) = version.as_deref().and_then(|text| text.split_once('\t'))
++            .map_or((None, None), |(time, author)| (Some(time.to_owned()), Some(author.to_owned())));
++        Self { main, design_name, updated_at, updated_by }
++    }
++}
++
+ impl AcceptanceReview {
+-    pub fn open(root: &Path, actor: Actor, item: &str, tip: &str) -> Result<Self, super::PageError> {
++    pub fn open(
++        root: &Path, actor: Actor, item: &str, tip: &str, authorized: impl Fn() -> bool,
++    ) -> Result<Self, super::PageError> {
+         use super::panel::ComparisonFailure;
+         policy::authorize(&actor, &Change::LegacyDeliver)
+             .map_err(|error| super::PageError::refused(super::RefusalReason::PersonOnly, error.to_string()))?;
+@@ -74,10 +101,13 @@ impl AcceptanceReview {
+             .ok_or_else(|| super::PageError::refused(super::RefusalReason::SelectItem, "choose a delivery destination first"))?;
+         let target_tip = git.ref_target(target).map_err(|error| check_error(error.into()))?
+             .ok_or_else(|| super::PageError::refused(super::RefusalReason::CheckoutChanged, "the delivery destination moved"))?;
++        if !authorized() {
++            return Err(super::PageError::refused(super::RefusalReason::SignIn, "sign in again before preparing this delivery review"));
++        }
+         let integration_error = |error| ComparisonFailure::from_integration_read(error).error;
+         let mut integration = super::Integration::start_pinned(root, (&source, tip), (target, &target_tip))
+             .map_err(integration_error)?;
+-        let candidate = integration.finish_review(Some(item), &actor, "Work Items: review goal for acceptance")
++        let candidate = integration.finish_review_authorized(Some(item), &actor, "Work Items: review goal for acceptance", authorized)
+             .map_err(integration_error)?;
+         drop(integration);
+         let frozen = super::deliver::read_frozen_review(&git, item, &candidate.review)
+@@ -86,11 +116,13 @@ impl AcceptanceReview {
+         let mut rows = Vec::with_capacity(report.requirements.len());
+         let verdicts = gate_event(&report)["requirements"].take();
+         for ((id, verdict, check), row) in report.requirements.iter().zip(verdicts.as_array().expect("gate records requirement rows")) {
+-            let title = git.blob(&frozen.commit, &Item::path(id))
+-                .map_err(|error| check_error(error.into()))?
+-                .and_then(|bytes| format::parse_item(&bytes).ok()).map_or_else(String::new, |item| item.title);
++            let bytes = git.blob(&frozen.commit, &Item::path(id)).map_err(|error| check_error(error.into()))?;
++            let (title, description) = bytes.as_deref().and_then(|bytes| format::parse_item(bytes).ok())
++                .map_or_else(|| (String::new(), String::new()), |item| (item.title, item.description));
++            let source_quote = bytes.as_deref().and_then(|bytes| kinds::requirement(bytes).ok())
++                .and_then(|spec| spec.source).and_then(|source| source.quote);
+             rows.push(AcceptanceRow {
+-                id: id.clone(), title, verdict: row["verdict"].clone(),
++                id: id.clone(), title, description, source_quote, verdict: row["verdict"].clone(),
+                 manual: GateReport::requires_manual_confirmation(verdict, check.as_ref()),
+                 measured: check.as_ref().and_then(|check| check.measured),
+                 extents: check.as_ref().and_then(|check| check.extents_mm),
+@@ -103,9 +135,10 @@ impl AcceptanceReview {
+         });
+         let design_name = spec.design_path.as_deref().and_then(|path| Path::new(path).file_stem())
+             .and_then(|name| name.to_str()).map(str::to_owned);
+-        let main_destination = git.main_worktree_ref().map_err(|error| check_error(error.into()))?.as_deref() == Some(target);
++        let main = git.main_worktree_ref().map_err(|error| check_error(error.into()))?;
++        let destination = DeliveryDestination::read(&git, target, &frozen.target, main.as_deref());
+         Ok(Self { id: candidate.review, item: item.into(), tip: tip.into(), title: definition.title,
+-            design_name, main_destination, destination_tip: frozen.target.clone(),
++            design_name, destination, destination_tip: frozen.target.clone(),
+             can_accept: report.ready_for_human_acceptance(), picture, rows, frozen, actor })
+     }
+ 
+@@ -123,15 +156,27 @@ impl AcceptanceReview {
+ 
+     pub fn accept_later(
+         &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
+-    ) -> Result<GoalClosed, WorkItemsError> {
++    ) -> super::panel::DeliveryChangeOutcome {
+         let admit = std::cell::Cell::new(Some(admit));
+-        close_goal_locked(root, &self.actor, &self.item, &self.id,
+-            || admit.take().expect("acceptance authorizes its writer once")().is_ok(), Some((checked, &self.frozen)))
++        let mut proposed = None;
++        let result = close_goal_locked(root, &self.actor, &self.item, &self.id,
++            || admit.take().expect("acceptance authorizes its writer once")().is_ok(),
++            Some((checked, &self.frozen)), |commit| proposed = Some(commit.to_owned())).map(|closed| closed.commit);
++        self.secondary_outcome(result, proposed)
+     }
+ 
+     pub fn decline(
+         &self, root: &Path, reason: &str, admit: impl FnOnce() -> Result<(), action::ActionError>,
+-    ) -> Result<(), WorkItemsError> {
++    ) -> super::panel::DeliveryChangeOutcome {
++        let mut proposed = None;
++        let result = self.record_return(root, reason, admit, |commit| proposed = Some(commit.to_owned()));
++        self.secondary_outcome(result, proposed)
++    }
++
++    fn record_return(
++        &self, root: &Path, reason: &str, admit: impl FnOnce() -> Result<(), action::ActionError>,
++        began: impl FnOnce(&str),
++    ) -> Result<String, WorkItemsError> {
+         let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+         let lock = Lock::acquire(&git)?;
+         if super::deliver::read_frozen_review(&git, &self.item, &self.id)
+@@ -149,8 +194,23 @@ impl AcceptanceReview {
+         admit().map_err(|_| WorkItemsError::WriterRevoked)?;
+         let candidate = format!("refs/intcad/candidates/{}", self.id);
+         let pins = [(self.frozen.target_ref.as_str(), self.frozen.target.as_str()), (candidate.as_str(), self.frozen.commit.as_str())];
+-        store::commit_reviewed_with_lock(&git, &lock, &self.frozen.source_ref, &self.frozen.source, &changes, &message, &pins)?;
+-        Ok(())
++        let recorded = store::commit_reviewed_with_lock(&git, &lock, &self.frozen.source_ref, &self.frozen.source,
++            &changes, &message, &pins, began)?;
++        Ok(recorded.commit)
++    }
++
++    fn secondary_outcome(
++        &self, result: Result<String, WorkItemsError>, proposed: Option<String>,
++    ) -> super::panel::DeliveryChangeOutcome {
++        use super::panel::DeliveryChangeOutcome;
++        let target = self.frozen.target_ref.clone();
++        match (result, proposed) {
++            (Ok(commit), _) => DeliveryChangeOutcome::Recorded { target, commit, paths: Vec::new() },
++            (Err(error), Some(commit)) => DeliveryChangeOutcome::Uncertain {
++                target, commit, error: super::PageError::interrupted(error.to_string()),
++            },
++            (Err(error), None) => DeliveryChangeOutcome::Refused { error: super::PageError::of_work_items(&error), identity: false },
++        }
+     }
+ }
+ const UNVERIFIED: &str = "reported_unverified";
+@@ -797,7 +857,7 @@ fn closure_claims(
+                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                 std::collections::btree_map::Entry::Vacant(entry) => {
+                     let event = match read_event(git, &mode, entry.key()) {
+-                        Ok(event) if event.kind == CLOSURE => Some(event),
++                        Ok(event) if event.kind == CLOSURE || (inbox && is_review_return(&event)) => Some(event),
+                         Ok(_) => None,
+                         Err(CheckError::Format(_)) if !inbox => None,
+                         Err(error) => return Err(error),
+@@ -1278,12 +1338,13 @@ pub fn close_goal(
+ pub fn close_goal_checked(
+     root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
+ ) -> Result<GoalClosed, WorkItemsError> {
+-    close_goal_locked(root, actor, goal, review, authorized, None)
++    close_goal_locked(root, actor, goal, review, authorized, None, |_| {})
+ }
+ 
+ fn close_goal_locked(
+     root: &Path, actor: &Actor, goal: &str, review: &str, authorized: impl Fn() -> bool,
+     acceptance: Option<(&[String], &super::integrate::FrozenReview)>,
++    began: impl FnOnce(&str),
+ ) -> Result<GoalClosed, WorkItemsError> {
+     format::safe_id(goal)?;
+     let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+@@ -1333,6 +1394,9 @@ fn close_goal_locked(
+             "the goal or its target changed; review it again",
+         ));
+     }
++    if acceptance.is_some() {
++        write_admission(&reads, &reference)?;
++    }
+     let report = gate::evaluate_at(&reads, goal, &frozen.commit, Some(&frozen.source))
+         .map_err(work_item_check_error)?;
+     let recorded_acceptance = acceptance.map(|(checked, _)| {
+@@ -1411,7 +1475,7 @@ fn close_goal_locked(
+         let mut pins: Vec<_> = task_refs_before.iter().filter(|(name, _)| name != &reference)
+             .map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
+         pins.extend([(candidate.as_str(), frozen.commit.as_str()), (&frozen.target_ref, &frozen.target)]);
+-        store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins)?
++        store::commit_reviewed_with_lock(&git, &lock, &reference, &goal_tip, &changes, &message, &pins, began)?
+     } else {
+         store::commit_reviewed_locked(&git, &lock, &reference, &goal_tip, &changes, &message)?
+     };
+@@ -1531,16 +1595,24 @@ pub fn read_closure_evidence(
+ 
+ /// Recorded closures in the captured goal tip's history, in history order. Unlike the
+ /// applicability view, this also reports valid historical closures after a redirect.
+-pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String)>, CheckError> {
++pub fn inbox_goal_outcomes(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, String, bool)>, CheckError> {
+     let mut records = Vec::new();
+     closure_claims(git, tip, item, true, |commit, path, event| {
+-        if event.extra.get("review").is_some_and(Value::is_object) {
++        if is_review_return(&event) {
++            // A new design revision supersedes the returned review. A merge that
++            // only carried the comment did not make a new return.
++            if commit == tip && let [parent] = check::raw_commit_parents(git, commit)?.as_slice()
++                && git.tree_entry(parent, path)?.is_none()
++            {
++                records.push((commit.into(), event.actor, true));
++            }
++        } else if event.extra.get("review").is_some_and(Value::is_object) {
+             if let Some(closure) = read_closure(git, tip, item, commit, path, event, true)? {
+-                records.push((closure.commit, closure.actor));
++                records.push((closure.commit, closure.actor, false));
+             }
+         } else if let Some(closure) = read_gated_closure(git, item, commit, path, event)? {
+             match closure.status {
+-                ClosureEvidenceStatus::Verified => records.push((closure.commit, closure.actor)),
++                ClosureEvidenceStatus::Verified => records.push((closure.commit, closure.actor, false)),
+                 ClosureEvidenceStatus::Malformed(reason) => return Err(CheckError::Format(reason)),
+                 ClosureEvidenceStatus::Stale(_) => {}
+             }
+@@ -1550,6 +1622,11 @@ pub fn inbox_closures(git: &Git, item: &str, tip: &str) -> Result<Vec<(String, S
+     Ok(records)
+ }
+ 
++fn is_review_return(event: &Event) -> bool {
++    event.kind == "comment" && event.text.as_deref().is_some_and(|text| !text.trim().is_empty())
++        && event.extra.get("acceptance_review").and_then(Value::as_str).is_some_and(|review| format::safe_id(review).is_ok())
++}
++
+ fn read_gated_closure(
+     git: &Git,
+     item: &str,
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index ff9b7d00..3b340d73 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -1053,7 +1053,7 @@ impl WorkItems {
+         }
+         let result = if let Some(lock) = held.as_ref() {
+             let pins: Vec<_> = pins.iter().map(|(name, tip)| (name.as_str(), tip.as_str())).collect();
+-            action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins)?
++            action::commit_on_ref_expecting_held(&self.git, lock, &ref_name, Some(&base), None, &changes, &message, true, &pins, |_| {})?
+         } else {
+             action::commit_on_ref(&self.git, &ref_name, Some(&base), &changes, &message, true)?
+         };
+@@ -2634,7 +2634,7 @@ fn commit_reviewed_pinned(
+             distinct.insert(reference, expected);
+         }
+     }
+-    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>())
++    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>(), |_| {})
+ }
+ 
+ /// The same reviewed-tip commit while the caller already holds the project writer lock.
+@@ -2646,12 +2646,14 @@ pub(super) fn commit_reviewed_locked(
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+ ) -> Result<Commit, StoreError> {
+-    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[])
++    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[], |_| {})
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub(super) fn commit_reviewed_with_lock(
+     git: &Git, lock: &super::lock::Lock, ref_name: &str, reviewed_tip: &str,
+     changes: &[(String, Option<Vec<u8>>)], message: &str, pins: &[(&str, &str)],
++    began: impl FnOnce(&str),
+ ) -> Result<Commit, StoreError> {
+     let result = match action::commit_on_ref_expecting_held(
+         git,
+@@ -2663,6 +2665,7 @@ pub(super) fn commit_reviewed_with_lock(
+         message,
+         false,
+         pins,
++        began,
+     ) {
+         Ok(result) => result,
+         Err(ActionError::RefMoved {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index a20106ae..03485dd7 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -4786,6 +4786,8 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsAcceptManualChecks", "ui.work_items_accept_manual_checks"),
+         ("workItemsAcceptMain", "ui.work_items_accept_main"),
+         ("workItemsAcceptRedirected", "ui.work_items_accept_redirected"),
++        ("workItemsAcceptDestinationAmbiguous", "ui.work_items_accept_destination_ambiguous"),
++        ("workItemsAcceptFeedbackRecorded", "ui.work_items_accept_feedback_recorded"),
+         ("workItemsAcceptUpdate", "ui.work_items_accept_update"),
+         ("workItemsAcceptBlocked", "ui.work_items_accept_blocked"),
+         ("workItemsAcceptReason", "ui.work_items_accept_reason"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 226f9d70..6c99a79c 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -1070,7 +1070,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+     } else {
+         None
+     };
+-    let writer = if matches!(operation, Confirm | DeliveryConfirm) { app.account.record_writer() } else { None };
++    let writer = if matches!(operation, Confirm | DeliveryConfirm | AcceptReview) { app.account.record_writer() } else { None };
+     let state = &mut app.tickets;
+     let request = Request {
+         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
+@@ -1130,7 +1130,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+             let (item, tip) = (request.item.clone(), request.tip.clone());
+             dismiss(state);
+             spawn(state, request, WorkerPhase::Read, ctx, move || {
+-                Completion::AcceptanceReview(AcceptanceReview::open(&root, actor, &item, &tip).map(Box::new))
++                Completion::AcceptanceReview(AcceptanceReview::open(&root, actor, &item, &tip,
++                    || writer.as_ref().is_some_and(crate::account::RecordWriter::may_start)).map(Box::new))
+             });
+             return Ok(());
+         }
+@@ -1254,7 +1255,7 @@ fn publish_acceptance(app: &mut SolveApp, ctx: &egui::Context, request: Request,
+         .or_else(|| app.tickets.work_items.require_delivery_target_unheld(&target).err())
+         .or_else(|| app.tickets.work_items_goal.delivery_holds.contains_key(&(root.clone(), target.clone()))
+             .then(|| PageError::interrupted("the destination already has an unverified delivery")))
+-        .or_else(|| if request.operation == Operation::AcceptDeliver {
++        .or_else(|| if matches!(request.operation, Operation::AcceptDeliver | Operation::AcceptLater) {
+             super::session_update_blocker_error(app, root.as_path(), &target)
+         } else {
+             super::work_items_record::save_or_edit_busy(app, root.as_path())
+@@ -1292,17 +1293,10 @@ fn publish_acceptance(app: &mut SolveApp, ctx: &egui::Context, request: Request,
+             let (outcome, receipt) = review.publish(&path, &checked, check);
+             return Completion::AcceptancePublish(outcome, receipt, None);
+         }
+-        let result = if let Some(reason) = reason {
+-            review.decline(&path, &reason, check).map(|()| String::new())
++        let outcome = if let Some(reason) = reason {
++            review.decline(&path, &reason, check)
+         } else {
+-            review.accept_later(&path, &checked, check).map(|closed| closed.commit)
+-        };
+-        let outcome = match result {
+-            Ok(commit) => DeliveryChangeOutcome::Recorded { target, commit, paths: Vec::new() },
+-            Err(error) => DeliveryChangeOutcome::Refused {
+-                error: PageError::of_work_items(&error),
+-                identity: false,
+-            },
++            review.accept_later(&path, &checked, check)
+         };
+         Completion::AcceptancePublish(outcome, String::new(), hand_back)
+     }, unavailable, notice);
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 6134c18f..dc741763 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -87,7 +87,7 @@ pub struct TaskProgress {
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+ pub struct DeliveryTarget {
+     pub name: String,
+-    pub main: bool,
++    pub destination: panel::DeliveryDestination,
+     #[serde(skip)]
+     reference: String,
+     tip: String,
+@@ -140,7 +140,7 @@ pub struct RecordedOutcome {
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+-pub enum OutcomeKind { Closed, Delivered, Undone }
++pub enum OutcomeKind { Closed, Delivered, Undone, Returned }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -365,6 +365,7 @@ fn request_words() -> BTreeMap<&'static str, String> {
+         ("target", "ui.work_items_goal_choose_destination"),
+         ("workItemsAcceptMain", "ui.work_items_accept_main"),
+         ("workItemsAcceptRedirected", "ui.work_items_accept_redirected"),
++        ("workItemsAcceptDestinationAmbiguous", "ui.work_items_accept_destination_ambiguous"),
+         ("open", "ui.work_items_inbox_open"),
+         ("edited", "ui.work_items_inbox_edited"),
+         ("automatic", "ui.work_items_inbox_automatic"),
+@@ -589,25 +590,25 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+     };
+     let mut limited = inventory_limited || destinations_limited;
+     let main = git.main_worktree_ref()?;
+-    let targets: Vec<_> = branches.into_iter()
+-        .filter(|(reference, _)| kinds::valid_delivery_target(reference))
+-        .map(|(reference, tip)| DeliveryTarget {
+-            main: main.as_deref() == Some(reference.as_str()),
+-            name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
+-        }).collect();
++    let branches: Vec<_> = branches.into_iter()
++        .filter(|(reference, _)| kinds::valid_delivery_target(reference)).collect();
+     let items: BTreeMap<_, _> = tasks.iter().map(|task| (task.id.as_str(), task)).collect();
+     let mut history = BTreeMap::new();
+     let mut incomplete_history = BTreeSet::new();
+-    for target in &targets {
+-        if history.contains_key(&target.tip) || incomplete_history.contains(&target.tip) { continue; }
+-        match deliver::inbox_history_items(git, &target.tip) {
+-            Ok(ids) => { history.insert(target.tip.clone(), ids); }
++    for (_, tip) in &branches {
++        if history.contains_key(tip) || incomplete_history.contains(tip) { continue; }
++        match deliver::inbox_history_items(git, tip) {
++            Ok(ids) => { history.insert(tip.clone(), ids); }
+             Err(error) => {
+-                incomplete_history.insert(target.tip.clone());
++                incomplete_history.insert(tip.clone());
+                 limited |= matches!(error, deliver::DeliveryError::Git(GitError::ReadLimited));
+             }
+         }
+     }
++    let targets: Vec<_> = branches.into_iter().map(|(reference, tip)| DeliveryTarget {
++        destination: panel::DeliveryDestination::read(git, &reference, &tip, main.as_deref()),
++        name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
++    }).collect();
+     let mut waivers = Vec::new();
+     let mut incomplete_waivers = BTreeSet::new();
+     for (decision, result) in gate::waiver_reads(git, &tasks) {
+@@ -844,8 +845,12 @@ fn recorded_outcome(
+     git: &Git, goal: &str, tip: &str, current: Option<&DeliveryTarget>,
+     targets: &[DeliveryTarget], histories: &BTreeMap<String, BTreeSet<String>>,
+ ) -> Result<Option<RecordedOutcome>, CheckError> {
+-    let mut records: Vec<_> = panel::inbox_closures(git, goal, tip)?.into_iter().rev().take(1)
+-        .map(|(commit, actor)| (commit, OutcomeKind::Closed, Some(actor), None)).collect();
++    let mut records: Vec<_> = panel::inbox_goal_outcomes(git, goal, tip)?.into_iter().rev().take(1)
++        .map(|(commit, actor, returned)| if returned {
++            (commit, OutcomeKind::Returned, Some(actor), current.map(|destination| destination.name.clone()))
++        } else {
++            (commit, OutcomeKind::Closed, Some(actor), None)
++        }).collect();
+     for target in targets.iter().filter(|target| histories.get(&target.tip).is_some_and(|items| items.contains(goal))) {
+         let receipt = deliver::latest_receipt_for_tip(git, goal, &target.reference, &target.tip).map_err(|error| match error {
+             deliver::DeliveryError::Git(error) => CheckError::Git(error),
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 7063df9a..d2d6d217 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1550,8 +1550,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2020869,
+-      "sha256": "be1cabadc7b2cd916d5c539288c57f0be167127f81171adee3f8bc9d990fdb7e"
++      "bytes": 2022297,
++      "sha256": "76c7ad7569ba0e1be1601e7e1e74836b7c81328e7627eeb6e35a732f448f91b8"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 98dcbf4a..a974a583 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -520,6 +520,7 @@ export type TicketStringKey =
+   | 'workItemsAcceptAppChecks' | 'workItemsAcceptManualChecks' | 'workItemsAcceptMain'
+   | 'workItemsAcceptRedirected' | 'workItemsAcceptUpdate' | 'workItemsAcceptBlocked' | 'workItemsAcceptReason'
+   | 'workItemsAcceptReturn' | 'workItemsAcceptStopped' | 'workItemsAcceptSent' | 'workItemsAcceptLaterRecorded' | 'workItemsAcceptMenu'
++  | 'workItemsAcceptDestinationAmbiguous' | 'workItemsAcceptFeedbackRecorded'
+   | 'workItemsGoalUndone' | 'workItemsGoalProblem' | 'workItemsGoalReviewReady' | 'workItemsGoalReadyToClose'
+   | 'workItemsGoalFetched' | 'workItemsGoalDestinationMissing' | 'workItemsGoalChooseDestination' | 'workItemsGoalDestinationUnverified'
+   | 'workItemsGoalNoAvailableDestination' | 'workItemsInboxIncomplete'
+@@ -703,7 +704,7 @@ export type WorkItemsRequestWords = Record<
+   'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
+   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
+-  'workItemsAcceptMain' | 'workItemsAcceptRedirected', string>;
++  'workItemsAcceptMain' | 'workItemsAcceptRedirected' | 'workItemsAcceptDestinationAmbiguous', string>;
+ 
+ export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
+   { kind: 'envelope'; design: string; max_mm: [number, number, number] };
+@@ -749,6 +750,10 @@ export type WorkItemsHumanAnswer =
+ 
+ type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
+ 
++export type WorkItemsDestination = {
++  main?: boolean; designName?: string | null; updatedAt?: string | null; updatedBy?: string | null;
++};
++
+ export interface WorkItemsGoalProgress {
+   goal: string;
+   seen?: string;
+@@ -762,7 +767,7 @@ export interface WorkItemsGoalProgress {
+   editingHere?: boolean;
+   legacy?: boolean;
+   readOnly?: boolean;
+-  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | null; allTasksIntegrated: boolean;
++  scanLayout?: { outcome?: 'closed' | 'delivered' | 'undone' | 'returned' | null; allTasksIntegrated: boolean;
+     passed?: number; waived?: number; integrated?: number; assistantClosureReady?: boolean };
+   unknown?: boolean;
+   satisfied: boolean;
+@@ -774,9 +779,9 @@ export interface WorkItemsGoalProgress {
+     source?: { quote?: string } | null;
+   }[];
+   tasks: { item: string; title: string; integrated: boolean }[];
+-  target?: { name: string; tip?: string } | null;
+-  targetChoices?: { name: string; main?: boolean }[];
+-  outcome?: { kind: 'closed' | 'delivered' | 'undone'; actor?: string | null; at?: string | null; destination?: string | null } | null;
++  target?: { name: string; tip?: string; destination?: WorkItemsDestination } | null;
++  targetChoices?: { name: string; main?: boolean; destination?: WorkItemsDestination }[];
++  outcome?: { kind: 'closed' | 'delivered' | 'undone' | 'returned'; actor?: string | null; at?: string | null; destination?: string | null } | null;
+ }
+ 
+ interface WorkItemLocation { reference: string; tip: string; error: WorkItemsError | null }
+@@ -802,8 +807,10 @@ export interface WorkItemsGoalClosure extends Omit<WorkItemsGoalReceipt, 'refere
+ type WorkItemsGoalRequest = { request: string; context: string; item: string; tip: string };
+ export type WorkItemsAcceptanceReview = {
+   id: string; item: string; tip: string; title: string; designName?: string; mainDestination?: boolean;
++  destination?: WorkItemsDestination;
+   destinationTip?: string; picture?: string; canAccept: boolean;
+-  rows: { id: string; title: string; verdict: string; manual: boolean; measured?: number; units?: string; extents?: number[] }[];
++  rows: { id: string; title: string; description?: string; sourceQuote?: string; verdict: string; manual: boolean;
++    measured?: number; units?: string; extents?: number[] }[];
+ };
+ export type WorkItemsGoalReply = WorkItemsGoalRequest & {
+   operation: 'review' | 'confirm' | 'history' | 'accept_review' | 'accept_deliver' | 'accept_later' | 'accept_decline';
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsAcceptance.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsAcceptance.tsx
+index a503e44a..ba22bb75 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsAcceptance.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsAcceptance.tsx
+@@ -4,6 +4,7 @@ import { ask, post } from '../host';
+ import type { TicketsState, WorkItemDefinitionPin, WorkItemsAcceptanceReview } from '../host';
+ import { ErrorNotice } from './ErrorNotice';
+ import { WorkItemsReview } from './WorkItemsReview';
++import { RequirementText } from './WorkItemsRequestCard';
+ import { destinationName, workItemRequestId } from './shared';
+ 
+ type Words = TicketsState['strings'];
+@@ -69,7 +70,7 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }:
+   const measured = review.rows.filter(row => !row.manual);
+   const disabled = moved || blocked;
+   const canAccept = !disabled && review.canAccept && manual.every(row => checked.includes(row.id));
+-  const destination = destinationName(words, review.mainDestination, review.designName);
++  const destination = destinationName(words, review.destination ?? { main: review.mainDestination, designName: review.designName });
+   const verdicts: Record<string, string> = {
+     pass: words.workItemsGoalCheckPass, miss: words.workItemsGoalCheckMiss, waived: words.workItemsGoalCheckWaived,
+     uncovered: words.workItemsGoalCheckUncovered, pending: words.workItemsGoalCheckPending,
+@@ -97,12 +98,15 @@ function AcceptanceChecks({ review, words, moved, blocked, onClose, onSubmit }:
+         </section>
+         <fieldset className="space-y-1" disabled={disabled || declining}>
+           <legend className="font-medium">{words.workItemsAcceptManualChecks}</legend>
+-          {manual.map(row => <label key={row.id} className="flex items-start gap-2">
+-            <input type="checkbox" checked={checked.includes(row.id)} onChange={event => {
+-              setChecked(event.target.checked ? [...checked, row.id] : checked.filter(id => id !== row.id));
+-            }} />
+-            <bdi>{row.title}</bdi>
+-          </label>)}
++          {manual.map(row => <div key={row.id} className="space-y-2 border-b border-border pb-2">
++            <RequirementText description={row.description} quote={row.sourceQuote} descriptionLabel={words.workItemsDescription} />
++            <label className="flex items-start gap-2">
++              <input type="checkbox" checked={checked.includes(row.id)} onChange={event => {
++                setChecked(event.target.checked ? [...checked, row.id] : checked.filter(id => id !== row.id));
++              }} />
++              <bdi>{row.title}</bdi>
++            </label>
++          </div>)}
+         </fieldset>
+         {moved ? <p role="alert">{words.workItemsGoalStale}</p>
+           : !review.canAccept && <p role="status">{words.workItemsAcceptBlocked}</p>}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index afe9af98..bde5449b 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -50,6 +50,8 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
+     ? { kind: 'openAssistant', group: 'active', action: words.workItemsHandoffOpen } as const
+     : { kind: 'progress', group: 'active', action: words.workItemsGoalProgress } as const;
+   if (outcome === 'undone') return { ...stopped, state: words.workItemsGoalUndone, step: 3 };
++  if (outcome === 'returned') return { ...stopped,
++    state: goal.session && goal.assistantAvailable ? words.workItemsAcceptFeedbackRecorded : words.workItemsAcceptStopped, step: 3 };
+   if (outcome === 'closed' || (!goal.session && goal.tasks.length > 0 && integrated
+     && goal.requirements.every(row => row.verdict === 'pass' || row.verdict === 'waived'
+       || (row.confirmed && row.constraint?.kind === 'manual')))) {
+@@ -149,6 +151,7 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction }
+   const outcome = goal.unknown ? null : goal.outcome;
+   const fact = outcome ? {
+     closed: words.workItemsGoalRecordedClosure, delivered: words.workItemsGoalDelivered, undone: words.workItemsGoalUndone,
++    returned: words.workItemsAcceptFeedbackRecorded,
+   }[outcome.kind] : null;
+   const when = outcome?.at ? new Date(outcome.at) : null;
+   const at = when && Number.isFinite(when.valueOf())
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+index 0be1773f..da41d0a0 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { post } from '../host';
+ import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
+-import { destinationName, workItemRequestId } from './shared';
++import { destinationChoices, workItemRequestId } from './shared';
+ 
+ type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string; activation?: string };
+ type Draft = {
+@@ -10,6 +10,18 @@ type Draft = {
+   values: [string, string, string]; largerUnits: boolean;
+ };
+ 
++export function RequirementText({ description, quote, descriptionLabel }: {
++  description?: string | null; quote?: string | null; descriptionLabel: string;
++}) {
++  return <>
++    {description && <dl>
++      <dt className="text-xs font-medium">{descriptionLabel}</dt>
++      <dd className="whitespace-pre-wrap break-words">{description}</dd>
++    </dl>}
++    {quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{quote}</blockquote>}
++  </>;
++}
++
+ /** The shared request list is a projection, including what remains after an answer. */
+ export function WorkItemsRequestCards({ inbox, goal, context, activation }: Props) {
+   const words = inbox.words;
+@@ -92,19 +104,15 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
+       }
+     }
+   }
+-  const targets = goal.targetChoices ?? [];
++  const targets = destinationChoices(words, goal.targetChoices ?? []);
+   const selector = row.kind === 'setTarget';
+   const action = {
+     confirm: words.confirm, carry: words.carry, choose: words.review, setTarget: words.target,
+   }[row.kind];
+   return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
+     <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
+-    {row.description && <dl>
+-      <dt className="text-xs font-medium">{words.description}</dt>
+-      <dd className="whitespace-pre-wrap break-words">{row.description}</dd>
+-    </dl>}
++    <RequirementText description={row.description} quote={row.source?.quote} descriptionLabel={words.description} />
+     {row.edited && <p>{words.edited}</p>}
+-    {row.source?.quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
+     {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
+     {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
+     {designName && <p className="break-words">{words.design}: <bdi>{designName}</bdi></p>}
+@@ -174,11 +182,10 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
+         <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
+             value={selected} onChange={event => { if (enabled) setChoice({ seen: row.seen, value: event.target.value }); }}>
+           <option value="">—</option>
+-          {targets.map((target, index) => <option key={target.name} value={target.name}>
+-            {destinationName(words, target.main, goal.designName, index + 1)}
+-          </option>)}
++          {targets.map(target => <option key={target.name} value={target.name} disabled={target.ambiguous}>{target.label}</option>)}
+         </select>
+       </label>}
++      {selector && targets.some(target => target.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
+       <div className="flex flex-wrap gap-2">
+         <Button size="sm" aria-disabled={row.kind !== 'choose' && (!enabled || (selector && !selected))} onClick={() => {
+           if (row.kind === 'choose') send();
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 26aff887..f1331fd2 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -6,7 +6,7 @@ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+-import { destinationName, fill, workItemRequestId } from './shared';
++import { destinationChoices, destinationName, fill, workItemRequestId } from './shared';
+ import { WorkItemsComparisonView } from './WorkItemsComparisonView';
+ import { WorkItemsHistoryView } from './WorkItemsHistoryView';
+ import { WorkItemsGoalView } from './WorkItemsGoalView';
+@@ -451,7 +451,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+       }} />
+   </div>;
+   if (view.comparison && !editor) return <WorkItemsComparisonView activation={activation} accessNotices={accessNotices} view={view.comparison} checkout={view.checkout} context={context} words={words}
+-    canChoose={canComment && !owned} error={view.comparisonError} identity={view.comparisonIdentity}
++    canChoose={canComment && !owned && !(view.comparison.formalDelivery && detail?.definition?.kind === 'goal')}
++    error={view.comparisonError} identity={view.comparisonIdentity}
+     checkoutPending={view.checkoutPending} checkoutError={view.checkoutError}
+     thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} goalDesign={flowGoal?.designPath} />;
+   if (inHistory) return <WorkItemsHistoryView accessNotices={accessNotices} view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+@@ -472,6 +473,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   const otherGoals = inbox ? items.filter(row => row.kind === 'goal' && !inbox.goals.some(goal => goal.goal === row.id))
+     .map(row => ({ id: row.id, title: row.title, fetched: fetched(row) })) : [];
+   const next = flowGoal && goalNextStep(flowGoal, flowRequest, words);
++  const acceptanceBlocked = goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal?.unknown;
++  const openAcceptance = () => {
++    if (!goalPage || !goalPin || !flowGoal || !canComment || goalReadOnly || acceptanceBlocked) return;
++    const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
++    setAcceptanceRequest(request);
++    post({ type: 'ticket_work_items_goal_accept_review', ...request });
++  };
+   const review = goalItem && goalPage && <WorkItemsGoalView
+     key={`${goalPage}/${goalItem}`} page={goalPage} context={context} item={goalItem} pin={goalPin || undefined}
+     words={words} signedIn={canComment && !goalReadOnly} busy={goalBusy}
+@@ -483,12 +491,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+     if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
+     switch (next.kind) {
+       case 'review': return canComment && !goalReadOnly && goalPage && goalPin && <Button ref={acceptanceButton} size="sm" variant="primary"
+-        disabled={goalBlocks || owned || waiting || refreshing || !!inbox?.refreshing || !!flowGoal.unknown}
+-        onClick={() => {
+-          const request = { page: goalPage, context, item: flowGoal.goal, tip: goalPin.tip, request: workItemRequestId() };
+-          setAcceptanceRequest(request);
+-          post({ type: 'ticket_work_items_goal_accept_review', ...request });
+-        }}>{words.workItemsAcceptReview}</Button>;
++        disabled={acceptanceBlocked} onClick={openAcceptance}>{words.workItemsAcceptReview}</Button>;
+       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
+         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
+       case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
+@@ -854,14 +857,20 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+               <p role="status" className="text-sm">{words.workItemsContributionReading}</p>
+             )}
+             {detail.contributionsError && <ErrorNotice error={detail.contributionsError} words={words} context={context} />}
+-            {canComment && !!detail.deliveryTargets?.length && (
++            {canComment && !goalReadOnly && flowGoal?.target && goalPage && goalPin && next?.kind !== 'result'
++              && !['returned', 'undone'].includes(flowGoal.outcome?.kind ?? flowGoal.scanLayout?.outcome ?? '') && (
++              <Button size="sm" variant="ghost" disabled={acceptanceBlocked} onClick={openAcceptance}>
++                {words.workItemsAcceptReview}
++              </Button>
++            )}
++            {canComment && detail.definition?.kind !== 'goal' && !!detail.deliveryTargets?.length && (
+               <div className="space-y-2 rounded-md border border-border p-2">
+                 <label htmlFor="work-item-delivery-target" className="block text-xs font-medium">{words.workItemsDeliveryTarget}</label>
+                 <select id="work-item-delivery-target" value={deliveryRef} disabled={goalBlocks} onChange={event => setDeliveryRef(event.target.value)}
+                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+                   <option value="">—</option>
+-                  {detail.deliveryTargets.map((branch, index) => (
+-                    <option value={branch.reference} key={branch.reference}>{destinationName(words, branch.reference === mainDeliveryTarget, flowGoal?.designName, index + 1)}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
++                  {detail.deliveryTargets.map(branch => (
++                    <option value={branch.reference} key={branch.reference}>{destinationName(words, { main: branch.reference === mainDeliveryTarget })}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
+                   ))}
+                 </select>
+                 {deliveryTarget && <TechnicalDetails text={`${deliveryTarget.reference}\n${deliveryTarget.tip}`} words={words} />}
+@@ -979,13 +988,13 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
+   const [name, setName] = useState('');
+   const [sending, setSending] = useState(false);
+   const [refused, setRefused] = useState(false);
+-  const choices = goal.targetChoices ?? [];
++  const choices = destinationChoices(words, goal.targetChoices ?? []);
+   const unavailable = blocked || sending || !inbox.loaded || request.answerable === false;
+   const generation = inbox.generation;
+   const seen = request.seen;
+   return <form className="space-y-2 pt-2" onSubmit={event => {
+     event.preventDefault();
+-    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name)) return;
++    if (unavailable || generation == null || !seen || !choices.some(choice => choice.name === name && !choice.ambiguous)) return;
+     setSending(true);
+     setRefused(false);
+     ask({ type: 'ticket_work_items_set_destination', context, generation, goal: goal.goal, seen, name }, ok => {
+@@ -997,8 +1006,9 @@ function MissingDestination({ goal, request, inbox, context, blocked, words }: {
+     <select id="work-item-missing-destination" value={name} disabled={unavailable} onChange={event => setName(event.target.value)}
+       className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+       <option value="">—</option>
+-      {choices.map((choice, index) => <option key={choice.name} value={choice.name}>{destinationName(words, choice.main, goal.designName, index + 1)}</option>)}
++      {choices.map(choice => <option key={choice.name} value={choice.name} disabled={choice.ambiguous}>{choice.label}</option>)}
+     </select>
++    {choices.some(choice => choice.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
+     <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>
+     {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
+       <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}
+diff --git a/desktop/packages/assistant-web/src/tickets/shared.ts b/desktop/packages/assistant-web/src/tickets/shared.ts
+index e1a57851..26757fcc 100644
+--- a/desktop/packages/assistant-web/src/tickets/shared.ts
++++ b/desktop/packages/assistant-web/src/tickets/shared.ts
+@@ -1,16 +1,27 @@
+ // What the tickets view's parts share: the words for a state, dates in the person's own form, a
+ // ticket with its optional fields filled in, the order a person walks the tickets in, and why a
+ // step cannot be taken now. The host and the store decide; this only words and orders.
+-import type { GoalStateName, Ticket, TicketStateName, TicketsState } from '../host';
++import type { GoalStateName, Ticket, TicketStateName, TicketsState, WorkItemsDestination } from '../host';
+ import { GROUPS } from './icons';
+ 
+ export type Words = TicketsState['strings'];
+ 
+-export function destinationName(words: Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>,
+-  main: boolean | undefined, design?: string, position?: number) {
+-  if (main) return words.workItemsAcceptMain;
+-  const label = words.workItemsAcceptRedirected;
+-  return [design, position == null ? label : `${label} ${position}`].filter(Boolean).join(' · ');
++type DestinationWords = Pick<Words, 'workItemsAcceptMain' | 'workItemsAcceptRedirected'>;
++
++export function destinationName(words: DestinationWords, destination: WorkItemsDestination = {}) {
++  const date = destination.updatedAt ? new Date(destination.updatedAt) : null;
++  const updated = date && Number.isFinite(date.valueOf())
++    ? new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(date)
++    : null;
++  return [destination.main ? words.workItemsAcceptMain : words.workItemsAcceptRedirected,
++    destination.designName, updated, destination.updatedBy].filter(Boolean).join(' · ');
++}
++
++export function destinationChoices(words: DestinationWords, targets: { name: string; main?: boolean; destination?: WorkItemsDestination }[]) {
++  const choices = targets.map(target => ({ name: target.name, label: destinationName(words, target.destination ?? { main: target.main }) }));
++  return choices.map(choice => ({
++    ...choice, ambiguous: choices.some(other => other.name !== choice.name && other.label === choice.label),
++  }));
+ }
+ 
+ /** A request stays unique across reloads, including in WebViews without a secure context. */
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-acceptance-review.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-acceptance-review.mjs
+new file mode 100644
+index 00000000..db2855ac
+--- /dev/null
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-acceptance-review.mjs
+@@ -0,0 +1,29 @@
++import assert from 'node:assert/strict';
++import { fixture } from './fixture.mjs';
++
++await fixture(async function reviewShowsTheRequirementAndDestination(page, push, language, words) {
++  const pin = { reference: 'refs/heads/task/goal', tip: 'source' };
++  const goal = { goal: 'goal', seen: pin.tip, title: 'Finish bracket', target: { name: 'hidden', tip: 'destination' },
++    designName: 'Source bracket', requirements: [], tasks: [], outcome: { kind: 'closed' } };
++  const workItems = { context: '1', items: [], detail: {
++    id: 'goal', definition: { id: 'goal', kind: 'goal', title: goal.title }, editTarget: pin, locations: [pin], events: [],
++    deliveryTargets: [{ reference: 'refs/heads/hidden', tip: 'destination' }],
++  }};
++  const state = { workItems, workItemsGoalPage: 'page', workItemsInbox: { loaded: true, goals: [goal], requests: [] } };
++  await push(state);
++  assert.equal(await page.locator('#work-item-delivery-target').count(), 0,
++    'a goal must not offer formal delivery from a comparison');
++  await page.getByRole('button', { name: words.workItemsAcceptReview, exact: true }).first().click();
++  const request = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
++  await push({ ...state, workItemsGoal: { ...request, operation: 'accept_review', status: 'acceptance_ready', review: {
++    id: 'review', item: 'goal', tip: pin.tip, title: goal.title, canAccept: true, designName: 'Source bracket',
++    destination: { designName: 'Release bracket', main: false, updatedAt: '2026-12-13T00:00:00Z', updatedBy: 'Bea' },
++    rows: [{ id: 'manual', title: 'Finish', manual: true, description: 'Check the whole mounting face.', sourceQuote: 'No visible weld marks.' }],
++  }}});
++  const shell = page.locator('[data-work-items-review]');
++  assert.match(await shell.innerText(), /Check the whole mounting face/);
++  assert.match(await shell.innerText(), /No visible weld marks/);
++  assert.match(await shell.innerText(), /Release bracket/);
++  assert.doesNotMatch(await shell.innerText(), /Source bracket|refs\/heads/);
++  assert.equal(await shell.getByRole('button', { name: words.workItemsAcceptDeliver }).isDisabled(), true);
++});
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index 844528ad..7319ef2f 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -200,10 +200,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
+     deliveryTargets: [{ reference: 'refs/heads/main', tip: 'main-tip' }, { reference: 'refs/heads/private-release', tip: 'release-tip' }] } };
+   await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page',
+     workItemsMainDeliveryTarget: 'refs/heads/main' });
+-  const deliveryOptions = page.locator('#work-item-delivery-target option');
+-  const labels = await deliveryOptions.allTextContents();
+-  assert.ok(labels.includes(zh ? '主设计' : 'Main design'));
+-  assert.doesNotMatch(labels.join(' '), /private-release|refs\/heads/);
++  assert.equal(await page.locator('#work-item-delivery-target').count(), 0, 'a goal has no comparison delivery picker');
+   await page.getByRole('button', { name: zh ? '去验收' : 'Review delivery', exact: true }).click();
+   const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
+   await closeReview.focus();

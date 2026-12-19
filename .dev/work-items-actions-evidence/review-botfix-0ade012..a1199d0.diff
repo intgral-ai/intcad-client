@@ -1,0 +1,373 @@
+a1199d0 Refuse tree-only task updates while the branch is checked out
+3f7252f Test task mutations against a checked-out task branch
+e31bd10 Check an edit's seen tip under the writer lock
+1ef732e Test the edit seen-tip check racing the writer lock
+8f08639 Read inspect events from the tip load chose
+11c4471 Test inspect against an item that exists only on a fetched tip
+ desktop/crates/project/src/command/work_items.rs   |  2 +-
+ desktop/crates/project/src/work_items/action.rs    | 36 +++++++-
+ desktop/crates/project/src/work_items/store.rs     | 28 ++++++-
+ .../crates/project/tests/work_items_commands.rs    | 95 ++++++++++++++++++++++
+ desktop/crates/project/tests/work_items_git.rs     | 33 ++++++++
+ 5 files changed, 191 insertions(+), 3 deletions(-)
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index e4dea45..6175ca1 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -131,25 +131,25 @@ fn list(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     )
+ }
+ 
+ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.inspect")?;
+     let id = str_(p, "id").ok_or_else(|| bad("work_item.inspect", "missing `id`"))?;
+     let store =
+         WorkItems::open(&root).map_err(|error| bad("work_item.inspect", error.to_string()))?;
+     let found = store
+         .load(id)
+         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
+     let mut events = store
+-        .events(id)
++        .events_at(id, &found.tip)
+         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
+     for event in &mut events {
+         work_items::check::label_git_check(event);
+     }
+     let discoveries = store
+         .discover()
+         .map_err(|error| bad("work_item.inspect", error.to_string()))?;
+     let tips: Vec<Value> = discoveries
+         .into_iter()
+         .find(|discovery| discovery.id == id)
+         .map(|discovery| {
+             discovery
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index b563cc6..b83bb70 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1170,35 +1170,69 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
+     Ok(())
+ }
+ 
+ /// Commit a tree change on a named ref without touching the work tree or its index. Used for
+ /// item definitions and events on `task/<id>` branches.
+ pub fn commit_on_ref(
+     git: &Git,
+     ref_name: &str,
+     base_for_new: Option<&str>,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+     expect_absent: bool,
++) -> Result<ActionResult, ActionError> {
++    let lock = Lock::acquire(git)?;
++    commit_on_ref_held(
++        git,
++        &lock,
++        ref_name,
++        base_for_new,
++        changes,
++        message,
++        expect_absent,
++    )
++}
++
++/// The same commit while the caller already holds the project writer lock. A caller that
++/// validates a tip before recording checks it under this lock and then passes that same tip as
++/// the expected base, so a concurrent commit cannot be silently replaced.
++pub(super) fn commit_on_ref_held(
++    git: &Git,
++    _lock: &Lock,
++    ref_name: &str,
++    base_for_new: Option<&str>,
++    changes: &[(String, Option<Vec<u8>>)],
++    message: &str,
++    expect_absent: bool,
+ ) -> Result<ActionResult, ActionError> {
+     for (path, _) in changes {
+         safe_path(path)?;
+     }
+-    let _lock = Lock::acquire(git)?;
+     require_no_unfinished_action(git)?;
+     let unsafe_configuration = git.unsafe_configuration()?;
+     if !unsafe_configuration.is_empty() {
+         return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+     }
+     git.require_identity()?;
++    // A tree-only update cannot install bytes into a checkout. Refuse a checked-out branch
++    // rather than leaving its index and work tree behind the ref; an owner in another worktree
++    // is refused exactly as the checked-out publication path refuses it.
++    if ref_name.starts_with("refs/heads/") {
++        if current_ref(git, ref_name) {
++            return Err(ActionError::Verification(format!(
++                "`{ref_name}` is checked out; switch off the task branch before recording Work Items changes"
++            )));
++        }
++        ensure_target_checkout(git, ref_name)?;
++    }
+     let base = git.ref_target(ref_name)?;
+     if expect_absent && let Some(base) = &base {
+         return Err(ActionError::Verification(format!(
+             "the ref `{ref_name}` already exists at {base}"
+         )));
+     }
+     let parent = match (&base, base_for_new) {
+         (Some(base), _) => Some(base.clone()),
+         (None, Some(base)) => Some(git.resolve(base)?),
+         (None, None) => None,
+     };
+     let tree = git.tree_from(parent.as_deref(), changes)?;
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index e273eb1..a47f742 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -818,48 +818,53 @@ impl WorkItems {
+         })
+     }
+ 
+     /// Replace one definition on its task branch, refusing when the caller's seen tip is stale.
+     pub fn edit(
+         &self,
+         item: &Item,
+         seen: Option<&str>,
+         why: Option<&str>,
+     ) -> Result<Commit, StoreError> {
+         item.validate()?;
+         let ref_name = task_ref(&item.id);
++        // The test pause sits where a caller's seen tip is already stale: before the lock.
++        #[cfg(any(test, feature = "test-support"))]
++        test_before_edit_commit();
++        let lock = lock::Lock::acquire(&self.git)?;
+         let Some(tip) = self.git.ref_target(&ref_name)? else {
+             return Err(StoreError::Missing(item.id.clone()));
+         };
+         if let Some(seen) = seen
+             && seen != tip
+         {
+             return Err(StoreError::Conflict {
+                 ref_name,
+                 expected: seen.into(),
+                 found: tip,
+             });
+         }
+         let bytes = format::item_bytes(item)?;
+         let message = match why {
+             Some(why) if !why.trim().is_empty() => format!(
+                 "Work Items: edit {}: {}\n\n{}",
+                 item.id,
+                 item.title,
+                 why.trim()
+             ),
+             _ => format!("Work Items: edit {}: {}\n", item.id, item.title),
+         };
+-        let result = action::commit_on_ref(
++        let result = action::commit_on_ref_held(
+             &self.git,
++            &lock,
+             &ref_name,
+             None,
+             &[(Item::path(&item.id), Some(bytes))],
+             &message,
+             false,
+         )?;
+         Ok(Commit {
+             ref_name,
+             commit: result.commit,
+             tree: result.tree,
+             recorded: result.recorded,
+         })
+@@ -973,12 +978,33 @@ fn init_file(root: &Path, path: &str) -> Result<(BaselineFile, Vec<u8>), StoreEr
+ 
+ fn marker_exists(path: &Path) -> Result<bool, StoreError> {
+     match std::fs::symlink_metadata(path) {
+         Ok(_) => Ok(true),
+         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+         Err(error) => Err(StoreError::Io(format!("could not check `{}`: {error}", path.display()))),
+     }
+ }
+ 
+ fn init_digest(bytes: &[u8]) -> String {
+     format!("{:x}", Sha256::digest(bytes))
+ }
++
++// Host tests: run one closure after a caller supplied a seen tip and before an edit takes the
++// writer lock, so a competing commit can be placed deterministically in the gap.
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    static TEST_BEFORE_EDIT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++#[cfg(any(test, feature = "test-support"))]
++#[cfg_attr(not(test), allow(dead_code))]
++pub fn set_test_before_edit_commit(hook: Box<dyn FnOnce()>) {
++    TEST_BEFORE_EDIT_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn test_before_edit_commit() {
++    if let Some(hook) = TEST_BEFORE_EDIT_COMMIT.with(|slot| slot.borrow_mut().take()) {
++        hook();
++    }
++}
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 11f46b5..e9ca6ed 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -3992,12 +3992,107 @@ fn initialization_command_requires_the_confirmation_from_its_preview() {
+     ).unwrap().unwrap();
+     assert!(result["commit"].is_string());
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn work_items_stay_behind_the_part_tickets_switch() {
+     let (_path, mut session) = project();
+     let host = Host::default();
+     let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
+     assert!(refused.to_string().contains("switched off"), "{refused}");
+ }
++
++#[test]
++fn remote_only_item_inspect_reads_events_from_the_fetched_tip() {
++    let (path, mut session) = project();
++    let host = Host { enabled: true, ..Default::default() };
++    let created = command::execute(
++        &mut session, &host, "work_item.create",
++        &json!({"kind":"ticket","title":"Recorded elsewhere"}),
++    ).unwrap().unwrap();
++    let item = created["item"]["id"].as_str().unwrap().to_string();
++    let recorded = command::execute(
++        &mut session, &host, "work_item.comment",
++        &json!({"id":item, "actor":"alice", "text":"Only the fetched tip holds this."}),
++    ).unwrap().unwrap();
++    let tip = recorded["commit"].as_str().unwrap().to_string();
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let local = format!("refs/heads/task/{item}");
++    let fetched = format!("refs/remotes/origin/task/{item}");
++    git.text(&["update-ref", &fetched, &tip]).unwrap();
++    assert_eq!(git.ref_target(&local).unwrap(), Some(tip.clone()));
++    git.text(&["update-ref", "-d", &local]).unwrap();
++    assert_eq!(git.ref_target(&local).unwrap(), None);
++
++    let inspected = command::execute(
++        &mut session, &host, "work_item.inspect", &json!({"id":item}),
++    ).unwrap().unwrap();
++    assert_eq!(inspected["item"]["id"], item.as_str());
++    let events = inspected["events"].as_array().unwrap();
++    assert_eq!(events.len(), 1);
++    assert_eq!(events[0]["type"], "comment");
++    assert_eq!(events[0]["text"], "Only the fetched tip holds this.");
++    assert_eq!(inspected["tips"][0]["ref"], fetched.as_str());
++    std::fs::remove_dir_all(path).unwrap();
++}
++
++#[test]
++fn task_mutations_refuse_a_checked_out_task_branch() {
++    use intcad_project::work_items::{Git, WorkItems, action};
++
++    let (path, mut session) = project();
++    let host = Host { enabled: true, ..Default::default() };
++    let created = command::execute(
++        &mut session, &host, "work_item.create",
++        &json!({"kind":"ticket","title":"Open elsewhere"}),
++    ).unwrap().unwrap();
++    let item = created["item"]["id"].as_str().unwrap().to_string();
++    let reference = format!("refs/heads/task/{item}");
++    let git = Git::open(&path).unwrap();
++    let tip = git.resolve(&reference).unwrap();
++    let tree = git.commit_tree(&tip).unwrap();
++    git.text(&["checkout", "-q", &format!("task/{item}")]).unwrap();
++    assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), reference);
++    assert!(git.status().unwrap().is_empty());
++
++    let comment = command::execute(
++        &mut session, &host, "work_item.comment",
++        &json!({"id":item, "actor":"alice", "text":"Do not record this while open"}),
++    );
++    let edit = command::execute(
++        &mut session, &host, "work_item.edit",
++        &json!({"id":item, "title":"Changed while open", "seen":tip}),
++    );
++    let check = command::execute(
++        &mut session, &host, "work_item.check",
++        &json!({"item":item, "actor":"alice", "paths":["Bracket.sc"], "result":"manual"}),
++    );
++    for refused in [comment, edit, check] {
++        let error = refused.unwrap().unwrap_err().to_string();
++        assert!(error.contains("checked out"), "{error}");
++        assert!(error.contains("switch off the task branch"), "{error}");
++        assert_eq!(git.ref_target(&reference).unwrap(), Some(tip.clone()));
++        assert_eq!(git.resolve("HEAD").unwrap(), tip);
++        assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
++        assert_eq!(git.commit_tree(&tip).unwrap(), tree);
++        assert!(git.status().unwrap().is_empty());
++        {
++            let _writer = action::Writer::begin(&git).expect("the open task branch stays clean");
++        }
++    }
++    let store = WorkItems::open(&path).unwrap();
++    assert!(store.events_at(&item, &tip).unwrap().is_empty(), "a refused mutation records no event");
++
++    git.text(&["checkout", "-q", "main"]).unwrap();
++    let linked = path.with_extension("linked");
++    git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{item}")]).unwrap();
++    let error = command::execute(
++        &mut session, &host, "work_item.comment",
++        &json!({"id":item, "actor":"alice", "text":"Owned by the linked checkout"}),
++    ).unwrap().unwrap_err().to_string();
++    assert!(error.contains("another worktree"), "{error}");
++    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
++    assert!(Git::open(&linked).unwrap().status().unwrap().is_empty());
++    git.text(&["worktree", "remove", "--force", linked.to_str().unwrap()]).unwrap();
++    std::fs::remove_dir_all(path).unwrap();
++}
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 222f6b5..3d9f1b3 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -2012,12 +2012,45 @@ fn unsafe_repository_configuration_refuses_mutation() {
+     assert!(action::safe_path("../outside").is_err());
+     std::fs::remove_file(repo.path.join(".git/config")).ok();
+ }
+ 
+ #[test]
+ fn runtime_paths_are_never_committed_by_an_action() {
+     let (repo, git) = project("runtime");
+     let mut writer = action::Writer::begin(&git).unwrap();
+     let error = writer.commit("cache", &[(".intcad/cache/temp.bin".into(), Some(b"cache".to_vec()))]).unwrap_err();
+     assert!(error.to_string().contains("runtime state"), "{error}");
+     assert!(!repo.path.join(".intcad/cache/temp.bin").exists(), "nothing is installed before the refusal");
+ }
++
++#[cfg(feature = "test-support")]
++#[test]
++fn an_edit_rechecks_the_seen_tip_under_the_writer_lock() {
++    use std::cell::RefCell;
++    use std::rc::Rc;
++
++    let (_repo, git) = project("edit-seen-race");
++    let store = open_store(&git);
++    let created = store.create(item_draft("ticket", "Race")).unwrap();
++    let id = created.item.id.clone();
++    let reference = format!("refs/heads/task/{id}");
++    let seen = git.resolve(&reference).unwrap();
++    let mut stale = store.load(&id).unwrap().item.unwrap();
++    stale.title = "Stale writer".into();
++    let mut competing = store.load(&id).unwrap().item.unwrap();
++    competing.title = "Competing writer".into();
++    let competing_store = open_store(&git);
++    let competing_tip: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
++    let recorded = Rc::clone(&competing_tip);
++    let base = seen.clone();
++    store::set_test_before_edit_commit(Box::new(move || {
++        let commit = competing_store.edit(&competing, Some(&base), None).unwrap();
++        assert!(commit.recorded);
++        *recorded.borrow_mut() = Some(commit.commit);
++    }));
++
++    let error = store.edit(&stale, Some(&seen), None).unwrap_err();
++    assert!(matches!(error, store::StoreError::Conflict { .. }), "{error}");
++    let tip = competing_tip.borrow().clone().expect("the competing writer committed");
++    assert_eq!(git.ref_target(&reference).unwrap(), Some(tip));
++    assert_eq!(store.load(&id).unwrap().item.unwrap().title, "Competing writer");
++}

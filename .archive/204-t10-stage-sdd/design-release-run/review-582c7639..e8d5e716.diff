@@ -1,0 +1,1345 @@
+# Review package: 582c7639..e8d5e716
+
+## Commits
+e8d5e716 Bind agent tree and smoke to validated same-run lanes
+
+## Files changed
+ .github/release-drafts/agent_inputs.py      | 483 +++++++++++++++++++
+ .github/release-drafts/package_inputs.py    |  43 +-
+ .github/release-drafts/test_agent_inputs.py | 723 ++++++++++++++++++++++++++++
+ 3 files changed, 1240 insertions(+), 9 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/agent_inputs.py b/.github/release-drafts/agent_inputs.py
+new file mode 100644
+index 00000000..7e946638
+--- /dev/null
++++ b/.github/release-drafts/agent_inputs.py
+@@ -0,0 +1,483 @@
++"""Bind one validated release lane to its built-in agent tree and smoke.
++
++This module is the trusted, read-only interface between the same-run lane
++loaded by :func:`package_inputs.load_inputs` (``LinuxInputs`` or
++``NativeInputs``) and the agent-tree verifiers in ``agent_tree``. The lane
++supplies the platform, admitted source binding and exact run identity; the
++actual ``desktop-build.yml`` agent and native smoke job outputs are accepted
++only as locators.
++
++Every locator is matched against the unique live same-run artifact by name,
++ID and upload digest, the bytes are downloaded and measured before the ZIP is
++opened, and then the existing ``agent_tree`` readers verify every member and
++the unpacked tree again. The tree record is checked for the exact run,
++attempt 1, workflow SHA, admitted source revision and the tool lock read from
++the trusted control commit; nullable reference-only identities are refused.
++Linux requires the in-tree PASS in the tree record; native targets require a
++separate smoke PASS whose record matches the run, target, tree, record and
++the lock's runner image. Smoke outcomes remain self-attested and never replace
++the independent tree measurement. The Windows runtime plan is read only from
++an admitted candidate export that was re-hashed by ``read_candidate``.
++
++No candidate code is executed, nothing is uploaded or approved, and the
++waiting-run ``load_release`` path is untouched.
++"""
++
++from dataclasses import dataclass
++from datetime import datetime, timedelta
++from pathlib import Path
++import tempfile
++from typing import Mapping
++
++import agent_tree
++import linux_tarball_workflow as intake
++import package_inputs as package
++import package_tools as tools
++
++
++Refused = package.Refused
++
++CONTROL_TOOL_LOCK = Path(".github/release-drafts/package_tools.lock.json")
++MAX_SMOKE_ARTIFACT_BYTES = agent_tree.MAX_SMOKE_RECORD_BYTES + 64 * 1024
++
++LANE_PLATFORMS = {
++    "linux": "linux-x64",
++    "msi": "windows-x64",
++    "dmg": "macos-arm64",
++}
++NATIVE_SMOKE_RUNNERS = {"msi": "windows-2025", "dmg": "macos-15"}
++BUILD_RUNNER = "ubuntu-22.04"
++AGENT_OUTPUT_NAMES = frozenset({
++    "artifact_id", "artifact_digest", "tree_sha256", "record_sha256",
++})
++SMOKE_OUTPUT_NAMES = frozenset({
++    "artifact_id", "artifact_digest", "tree_sha256", "smoke_sha256",
++})
++AGENT_JOBS = {
++    "linux": (
++        package.CALLER_PREFIX + "Build, check and smoke the Linux agent",
++    ),
++    "msi": (
++        package.CALLER_PREFIX + "Cross-build the Windows agent",
++        package.CALLER_PREFIX
++        + "Smoke the Windows agent and probe its Visual C++ runtime",
++    ),
++    "dmg": (
++        package.CALLER_PREFIX + "Cross-build the macOS agent",
++        package.CALLER_PREFIX + "Smoke the macOS agent",
++    ),
++}
++
++
++@dataclass(frozen=True)
++class AgentInputs:
++    """One measured agent tree and its checked same-run artifact pins.
++
++    ``agent`` is the independently unpacked and verified ``AgentBuild`` from
++    ``agent_tree.load_tree`` (with the accepted separate smoke for native
++    targets). ``tree_artifact`` and, for native lanes, ``smoke_artifact`` are
++    the exact artifact pins measured from the same run. Linux has no separate
++    smoke artifact; its in-tree smoke PASS is part of ``agent.smoke``.
++    """
++
++    lane: str
++    platform: str
++    target: str
++    shared: package.SharedInputs
++    agent: tools.AgentBuild
++    tree_artifact: package.ArtifactPin
++    smoke_artifact: package.ArtifactPin | None
++    tree_sha256: str
++    record_sha256: str
++    smoke_sha256: str | None
++
++
++def load_agent_inputs(
++    lane: package.LinuxInputs | package.NativeInputs,
++    reader: package.Reader,
++    work: Path,
++    *,
++    control: Path,
++    trusted_control_sha: str,
++    locators: Mapping[str, Mapping[str, str]],
++    repository: Path | None = None,
++    now: datetime | None = None,
++    min_lifetime: timedelta = package.MIN_LIFETIME,
++) -> AgentInputs:
++    """Load and independently verify the selected lane's agent tree.
++
++    ``lane`` is the result of ``package_inputs.load_inputs`` for one lane.
++    ``locators`` is ``{"agent": <agent_* job outputs>}`` for Linux and
++    ``{"agent": ..., "smoke": <native smoke job outputs>}`` for MSI/DMG. All
++    values are the actual string workflow outputs. ``repository`` must be the
++    candidate Git repository for a Windows (MSI) lane so its admitted export
++    can be re-hashed before ``load_tree`` reads the runtime plan. ``now`` and
++    ``min_lifetime`` apply to the agent and smoke artifacts as in
++    ``load_inputs``.
++    """
++    package._require_posix()
++    lane_name, shared, target, platform = _lane_context(lane)
++    intake._require(isinstance(work, Path) and work.is_absolute(),
++                    "agent work directory must be absolute")
++    intake._require(intake._matches(intake.COMMIT, trusted_control_sha),
++                    "invalid trusted control SHA")
++    intake._require(shared.workflow_sha == trusted_control_sha,
++                    "release lane is not at the trusted control revision")
++    now, min_lifetime = package._sampled_time(now, min_lifetime)
++    parsed = _parse_locators(locators, lane=lane_name)
++
++    run_id = shared.run_id
++    workflow_sha = shared.workflow_sha
++    run = package._document(
++        reader, package.RUN_ROUTE.format(run_id=run_id), package.MAX_RUN_BYTES,
++        "release run record",
++    )
++    state = package._validate_same_run(run, run_id)
++    intake._require(
++        state["workflow_sha"] == workflow_sha
++        and state["created_at"] == shared.created_at,
++        "release lane and release run differ",
++    )
++    package._validate_selected_jobs(
++        package._document(
++            reader, package.JOBS_ROUTE.format(run_id=run_id),
++            package.MAX_JOBS_BYTES, "release jobs record",
++        ),
++        AGENT_JOBS[lane_name], run_id=run_id, workflow_sha=workflow_sha,
++    )
++    lock = _control_tool_lock(control, trusted_control_sha)
++    _require_agent_lock(lock, lane=lane_name, target=target)
++
++    context = {"run_id": run_id, "workflow_sha": workflow_sha}
++    records = package._artifact_listing(reader, run_id)
++    tree_record = package._located_artifact(
++        records, agent_tree.ARTIFACT_PREFIX + platform,
++        artifact_id=parsed["agent"]["artifact_id"],
++        digest=parsed["agent"]["artifact_digest"], **context,
++    )
++    smoke_record = None
++    if lane_name != "linux":
++        smoke_record = package._located_artifact(
++            records, "intcad-agent-smoke-" + platform,
++            artifact_id=parsed["smoke"]["artifact_id"],
++            digest=parsed["smoke"]["artifact_digest"], **context,
++        )
++    _require_artifact_independence(
++        shared.admission_artifact, lane.payload_artifact, lane.receipt,
++        tree_record, *(() if smoke_record is None else (smoke_record,)),
++    )
++    root = package._work_directory(work)
++    tree_path = root / "agent-tree-artifact.zip"
++    _, tree_actual = package._download_checked(
++        reader, tree_record, tree_record["name"],
++        agent_tree.MAX_ARTIFACT_BYTES, tree_path, context, now=now,
++        min_lifetime=min_lifetime,
++    )
++    archive_path, record_path = agent_tree.read_handoff(
++        tree_path, root / "agent-handoff",
++    )
++    raw_record = intake._read_regular(
++        record_path, agent_tree.MAX_RECORD_BYTES, "agent tree record")
++    intake._require(intake._sha(raw_record) == parsed["agent"]["record_sha256"],
++                    "agent tree record digest mismatch")
++    _require_tree_identity(
++        raw_record, lane=lane_name, shared=shared, target=target, lock=lock,
++    )
++
++    source = None
++    if target == tools.WINDOWS_TARGET:
++        destination = root / "candidate"
++        package.export_candidate(repository, shared, destination)
++        candidate = package.read_candidate(destination, shared)
++        source = candidate.root
++    agent = agent_tree.load_tree(
++        archive_path, record_path, root / "tree",
++        tree_sha256=parsed["agent"]["tree_sha256"],
++        record_sha256=parsed["agent"]["record_sha256"],
++        target=target, tools=lock, source=source,
++    )
++
++    smoke_pin = None
++    smoke_sha256 = None
++    if lane_name != "linux":
++        smoke_path = root / "agent-smoke-artifact.zip"
++        _, smoke_actual = package._download_checked(
++            reader, smoke_record, smoke_record["name"],
++            MAX_SMOKE_ARTIFACT_BYTES, smoke_path, context, now=now,
++            min_lifetime=min_lifetime,
++        )
++        raw_smoke = intake._read_zip_entries(smoke_path, {
++            agent_tree.SMOKE_RECORD_NAME: agent_tree.MAX_SMOKE_RECORD_BYTES,
++        })[agent_tree.SMOKE_RECORD_NAME]
++        intake._require(
++            intake._sha(raw_smoke) == parsed["smoke"]["smoke_sha256"],
++            "agent smoke record digest differs from its upstream locator",
++        )
++        agent = agent_tree.accept_smoke(
++            agent, raw_smoke, tree_sha256=parsed["agent"]["tree_sha256"],
++            record_sha256=parsed["agent"]["record_sha256"],
++        )
++        _require_smoke_identity(
++            raw_smoke, lane=lane_name, target=target,
++            tree_sha256=parsed["agent"]["tree_sha256"],
++            record_sha256=parsed["agent"]["record_sha256"],
++            shared=shared, lock=lock,
++        )
++        smoke_pin = package._artifact_pin(smoke_actual)
++        smoke_sha256 = parsed["smoke"]["smoke_sha256"]
++
++    package._recheck_inputs_run(reader, run_id, state)
++    return AgentInputs(
++        lane=lane_name,
++        platform=platform,
++        target=target,
++        shared=shared,
++        agent=agent,
++        tree_artifact=package._artifact_pin(tree_actual),
++        smoke_artifact=smoke_pin,
++        tree_sha256=parsed["agent"]["tree_sha256"],
++        record_sha256=parsed["agent"]["record_sha256"],
++        smoke_sha256=smoke_sha256,
++    )
++
++
++def _lane_context(lane):
++    """Return (lane, shared, target, platform) from a validated lane result."""
++    if type(lane) is package.LinuxInputs:
++        lane_name, shared = "linux", lane.shared
++    elif type(lane) is package.NativeInputs:
++        lane_name = lane.kind
++        intake._require(lane_name in ("msi", "dmg"),
++                        "invalid release input lane")
++        shared = lane.shared
++    else:
++        raise Refused("expected a validated LinuxInputs or NativeInputs lane")
++    intake._require(type(shared) is package.SharedInputs,
++                    "invalid release lane shared inputs")
++    intake._require(intake._positive(shared.run_id)
++                    and type(shared.run_attempt) is int
++                    and shared.run_attempt == 1
++                    and intake._matches(intake.COMMIT, shared.workflow_sha),
++                    "invalid release lane run identity")
++    intake._require(type(shared.created_at) is str
++                    and package._TIMESTAMP.fullmatch(shared.created_at)
++                    is not None,
++                    "invalid release lane creation time")
++    intake._require(type(shared.version) is str and bool(shared.version),
++                    "invalid release lane version")
++    binding = shared.binding
++    intake._require(type(binding) is dict,
++                    "invalid release lane binding")
++    intake._require(
++        type(binding.get("runId")) is int
++        and binding["runId"] == shared.run_id
++        and type(binding.get("runAttempt")) is int
++        and binding["runAttempt"] == 1
++        and binding.get("workflowSha") == shared.workflow_sha,
++        "release lane binding does not name this run or attempt",
++    )
++    revision = binding.get("sourceRevision")
++    tree = binding.get("sourceTree")
++    lock_sha = binding.get("lockSha256")
++    intake._require(intake._matches(intake.COMMIT, revision)
++                    and intake._matches(intake.COMMIT, tree)
++                    and intake._matches(intake.SHA, lock_sha),
++                    "invalid release lane source binding")
++    admission = shared.admission
++    intake._require(
++        type(admission) is dict
++        and type(admission.get("runId")) is int
++        and admission["runId"] == shared.run_id
++        and type(admission.get("runAttempt")) is int
++        and admission["runAttempt"] == 1
++        and admission.get("workflowSha") == shared.workflow_sha,
++        "release lane admission does not name this run or attempt",
++    )
++    source = admission.get("source")
++    intake._require(
++        type(source) is dict and source.get("revision") == revision
++        and source.get("tree") == tree and source.get("lockSha256") == lock_sha,
++        "release lane admission names another source",
++    )
++    for pin in (shared.admission_artifact,
++                getattr(lane, "payload_artifact", None),
++                getattr(lane, "receipt", None)):
++        intake._require(type(pin) is package.ArtifactPin,
++                        "invalid release lane artifact pin")
++    platform = LANE_PLATFORMS[lane_name]
++    target = agent_tree.PLATFORMS[platform]
++    return lane_name, shared, target, platform
++
++
++def _parse_locators(locators, *, lane):
++    intake._require(isinstance(locators, Mapping),
++                    "upstream agent workflow outputs are missing")
++    expected = {"agent"} if lane == "linux" else {"agent", "smoke"}
++    intake._require(set(locators) == expected,
++                    "upstream agent locators do not name this lane")
++    agent = _parse_agent_outputs(locators["agent"], "agent tree")
++    if lane == "linux":
++        return {"agent": agent}
++    smoke = _parse_smoke_outputs(locators["smoke"], "agent smoke")
++    intake._require(smoke["tree_sha256"] == agent["tree_sha256"],
++                    "agent smoke locator names another tree")
++    return {"agent": agent, "smoke": smoke}
++
++
++def _parse_agent_outputs(value, label):
++    outputs = package._workflow_outputs(value, AGENT_OUTPUT_NAMES, label)
++    return {
++        "artifact_id": package._output_number(outputs, "artifact_id", label),
++        "artifact_digest": package._output_pattern(
++            outputs, "artifact_digest", intake.SHA, label),
++        "tree_sha256": package._output_pattern(
++            outputs, "tree_sha256", intake.SHA, label),
++        "record_sha256": package._output_pattern(
++            outputs, "record_sha256", intake.SHA, label),
++    }
++
++
++def _parse_smoke_outputs(value, label):
++    outputs = package._workflow_outputs(value, SMOKE_OUTPUT_NAMES, label)
++    return {
++        "artifact_id": package._output_number(outputs, "artifact_id", label),
++        "artifact_digest": package._output_pattern(
++            outputs, "artifact_digest", intake.SHA, label),
++        "tree_sha256": package._output_pattern(
++            outputs, "tree_sha256", intake.SHA, label),
++        "smoke_sha256": package._output_pattern(
++            outputs, "smoke_sha256", intake.SHA, label),
++    }
++
++
++def _control_tool_lock(control, trusted_control_sha):
++    intake._require(isinstance(control, Path) and control.is_absolute()
++                    and control.is_dir(), "control checkout is missing")
++    with tempfile.TemporaryDirectory(prefix="intcad-control-git-") as home:
++        package._require_no_replace_refs(control, home)
++        package._require_control_commit(control, trusted_control_sha, home)
++        raw = package._control_blob(
++            control, trusted_control_sha, CONTROL_TOOL_LOCK, home)
++        path = Path(home) / "package_tools.lock.json"
++        intake._write_private(path, raw)
++        return tools.load_tool_lock(path)
++
++
++def _require_agent_lock(lock, *, lane, target):
++    expected = BUILD_RUNNER if lane == "linux" else NATIVE_SMOKE_RUNNERS[lane]
++    tool = lock.tool(tools.TARGETS[target][0])
++    intake._require(tool.runner == expected,
++                    "the tool lock does not pin this target's Node for its "
++                    "agent runner")
++    intake._require(expected in lock.runners,
++                    "the tool lock does not describe the agent runner image")
++
++
++def _require_runner_image(value, lock, *, label, expected_label):
++    keys = {"runner", "imageOS", "imageVersion", "architecture"}
++    intake._require(type(value) is dict and set(value) == keys,
++                    f"invalid {label}")
++    runner = value["runner"]
++    image_os = value["imageOS"]
++    version = value["imageVersion"]
++    architecture = value["architecture"]
++    intake._require(
++        all(type(part) is str and bool(part)
++            for part in (runner, image_os, version, architecture)),
++        f"{label} is not a runner image",
++    )
++    intake._require(runner == expected_label,
++                    f"{label} names another runner")
++    intake._require(runner in lock.runners,
++                    f"{label} names a runner the tool lock does not describe")
++    row = lock.runners[runner]
++    intake._require(
++        image_os == row["imageOS"] and architecture == row["architecture"],
++        f"{label} differs from the tool lock runner",
++    )
++    intake._require(intake._matches(tools._IMAGE_VERSION, version),
++                    f"invalid {label}")
++    intake._require(row["imageVersion"] in (None, version),
++                    f"{label} differs from the locked image version")
++
++
++def _expected_run(shared):
++    return {
++        "runId": shared.run_id,
++        "runAttempt": 1,
++        "workflowSha": shared.workflow_sha,
++    }
++
++
++def _require_record_run(value, shared, label):
++    expected = _expected_run(shared)
++    intake._require(
++        type(value) is dict and set(value) == set(expected)
++        and type(value["runId"]) is int
++        and type(value["runAttempt"]) is int
++        and value == expected,
++        f"{label} run is missing or not this release run",
++    )
++
++
++def _require_tree_identity(raw, *, lane, shared, target, lock):
++    document = intake._json(raw, "agent tree record")
++    intake._require(type(document) is dict, "invalid agent tree record")
++    _require_record_run(document.get("run"), shared, "agent tree record")
++    revision = document.get("sourceRevision")
++    intake._require(
++        type(revision) is str
++        and revision == shared.binding["sourceRevision"],
++        "agent tree record source revision is missing or differs from the "
++        "admitted source",
++    )
++    intake._require(document.get("toolLockSha256") == lock.sha256,
++                    "agent tree record tool lock differs from the trusted "
++                    "control tool lock")
++    intake._require(document.get("target") == target,
++                    "agent tree record is for another target")
++    _require_runner_image(
++        document.get("hostImage"), lock,
++        label="agent tree record host image", expected_label=BUILD_RUNNER,
++    )
++    if lane == "linux":
++        smoke = document.get("smoke")
++        intake._require(
++            type(smoke) is dict and smoke.get("status") == "PASS",
++            "the Linux agent tree record has no in-tree PASS smoke",
++        )
++
++
++def _require_smoke_identity(raw, *, lane, target, tree_sha256, record_sha256,
++                            shared, lock):
++    document = intake._json(raw, "agent smoke record")
++    intake._require(type(document) is dict, "invalid agent smoke record")
++    _require_record_run(document.get("run"), shared, "agent smoke record")
++    intake._require(document.get("target") == target,
++                    "agent smoke record is for another target")
++    intake._require(
++        document.get("treeSha256") == tree_sha256
++        and document.get("recordSha256") == record_sha256,
++        "agent smoke record names another tree",
++    )
++    _require_runner_image(
++        document.get("hostImage"), lock,
++        label="agent smoke record host image",
++        expected_label=NATIVE_SMOKE_RUNNERS[lane],
++    )
++
++
++def _require_artifact_independence(*records):
++    identifiers, names = set(), set()
++    for record in records:
++        if type(record) is package.ArtifactPin:
++            identifier, name = record.artifact_id, record.name
++        else:
++            identifier, name = record.get("id"), record.get("name")
++        intake._require(intake._positive(identifier)
++                        and type(name) is str and bool(name),
++                        "invalid agent artifact identity")
++        intake._require(identifier not in identifiers and name not in names,
++                        "selected agent artifacts must be unique and independent")
++        identifiers.add(identifier)
++        names.add(name)
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index dfbfcc1b..d7c5c875 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -536,38 +536,59 @@ def load_inputs(
+         result = _native_same_run_inputs(
+             reader, records, root, shared=shared,
+             admission_record=admission_record, binding=binding, lane=lane,
+             locators=parsed[lane], expected_build_info=expected_build_info,
+             now=now, min_lifetime=min_lifetime,
+         )
+     _recheck_inputs_run(reader, run_id, state)
+     return result
+ 
+ 
+-def export_candidate(repository: Path, release: ReleaseInputs,
+-                     destination: Path) -> Path:
++def _candidate_binding(release):
++    """Return the admitted binding of a ReleaseInputs or verified lane context."""
++    if type(release) is ReleaseInputs:
++        binding = release.binding
++    elif type(release) is SharedInputs:
++        binding = release.binding
++    elif type(release) in (LinuxInputs, NativeInputs):
++        shared = release.shared
++        intake._require(type(shared) is SharedInputs, "invalid release inputs")
++        binding = shared.binding
++    else:
++        raise Refused("invalid release inputs")
++    intake._require(type(binding) is dict, "invalid release inputs")
++    return binding
++
++
++def export_candidate(repository: Path,
++                      release: ReleaseInputs | SharedInputs | LinuxInputs
++                      | NativeInputs,
++                      destination: Path) -> Path:
+     """Materialise the admitted commit's tree into a new, empty directory.
+ 
+     Objects, not the working tree or ``git archive``, are the source: the
+     admitted commit and its tree must exist with replacement objects disabled,
+     and only regular blobs are written (symlinks, gitlinks, devices and unsafe
+     paths are refused) with modes 0644/0755. The exported inventory is re-hashed
+     against the tree listing and ``desktop/Cargo.lock`` must equal the binding.
+-    This does not build, qualify or accept the candidate.
++    ``release`` may be the waiting-run ``ReleaseInputs`` or a same-run verified
++    ``SharedInputs``, ``LinuxInputs`` or ``NativeInputs``; the admitted binding
++    checks are the same. This does not build, qualify or accept the candidate.
+     """
+     _require_posix()
+-    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
++    binding = _candidate_binding(release)
+     intake._require(isinstance(repository, Path) and repository.is_absolute()
+                     and repository.is_dir(),
+                     "candidate repository is missing")
+-    binding = release.binding
+-    revision = binding["sourceRevision"]
++    revision = binding.get("sourceRevision")
++    intake._require(intake._matches(intake.COMMIT, revision),
++                    "invalid admitted source revision")
+     with tempfile.TemporaryDirectory(prefix="intcad-export-git-") as home:
+         resolved = _git_text(
+             repository, "candidate commit", home, "rev-parse", "--verify",
+             f"{revision}^{{commit}}",
+         ).strip()
+         intake._require(resolved == revision, "candidate commit is unavailable")
+         tree = _git_text(
+             repository, "candidate tree", home, "rev-parse", "--verify",
+             f"{revision}^{{tree}}",
+         ).strip()
+@@ -589,37 +610,41 @@ def export_candidate(repository: Path, release: ReleaseInputs,
+ 
+ @dataclass(frozen=True)
+ class CandidateTree:
+     """An exported candidate tree that hashed to the admitted Git tree."""
+ 
+     root: Path
+     tree: str
+     blobs: Mapping[str, tuple[str, str]]
+ 
+ 
+-def read_candidate(source: Path, release: ReleaseInputs) -> CandidateTree:
++def read_candidate(source: Path,
++                   release: ReleaseInputs | SharedInputs | LinuxInputs
++                   | NativeInputs) -> CandidateTree:
+     """Re-hash an exported tree and require the admitted Git tree identity.
+ 
+     Every file below ``source`` is read and hashed as a Git blob, the Git tree
+     objects are rebuilt from those blobs and the file modes, and the root tree
+     id must equal the binding's ``sourceTree``. So the directory is exactly
+     the admitted tree at the moment it is read: no file changed, added or
+     removed, no mode changed. Links, multiply linked files, modes other than
+     0644 and 0755 and empty directories, none of which an export holds, are
+     refused. ``blobs`` maps every path to its Git mode and blob id;
+     ``read_candidate_file`` uses it to verify a file again when it is read.
++    ``release`` may be ``ReleaseInputs`` or a same-run verified ``SharedInputs``,
++    ``LinuxInputs`` or ``NativeInputs``; the admitted tree check is unchanged.
+     """
+     _require_posix()
+-    intake._require(type(release) is ReleaseInputs, "invalid release inputs")
++    binding = _candidate_binding(release)
+     intake._require(isinstance(source, Path) and source.is_absolute(),
+                     "candidate source tree must be absolute")
+-    admitted = release.binding.get("sourceTree")
++    admitted = binding.get("sourceTree")
+     intake._require(intake._matches(intake.COMMIT, admitted),
+                     "invalid admitted source tree")
+     blobs = {}
+     try:
+         info = source.lstat()
+     except OSError:
+         raise Refused("candidate source tree is missing") from None
+     intake._require(stat.S_ISDIR(info.st_mode),
+                     "candidate source tree is missing")
+     tree = _hash_directory(source, PurePosixPath(""), blobs)
+diff --git a/.github/release-drafts/test_agent_inputs.py b/.github/release-drafts/test_agent_inputs.py
+new file mode 100644
+index 00000000..8ea41d5a
+--- /dev/null
++++ b/.github/release-drafts/test_agent_inputs.py
+@@ -0,0 +1,723 @@
++"""Offline contract for binding a same-run lane to its built-in agent tree.
++
++Every agent tree, smoke record and GitHub response is synthetic and built in
++private temporary directories from the same small tool lock and folder fixtures
++as the agent-tree and package-input tests. No test opens a network connection,
++starts Node, executes candidate code, uploads or approves anything.
++"""
++
++from copy import deepcopy
++from dataclasses import replace
++import io
++import json
++from pathlib import Path
++import unittest
++from unittest.mock import patch
++from zipfile import ZIP_STORED, ZipFile
++
++import agent_inputs
++import agent_tree
++import package_inputs
++import package_tools as tools
++import release_admission
++import test_agent_tree as agent_fixtures
++import test_package_inputs as base
++import test_package_tools as tool_fixtures
++
++
++sha = base.sha
++encode = base.encode
++RUN_ID = base.RUN_ID
++
++PLATFORMS = {
++    "linux": "linux-x64",
++    "msi": "windows-x64",
++    "dmg": "macos-arm64",
++}
++TARGETS = {
++    "linux": agent_fixtures.LINUX,
++    "msi": agent_fixtures.WINDOWS,
++    "dmg": agent_fixtures.MACOS,
++}
++AGENT_IDS = {"linux": 7501, "msi": 7502, "dmg": 7503}
++SMOKE_IDS = {"msi": 7602, "dmg": 7603}
++AGENT_JOB_NAMES = {
++    "linux": ("Build, check and smoke the Linux agent",),
++    "msi": ("Cross-build the Windows agent",
++            "Smoke the Windows agent and probe its Visual C++ runtime"),
++    "dmg": ("Cross-build the macOS agent", "Smoke the macOS agent"),
++}
++AGENT_SOURCE_FILES = {
++    "desktop/packages/mastra-runtime/scripts/agent-smoke.mjs": b"// smoke\n",
++    "desktop/packages/mastra-runtime/scripts/agent-package.mjs": b"// build\n",
++    "desktop/packaging/windows/vc-runtime-files.json":
++        agent_fixtures.RECEIPT_BYTES,
++    "desktop/packaging/windows/VC-RUNTIME-NOTICE.txt": b"notice",
++    "desktop/packaging/windows/VC-RUNTIME-TERMS.txt": b"terms",
++}
++WINDOWS_IMAGE = tools.HostImage(
++    "windows-2025", "win25", "20261201.1.0", "X64")
++NATIVE_IMAGES = {"msi": WINDOWS_IMAGE, "dmg": tool_fixtures.SEQUOIA}
++
++
++def tree_name(lane):
++    return agent_tree.ARTIFACT_PREFIX + PLATFORMS[lane]
++
++
++def smoke_name(lane):
++    return "intcad-agent-smoke-" + PLATFORMS[lane]
++
++
++class AgentFixture(base.SameRunFixture):
++    """A same-run release whose selected lanes have real packed agent trees."""
++
++    def setUp(self):
++        super().setUp()
++        patcher = patch.object(tools, "MIN_AGENT_FILES", 1)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        rows = []
++        for target, (name, program, runner) in agent_fixtures.NODES.items():
++            raw = tool_fixtures.tar_bytes([
++                (program, "file", agent_fixtures.node_bytes(target), 0o755),
++            ])
++            rows.append(tool_fixtures.entry(
++                name, raw, "tar.xz", runner=runner,
++                executable={"path": program,
++                            "sha256": tool_fixtures.sha(
++                                agent_fixtures.node_bytes(target))}))
++        rows.append(tool_fixtures.runtime_row()[0])
++        self.lock_raw = tool_fixtures.lock_bytes(rows)
++        lock_path = self.directory / "fixture-agent-lock.json"
++        lock_path.write_bytes(self.lock_raw)
++        self.tools_lock = tools.load_tool_lock(lock_path)
++
++        # The candidate export carries the runtime receipt the Windows tree
++        # builder needs. Rebind the fixture's source, approval and control
++        # commit to include these files and the control tool lock.
++        for relative, raw in AGENT_SOURCE_FILES.items():
++            path = self.source / relative
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_bytes(raw)
++        base.git(self.source, "add", "-A")
++        base.git(self.source, "commit", "-qm", "agent fixture candidate")
++        self.source_revision = base.git(self.source, "rev-parse", "HEAD")
++        self.source_tree = base.git(self.source, "rev-parse", "HEAD^{tree}")
++        approval = self.good_approvals["approvals"][0]
++        approval["source"]["revision"] = self.source_revision
++        approval["source"]["tree"] = self.source_tree
++        self.good_policy = self.policy_text().encode()
++        self.approved = release_admission.approved_admission_from_bytes(
++            encode(self.good_approvals), source_revision=self.source_revision)
++        self.control_writes[agent_inputs.CONTROL_TOOL_LOCK] = self.lock_raw
++        self.rebuild()
++        for names in AGENT_JOB_NAMES.values():
++            for name in names:
++                self.jobs.append({
++                    "id": 149700000000 + len(self.jobs) + 1,
++                    "run_id": RUN_ID, "run_attempt": 1,
++                    "head_sha": self.head_sha, "name": base.CALLER + name,
++                    "status": "completed", "conclusion": "success",
++                    "workflow_name": "Protected Client release qualification",
++                })
++        self._serial = 0
++        self.agent_data = {}
++        self.agent_locators = {}
++        for lane in ("linux", "msi", "dmg"):
++            self.install_agent(lane, self.make_tree(lane))
++        self.agent_work = {}
++
++    def next_path(self, label):
++        self._serial += 1
++        return self.directory / f"agent-{label}-{self._serial}"
++
++    def expected_run(self):
++        return {"runId": RUN_ID, "runAttempt": 1,
++                "workflowSha": self.head_sha}
++
++    def make_tree(self, lane, *, run="default", source_revision="default",
++                  lock=None, tree_smoke=None, host_image="default",
++                  mutate_record=None, target=None):
++        target = TARGETS[lane] if target is None else target
++        lock = self.tools_lock if lock is None else lock
++        run = self.expected_run() if run == "default" else run
++        source_revision = (self.source_revision
++                           if source_revision == "default" else source_revision)
++        host_image = (agent_fixtures.fixtures.JAMMY
++                      if host_image == "default" else host_image)
++        build = self.next_path("build")
++        root = build / "mastra-agent"
++        for relative, (raw, mode) in agent_fixtures.tree_files(target).items():
++            path = root / relative
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_bytes(raw)
++            path.chmod(mode)
++        inventory = tools._inventory(root)
++        manifest_raw = (root / "agent.json").read_bytes()
++        log = build / "check.log"
++        log.write_bytes(b"check\n")
++        check = {"status": "PASS", "log": log, "logSha256": sha(b"check\n"),
++                 "report": {"status": "ok", "problemCount": 0,
++                            "target": target, "files": len(inventory)}}
++        if tree_smoke is not None:
++            smoke = tree_smoke
++        elif lane == "linux":
++            smoke_log = build / "smoke.log"
++            smoke_log.write_bytes(b"smoke\n")
++            smoke = {"status": "PASS",
++                     "summary": {"summary": "all passed", "cases": 28},
++                     "log": smoke_log, "logSha256": sha(b"smoke\n")}
++        else:
++            smoke = {"status": "NOT_RUN",
++                     "reason": "the target is not this host",
++                     "log": None, "logSha256": None}
++        agent = tools.AgentBuild(
++            target=target, root=root, agent_json=json.loads(manifest_raw),
++            agent_json_sha256=sha(manifest_raw), inventory=inventory,
++            file_count=len(inventory), check=check, smoke=smoke,
++            host_image=host_image,
++        )
++        handoff = agent_tree.pack_tree(
++            agent, self.next_path("handoff"), tools=lock, source=self.source,
++            source_revision=source_revision, run=run,
++        )
++        raw_record = handoff.record.read_bytes()
++        if mutate_record is not None:
++            document = json.loads(raw_record)
++            mutate_record(document)
++            raw_record = (json.dumps(document, sort_keys=True, indent=1)
++                          + "\n").encode("ascii")
++            handoff.record.write_bytes(raw_record)
++            handoff = replace(handoff, record_sha256=sha(raw_record))
++        archive_bytes = handoff.archive.read_bytes()
++        outer = io.BytesIO()
++        with ZipFile(outer, "w", ZIP_STORED) as upload:
++            upload.writestr(agent_tree.RECORD_NAME, raw_record)
++            upload.writestr(agent_tree.ARCHIVE_NAME, archive_bytes)
++        return {
++            "artifact": outer.getvalue(), "archive": archive_bytes,
++            "record": raw_record, "tree_sha256": handoff.tree_sha256,
++            "record_sha256": handoff.record_sha256, "agent": agent,
++            "target": target,
++        }
++
++    def make_smoke(self, lane, tree, *, run="default", target="default",
++                   tree_sha=None, record_sha=None, image="default",
++                   mutate=None):
++        target = tree["target"] if target == "default" else target
++        run = self.expected_run() if run == "default" else run
++        tree_sha = tree["tree_sha256"] if tree_sha is None else tree_sha
++        record_sha = (tree["record_sha256"]
++                      if record_sha is None else record_sha)
++        image = NATIVE_IMAGES[lane] if image == "default" else image
++        build = self.next_path("smoke")
++        build.mkdir(parents=True)
++        log = build / "smoke.log"
++        log.write_bytes(b"smoke\n")
++        smoke = {"status": "PASS",
++                 "summary": {"summary": "all passed", "cases": 28},
++                 "log": log, "logSha256": sha(b"smoke\n")}
++        if target == tools.WINDOWS_TARGET:
++            smoke["vcRuntime"] = {
++                "status": "PASS",
++                "loaded": [
++                    "node_modules/@libsql/win32-x64-msvc/VCRUNTIME140.dll"],
++                "sha256": tool_fixtures.sha(agent_fixtures.DLL),
++                "logSha256": sha(b"smoke\n"),
++            }
++        smoked = replace(tree["agent"], target=target, smoke=smoke)
++        raw = agent_tree.smoke_record(
++            smoked, tree_sha256=tree_sha, record_sha256=record_sha, run=run,
++            image=image,
++        )
++        if mutate is not None:
++            document = json.loads(raw)
++            mutate(document)
++            raw = (json.dumps(document, sort_keys=True, indent=1)
++                   + "\n").encode("ascii")
++        return raw
++
++    def install_agent(self, lane, tree, *, smoke_raw=None):
++        self.replace(tree_name(lane), AGENT_IDS[lane], tree["artifact"])
++        agent_locator = {
++            "artifact_id": str(AGENT_IDS[lane]),
++            "artifact_digest": sha(tree["artifact"]),
++            "tree_sha256": tree["tree_sha256"],
++            "record_sha256": tree["record_sha256"],
++        }
++        if lane == "linux":
++            self.agent_locators[lane] = {"agent": agent_locator}
++            self.agent_data[lane] = {"tree": tree, "smoke_raw": None}
++            return
++        if smoke_raw is None:
++            smoke_raw = self.make_smoke(lane, tree)
++        smoke_zip = base.archive({agent_tree.SMOKE_RECORD_NAME: smoke_raw})
++        self.replace(smoke_name(lane), SMOKE_IDS[lane], smoke_zip)
++        self.agent_locators[lane] = {
++            "agent": agent_locator,
++            "smoke": {
++                "artifact_id": str(SMOKE_IDS[lane]),
++                "artifact_digest": sha(smoke_zip),
++                "tree_sha256": tree["tree_sha256"],
++                "smoke_sha256": sha(smoke_raw),
++            },
++        }
++        self.agent_data[lane] = {"tree": tree, "smoke_raw": smoke_raw}
++
++    def mutate_smoke(self, lane, apply):
++        tree = self.agent_data[lane]["tree"]
++        document = json.loads(self.agent_data[lane]["smoke_raw"])
++        apply(document)
++        raw = (json.dumps(document, sort_keys=True, indent=1)
++               + "\n").encode("ascii")
++        self.install_agent(lane, tree, smoke_raw=raw)
++
++    def load_agent(self, lane, *, locators=None, routes=None, lane_inputs=None,
++                   work=None, repository="default", trusted_control_sha=None,
++                   now=base.NOW, **kwargs):
++        if lane_inputs is None:
++            lane_inputs = self.load_inputs(lane)
++        if work is None:
++            work = self.next_path(f"load-{lane}")
++        reader = base.FakeReader(self.routes() if routes is None else routes)
++        if locators is None:
++            locators = deepcopy(self.agent_locators[lane])
++        repository = self.source if repository == "default" else repository
++        result = agent_inputs.load_agent_inputs(
++            lane_inputs, reader, work, control=self.control,
++            trusted_control_sha=(self.head_sha if trusted_control_sha is None
++                                 else trusted_control_sha),
++            locators=locators, repository=repository, now=now, **kwargs,
++        )
++        self.agent_work[lane] = work
++        return result
++
++    def routes_with_listing(self, records):
++        routes = self.routes()
++        route = (f"{self.prefix()}/runs/{RUN_ID}/artifacts"
++                 "?per_page=100&page=1")
++        routes[route] = encode({"total_count": len(records),
++                                "artifacts": records})
++        return routes
++
++
++class LoadAgentInputsTests(AgentFixture):
++    def test_linux_agent_inputs_load_from_in_tree_smoke(self):
++        lane = self.load_inputs("linux")
++        result = self.load_agent("linux", lane_inputs=lane)
++        self.assertIsInstance(result, agent_inputs.AgentInputs)
++        self.assertEqual((result.lane, result.platform, result.target),
++                         ("linux", "linux-x64", agent_fixtures.LINUX))
++        self.assertIs(result.shared, lane.shared)
++        tree = self.agent_data["linux"]["tree"]
++        self.assertEqual(result.tree_sha256, tree["tree_sha256"])
++        self.assertEqual(result.record_sha256, tree["record_sha256"])
++        self.assertIsNone(result.smoke_artifact)
++        self.assertIsNone(result.smoke_sha256)
++        self.assertEqual(result.tree_artifact, package_inputs.ArtifactPin(
++            name=tree_name("linux"), artifact_id=AGENT_IDS["linux"],
++            digest=sha(tree["artifact"]), size=len(tree["artifact"]),
++        ))
++        self.assertEqual(result.agent.target, agent_fixtures.LINUX)
++        self.assertEqual(result.agent.file_count, len(result.agent.inventory))
++        self.assertEqual(result.agent.check["status"], "PASS")
++        self.assertEqual(result.agent.smoke["status"], "PASS")
++        self.assertIs(result.agent.smoke["selfAttested"], True)
++        self.assertEqual(tools._inventory(result.agent.root),
++                         result.agent.inventory)
++        work = self.agent_work["linux"]
++        self.assertEqual(work.stat().st_mode & 0o777, 0o700)
++        self.assertEqual((work / "agent-tree-artifact.zip").read_bytes(),
++                         tree["artifact"])
++
++    def test_msi_agent_inputs_need_separate_smoke_and_runtime_plan(self):
++        lane = self.load_inputs("msi")
++        result = self.load_agent("msi", lane_inputs=lane)
++        self.assertEqual((result.lane, result.platform, result.target),
++                         ("msi", "windows-x64", agent_fixtures.WINDOWS))
++        self.assertIs(result.shared, lane.shared)
++        tree = self.agent_data["msi"]["tree"]
++        self.assertEqual(result.tree_artifact.name, tree_name("msi"))
++        self.assertEqual(result.tree_artifact.artifact_id, AGENT_IDS["msi"])
++        self.assertEqual(result.tree_artifact.digest, sha(tree["artifact"]))
++        self.assertEqual(result.smoke_artifact.name, smoke_name("msi"))
++        self.assertEqual(result.smoke_artifact.artifact_id, SMOKE_IDS["msi"])
++        self.assertEqual(result.smoke_sha256,
++                         self.agent_locators["msi"]["smoke"]["smoke_sha256"])
++        self.assertEqual(result.agent.target, agent_fixtures.WINDOWS)
++        self.assertEqual(result.agent.smoke["status"], "PASS")
++        self.assertEqual(result.agent.smoke["vcRuntime"]["status"], "PASS")
++        self.assertIs(result.agent.smoke["selfAttested"], True)
++        runtime = ("node_modules/@libsql/win32-x64-msvc/"
++                   "VCRUNTIME140.dll")
++        self.assertEqual(
++            (result.agent.root / runtime).read_bytes(), agent_fixtures.DLL)
++        self.assertTrue((self.agent_work["msi"] / "candidate").is_dir())
++
++    def test_dmg_agent_inputs_need_separate_macos_image_smoke(self):
++        result = self.load_agent("dmg")
++        self.assertEqual((result.lane, result.platform, result.target),
++                         ("dmg", "macos-arm64", agent_fixtures.MACOS))
++        self.assertEqual(result.smoke_artifact.name, smoke_name("dmg"))
++        self.assertEqual(result.agent.target, agent_fixtures.MACOS)
++        self.assertEqual(result.agent.smoke["status"], "PASS")
++        self.assertIs(result.agent.smoke["selfAttested"], True)
++        self.assertFalse((self.agent_work["dmg"] / "candidate").exists())
++
++    def test_wrong_ids_digests_and_downloaded_bytes_are_refused(self):
++        for lane in ("linux", "msi", "dmg"):
++            cases = [
++                ("agent_id", lambda loc: loc["agent"].__setitem__(
++                    "artifact_id", str(AGENT_IDS[lane] + 1))),
++                ("agent_digest", lambda loc: loc["agent"].__setitem__(
++                    "artifact_digest", "sha256:" + "0" * 64)),
++                ("tree_digest", lambda loc: loc["agent"].__setitem__(
++                    "tree_sha256", "sha256:" + "1" * 64)),
++                ("record_digest", lambda loc: loc["agent"].__setitem__(
++                    "record_sha256", "sha256:" + "2" * 64)),
++            ]
++            if lane != "linux":
++                cases += [
++                    ("smoke_id", lambda loc: loc["smoke"].__setitem__(
++                        "artifact_id", str(SMOKE_IDS[lane] + 1))),
++                    ("smoke_digest", lambda loc: loc["smoke"].__setitem__(
++                        "artifact_digest", "sha256:" + "3" * 64)),
++                    ("smoke_tree", lambda loc: loc["smoke"].__setitem__(
++                        "tree_sha256", "sha256:" + "4" * 64)),
++                    ("smoke_record_digest", lambda loc: loc["smoke"].__setitem__(
++                        "smoke_sha256", "sha256:" + "5" * 64)),
++                ]
++            for label, change in cases:
++                with self.subTest(lane=lane, label=label):
++                    locators = deepcopy(self.agent_locators[lane])
++                    change(locators)
++                    with self.refusal():
++                        self.load_agent(lane, locators=locators)
++        for lane in ("linux", "msi"):
++            with self.subTest(lane=lane, label="artifact bytes differ"):
++                name = tree_name(lane)
++                self.blobs[name] = b"not the uploaded bytes"
++                with self.refusal():
++                    self.load_agent(lane)
++
++    def test_duplicate_missing_expired_and_foreign_agent_artifacts_are_refused(self):
++        tree = self.agent_data["linux"]["tree"]
++        record = self.records[tree_name("linux")]
++        duplicate = self.routes_with_listing(
++            [*self.records.values(), deepcopy(record)])
++        with self.refusal():
++            self.load_agent("linux", routes=duplicate)
++
++        missing_records = {name: value for name, value in self.records.items()
++                           if name != tree_name("linux")}
++        missing_routes = self.routes_with_listing(list(missing_records.values()))
++        with self.refusal():
++            self.load_agent("linux", routes=missing_routes)
++
++        expired = deepcopy(record)
++        expired["expired"] = True
++        with self.refusal():
++            self.load_agent(
++                "linux",
++                routes=self.routes_with_listing([
++                    expired if name == tree_name("linux") else value
++                    for name, value in self.records.items()]),
++            )
++        self.records[tree_name("linux")]["expires_at"] = "2026-12-15T12:00:00Z"
++        with self.refusal():
++            self.load_agent("linux")
++        self.records[tree_name("linux")]["expires_at"] = base.EXPIRES
++        self.records[tree_name("linux")]["workflow_run"]["head_sha"] = "f" * 40
++        with self.refusal():
++            self.load_agent("linux")
++
++    def test_relevant_agent_jobs_must_have_succeeded(self):
++        for lane, job_name in (
++            ("linux", "Build, check and smoke the Linux agent"),
++            ("msi", "Smoke the Windows agent and probe its Visual C++ runtime"),
++            ("dmg", "Cross-build the macOS agent"),
++        ):
++            with self.subTest(lane=lane, label="failed"):
++                self.setUp()
++                job = next(row for row in self.jobs
++                           if row["name"] == base.CALLER + job_name)
++                job["conclusion"] = "failure"
++                with self.refusal():
++                    self.load_agent(lane)
++            with self.subTest(lane=lane, label="foreign run"):
++                self.setUp()
++                job = next(row for row in self.jobs
++                           if row["name"] == base.CALLER + job_name)
++                job["run_id"] = RUN_ID + 1
++                with self.refusal():
++                    self.load_agent(lane)
++            with self.subTest(lane=lane, label="missing"):
++                self.setUp()
++                self.jobs[:] = [row for row in self.jobs
++                                if row["name"] != base.CALLER + job_name]
++                with self.refusal():
++                    self.load_agent(lane)
++
++    def test_tree_record_run_source_and_reference_only_identities_are_refused(self):
++        lane = "linux"
++        for label, change in (
++            ("run id", lambda doc: doc["run"].__setitem__("runId", RUN_ID + 1)),
++            ("attempt", lambda doc: doc["run"].__setitem__("runAttempt", 2)),
++            ("workflow sha", lambda doc: doc["run"].__setitem__(
++                "workflowSha", "f" * 40)),
++            ("null run", lambda doc: doc.__setitem__("run", None)),
++            ("source revision", lambda doc: doc.__setitem__(
++                "sourceRevision", "f" * 40)),
++            ("null source revision", lambda doc: doc.__setitem__(
++                "sourceRevision", None)),
++            ("lowercase tool lock", lambda doc: doc.__setitem__(
++                "toolLockSha256", "sha256:" + "0" * 64)),
++            ("null host image", lambda doc: doc.__setitem__(
++                "hostImage", None)),
++            ("reference host", lambda doc: doc.__setitem__(
++                "hostImage", {
++                    "runner": None, "imageOS": None,
++                    "imageVersion": None, "architecture": None})),
++            ("wrong target", lambda doc: doc.__setitem__(
++                "target", agent_fixtures.MACOS)),
++        ):
++            with self.subTest(label=label):
++                self.setUp()
++                tree = self.make_tree(lane, mutate_record=change)
++                self.install_agent(lane, tree)
++                with self.refusal():
++                    self.load_agent(lane)
++
++    def test_reference_only_tree_source_and_run_are_refused(self):
++        for label, options in (
++            ("run", {"run": None}),
++            ("source", {"source_revision": None}),
++            ("host image", {"host_image": None}),
++            ("reference host image", {
++                "host_image": tools.REFERENCE_HOST}),
++        ):
++            with self.subTest(label=label):
++                self.setUp()
++                tree = self.make_tree("linux", **options)
++                self.install_agent("linux", tree)
++                with self.refusal():
++                    self.load_agent("linux")
++
++    def test_tree_must_use_the_tool_lock_from_the_trusted_control_commit(self):
++        alternate = json.loads(self.lock_raw)
++        alternate["tools"][0]["version"] = "22.23.5"
++        alt_path = self.directory / "alternate-lock.json"
++        alt_path.write_bytes(json.dumps(alternate).encode())
++        alt_lock = tools.load_tool_lock(alt_path)
++        self.assertNotEqual(alt_lock.sha256, self.tools_lock.sha256)
++        tree = self.make_tree("linux", lock=alt_lock)
++        self.install_agent("linux", tree)
++        with self.refusal():
++            self.load_agent("linux")
++
++    def test_control_tool_lock_comes_from_the_committed_blob_not_the_worktree(self):
++        control_lock = self.control / agent_inputs.CONTROL_TOOL_LOCK
++        control_lock.write_bytes(b"{}")
++        result = self.load_agent("linux")
++        self.assertEqual(result.tree_sha256,
++                         self.agent_data["linux"]["tree"]["tree_sha256"])
++
++    def test_missing_control_tool_lock_is_refused(self):
++        self.control_removed.add(agent_inputs.CONTROL_TOOL_LOCK)
++        self.rebuild()
++        for names in AGENT_JOB_NAMES.values():
++            for name in names:
++                self.jobs.append({
++                    "id": 149700000000 + len(self.jobs) + 1,
++                    "run_id": RUN_ID, "run_attempt": 1,
++                    "head_sha": self.head_sha, "name": base.CALLER + name,
++                    "status": "completed", "conclusion": "success",
++                    "workflow_name": "Protected Client release qualification",
++                })
++        for lane in ("linux", "msi", "dmg"):
++            self.install_agent(lane, self.make_tree(lane))
++        with self.refusal():
++            self.load_agent("linux")
++
++    def test_linux_requires_in_tree_pass(self):
++        tree = self.make_tree("linux", tree_smoke={
++            "status": "NOT_RUN", "reason": "fixture did not smoke",
++            "log": None, "logSha256": None})
++        self.install_agent("linux", tree)
++        with self.refusal():
++            self.load_agent("linux")
++
++    def test_native_smoke_must_pass_and_match_tree_run_and_image(self):
++        lane = "msi"
++        for label, change in (
++            ("failed", lambda doc: doc["smoke"].__setitem__("status", "FAIL")),
++            ("not run", lambda doc: doc["smoke"].__setitem__("status", "NOT_RUN")),
++            ("run id", lambda doc: doc["run"].__setitem__("runId", RUN_ID + 1)),
++            ("attempt", lambda doc: doc["run"].__setitem__("runAttempt", 2)),
++            ("workflow sha", lambda doc: doc["run"].__setitem__(
++                "workflowSha", "f" * 40)),
++            ("null run", lambda doc: doc.__setitem__("run", None)),
++            ("other target", lambda doc: doc.__setitem__(
++                "target", agent_fixtures.MACOS)),
++            ("other tree", lambda doc: doc.__setitem__(
++                "treeSha256", "sha256:" + "6" * 64)),
++            ("other record", lambda doc: doc.__setitem__(
++                "recordSha256", "sha256:" + "7" * 64)),
++            ("no image", lambda doc: doc.__setitem__("hostImage", None)),
++            ("other runner", lambda doc: doc.__setitem__("hostImage", {
++                "runner": "ubuntu-22.04", "imageOS": "ubuntu22",
++                "imageVersion": "20261207.1.0", "architecture": "X64"})),
++            ("other image os", lambda doc: doc["hostImage"].__setitem__(
++                "imageOS", "macos15")),
++            ("other architecture", lambda doc: doc["hostImage"].__setitem__(
++                "architecture", "ARM64")),
++            ("no image version", lambda doc: doc["hostImage"].__setitem__(
++                "imageVersion", None)),
++            ("missing vc runtime", lambda doc: doc["smoke"].pop("vcRuntime")),
++        ):
++            with self.subTest(label=label):
++                self.setUp()
++                self.mutate_smoke(lane, change)
++                with self.refusal():
++                    self.load_agent(lane)
++
++    def test_native_smoke_locators_and_artifacts_are_required(self):
++        locators = deepcopy(self.agent_locators["msi"])
++        del locators["smoke"]
++        with self.refusal():
++            self.load_agent("msi", locators=locators)
++        locators = deepcopy(self.agent_locators["linux"])
++        locators["smoke"] = deepcopy(self.agent_locators["msi"]["smoke"])
++        with self.refusal():
++            self.load_agent("linux", locators=locators)
++        locators = deepcopy(self.agent_locators["dmg"])
++        locators["smoke"]["tree_sha256"] = "sha256:" + "8" * 64
++        with self.refusal():
++            self.load_agent("dmg", locators=locators)
++        missing = {name: value for name, value in self.records.items()
++                   if name != smoke_name("dmg")}
++        with self.refusal():
++            self.load_agent("dmg", routes=self.routes_with_listing(
++                list(missing.values())))
++        self.blobs[smoke_name("dmg")] = base.archive({
++            agent_tree.SMOKE_RECORD_NAME: b"{}", "extra": b"x"})
++        with self.refusal():
++            self.load_agent("dmg")
++
++    def test_wrong_lane_trusted_sha_or_shared_identity_is_refused(self):
++        lane = self.load_inputs("linux")
++        with self.refusal():
++            self.load_agent("linux", lane_inputs={})
++        with self.refusal():
++            self.load_agent("linux", lane_inputs=lane,
++                            trusted_control_sha="f" * 40)
++        bad = replace(lane, shared=replace(
++            lane.shared, binding=lane.shared.binding | {"runId": RUN_ID + 1}))
++        with self.refusal():
++            self.load_agent("linux", lane_inputs=bad)
++        bad = replace(lane, shared=replace(
++            lane.shared, binding=lane.shared.binding | {
++                "sourceRevision": "f" * 40}))
++        with self.refusal():
++            self.load_agent("linux", lane_inputs=bad)
++        bad = replace(lane, shared=replace(lane.shared, run_attempt=2))
++        with self.refusal():
++            self.load_agent("linux", lane_inputs=bad)
++        native = self.load_inputs("msi")
++        bad = replace(native, kind="linux")
++        with self.refusal():
++            self.load_agent("linux", lane_inputs=bad)
++
++    def test_windows_runtime_plan_requires_reverified_committed_export(self):
++        with self.refusal():
++            self.load_agent("msi", repository=None)
++        # An uncommitted edit of the candidate runtime receipt is ignored by
++        # export_candidate; the committed admitted tree is used.
++        receipt = (self.source / "desktop/packaging/windows/"
++                   "vc-runtime-files.json")
++        receipt.write_bytes(b"{}")
++        result = self.load_agent("msi")
++        self.assertEqual(result.agent.target, agent_fixtures.WINDOWS)
++
++        real = package_inputs.read_candidate
++        calls = []
++
++        def checked(source, release, *args, **kwargs):
++            calls.append(source)
++            return real(source, release, *args, **kwargs)
++
++        with patch.object(package_inputs, "read_candidate", checked):
++            self.load_agent("msi")
++        self.assertEqual(len(calls), 1)
++
++    def test_run_must_remain_in_progress_and_unchanged(self):
++        run_route = f"{self.prefix()}/runs/{RUN_ID}"
++        for label, changed in (
++                ("completed", self.run | {"status": "completed",
++                                           "conclusion": "success"}),
++                ("failed", self.run | {"status": "completed",
++                                        "conclusion": "failure"}),
++                ("attempt", self.run | {"run_attempt": 2}),
++                ("head", self.run | {"head_sha": "f" * 40})):
++            with self.subTest(label=label):
++                self.setUp()
++                routes = self.routes()
++                routes[run_route] = [encode(self.run), encode(changed)]
++                with self.refusal():
++                    self.load_agent("linux", routes=routes)
++
++
++class CandidateContextTests(AgentFixture):
++    def export_read(self, release, destination):
++        package_inputs.export_candidate(self.source, release, destination)
++        return package_inputs.read_candidate(destination, release)
++
++    def test_export_and_read_accept_the_verified_shared_context(self):
++        linux = self.load_inputs("linux")
++        native = self.load_inputs("msi")
++        for index, release in enumerate((
++                linux, native, linux.shared, native.shared)):
++            with self.subTest(index=index, kind=type(release).__name__):
++                destination = self.next_path(f"export-{index}")
++                candidate = self.export_read(release, destination)
++                self.assertEqual(candidate.tree,
++                                 self.binding["sourceTree"])
++                self.assertEqual(candidate.root, destination)
++
++    def test_export_and_read_still_refuse_wrong_context_and_checks(self):
++        linux = self.load_inputs("linux")
++        for index, bad in enumerate(({}, object(), None)):
++            with self.subTest(index=index), self.assertRaisesRegex(
++                    package_inputs.Refused, "invalid release inputs"):
++                package_inputs.export_candidate(
++                    self.source, bad, self.next_path(f"bad-export-{index}"))
++            with self.subTest(index=index), self.assertRaisesRegex(
++                    package_inputs.Refused, "invalid release inputs"):
++                package_inputs.read_candidate(self.directory, bad)
++        drifted = replace(
++            linux.shared,
++            binding=linux.shared.binding | {"sourceRevision": "9" * 40})
++        with self.assertRaisesRegex(package_inputs.Refused,
++                                    "candidate commit"):
++            package_inputs.export_candidate(
++                self.source, drifted, self.next_path("wrong-commit"))
++        destination = self.next_path("export-tamper")
++        package_inputs.export_candidate(self.source, linux.shared, destination)
++        (destination / "desktop/Cargo.toml").write_bytes(b"tampered\n")
++        with self.assertRaisesRegex(package_inputs.Refused,
++                                    "differs from the admitted"):
++            package_inputs.read_candidate(destination, linux.shared)
++
++    def test_waiting_release_old_path_remains_unchanged(self):
++        self.run["status"] = "waiting"
++        release = self.load()
++        self.assertIsInstance(release, package_inputs.ReleaseInputs)
++        self.assertEqual(release.run_id, RUN_ID)
++        self.assertEqual(release.workflow_sha, self.head_sha)
++        destination = self.next_path("release-export")
++        candidate = self.export_read(release, destination)
++        self.assertEqual(candidate.tree, release.binding["sourceTree"])
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,1264 @@
+43c57e2e chore(desktop): refresh F7 source hashes
+bc021e5a fix(save): refuse Retry for a settled recording check
+6ce93f61 build(assistant): regenerate the F7 Tickets bundle
+ba4611f1 fix(save): require a verified adoption to report a recorded version
+78dda695 test(save): require verified evidence before claiming Record now succeeded
+5665035b fix(tickets): keep an unsettled definition draft when leaving the form
+072d234d test(tickets): leave and reopen a pending definition draft
+c5b40730 fix(test-support): take the Inspect gate on its owner thread
+7a6b77ff fix(test-support): consume replacement failures on the arming thread
+c89fca71 test(tickets): exercise inspect isolation through the native host
+5beabe5d test(tickets): reproduce replacement and inspect hook leakage
+ desktop/SOURCES.tsv                                |  10 +-
+ .../src/assistant_web/work_items_record_tests.rs   |  94 +++++++++---
+ .../assets/locales/pending/work-items-record.json  |   2 +
+ desktop/crates/project/src/command/work_items.rs   |   3 +-
+ desktop/crates/project/src/work_items/action.rs    |  58 ++++++--
+ desktop/crates/ui-egui/src/save_job.rs             |  42 ++++--
+ desktop/crates/ui-egui/src/tickets.rs              |   1 +
+ .../ui-egui/src/tickets/work_items_record.rs       |   9 +-
+ desktop/packages/assistant-web/dist/assistant.js   | 160 ++++++++++-----------
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   4 +-
+ .../src/tickets/WorkItemDefinitionForm.tsx         |  10 +-
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |  49 ++++---
+ .../tools/check-definition-pending.mjs             |  24 +++-
+ 14 files changed, 307 insertions(+), 163 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 8efbb8f2..895b8e52 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -317,17 +317,17 @@ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acb
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	8fcaeef9892339b55f3f31f0e5e9434af25a6b569a56b50a7a8276e9bc698c1c	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	d7aa2857b3262503c867c1a66e10d51c97d9494aa08e721a29bd178cb317393d	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+@@ -594,17 +594,17 @@ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f5
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	d55f8d7eb0ff5afef9f87542ddf097dd083581246f80718b62db3d71ce60a13e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	c8210953d9ee5ff7d2c99cae85ae092145f0be1e46fa93dc2d46b162697929f4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -631,17 +631,17 @@ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b7
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	bf5a004f8b60e15a37ecaf6829fa3a7486a8adb64a58271f55ab963378731db2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	a8928c2caae93759ce5b22677e3f540ffbe306361c57a63fab5d541c3b032e00	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	89c8eaea6df992a2f6b266d2dcb1844dcc207ef33cec7e6c82b70b615908732a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,17 +1241,17 @@ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafe
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	abfb4047bf45fb6ee2854b9cb397c4ce2f8dc6f7000bf563c7419f8d128783e6	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ad7e03fdb83490805bc962cc7677d182e9ba5c511305f42ef6336a7cdabf58b6	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	980a0adc17ba4c61ddd68a00d968f9475504037e26a808a4efb0879ac43e2447	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	ebbe9d8225c4ee2d47b18cf3038618a09edab2447b2565d8aa0887f2ab4251c6	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-signed-out.json	-	7207ace9442c3863e09d0a2515ddd013c3b33201b504044ae1fd5fb9bafa5fd0	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	3b5c071be8210eeaefff40b50c9ec2f0adc210d6a0ac3c126f3c8441dc6c3b2f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	5c2e741a18f10ddef10dc294a69ed53045e618901abc9a4732194506d90cac06	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+@@ -1284,17 +1284,17 @@ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	de60c7c614d5fa28e412db313b60cffa5b06eb1b79d5cc5065ae98bf16f978d0	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	2428741de8683a81ec7f62ddb520ba214f92f95edfe54d23dee22dd942625ce2	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 70a78233..9543a81a 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -308,58 +308,100 @@ fn record_recovery_checks_saved_bytes_even_after_the_journal_is_gone() {
+             assert_eq!(checked["reason"]["action"], "retry");
+         }
+         assert_ne!(unavailable["reason"]["details"], "lost record reply", "read failure was silent");
+     }
+ }
+ 
+ #[test]
+ fn record_now_recovery_checks_the_checkout_again_after_a_failed_readback() {
+-    for saved_changes_left in [false, true] {
++    for (language, previous_not_landed, saved_changes_left, neutral) in [
++        ("en", false, false, "No saved changes are waiting to be recorded. The earlier recording could not be verified."),
++        ("zh", true, false, "没有等待记录的已保存改动。之前的那次记录无法核实。"),
++        ("en", true, true, ""),
++    ] {
+         let mut host = Host::new("record-now-recovery");
++        host.app.preferences.language = language.into();
+         let context = host.context();
+-        let journal = adoption_journal(&host, "recordnow", &design_bytes(5.0));
+-        host.git_text(&["add", "--", &host.relative()]);
+-        host.git_text(&["commit", "-qm", "Record saved designs"]);
+-        let landed = host.head();
+-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
+-        saved["commit"] = json!(landed);
+-        saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
+-        std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
++        let base = host.head();
++        let original = std::fs::read(&host.design).unwrap();
++        if previous_not_landed {
++            // A prior recovery can verify nonpublication and remove the journal without
++            // there being a receipt available to this Check.
++            let journal = adoption_journal(&host, "recordnow", &design_bytes(5.0));
++            let git = intcad_project::work_items::Git::open(&host.root).unwrap();
++            assert!(matches!(intcad_project::work_items::recover(&git).unwrap().as_slice(),
++                [intcad_project::work_items::Recovery::SavedNotRecorded { .. }]));
++            assert!(!journal.exists());
++        } else {
++            std::fs::write(&host.design, design_bytes(5.0)).unwrap();
++        }
++        std::fs::write(&host.design, original).unwrap();
+         ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), None,
+             ui::save_job::RecordStateView::Unverified { reason: "lost Record now reply".into() });
+ 
+         host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+-        // The recovery worker can read and clear the landed journal. Only the owner's status
+-        // read fails, leaving the next Check with no journal from which to recover an outcome.
+         intcad_project::work_items::git::set_test_fail_command_after("status", 0);
+         host.wait_recovery();
+-        assert!(!journal.exists());
+         let unavailable = host.state()["workItemsRecord"].clone();
+         assert_eq!(unavailable["status"], "unverified", "{unavailable}");
+         assert_eq!(unavailable["reason"]["action"], "recover");
++        assert!(unavailable["reason"]["details"].as_str().unwrap().contains("injected read failure"), "{unavailable}");
+ 
+         if saved_changes_left {
+             std::fs::write(&host.design, design_bytes(7.0)).unwrap();
+         }
+         host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
+         host.wait_recovery();
+         let state = host.state();
+         let checked = &state["workItemsRecord"];
+         if saved_changes_left {
+             assert_eq!(checked["status"], "notRecorded", "{checked}");
+             assert_eq!(checked["reason"]["action"], "none", "Record now has no single-design Retry");
+             assert_eq!(state["workItemsUnrecorded"]["canRecord"], true, "{state}");
+             assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]));
+         } else {
++            assert_eq!(checked["status"], "checkSettled", "{checked}");
++            assert!(checked["commit"].is_null() && checked["reason"].is_null(), "{checked}");
++            assert_eq!(state["strings"]["workItemsRecordCheckSettled"], neutral);
++            assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| text == neutral && !*error));
++        }
++        assert_eq!(host.head(), base, "checking must not record another version");
++    }
++}
++
++#[test]
++fn record_now_recovery_uses_verified_adoption_even_if_the_status_read_fails() {
++    for landed in [false, true] {
++        let mut host = Host::new("record-now-verified");
++        let context = host.context();
++        let journal = adoption_journal(&host, "verifiedrecord", &design_bytes(5.0));
++        if landed {
++            host.git_text(&["add", "--", &host.relative()]);
++            host.git_text(&["commit", "-qm", "Record saved designs"]);
++            let mut saved: Value = serde_json::from_slice(&std::fs::read(&journal).unwrap()).unwrap();
++            saved["commit"] = json!(host.head());
++            saved["tree"] = json!(host.git_text(&["rev-parse", "HEAD^{tree}"]));
++            std::fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
++        }
++        ui::save_job::test_set_record_status(&mut host.app, host.root.clone(), None,
++            ui::save_job::RecordStateView::Unverified { reason: "lost Record now reply".into() });
++
++        host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
++        intcad_project::work_items::git::set_test_fail_command_after("status", 0);
++        host.wait_recovery();
++        assert!(!journal.exists());
++        let checked = host.state()["workItemsRecord"].clone();
++        if landed {
+             assert_eq!(checked["status"], "recorded", "{checked}");
+-            assert_eq!(checked["commit"], landed);
++            assert_eq!(checked["commit"], host.head());
++        } else {
++            assert_eq!(checked["status"], "notRecorded", "{checked}");
++            assert_eq!(checked["reason"]["action"], "none");
+         }
+-        assert!(unavailable["reason"]["details"].as_str().unwrap().contains("injected read failure"), "{unavailable}");
+-        assert_eq!(host.head(), landed, "checking must not record another version");
+     }
+ }
+ 
+ #[test]
+ fn recovery_settlement_keeps_holds_while_a_manual_archive_is_unresolved() {
+     let mut host = Host::new("manual-recovery-holds");
+     let context = host.context();
+     let journal = adoption_journal(&host, "manualholds", &design_bytes(6.0));
+@@ -587,16 +629,37 @@ fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
+         std::thread::yield_now();
+     }
+     assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
+         "A's lock-recovery path install was discarded when B was current");
+     let state = host.state();
+     assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+ }
+ 
++#[test]
++fn another_projects_inspect_does_not_take_the_arming_threads_gate() {
++    let gate = ui::tickets::test_stall_next_inspect_worker();
++    let completed = std::thread::spawn(|| {
++        let mut host = Host::new("inspect-independent");
++        host.change_design();
++        std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++        ui::tickets::tick(&mut host.app);
++        let context = host.context();
++        host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
++        let deadline = Instant::now() + Duration::from_secs(10);
++        while ui::tickets::work_items_inspect_busy(&host.app) && Instant::now() < deadline {
++            host.app.logic(&host.ctx);
++            std::thread::yield_now();
++        }
++        !ui::tickets::work_items_inspect_busy(&host.app)
++    }).join().unwrap();
++    drop(gate);
++    assert!(completed, "an unrelated Inspect waited on the arming thread's gate");
++}
++
+ #[test]
+ fn inspect_reads_the_reported_blobs_on_a_worker() {
+     let mut host = Host::new("inspect-worker");
+     host.change_design();
+     std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+     ui::tickets::tick(&mut host.app);
+     let context = host.context();
+     assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(),
+@@ -3299,17 +3362,16 @@ fn recovery_archive_rolls_back_the_first_file_when_the_second_replacement_fails(
+     #[cfg(unix)]
+     {
+         use std::os::unix::fs::PermissionsExt;
+         std::fs::set_permissions(host.root.join("A.sc"), std::fs::Permissions::from_mode(0o600)).unwrap();
+     }
+     intcad_project::work_items::set_test_replace_failure(1);
+     let context = host.context();
+     let error = host.send_archive(json!({"type":"ticket_work_items_recovery_restore","context":context,"action":"rollbacktest","confirm":true})).unwrap_err();
+-    intcad_project::work_items::set_test_replace_failure(usize::MAX);
+     assert!(error.contains("injected replacement failure"), "{error}");
+     assert_eq!(std::fs::read(host.root.join("A.sc")).unwrap(), base);
+     assert_eq!(std::fs::read(host.root.join("B.sc")).unwrap(), base);
+     #[cfg(unix)]
+     {
+         use std::os::unix::fs::PermissionsExt;
+         assert_eq!(std::fs::metadata(host.root.join("A.sc")).unwrap().permissions().mode() & 0o777, 0o600);
+     }
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index 1b22bca9..4dfda3f3 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -1,13 +1,14 @@
+ {
+   "en": {
+     "ui.work_items_record_recording": "Recording locally…",
+     "ui.work_items_record_recorded_plain": "Recorded locally.",
+     "ui.work_items_record_no_change": "No change to record",
++    "ui.work_items_record_check_settled": "No saved changes are waiting to be recorded. The earlier recording could not be verified.",
+     "ui.work_items_record_superseded": "Superseded by a newer save",
+     "ui.work_items_record_retry": "Retry",
+     "ui.work_items_record_identity": "Set name and email for version records",
+     "ui.work_items_record_unrecorded_title": "Saved changes not recorded",
+     "ui.work_items_record_unrecorded_hint_plain": "These saved project files are modified in the open project but not recorded in version history.",
+     "ui.work_items_record_now": "Record now",
+     "ui.work_items_record_inspect": "Recover",
+     "ui.work_items_record_inspect_close": "Close recovery",
+@@ -39,16 +40,17 @@
+     "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account.",
+     "ui.work_items_record_superseded_save_again": "This design changed again before it could be recorded. Save it again.",
+     "ui.work_items_record_not_recorded_plain": "Saved, but not recorded."
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+     "ui.work_items_record_recorded_plain": "已在本地记录。",
+     "ui.work_items_record_no_change": "没有需要记录的更改",
++    "ui.work_items_record_check_settled": "没有等待记录的已保存改动。之前的那次记录无法核实。",
+     "ui.work_items_record_superseded": "已被较新的保存取代",
+     "ui.work_items_record_retry": "重试",
+     "ui.work_items_record_identity": "设置版本记录的姓名和邮箱",
+     "ui.work_items_record_unrecorded_title": "已保存的更改尚未记录",
+     "ui.work_items_record_unrecorded_hint_plain": "这些已保存的项目文件在当前项目中已修改，但尚未记录到版本历史。",
+     "ui.work_items_record_now": "立即记录",
+     "ui.work_items_record_inspect": "恢复",
+     "ui.work_items_record_inspect_close": "关闭恢复",
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index b8c177ad..b08e7626 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -663,17 +663,18 @@ fn publish(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ fn recover(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let root = root(s, host, p, "work_item.recover")?;
+     let store =
+         WorkItems::open(&root).map_err(|error| bad("work_item.recover", error.to_string()))?;
+     let outcomes = store
+         .recover()
+         .map_err(|error| bad("work_item.recover", error.to_string()))?;
+     let listed: Vec<Value> = outcomes.iter().map(|outcome| match outcome {
+-        work_items::action::Recovery::Cleaned(action) => json!({"action": action, "outcome": "cleaned"}),
++        work_items::action::Recovery::Cleaned(action)
++        | work_items::action::Recovery::AdoptionRecorded { action, .. } => json!({"action": action, "outcome": "cleaned"}),
+         work_items::action::Recovery::OriginalIntact(action) => json!({"action": action, "outcome": "original_intact"}),
+         work_items::action::Recovery::PublicationCompleted { action, paths } => json!({"action": action, "outcome": "publication_completed", "paths": paths}),
+         work_items::action::Recovery::PublicationRestored { action, paths } => json!({"action": action, "outcome": "publication_restored", "paths": paths}),
+         work_items::action::Recovery::SavedNotRecorded { action, paths } => json!({"action": action, "outcome": "saved_not_recorded", "paths": paths}),
+         work_items::action::Recovery::Manual { action, directory } => json!({"action": action, "outcome": "manual", "directory": directory.display().to_string()}),
+     }).collect();
+     reply(json!({"recovered": listed}), "work_item.recover")
+ }
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index df71267e..a3660be7 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -3056,16 +3056,18 @@ fn publication_checkout_matches(
+ /// The commit message "Record now" uses for a saved change it did not observe a save for.
+ const RECORD_CURRENT_MESSAGE: &str = "Record saved design changes";
+ 
+ /// What recovery did with one unfinished journal.
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Recovery {
+     /// The action had committed; cleanup finished without a second commit.
+     Cleaned(String),
++    /// The saved adoption's commit was verified and its journal removed.
++    AdoptionRecorded { action: String, commit: String },
+     /// The action had not committed; the original work-tree bytes were already intact.
+     OriginalIntact(String),
+     /// A checked-out publication was finished after an interruption. `paths` are the files the
+     /// publication installed, for the owner's guarded reload.
+     PublicationCompleted { action: String, paths: Vec<String> },
+     /// A checked-out publication was restored to the old tip after an interruption. `paths` are
+     /// the files the restore put back.
+     PublicationRestored { action: String, paths: Vec<String> },
+@@ -3091,17 +3093,17 @@ pub fn recover_tracked(git: &Git, begin: impl FnOnce()) -> Result<Vec<Recovery>,
+     lock.finish_recovery();
+     Ok(outcomes)
+ }
+ 
+ /// Resolve an adoption journal. Classification:
+ ///
+ /// * The journal's commit is the branch tip and has the captured baseline as its only parent,
+ ///   and its tree differs only at the journal paths with the saved blobs: the commit landed.
+-///   Remove the journal and report `Cleaned`; never make a second commit.
++///   Remove the journal and report the verified adoption; never make a second commit.
+ /// * Otherwise, when the journal branch is still attached and at the baseline, put the index
+ ///   entries back exactly as the baseline had them, leave the work-tree bytes untouched and
+ ///   remove the journal. Report `SavedNotRecorded`: the UI offers Record now, and the saved
+ ///   bytes remain (in the work tree, and as the journal's blob object). This is not `Manual`:
+ ///   the adoption never installed anything, so there is no old/new work-tree state to
+ ///   disambiguate even when a later external edit changed the file again.
+ /// * Only an ambiguous branch or index state is `Manual`: the branch moved somewhere else, the
+ ///   checkout is detached from the journal branch, the baseline no longer exists, or the
+@@ -3131,31 +3133,30 @@ fn recover_adoption(
+     }
+     if entries.is_empty() {
+         return Err(ActionError::Verification(
+             "the adoption journal has no paths".into(),
+         ));
+     }
+     let branch_ref = format!("refs/heads/{}", journal.branch);
+     let landed = match journal.commit.as_deref() {
+-        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit) => {
+-            adoption_commit_matches(git, &journal.base, commit, &entries)?
+-        }
+-        _ => false,
++        Some(commit) if git.ref_target(&branch_ref)?.as_deref() == Some(commit)
++            && adoption_commit_matches(git, &journal.base, commit, &entries)? => Some(commit),
++        _ => None,
+     };
+-    if landed {
++    if let Some(commit) = landed {
+         std::fs::remove_file(journal_path).map_err(|error| {
+             ActionError::Io(format!(
+                 "could not remove the finished adoption journal `{}`: {error}",
+                 journal_path.display()
+             ))
+         })?;
+         #[cfg(unix)]
+         sync_archive_parents(journal_path, git.git_dir())?;
+-        return Ok(Recovery::Cleaned(journal.action));
++        return Ok(Recovery::AdoptionRecorded { action: journal.action, commit: commit.to_owned() });
+     }
+ 
+     let attached = git
+         .text(&["symbolic-ref", "--quiet", "HEAD"])
+         .ok()
+         .as_deref()
+         == Some(branch_ref.as_str());
+     let tip = git.ref_target(&branch_ref)?;
+@@ -3933,21 +3934,23 @@ thread_local! {
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub fn set_test_publication_failure(fail: bool) {
+     TEST_FAIL_PUBLICATION.with(|value| value.set(fail));
+ }
+ 
+ #[cfg(feature = "test-support")]
+-static TEST_FAIL_REPLACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
++thread_local! {
++    static TEST_FAIL_REPLACE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
++}
+ 
+ #[cfg(feature = "test-support")]
+ pub fn set_test_replace_failure(index: usize) {
+-    TEST_FAIL_REPLACE.store(index, std::sync::atomic::Ordering::SeqCst);
++    TEST_FAIL_REPLACE.set(Some(index));
+ }
+ 
+ /// Stage every file, then replace them all. Any failure removes the staged and backup names and
+ /// puts every earlier file back, so a multi-file archive never leaves a half-written set.
+ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), ActionError> {
+     let mut staged = Vec::new();
+     let nonce = format::new_id();
+     for (index, (path, bytes)) in plans.iter().enumerate() {
+@@ -3960,21 +3963,23 @@ fn write_restored_files(git: &Git, plans: &[(String, Vec<u8>)]) -> Result<(), Ac
+         let name = destination.file_name().ok_or_else(|| ActionError::Path(path.clone()))?;
+         let temp = parent.join(format!(".{}.restore-{nonce}-{index}.tmp", name.to_string_lossy()));
+         if solidcraft_io::safe_write::write_atomic_no_follow(&temp, bytes).is_err() {
+             cleanup_staged(&staged);
+             return Err(ActionError::Io(format!("could not stage `{path}`")));
+         }
+         staged.push((destination, temp, None::<PathBuf>));
+     }
++    #[cfg(feature = "test-support")]
++    let fail_replace = TEST_FAIL_REPLACE.take();
+     for index in 0..staged.len() {
+         // Concurrent same-user processes are out of scope by this module's threat model; the
+         // writer lock protects this application's own writers, not hostile peers.
+         #[cfg(feature = "test-support")]
+-        if TEST_FAIL_REPLACE.load(std::sync::atomic::Ordering::SeqCst) == index {
++        if fail_replace == Some(index) {
+             cleanup_staged(&staged);
+             return Err(ActionError::Io(format!("injected replacement failure at {index}")));
+         }
+         let destination = staged[index].0.clone();
+         let temp = staged[index].1.clone();
+         if std::fs::symlink_metadata(&destination).is_ok() {
+             let parent = destination.parent().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
+             let name = destination.file_name().ok_or_else(|| ActionError::Path(destination.display().to_string()))?;
+@@ -5190,16 +5195,36 @@ pub fn set_test_fail_after_ref(fail: bool) {
+ fn take_test_fail_after_ref() -> bool {
+     TEST_FAIL_AFTER_REF.swap(false, std::sync::atomic::Ordering::Relaxed)
+ }
+ 
+ #[cfg(test)]
+ pub(super) mod tests {
+     use super::*;
+ 
++    #[cfg(feature = "test-support")]
++    #[test]
++    fn replacement_failure_stays_on_the_arming_thread_and_is_consumed_once() {
++        let first = crate::work_items::test_support::scratch_repo();
++        let other = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&first).unwrap();
++        let other_git = Git::open(&other).unwrap();
++        let plans = [("Box.sc".into(), b"saved bytes".to_vec())];
++
++        set_test_replace_failure(0);
++        let unrelated = std::thread::scope(|scope| {
++            scope.spawn(|| write_restored_files(&other_git, &plans)).join().unwrap()
++        });
++        let injected = write_restored_files(&git, &plans);
++        let retried = write_restored_files(&git, &plans);
++        unrelated.expect("a restore on another thread must not inherit the failure");
++        assert!(injected.unwrap_err().to_string().contains("injected replacement failure at 0"));
++        retried.expect("the replacement loop must consume the failure");
++    }
++
+     pub(crate) fn interrupt_at(point: &str) {
+         if std::env::var("INTCAD_TEST_ACTION_STOP").as_deref() == Ok(point) {
+             // Exit without unwinding the writer or unlinking its lock and journals.
+             std::process::exit(77);
+         }
+     }
+ 
+     /// Make the next adoption journal removal fail, to prove the caller hears about it.
+@@ -5356,17 +5381,17 @@ pub(super) mod tests {
+         let original = std::fs::read(&journal).unwrap();
+         let merge = git.git_dir().join("MERGE_HEAD");
+         std::fs::write(&merge, format!("{}\n", git.resolve("HEAD").unwrap())).unwrap();
+         without_checkout_writes(&git, || {
+             assert!(matches!(recover(&git), Err(ActionError::Git(GitError::UnfinishedChanges(_)))));
+         });
+         assert_eq!(std::fs::read(&journal).unwrap(), original);
+         std::fs::remove_file(merge).unwrap();
+-        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
++        assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
+         assert!(!journal.exists());
+     }
+ 
+     #[test]
+     fn checkout_admission_blocks_setup_identity_and_writer_during_a_clean_merge() {
+         let (_parent, root, _) = scratch_project("setup-clean-merge");
+         let git = Git::open(&root).unwrap();
+         let plan = super::super::WorkItems::plan_init(&root).unwrap();
+@@ -6002,17 +6027,18 @@ pub(super) mod tests {
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+         assert_eq!(journal.tree.as_deref(), Some(git.commit_tree(&commit).unwrap().as_str()));
+         assert_eq!(git.text(&["write-tree"]).unwrap(), journal.tree.clone().unwrap());
+         assert_eq!(git.blob(&commit, "Box.sc").unwrap().unwrap(), b"saved after the ref update\n");
+         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+ 
+         let outcomes = recover(&git).unwrap();
+-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
++        assert!(matches!(outcomes.as_slice(),
++            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
+         assert!(!journal_path.exists());
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+         assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
+         assert!(recover(&git).unwrap().is_empty());
+     }
+ 
+@@ -7612,17 +7638,17 @@ pub(super) mod tests {
+             let head = git.resolve("HEAD").unwrap();
+             assert_eq!(head != base, landed, "{point}");
+             assert_eq!(std::fs::read(&design).unwrap(), b"saved across the ref update\n");
+             assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&head).unwrap(), "{point}: {value}");
+             if hide_ref {
+                 assert_eq!(value["published"], true, "{value}");
+                 assert_eq!(value["retryable"], false, "{value}");
+                 let (path, _) = only_adoption_journal(&git);
+-                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::Cleaned(_)]));
++                assert!(matches!(recover(&git).unwrap().as_slice(), [Recovery::AdoptionRecorded { .. }]));
+                 assert!(!path.exists());
+             } else if landed {
+                 assert_eq!(value["status"], "recorded", "{value}");
+                 assert_eq!(value["commit"], head);
+             } else {
+                 assert_eq!(value["status"], "notRecorded", "{value}");
+                 assert_eq!(value["published"], false, "{value}");
+                 assert_eq!(value["retryable"], true, "{value}");
+@@ -7662,17 +7688,18 @@ pub(super) mod tests {
+         assert_eq!(
+             git.text(&["write-tree"]).unwrap(),
+             journal.tree.clone().expect("the journal recorded the staged tree"),
+             "a read failure after the ref update must not restore the index"
+         );
+         assert!(journal_path.exists(), "the journal must stay for recover");
+         assert_eq!(std::fs::read(&design).unwrap(), b"saved before the read failure\n");
+         let outcomes = recover(&git).unwrap();
+-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
++        assert!(matches!(outcomes.as_slice(),
++            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == &commit), "{outcomes:?}");
+         assert!(!journal_path.exists());
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&commit).unwrap());
+     }
+ 
+     #[test]
+     #[ignore = "launched by adoption_keeps_the_index_and_journal_when_a_read_after_the_ref_update_fails"]
+     fn adoption_after_ref_child() {
+@@ -7708,17 +7735,18 @@ pub(super) mod tests {
+             "a commit whose journal stayed must not be reported as fully clean: {value}"
+         );
+         let commit = value["commit"].as_str().unwrap();
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         assert_eq!(git.parents(commit).unwrap(), [base]);
+         let (journal_path, _) = only_adoption_journal(&git);
+         assert!(journal_path.exists(), "the journal stayed for recovery");
+         let outcomes = recover(&git).unwrap();
+-        assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
++        assert!(matches!(outcomes.as_slice(),
++            [Recovery::AdoptionRecorded { commit: verified, .. }] if verified == commit), "{outcomes:?}");
+         assert!(recover(&git).unwrap().is_empty());
+     }
+ 
+     #[test]
+     #[ignore = "launched by adoption_reports_a_journal_that_could_not_be_removed"]
+     fn adoption_journal_remove_child() {
+         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_ROOT").unwrap());
+         let design = PathBuf::from(std::env::var_os("INTCAD_TEST_ADOPTION_DESIGN").unwrap());
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index b43aed95..7e91504d 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -20,16 +20,17 @@ use crate::SolveApp;
+ pub type SavedCapture = Option<Result<intcad_project::work_items::SavedSnapshot, intcad_project::work_items::ActionError>>;
+ 
+ /// What the record job is doing, as the window and the Work Items page show it.
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum RecordStateView {
+     Recording,
+     Recorded { commit: String, warning: Option<String> },
+     NoChange,
++    CheckSettled,
+     Superseded,
+     Unverified { reason: String },
+     Refused(intcad_project::work_items::PageError),
+     NotRecorded { reason: String, situation: intcad_project::work_items::Situation, retryable: bool, identity: bool },
+ }
+ 
+ /// The last record job's state, scoped to the checkout that produced it.
+ #[derive(Clone, Debug)]
+@@ -843,30 +844,38 @@ pub(crate) fn settle_recovered_record(
+         } else {
+             match intcad_project::work_items::action::saved_design_version(git, path) {
+                 Ok(Some(commit)) => RecordStateView::Recorded { commit, warning: None },
+                 Ok(None) => not_recorded("the saved design differs from the current version"),
+                 Err(error) => RecordStateView::Unverified { reason: error.to_string() },
+             }
+         }
+     } else {
+-        // Record now only covers tracked files. A previous Check may already have removed
+-        // the journal, so verify the checkout even when this pass has no recovery outcomes.
+-        let checked = (|| {
+-            let head = git.resolve("HEAD")?;
+-            let entries = git.status()?;
+-            if git.resolve("HEAD")? != head {
+-                return Err(GitError::CheckoutRead("the current version changed while checking the saved changes".into()));
++        let mut adoptions = outcomes.iter().filter_map(|outcome| match outcome {
++            Recovery::AdoptionRecorded { commit, .. } => Some(RecordStateView::Recorded { commit: commit.clone(), warning: None }),
++            Recovery::SavedNotRecorded { .. } => Some(not_recorded("recovery confirmed the saved changes were not recorded")),
++            _ => None,
++        });
++        if let (Some(verified), None) = (adoptions.next(), adoptions.next()) {
++            verified
++        } else {
++            // With no single verified adoption, status can only say what is still unrecorded.
++            let checked = (|| {
++                let head = git.resolve("HEAD")?;
++                let entries = git.status()?;
++                if git.resolve("HEAD")? != head {
++                    return Err(GitError::CheckoutRead("the current version changed while checking the saved changes".into()));
++                }
++                Ok(entries.iter().any(|entry| entry.code != "??"))
++            })();
++            match checked {
++                Ok(false) => RecordStateView::CheckSettled,
++                Ok(true) => not_recorded("tracked changes remain outside the current version"),
++                Err(error) => RecordStateView::Unverified { reason: error.to_string() },
+             }
+-            Ok((head, entries.iter().any(|entry| entry.code != "??")))
+-        })();
+-        match checked {
+-            Ok((commit, false)) => RecordStateView::Recorded { commit, warning: None },
+-            Ok((_, true)) => not_recorded("tracked changes remain outside the current version"),
+-            Err(error) => RecordStateView::Unverified { reason: error.to_string() },
+         }
+     };
+     let status = RecordStatus { view, ..status.clone() };
+     if crate::tickets::work_items_readable_checkout(app) == Some(checkout) {
+         report_for_checkout(app, status, checkout.clone());
+     } else {
+         app.save_record.last = Some(status);
+     }
+@@ -887,16 +896,19 @@ fn show_record_status(app: &mut SolveApp, status: RecordStatus) {
+     match view {
+         RecordStateView::Recording => {}
+         RecordStateView::Recorded { .. } => {
+             app.set_status(crate::i18n::tr("ui.work_items_record_recorded_plain").to_string(), false);
+         }
+         RecordStateView::NoChange => {
+             app.set_status(crate::i18n::tr("ui.work_items_record_no_change").to_string(), false);
+         }
++        RecordStateView::CheckSettled => {
++            app.set_status(crate::i18n::tr("ui.work_items_record_check_settled").to_string(), false);
++        }
+         RecordStateView::Superseded => {
+             app.set_status(crate::i18n::tr("ui.work_items_record_superseded").to_string(), false);
+         }
+         RecordStateView::NotRecorded { .. } | RecordStateView::Unverified { .. } | RecordStateView::Refused(_) => unreachable!("handled by the record notice"),
+     }
+ }
+ 
+ fn same_saved_design(app: &SolveApp, status: &RecordStatus) -> bool {
+@@ -958,16 +970,19 @@ pub fn retry_record(app: &mut SolveApp) -> Result<(), intcad_project::work_items
+         RecordStateView::Unverified { .. } => return Err(PageError::incomplete("check the unverified record before trying again")),
+         RecordStateView::Refused(error) => return Err(error.clone()),
+         RecordStateView::NotRecorded { .. } => {
+             return Err(PageError::refused(RefusalReason::Unspecified, "the failed save cannot be retried; use Recover or Record now"));
+         }
+         RecordStateView::Recording => {
+             return Err(PageError::refused(RefusalReason::WaitForSave, "a record is already running"));
+         }
++        RecordStateView::CheckSettled => {
++            return Err(PageError::refused(RefusalReason::NothingToRecord, "the check found no saved changes to record"));
++        }
+         RecordStateView::Recorded { .. } | RecordStateView::NoChange | RecordStateView::Superseded => {
+             return Err(PageError::refused(RefusalReason::AlreadyDone, "the saved design has already been recorded"));
+         }
+     }
+     let writer = app.account.record_writer().ok_or_else(record_writer_gone)?;
+     start_record(app, RecordTask::Resnapshot { root, path: PathBuf::from(open), writer });
+     Ok(())
+ }
+@@ -1060,16 +1075,17 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
+     Some(match &status.view {
+         RecordStateView::Recording => serde_json::json!({ "status": "recording", "path": status.path }),
+         RecordStateView::Recorded { commit, warning } => serde_json::json!({
+             "status": if warning.is_some() { "recordedIncomplete" } else { "recorded" },
+             "path": status.path, "commit": commit, "shortCommit": short(commit),
+             "warning": notice.as_ref().map(|error| localized_record_error(app, error)),
+         }),
+         RecordStateView::NoChange => serde_json::json!({ "status": "noChange", "path": status.path }),
++        RecordStateView::CheckSettled => serde_json::json!({ "status": "checkSettled", "path": status.path }),
+         RecordStateView::Superseded => serde_json::json!({ "status": "superseded", "path": status.path }),
+         RecordStateView::NotRecorded { .. } | RecordStateView::Refused(_) => {
+             let retryable = notice.as_ref().is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Retry);
+             let identity = notice.as_ref().is_some_and(|notice| notice.action() == intcad_project::work_items::Action::Identity);
+             serde_json::json!({
+                 "status": "notRecorded", "path": status.path,
+                 "reason": notice.as_ref().map(|error| localized_record_error(app, error)),
+                 "retryable": retryable, "identity": identity,
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index ee60067f..412ea8a3 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -4130,16 +4130,17 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsContributionInWindow", "ui.work_items_contribution_in_window"),
+         ("workItemsContributionStale", "ui.work_items_contribution_stale"),
+         ("workItemsContributionRefused", "ui.work_items_contribution_refused"),
+         ("workItemsSetupAction", "ui.work_items_setup_action"),
+         ("workItemsSetupHint", "ui.work_items_setup_hint"),
+         ("workItemsRecordRecording", "ui.work_items_record_recording"),
+         ("workItemsRecordRecorded", "ui.work_items_record_recorded_plain"),
+         ("workItemsRecordNoChange", "ui.work_items_record_no_change"),
++        ("workItemsRecordCheckSettled", "ui.work_items_record_check_settled"),
+         ("workItemsRecordSuperseded", "ui.work_items_record_superseded"),
+         ("workItemsRecordSupersededSaveAgain", "ui.work_items_record_superseded_save_again"),
+         ("workItemsRecordNotRecorded", "ui.work_items_record_not_recorded_plain"),
+         ("workItemsRecordRetry", "ui.work_items_record_retry"),
+         ("workItemsRecordIdentity", "ui.work_items_record_identity"),
+         ("workItemsRecordUnrecordedTitle", "ui.work_items_record_unrecorded_title"),
+         ("workItemsRecordUnrecordedHint", "ui.work_items_record_unrecorded_hint_plain"),
+         ("workItemsRecordNow", "ui.work_items_record_now"),
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index 66f9f84a..98a576f0 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -218,29 +218,30 @@ pub(super) fn test_set_lock_outcomes(root: &std::path::Path, outcomes: Vec<Recov
+ }
+ 
+ #[cfg(feature = "test-support")]
+ fn take_test_lock_outcomes(root: &RootKey) -> Option<Vec<Recovery>> {
+     TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").remove(root)
+ }
+ 
+ #[cfg(feature = "test-support")]
+-static TEST_INSPECT_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+-    std::sync::Mutex::new(Vec::new());
++thread_local! {
++    static TEST_INSPECT_GATE: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
++}
+ 
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_inspect_gate() -> std::sync::mpsc::Sender<()> {
+     let (send, receive) = std::sync::mpsc::channel();
+-    TEST_INSPECT_GATES.lock().expect("test inspect gates").push(receive);
++    TEST_INSPECT_GATE.set(Some(receive));
+     send
+ }
+ 
+ #[cfg(feature = "test-support")]
+ fn take_inspect_gate() -> Option<std::sync::mpsc::Receiver<()>> {
+-    TEST_INSPECT_GATES.lock().expect("test inspect gates").pop()
++    TEST_INSPECT_GATE.take()
+ }
+ 
+ /// Host tests: make the next recovery worker stop with an error instead of reading a journal.
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_fail_next() {
+     TEST_FAIL_RECOVERY.set(true);
+ }
+ 
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 25b96792..321a97ba 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1540,18 +1540,18 @@
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1976918,
+-      "sha256": "8fcaeef9892339b55f3f31f0e5e9434af25a6b569a56b50a7a8276e9bc698c1c"
++      "bytes": 1977380,
++      "sha256": "d7aa2857b3262503c867c1a66e10d51c97d9494aa08e721a29bd178cb317393d"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367843,
+       "sha256": "3ad48a586268d6ebf00b1bc376b338237763c817164fb94fdc34486ef71c98d5"
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index e2df59c7..c5eeeb58 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -492,17 +492,17 @@ export type TicketStringKey =
+   | 'didVoided' | 'didParts' | 'didGoalCreated' | 'didRound' | 'didClosed' | 'didRoundPicture'
+   | 'workItemsTitle' | 'workItemsRefresh' | 'workItemsReadOnly' | 'workItemsEmpty' | 'workItemsNoProject'
+   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
+   | 'workItemsSetupAction' | 'workItemsSetupHint'
+   | 'workItemsRecordRecording' | 'workItemsRecordRecorded' | 'workItemsRecordNoChange' | 'workItemsRecordSuperseded'
+   | 'workItemsRecordSupersededSaveAgain'
+   | 'workItemsRecordNotRecorded' | 'workItemsRecordRetry' | 'workItemsRecordIdentity'
+   | 'workItemsRecordUnrecordedTitle' | 'workItemsRecordUnrecordedHint' | 'workItemsRecordNow'
+-  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent'
++  | 'workItemsRecordInspect' | 'workItemsRecordInspectClose' | 'workItemsRecordBase' | 'workItemsRecordCurrent' | 'workItemsRecordCheckSettled'
+   | 'workItemsRecordManual' | 'workItemsRecordRecoveryError' | 'workItemsRecordSignIn' | 'workItemsRecordSignInSummary' | 'workItemsRecordSignInNext'
+   | 'workItemsSignInUnavailable'
+   | 'workItemsRecoveryCompleted' | 'workItemsRecoveryUndone' | 'workItemsRecoveryRunning'
+   | 'workItemsRecoveryWaiting' | 'workItemsRecoveryForce' | 'workItemsRecoveryForceWarning'
+   | 'workItemsRecoveryRestore' | 'workItemsRecoveryKeep' | 'workItemsRecoveryKept' | 'workItemsPublishOpenTask'
+   | 'workItemsRecoveryReplace' | 'workItemsRecoveryDiffer' | 'workItemsRecoveryManualOnly'
+   | 'workItemsLockNotice' | 'workItemsLockRecover' | 'workItemsTechnicalDetails' | 'workItemsTechnicalCopy' | 'workItemsErrorIncomplete' | 'workItemsErrorIncompleteNext' | 'workItemsErrorLegacyWrite' | 'workItemsErrorLegacyWriteNext' | 'workItemsRetryRead'
+   | 'workItemsNew' | 'workItemsEdit' | 'workItemsCreate' | 'workItemsSave' | 'workItemsDescription'
+@@ -591,17 +591,17 @@ export interface WorkItemsError {
+ }
+ 
+ /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+ export type WorkItemsRecord =
+   | { status: 'recording'; path?: string | null }
+   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
+   | { status: 'recordedIncomplete'; path?: string | null; warning: WorkItemsError }
+   | { status: 'unverified'; path?: string | null; reason: WorkItemsError }
+-  | { status: 'noChange' | 'superseded'; path?: string | null }
++  | { status: 'noChange' | 'superseded' | 'checkSettled'; path?: string | null }
+   | { status: 'notRecorded'; path?: string | null; reason: WorkItemsError; retryable: boolean; identity: boolean };
+ 
+ /** The terminal result of one Work Items write, kept by the host across the design reload that
+  * destroys the view state. `recorded` is success; the other outcomes keep their retry hold. */
+ export interface WorkItemsWriteNotice {
+   root: string;
+   title?: string;
+   moreUnverified?: string;
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+index 6bd29012..af1f8813 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemDefinitionForm.tsx
+@@ -40,18 +40,19 @@ function sameVersion(a: Version, b: Version | null) {
+ function Pin({ pin, label }: { pin: WorkItemDefinitionPin; label: string }) {
+   return <dl className="space-y-1 rounded-md border border-border p-2">
+     <dt className="text-xs font-medium">{label}</dt>
+     <dd className="break-all font-mono text-xs">{pin.reference}</dd>
+     <dd className="break-all font-mono text-xs text-muted-foreground">{pin.tip}</dd>
+   </dl>;
+ }
+ 
+-export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose, writeRefusals, onLocked }: {
++export function WorkItemDefinitionForm({ editor, view, words, visible, canWrite, onClose, writeRefusals, onLocked }: {
+   editor: DefinitionEditor; view: WorkItemsSnapshot; words: TicketsState['strings']; canWrite: boolean;
++  visible: boolean;
+   onClose: (receipt?: Recorded) => void;
+   writeRefusals?: TicketsState['ticketWriteRefusals'];
+   /** Whether the form holds a write whose outcome is unknown; the page keeps its draft then. */
+   onLocked: (locked: boolean) => void;
+ }) {
+   const { context } = view;
+   const { operation } = editor;
+   const [pin, setPin] = useState(editor.pin);
+@@ -74,44 +75,45 @@ export function WorkItemDefinitionForm({ editor, view, words, canWrite, onClose,
+     ? { request, operation, status: 'refused' as const, error: denied, identity: false } : lastReply);
+   const waiting = request !== null && !reply && !timedOut;
+   const missingReceipt = request !== null && !reply && timedOut;
+   const uncertain = reply?.status === 'uncertain' || missingReceipt;
+   const locked = waiting || uncertain;
+   const reread = submittedRead.current !== undefined && view.readVersion !== undefined
+     && view.readVersion > submittedRead.current;
+   const pinMoved = !samePin(pin, live?.pin);
++  const livePinMoved = live !== null && pinMoved;
+   const stale = reviewRequired || pinMoved || reply?.status === 'stale';
+   const writable = canWrite && !view.definitionAdmissionError && !view.comparison;
+   const baseline = live?.definition;
+   const changed = operation === 'create' || !baseline || title.trim() !== baseline.title || description !== baseline.description;
+   const ready = writable && !locked && !refreshing && !stale && changed && !!title.trim();
+   const reviewOutdated = reviewed !== null && !sameVersion(reviewed, live);
+   const candidate = stale && !reviewOutdated ? reviewed : null;
+ 
+-  useEffect(() => { titleInput.current?.focus(); }, []);
++  useEffect(() => { if (visible) titleInput.current?.focus(); }, [visible]);
+   useLayoutEffect(() => {
+     onLocked(locked);
+   }, [onLocked, locked]);
+   useEffect(() => {
+     if (matched) setLastReply(matched);
+   }, [matched]);
+   useEffect(() => {
+     if (reply?.status === 'recorded') onClose(reply);
+   }, [reply, onClose]);
+   useEffect(() => {
+     if (!request || !reread || !(waiting || uncertain)) return;
+     setRequest(null);
+     setTimedOut(false);
+     setLastReply(null);
+   }, [request, reread, waiting, uncertain]);
+   useEffect(() => {
+-    if (pinMoved || reply?.status === 'stale') requireReview(true);
++    if (livePinMoved || reply?.status === 'stale') requireReview(true);
+     if (reviewOutdated) setReviewed(null);
+-  }, [pinMoved, reply?.status, reviewOutdated]);
++  }, [livePinMoved, reply?.status, reviewOutdated]);
+   useEffect(() => {
+     if (!request) return;
+     const timer = window.setTimeout(() => setTimedOut(true), 10_000);
+     return () => window.clearTimeout(timer);
+   }, [request]);
+ 
+   const refresh = () => {
+     setRefreshing(true);
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index ed209768..3db4cb8d 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -132,16 +132,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+     if (!unrecorded?.inspect?.length) setInspectOpen(false);
+   }, [unrecorded?.inspect]);
+   const recordText = (() => {
+     if (!record) return null;
+     switch (record.status) {
+       case 'recording': return words.workItemsRecordRecording;
+       case 'recorded': return words.workItemsRecordRecorded;
+       case 'noChange': return words.workItemsRecordNoChange;
++      case 'checkSettled': return words.workItemsRecordCheckSettled;
+       case 'superseded': return record.path == null ? words.workItemsRecordSupersededSaveAgain : words.workItemsRecordSuperseded;
+       case 'notRecorded': case 'unverified': case 'recordedIncomplete': return null;
+     }
+   })();
+   const recordFailure = record?.status === 'notRecorded' || record?.status === 'unverified' ? record.reason : null;
+   const recordNotice = record?.status === 'recorded' || record?.status === 'recordedIncomplete'
+     ? record.warning : recordFailure;
+   const recordBusy = recordFailure?.situation === 'busy';
+@@ -191,49 +192,56 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+     setActiveGoal(active && goalPage && goalItem ? { page: goalPage, item: goalItem } : null), [goalPage, goalItem]);
+   const goalBlocks = inGoal || goalBusy;
+   const [historyItem, setHistoryItem] = useState<string | null>(null);
+   const [noticeHistoryItem, setNoticeHistoryItem] = useState<string | null>(null);
+   const historyButton = useRef<HTMLElement>(null);
+   const returnFromHistory = useRef(false);
+   const [comparisonPending, setComparisonPending] = useState(false);
+   const openComparison = (action: WorkItemsComparisonOpen) => {
+-    if (comparisonPending || goalBlocks) return;
++    if (editor || comparisonPending || goalBlocks) return;
+     setComparisonPending(true);
+     ask(action, () => setComparisonPending(false));
+   };
+   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
+   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
+   const [refreshing, setRefreshing] = useState(false);
+   const [editor, setEditor] = useState<DefinitionEditor | null>(null);
+-  // A create/edit whose receipt has not settled: the page must not discard its draft and request.
++  // Keep the form mounted while the list is shown so the draft can still receive its reply.
++  const [definitionParked, setDefinitionParked] = useState(false);
+   const [definitionLocked, setDefinitionLocked] = useState(false);
++  const showingDefinition = editor !== null && !definitionParked;
+   const [recorded, setRecorded] = useState<Extract<WorkItemDefinitionReceipt, { status: 'recorded' }> | null>(null);
+   const newDefinition = useRef<HTMLElement>(null);
+   const editDefinition = useRef<HTMLElement>(null);
++  const resumeDefinition = useRef<HTMLElement>(null);
+   const refreshButton = useRef<HTMLElement>(null);
+   const returnFromDefinition = useRef<'create' | 'edit' | 'recorded' | null>(null);
+   const canWrite = canComment && !view.definitionAdmissionError;
+   const closeDefinition = useCallback((receipt?: Extract<WorkItemDefinitionReceipt, { status: 'recorded' }>) => {
+     returnFromDefinition.current = receipt ? 'recorded' : editor?.operation ?? null;
+     setRecorded(receipt ?? null);
+     setDefinitionLocked(false);
++    setDefinitionParked(false);
+     setEditor(null);
+   }, [editor]);
++  useEffect(() => {
++    if (definitionParked) resumeDefinition.current?.focus();
++  }, [definitionParked]);
+   const deniedComment = submitted && ticketWriteRefusal(writeRefusals, 'ticket_work_items_comment', context, submitted.request, words);
+   const reply = submitted?.request === view.comment?.request ? view.comment : deniedComment
+     ? { status: 'refused' as const, error: deniedComment, identity: false } : null;
+   useEffect(() => {
+     // The host can refuse at the page door after sign-out, before a comment receipt exists.
+     if (readOnly && submitted && !reply) setSubmitted(null);
+   }, [readOnly, submitted, reply]);
+   const waiting = submitted !== null && !reply;
+   const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending || goalBlocks;
+   const openDefinition = (next: DefinitionEditor) => {
+-    if (commentBlocksDefinition) return;
++    if (editor || commentBlocksDefinition) return;
+     // The editor can reread the snapshot and retire a terminal comment reply.
+     // Settle that matching request now, without changing any comment draft.
+     if (reply) setSubmitted(null);
+     setRecorded(null);
+     setDefinitionLocked(false);
+     setEditor(next);
+   };
+   const tip = detail?.definition && detail.locations.find(location => location.reference === `refs/heads/task/${detail.id}`)?.tip;
+@@ -399,30 +407,32 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+       post({ type: 'ticket_work_items_history_close', context });
+     }} />;
+   const error = view.error ?? detail?.error;
+   const links = detail?.definition?.links ?? [];
+   const hasRequirement = links.some(link => link.rel === 'requires');
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+-        {(detail && !editor) || (editor && !definitionLocked) ? (
++        {detail || showingDefinition ? (
+           <Button size="sm" variant="ghost" icon={<ChevronLeft />}
+-            disabled={waiting || (!editor && (reply?.status === 'uncertain' || comparisonPending || inGoal))}
++            disabled={!showingDefinition && (waiting || reply?.status === 'uncertain' || comparisonPending || inGoal)}
+             onClick={() => {
+-              // The form replaces the item page; its header leaves it, except while the form
+-              // holds an unsettled definition write and the page must keep that draft and request.
+-              if (editor) { closeDefinition(); return; }
++              if (showingDefinition) {
++                if (!definitionLocked) { closeDefinition(); return; }
++                setDefinitionParked(true);
++                if (!detail) return;
++              }
+               setSubmitted(null);
+               post({ type: 'ticket_work_items_close', context });
+             }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
++        {!showingDefinition && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
+           {words.workItemsRefresh}
+         </Button>}
+       </header>
+       {accessNotices}
+       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+         <WorkItemsNotices notice={notice} additional={additionalNotices} recorded={recordedNotice}
+           words={words} context={context} language={language}
+           onViewHistory={!editor && !waiting && !refreshing && !inGoal && !comparisonPending && reply?.status !== 'uncertain'
+@@ -537,18 +547,25 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+                 <p className="break-all font-mono text-xs">{entry.path}</p>
+                 <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordBase}: {entry.base ?? '—'}</p>
+                 <p className="break-all font-mono text-xs text-muted-foreground">{words.workItemsRecordCurrent}: {entry.current ?? '—'}</p>
+               </li>)}
+             </ul> : null}
+           </section>
+         )}
+         {view.definitionAdmissionError && <DefinitionNotice words={words} context={view.context} summary="workItemsDefAdmission" detail={view.definitionAdmissionError} />}
+-        {editor ? <WorkItemDefinitionForm editor={editor} view={view} words={words} canWrite={canWrite && !owned} writeRefusals={writeRefusals}
+-          onLocked={setDefinitionLocked} onClose={closeDefinition} /> : <>
++        {editor && <div hidden={definitionParked}>
++          <WorkItemDefinitionForm editor={editor} view={view} words={words} visible={showingDefinition}
++            canWrite={canWrite && !owned} writeRefusals={writeRefusals} onLocked={setDefinitionLocked} onClose={closeDefinition} />
++        </div>}
++        {!showingDefinition && <>
++        {definitionParked && <Button ref={resumeDefinition} className="mb-3" size="sm" onClick={() => {
++          if (editor?.operation === 'edit' && detailId !== editor.item) open(editor.item);
++          setDefinitionParked(false);
++        }}>{words.workItemsDefRetainedDraft}</Button>}
+         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
+           <p>{words.workItemsDefRecorded}</p>
+           <p className="break-all font-mono text-xs">{recorded.item}</p>
+           <p className="break-all font-mono text-xs">{recorded.reference}</p>
+           <p className="break-all font-mono text-xs">{recorded.commit}</p>
+         </div>}
+         {thirdRetained && <p role="status" className="break-all text-xs">{words.workItemsThirdRetained} <code>{thirdRetained}</code></p>}
+         {view.comparisonError && <div className="space-y-2">
+@@ -574,17 +591,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+             <h2 className="text-sm font-medium">{words.workItemsOrphanDraft}</h2>
+             <p className="break-all font-mono text-xs text-muted-foreground">{id}</p>
+             <Textarea data-recovery-draft aria-label={words.workItemsOrphanDraft} readOnly rows={3} value={text} />
+             <Button size="sm" variant="ghost" onClick={() => post({ type: 'copy', text })}>{words.workItemsCopyDraft}</Button>
+           </section>
+         ))}
+         {!detail ? (
+           <>
+-          {canWrite && (
++          {canWrite && !editor && (
+             <Button ref={newDefinition} className="mb-3" size="sm" variant={view.createBase ? 'primary' : 'default'} icon={<Plus />}
+               disabled={owned || !view.createBase || commentBlocksDefinition}
+               title={view.createBase ? undefined : words.workItemsSetupHint}
+               onClick={() => {
+                 if (!view.createBase) return;
+                 openDefinition({ operation: 'create', pin: view.createBase });
+               }}>{words.workItemsNew}</Button>
+           )}
+@@ -614,19 +631,19 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+           <article className="space-y-4">
+             {(!canWrite || !detail.editTarget || !detail.definition) &&
+               <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
+             <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+               {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
+             </h1>
+             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+-            <Button ref={historyButton} size="sm" variant="ghost" disabled={historyBusy || commentBlocksDefinition}
++            <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
+               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
+-            {canWrite && detail.editTarget && detail.definition && (
++            {canWrite && !editor && detail.editTarget && detail.definition && (
+               <Button ref={editDefinition} size="sm" variant="ghost" disabled={owned || commentBlocksDefinition} onClick={() => {
+                 if (!detail.editTarget || !detail.definition) return;
+                 openDefinition({ operation: 'edit', item: detail.id, pin: detail.editTarget,
+                   title: detail.definition.title, description: detail.definition.description ?? '' });
+               }}>{words.workItemsEdit}</Button>
+             )}
+             {canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
+               <Button size="sm" variant="ghost" data-work-items-requirement-start
+@@ -706,17 +723,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+                   <option value="">—</option>
+                   {detail.deliveryTargets.map(branch => (
+                     <option value={branch.reference} key={branch.reference}>{branch.reference.replace(/^refs\/heads\//, '')}{branch.open ? ` (${words.workItemsDeliveryOpenInWindow})` : ''}</option>
+                   ))}
+                 </select>
+                 {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
+                 {deliveryTarget?.open && <p role="status" className="text-xs">{words.workItemsDeliveryWindowUpdate}</p>}
+-                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || commentBlocksDefinition}
++                <button ref={deliveryButton} type="button" disabled={!!editor || !deliveryTarget || commentBlocksDefinition}
+                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
+                   onClick={() => deliveryTarget && openComparison({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
+                   {words.workItemsDeliveryOpen}
+                 </button>
+               </div>
+             )}
+             {canComment && detail.contributions?.map(branch => {
+               const contribution = branch.reference.split('/').at(-1)?.slice(0, 8) ?? '';
+@@ -747,17 +764,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+                     </button>
+                   ) : view.checkout?.branch === branch.reference ? (
+                     <span data-contribution-in-window className="shrink-0 text-xs text-muted-foreground">
+                       {words.workItemsContributionInWindow}
+                     </span>
+                   ) : null}
+                   <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                     ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
+-                    disabled={commentBlocksDefinition || detail.contributionsPending === true}
++                    disabled={!!editor || commentBlocksDefinition || detail.contributionsPending === true}
+                     onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                     {words.workItemsCompare}
+                   </button>
+                 </div>
+               );
+             })}
+             {links.length ? <ul className="space-y-1 text-sm">
+               {links.map((link, i) => {
+diff --git a/desktop/packages/assistant-web/tools/check-definition-pending.mjs b/desktop/packages/assistant-web/tools/check-definition-pending.mjs
+index 297043e7..3dab8a53 100644
+--- a/desktop/packages/assistant-web/tools/check-definition-pending.mjs
++++ b/desktop/packages/assistant-web/tools/check-definition-pending.mjs
+@@ -5,16 +5,18 @@ import { createRequire } from 'node:module';
+ import { resolve } from 'node:path';
+ 
+ // Usage: node check-definition-pending.mjs <dist> <browser-fixture-folder>
+ const dist = resolve(process.argv[2]);
+ const { chromium } = createRequire(resolve(process.argv[3], 'package.json'))('playwright');
+ const strings = {
+   workItemsTitle: 'Work Items', workItemsNew: 'New item', workItemsEdit: 'Edit item',
+   workItemsCreate: 'Create', workItemsSave: 'Save', workItemsCancel: 'Cancel',
++  workItemsDefRetainedDraft: 'Retained draft',
++  workItemsDefMissingReceipt: 'The app could not check the result.',
+ };
+ const types = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+ const server = createServer(async (request, response) => {
+   const file = request.url === '/' ? 'index.html' : request.url.slice(1);
+   if (!/^[\w.-]+$/.test(file) || !types[file.split('.').at(-1)]) {
+     response.writeHead(404).end();
+     return;
+   }
+@@ -63,34 +65,46 @@ try {
+     const title = page.locator('#work-item-title');
+     await title.fill('Retained definition');
+     const submit = page.locator('form').filter({ has: title }).locator('button[type="submit"]');
+     const sent = () => page.evaluate(kind => window.messages.filter(message => message.type === kind),
+       `ticket_work_items_${operation}`);
+     await submit.click();
+     const [pending] = await sent();
+     assert.ok(pending?.request);
+-    assert.equal(await back.count(), 0, `${operation} can leave through Back while its receipt is outstanding`);
++    assert.equal(await back.count(), 1, `${operation} must have Back while its receipt is outstanding`);
++    await back.click();
++    const list = { ...workItems, detail: null };
++    if (operation === 'edit') await push(list);
++    await title.waitFor({ state: 'hidden' });
++    assert.equal(await button(strings.workItemsNew).count(), 0, 'a second definition could be created from the list');
+ 
+-    await push(workItems, { dark: true });
+-    assert.equal(await back.count(), 0, `${operation} unlocked on a reread with no verified advance`);
++    // A partial reread does not advance the counter, even if it arrives while the form is hidden.
++    await push(list, { dark: true });
++    if (operation === 'create') await page.clock.runFor(10_001);
++    await button(strings.workItemsDefRetainedDraft).click();
++    if (operation === 'edit') await push(workItems);
++    await title.waitFor();
++    if (operation === 'create') {
++      await page.getByText(strings.workItemsDefMissingReceipt, { exact: true }).waitFor();
++    }
+     assert.equal(await submit.isDisabled(), true);
+     assert.equal(await title.inputValue(), 'Retained definition');
+     const refused = {
+       operation, status: 'refused', identity: false,
+       error: { situation: 'unknown', summary: 'Could not record.', next: '', action: 'none', details: '' },
+     };
+     await push({ ...workItems, definitionReceipt: { ...refused, request: 'other-request' } });
+-    assert.equal(await back.count(), 0, 'an unrelated receipt unlocked Back');
++    assert.equal(await submit.isDisabled(), true, 'an unrelated receipt unlocked Submit');
+     assert.equal((await sent()).length, 1, 'a second write escaped while the first was outstanding');
+     await push({ ...workItems, definitionReceipt: { ...refused, request: pending.request } });
+     await back.waitFor();
+     assert.equal(await submit.isEnabled(), true, 'the original request no longer matches after the reread');
+     assert.equal(await title.inputValue(), 'Retained definition');
+     await back.click();
+     await title.waitFor({ state: 'detached' });
+     await page.close();
+-    console.log(`PASS pending ${operation}: Back withheld until the matching receipt`);
++    console.log(`PASS pending ${operation}: can leave and resume; only the matching receipt unlocked Submit`);
+   }
+ } finally {
+   await browser?.close();
+   server.close();
+ }

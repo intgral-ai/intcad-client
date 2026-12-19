@@ -1,0 +1,1685 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 4ff2852f..c2ceced1 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	09a9511641008ec3e7695460b67cabdda4e09f31d76a4cb03b37204bfc19645f	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	b1200050f4c3464ab9c63d034a195330ae7ee8ab1f709cba28ab65d2d9cdd8b7	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	e8df3b633834292fe4aac5ff7d5ab324fb6e346501fc235cd2ae6aa42677a102	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -414,7 +414,7 @@ crates/ui-egui/src/agent_chat/settings.rs	17650ee16fe424a16d557e6bfeb03d358ee45a
+ crates/ui-egui/src/agent_chat/skill.rs	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/summary.rs	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/task_runtime.rs	5b9bb9a3c6d38572ef1b003f999ac5ae90308a367b1cf691b4f15d0bbf957d57	3ae0a9f6f1ec6cdc267124a889b25f7b253aa4440e53b34bfa1549be9b2dd0ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	751356f7e462382c350d9e4dfdde391b6fbcd990a9a32effab4c22efcbbc2ba1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	29db7ff7a288a8e06311524bb72a9201a42c749a51538fb203106b1686cb8e5d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/words.rs	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_cursor.rs	d86963de4bfb0b83a0c7da278997777817749a876b6722bd836bc06b880248cb	d9a0c1ab5fc018cea8e0d608ca7d5d44f9aa08164a31f00020ab343d841404b1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/ai_connect.rs	15d0fb1b67a3a6ace94c0b48825c26818f3ab2f72d18793bee6b1db2e5160ab8	4f9e5cbcee09b09664ec3f25d491c73bbac9252841c24dd63d318b031acef238	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	50f23583de8d47fa0c379a1f6ceece9b4f07cb82fdf6a7b7744792d0aa9e9bbf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	038fe3d902a0d4e7cbbe5b677e937d368d742afa3e2aadf0e92b4b137efea60d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1242,7 +1242,7 @@ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd0
+ assets/locales/pending/work-items-definition.json	-	da6e0084630ff5d5cac6cd9d7757bab642890a772bdd360c9a66d44e2b04ef97	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	04111fc59ee8c4b05f168030d5be2435fc59dc040eb85cf836d27f041717c4f0	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+@@ -1261,7 +1261,7 @@ crates/ui-egui/tests/locale_ids.rs	-	ae1b2493f8df0d47eb58b6c4ea74872eb3ff6c8cf16
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	dfafebd2373b1c74b204d6ba6bef52a7cc8b958afbe226d4ef47bbe96972c59f	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	5cb61ff4f5ecb56c42d9a73be135516ee6d9526f92b3a1a9ec59e5662b125261	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+-apps/solidcraft/src/tickets_signed_out_tests.rs	-	9176b196bb60b2256529f2a4bfbc3e57d7fdec004935d5dfb3203fc9b55886c1	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
++apps/solidcraft/src/tickets_signed_out_tests.rs	-	7c315f6cb105c363f46fd6c3eb76104e7e72183a6d8ee98df90ccdb2860e9590	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	873e489353eb1f914681e5f20e6433f5d2e26e16d8350216d04ca6edeb270600	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	02bda4cad9bfef7721d254b5b137448170960f8bef473da27f61e4aa2f624946	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 55a6852b..d5f363b2 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -12,6 +12,106 @@ use super::{AssistantWeb, SolveApp};
+ 
+ const GOAL_REF: &str = "refs/heads/task/goal";
+ 
++#[test]
++fn panel_partial_confirmation_and_stale_card() {
++    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
++    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, apply_human};
++
++    let mut fixture = Goal::bare();
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let person = Actor::human("alice").unwrap();
++    let ideas: Vec<_> = ["Keep the mounting holes", "Inspect the finish"].into_iter().map(|title| {
++        store.create_as(&person, CreateDraft {
++            kind: "requirement".into(), title: title.into(),
++            extra: serde_json::from_value(json!({"state":"pending","source":{"kind":"person","quote":title}})).unwrap(),
++            ..Default::default()
++        }).unwrap().item.id
++    }).collect();
++    let goal = store.create_as(&person, CreateDraft {
++        kind: "goal".into(), title: "Bracket".into(), links: ideas.iter().map(|id| Link {
++            rel: "requires".into(), id: id.clone(), extra: Default::default(),
++        }).collect(), ..Default::default()
++    }).unwrap();
++    let id = &goal.item.id;
++    // An already-open task branch lets confirmation land but prevents its tree-only carry.
++    let owner = Temp::new("pending-carry");
++    let copy = owner.join("copy");
++    fixture.git.text(&["worktree", "add", copy.to_str().unwrap(), &format!("task/{id}")]).unwrap();
++    fixture.worktrees.push(copy.clone());
++    fixture.worktree_owners.push(owner);
++    ui::work_items_session::bind(&mut fixture.app, id).unwrap();
++    let first = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().filter(|row| row["goal"] == *id).count() == 2);
++    let request = first["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[0]).unwrap();
++    let saved = |action| HumanResponse {
++        generation: first["generation"].as_u64().unwrap(), goal: id.clone(), item: ideas[0].clone(),
++        seen: request["seen"].as_str().unwrap().into(), action,
++    };
++    apply_human(&mut fixture.app, saved(HumanAction::Confirm)).unwrap();
++    let partial = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == ideas[0]);
++    assert_eq!(partial["lastResponse"]["skippedGoals"], json!([id]));
++    let outstanding = partial["requests"].as_array().unwrap();
++    assert!(outstanding.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
++    let carry = outstanding.iter().find(|row| row["item"] == ideas[0] && row["kind"] == "carry")
++        .expect("panel_partial_confirmation: the confirmed requirement still has a derived carry request");
++    let mut reopened_session = Session::default();
++    reopened_session.path = fixture.app.session.path.clone();
++    reopened_session.mark_saved();
++    let mut reopened = SolveApp::new(reopened_session, Default::default());
++    reopened.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
++    reopened.preferences.part_tickets = true;
++    ui::tickets::set_host(&mut reopened, true);
++    let deadline = Instant::now() + Duration::from_secs(15);
++    loop {
++        reopened.logic(&fixture.ctx);
++        ui::tickets::poll_background(&mut reopened, &fixture.ctx);
++        let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut reopened)).unwrap();
++        let inbox = &state["workItemsInbox"];
++        if inbox["loaded"] == true {
++            assert!(inbox["lastResponse"].is_null());
++            let rows = inbox["requests"].as_array().unwrap();
++            assert!(rows.iter().any(|row| row["item"] == ideas[0] && row["kind"] == "carry"));
++            assert!(rows.iter().any(|row| row["item"] == ideas[1] && row["kind"] == "confirm"));
++            break;
++        }
++        assert!(Instant::now() < deadline, "the reopened inbox did not load");
++        std::thread::yield_now();
++    }
++    let before = fixture.git.text(&["show-ref"]).unwrap();
++    let stale = json!({"type":"ticket_work_items_request_respond","generation":first["generation"],"goal":id,
++        "item":ideas[0],"seen":request["seen"],"response":{"kind":"confirm"}});
++    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &stale.to_string()).is_err());
++    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before);
++    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
++
++    fixture.git.text(&["worktree", "remove", copy.to_str().unwrap()]).unwrap();
++    let response = |row: &Value, action: Value| json!({
++        "type":"ticket_work_items_request_respond","generation":partial["generation"],"goal":id,
++        "item":row["item"],"seen":row["seen"],"response":action,
++    });
++    let mut retry = response(carry, json!({"kind":"carry"}));
++    retry["context"] = fixture.state()["workItemsContext"].clone();
++    fixture.send(retry).unwrap();
++    let after = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().all(|row| row["kind"] != "carry"));
++    let definition = store.load(&ideas[0]).unwrap();
++    let tip = store.load(id).unwrap().tip;
++    let path = Item::path(&ideas[0]);
++    assert_eq!(fixture.git.blob(&tip, &path).unwrap(), fixture.git.blob(&definition.tip, &path).unwrap());
++    let pending = after["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
++    let edit = json!({"type":"ticket_work_items_request_respond","generation":after["generation"],"goal":id,
++        "item":ideas[1],"seen":pending["seen"],"response":{"kind":"edit","title":"Keep the finish intact",
++        "constraint":{"kind":"volume","design":"Box.sc","max_mm3":123.0}}});
++    ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).unwrap();
++    let edited = fixture.inbox(|inbox| inbox["requests"].as_array().unwrap().iter().any(|row| row["item"] == ideas[1] && row["edited"] == true));
++    let row = edited["requests"].as_array().unwrap().iter().find(|row| row["item"] == ideas[1]).unwrap();
++    assert_eq!(row["kind"], "confirm");
++    assert_eq!(row["source"]["quote"], "Inspect the finish");
++    assert_eq!(row["constraint"]["max_mm3"], 123.0);
++    let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
++    assert_eq!(chat["workItemsInbox"], edited);
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("")));
++    assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).is_err());
++}
++
+ fn delegate(fixture: &mut Goal) -> Value {
+     let state = fixture.state();
+     let context = &state["workItemsContext"];
+@@ -3816,9 +3916,9 @@ fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese
+     }
+ }
+ 
+-/// Every `words.<name>` the shipped Work Items components read, so the page
+-/// covers all of them in both languages and none falls back to a raw locale key.
+-fn work_items_word_names() -> std::collections::BTreeSet<String> {
++/// The goal components read the Tickets strings; the shared card reads the
++/// inbox's strings in either WebView.
++fn work_items_word_names(request_card: bool) -> std::collections::BTreeSet<String> {
+     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+         .join("../../packages/assistant-web/src/tickets");
+     let mut names = std::collections::BTreeSet::new();
+@@ -3827,6 +3927,9 @@ fn work_items_word_names() -> std::collections::BTreeSet<String> {
+         if !file.ends_with(".tsx") || !(file.starts_with("WorkItems") || file.starts_with("WorkItemDefinition")) {
+             continue;
+         }
++        if (file == "WorkItemsRequestCard.tsx") != request_card {
++            continue;
++        }
+         let text = std::fs::read_to_string(entry.path()).unwrap();
+         names.extend(text.split("words.").skip(1).filter_map(|tail| {
+             let name: String = tail.chars().take_while(|character| character.is_ascii_alphanumeric() || *character == '_').collect();
+@@ -3834,15 +3937,18 @@ fn work_items_word_names() -> std::collections::BTreeSet<String> {
+         }));
+     }
+     // The no-project shell reads these, and it is shown without a Work Item snapshot.
+-    for name in ["workItemsTitle", "workItemsNew", "workItemsEmpty", "workItemsNoProject", "workItemsThirdRetained"] {
+-        names.insert(name.into());
++    if !request_card {
++        for name in ["workItemsTitle", "workItemsNew", "workItemsEmpty", "workItemsNoProject", "workItemsThirdRetained"] {
++            names.insert(name.into());
++        }
+     }
+     names
+ }
+ 
+ #[test]
+ fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() {
+-    let words = work_items_word_names();
++    let words = work_items_word_names(false);
++    let request_words = work_items_word_names(true);
+     assert!(words.contains("workItemsActivity") && words.contains("workItemsComment"));
+     assert!(words.contains("workItemsFieldTitle") && words.contains("workItemsCancel"));
+     let mut fixture = Goal::new();
+@@ -3867,13 +3973,17 @@ fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese()
+         ]),
+     ] {
+         fixture.app.preferences.language = language.into();
+-        let strings = fixture.state()["strings"].clone();
+-        for name in &words {
+-            let value = strings.get(name)
+-                .unwrap_or_else(|| panic!("{language}: page_strings lacks the Work Items word `{name}`"))
+-                .as_str().unwrap();
+-            assert_ne!(value, name, "{language}: `{name}` is still a word name, not text");
+-            assert!(!value.starts_with("ui."), "{language}: `{name}` shows the raw locale key `{value}`");
++        let state = fixture.state();
++        let strings = &state["strings"];
++        let inbox = &state["workItemsInbox"]["words"];
++        for (names, catalog) in [(&words, strings), (&request_words, inbox)] {
++            for name in names {
++                let value = catalog.get(name)
++                    .unwrap_or_else(|| panic!("{language}: the page lacks the Work Items word `{name}`"))
++                    .as_str().unwrap();
++                assert_ne!(value, name, "{language}: `{name}` is still a word name, not text");
++                assert!(!value.starts_with("ui."), "{language}: `{name}` shows the raw locale key `{value}`");
++            }
+         }
+         for (name, text) in expected {
+             assert_eq!(strings[name], text, "{language}: `{name}`");
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index c80fedc2..289d1e77 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4993,7 +4993,7 @@ fn window_work_inbox_shared_revision() {
+             for id in requirements.iter().chain([&decision]) {
+                 assert!(requests.iter().any(|request| request["item"] == *id && request["seen"].is_string()));
+             }
+-            assert_eq!(sidebar["humanControlsReady"], false);
++            assert_eq!(sidebar["humanControlsReady"], true);
+             return;
+         }
+         assert!(Instant::now() < deadline, "the inbox did not load: {sidebar}");
+diff --git a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+index 70ed6d50..98af4645 100644
+--- a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
++++ b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+@@ -10,7 +10,7 @@ const WRITES: &[&str] = &[
+     "ticket_goal_restore", "ticket_restore", "ticket_create", "ticket_edit", "ticket_waits",
+     "ticket_assign_parts", "ticket_attach", "ticket_comment", "ticket_comment_attach",
+     "ticket_work_items_setup", "ticket_work_items_identity", "ticket_work_items_create_project",
+-    "ticket_work_items_set_destination",
++    "ticket_work_items_set_destination", "ticket_work_items_request_respond",
+     "ticket_work_items_delegate_goal", "ticket_work_items_resume_goal", "ticket_work_items_requirement_write",
+     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
+     "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
+diff --git a/desktop/assets/locales/pending/work-items-inbox.json b/desktop/assets/locales/pending/work-items-inbox.json
+index 08c85580..12e39e20 100644
+--- a/desktop/assets/locales/pending/work-items-inbox.json
++++ b/desktop/assets/locales/pending/work-items-inbox.json
+@@ -4,13 +4,43 @@
+     "ui.work_items_inbox_busy": "Another change is in progress. Try again when it finishes.",
+     "ui.work_items_inbox_unavailable": "The response could not be verified. Check the latest progress before trying again.",
+     "ui.work_items_inbox_refused": "This response is no longer available.",
+-    "ui.work_items_inbox_incomplete": "Could not read everything. The progress shown may be incomplete."
++    "ui.work_items_inbox_incomplete": "Could not read everything. The progress shown may be incomplete.",
++    "ui.work_items_inbox_confirm": "Confirm requirement",
++    "ui.work_items_inbox_carry": "Update the goal’s requirement",
++    "ui.work_items_inbox_open": "Open in Work Items",
++    "ui.work_items_inbox_edited": "Edited",
++    "ui.work_items_inbox_automatic": "Can be checked automatically",
++    "ui.work_items_inbox_manual": "Needs a manual check",
++    "ui.work_items_inbox_check_type": "Check type",
++    "ui.work_items_inbox_volume": "Maximum volume",
++    "ui.work_items_inbox_envelope": "Maximum dimensions",
++    "ui.work_items_inbox_units": "Units",
++    "ui.work_items_inbox_axis_x": "X limit",
++    "ui.work_items_inbox_axis_y": "Y limit",
++    "ui.work_items_inbox_axis_z": "Z limit",
++    "ui.work_items_inbox_recorded": "Response saved.",
++    "ui.work_items_inbox_reason": "Reason for this choice"
+   },
+   "zh": {
+     "ui.work_items_inbox_changed": "请求已更改。请重新查看后再回应。",
+     "ui.work_items_inbox_busy": "正在处理另一项更改，请稍后重试。",
+     "ui.work_items_inbox_unavailable": "无法确认回应是否已记录。请先查看最新进度，再重试。",
+     "ui.work_items_inbox_refused": "目前无法提交此回应。",
+-    "ui.work_items_inbox_incomplete": "未能读取全部内容。显示的进度可能不完整。"
++    "ui.work_items_inbox_incomplete": "未能读取全部内容。显示的进度可能不完整。",
++    "ui.work_items_inbox_confirm": "确认这条要求",
++    "ui.work_items_inbox_carry": "更新此目标中的要求",
++    "ui.work_items_inbox_open": "在工作项中打开",
++    "ui.work_items_inbox_edited": "已修改",
++    "ui.work_items_inbox_automatic": "可自动检查",
++    "ui.work_items_inbox_manual": "需要人工检查",
++    "ui.work_items_inbox_check_type": "检查类型",
++    "ui.work_items_inbox_volume": "最大体积",
++    "ui.work_items_inbox_envelope": "最大尺寸",
++    "ui.work_items_inbox_units": "单位",
++    "ui.work_items_inbox_axis_x": "X 方向上限",
++    "ui.work_items_inbox_axis_y": "Y 方向上限",
++    "ui.work_items_inbox_axis_z": "Z 方向上限",
++    "ui.work_items_inbox_recorded": "回应已保存。",
++    "ui.work_items_inbox_reason": "选择理由"
+   }
+ }
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 69d63e8e..3339f84c 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -455,6 +455,7 @@ fn requirement_view(report: &GateReport) -> Vec<Value> {
+                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None, None),
+                 RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None, None),
+                 RequirementVerdict::Malformed(text) => ("malformed", None, Some(text.clone())),
++                RequirementVerdict::NeedsCarry => ("needsCarry", None, None),
+             };
+             let mut object = json!({"id": id, "verdict": name});
+             if let Some(decision) = decision {
+diff --git a/desktop/crates/project/src/work_items/gate.rs b/desktop/crates/project/src/work_items/gate.rs
+index 977e0e1e..2324c112 100644
+--- a/desktop/crates/project/src/work_items/gate.rs
++++ b/desktop/crates/project/src/work_items/gate.rs
+@@ -36,6 +36,8 @@ pub enum RequirementVerdict {
+     Pending,
+     /// The candidate does not carry the requirement definition at all.
+     NotInCandidate,
++    /// The inbox recognizes this as an older revision of the local requirement.
++    NeedsCarry,
+     /// The candidate carries the requirement, but no local `task/<requirement>` branch defines
+     /// it. Legacy embedded requirements were written onto the goal branch; they stay read-only
+     /// here until the migration makes their own branch.
+@@ -330,7 +332,7 @@ impl GateReport {
+                 RequirementVerdict::Uncovered(text) => {
+                     reasons.push(format!("requirement {id} is not covered: {text}"));
+                 }
+-                RequirementVerdict::NotInCandidate => {
++                RequirementVerdict::NotInCandidate | RequirementVerdict::NeedsCarry => {
+                     reasons.push(format!("requirement {id} is not in the candidate"));
+                 }
+                 RequirementVerdict::MissingTaskBranch => {
+@@ -913,6 +915,7 @@ fn requirement_verdict(
+         .expect("a readable task has a blob");
+     if candidate_blob != tip_blob {
+         let verdict = match older_definition(git, &task.tip, &path, &candidate_blob, inbox)? {
++            OlderDefinition::Found if inbox => RequirementVerdict::NeedsCarry,
+             OlderDefinition::Found => RequirementVerdict::Malformed(
+                 "the candidate carries an older definition of this requirement; carry it again"
+                     .into(),
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index eb48e3f1..f9b57b8c 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1030,6 +1030,7 @@ fn gate_event(report: &GateReport) -> Value {
+                 RequirementVerdict::NotInCandidate => ("not_in_candidate", None),
+                 RequirementVerdict::MissingTaskBranch => ("missing_task_branch", None),
+                 RequirementVerdict::Malformed(_) => ("malformed", None),
++                RequirementVerdict::NeedsCarry => ("not_checked", None),
+             };
+             let mut object = json!({"id": id, "verdict": name});
+             if let Some(decision) = decision {
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 3749fc06..41363f3b 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -857,6 +857,12 @@ impl WorkItems {
+     /// committed revision to each local goal and reports any carry that still needs attention.
+     pub fn edit_panel_requirement(
+         &self, actor: &Actor, id: &str, seen: &str, title: &str, constraint: Option<kinds::Constraint>,
++    ) -> Result<Edited, StoreError> {
++        self.edit_panel_requirement_pinned(actor, id, seen, title, constraint, &[])
++    }
++
++    pub fn edit_panel_requirement_pinned(
++        &self, actor: &Actor, id: &str, seen: &str, title: &str, constraint: Option<kinds::Constraint>, pins: &[(&str, &str)],
+     ) -> Result<Edited, StoreError> {
+         let (tip, bytes, mut item) = self.local_definition(id)?.ok_or_else(|| StoreError::Missing(id.into()))?;
+         let mut spec = kinds::requirement(&bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
+@@ -871,14 +877,14 @@ impl WorkItems {
+             spec.constraint = constraint;
+         }
+         kinds::set_requirement(&mut item, &spec);
+-        if tip != seen && format::parse_item(&bytes)? == item {
++        if pins.is_empty() && tip != seen && format::parse_item(&bytes)? == item {
+             // Acknowledgement was lost after the edit. Do not reapply it over an
+             // advanced definition. A missed carry can be retried separately.
+             return Ok(Edited { commit: Commit { ref_name: task_ref(id), tree: self.git.commit_tree(&tip)?,
+                 commit: tip, recorded: false }, skipped: self.linked_local_goals(id)?.0.into_iter()
+                     .map(|(goal, _)| (goal, "verify the carry".into())).collect() });
+         }
+-        self.edit_as(actor, &item, Some(seen), None)
++        self.edit_as_pinned(actor, &item, Some(seen), None, pins)
+     }
+ 
+     /// Reject old embedded records before taking a standalone writer route.
+@@ -1635,6 +1641,12 @@ impl WorkItems {
+         item: &Item,
+         seen: Option<&str>,
+         why: Option<&str>,
++    ) -> Result<Edited, StoreError> {
++        self.edit_as_pinned(actor, item, seen, why, &[])
++    }
++
++    fn edit_as_pinned(
++        &self, actor: &Actor, item: &Item, seen: Option<&str>, why: Option<&str>, pins: &[(&str, &str)],
+     ) -> Result<Edited, StoreError> {
+         item.validate()?;
+         let ref_name = task_ref(&item.id);
+@@ -1705,11 +1717,13 @@ impl WorkItems {
+         };
+         #[cfg(any(test, feature = "test-support"))]
+         test_hooks::before_checked_commit();
+-        let commit = self.commit_on_reviewed_tip(
++        let commit = commit_reviewed_pinned(
++            &self.git,
+             &ref_name,
+             &tip,
+             &[(path, Some(bytes.clone()))],
+             &message,
++            pins,
+         )?;
+         let mut skipped = Vec::new();
+         let confirmed = item.kind == "requirement"
+@@ -2275,6 +2289,13 @@ impl WorkItems {
+         goal: &str,
+         requirement: &str,
+         seen_goal: &str,
++    ) -> Result<Commit, StoreError> {
++        self.carry_requirement_pinned(actor, goal, requirement, seen_goal, None)
++    }
++
++    /// Copy the exact requirement shown in the inbox while its goal still has the shown revision.
++    pub fn carry_requirement_pinned(
++        &self, actor: &Actor, goal: &str, requirement: &str, seen_goal: &str, seen_requirement: Option<&str>,
+     ) -> Result<Commit, StoreError> {
+         format::safe_id(goal)?;
+         format::safe_id(requirement)?;
+@@ -2315,6 +2336,15 @@ impl WorkItems {
+                 "this goal does not require that requirement".into(),
+             ));
+         }
++        let reference = task_ref(requirement);
++        if let Some(seen) = seen_requirement {
++            let current = self.git.ref_target(&reference)?.ok_or_else(|| StoreError::Missing(requirement.into()))?;
++            if current != seen {
++                return Err(StoreError::Conflict { ref_name: reference, expected: seen.into(), found: current });
++            }
++            let bytes = self.confirmed_requirement_at(requirement, seen)?;
++            return self.carry_on_tip_pinned(actor, goal, &goal_tip, requirement, &bytes, &[(&reference, seen)]);
++        }
+         let bytes = self.carried_requirement_bytes(requirement)?;
+         self.carry_on_tip(actor, goal, &goal_tip, requirement, &bytes)
+     }
+@@ -2420,19 +2450,6 @@ impl WorkItems {
+         commit_reviewed_pinned(&self.git, &goal_ref, &goal_tip, &changes, &message, &[(&requirement_ref, &requirement_tip)])
+     }
+ 
+-    /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`. A ref that
+-    /// moved while the caller read and authorized those bytes is the store's existing conflict,
+-    /// with the reviewed tip as the expected revision. Later attributed writes reuse this.
+-    fn commit_on_reviewed_tip(
+-        &self,
+-        ref_name: &str,
+-        reviewed_tip: &str,
+-        changes: &[(String, Option<Vec<u8>>)],
+-        message: &str,
+-    ) -> Result<Commit, StoreError> {
+-        commit_reviewed(&self.git, ref_name, reviewed_tip, changes, message)
+-    }
+-
+     /// Every local goal branch whose tip definition links `requires` to `requirement`, with the
+     /// tip it was read at. A recognisable goal whose typed members are malformed is reported
+     /// instead of being carried. A local task ref whose definition cannot be read is reported
+@@ -2489,10 +2506,14 @@ impl WorkItems {
+         let Some(tip) = self.git.ref_target(&requirement_ref)? else {
+             return Err(StoreError::Missing(requirement.into()));
+         };
++        self.confirmed_requirement_at(requirement, &tip)
++    }
++
++    fn confirmed_requirement_at(&self, requirement: &str, tip: &str) -> Result<Vec<u8>, StoreError> {
+         let path = Item::path(requirement);
+         let bytes = self
+             .git
+-            .blob(&tip, &path)?
++            .blob(tip, &path)?
+             .ok_or_else(|| StoreError::Missing(format!("{requirement} at {tip}")))?;
+         let item = format::parse_item(&bytes)?;
+         if item.id != requirement {
+@@ -2512,7 +2533,7 @@ impl WorkItems {
+                 "this requirement is not confirmed".into(),
+             ));
+         }
+-        self.require_person_authored_latest_definition(requirement, &tip)?;
++        self.require_person_authored_latest_definition(requirement, tip)?;
+         Ok(bytes)
+     }
+ 
+@@ -2545,6 +2566,12 @@ impl WorkItems {
+         goal_tip: &str,
+         requirement: &str,
+         bytes: &[u8],
++    ) -> Result<Commit, StoreError> {
++        self.carry_on_tip_pinned(actor, goal, goal_tip, requirement, bytes, &[])
++    }
++
++    fn carry_on_tip_pinned(
++        &self, actor: &Actor, goal: &str, goal_tip: &str, requirement: &str, bytes: &[u8], pins: &[(&str, &str)],
+     ) -> Result<Commit, StoreError> {
+         let message = format!(
+             "Work Items: carry confirmed requirement {requirement}\n\n{}",
+@@ -2552,11 +2579,13 @@ impl WorkItems {
+         );
+         #[cfg(test)]
+         test_hooks::before_carry_commit();
+-        self.commit_on_reviewed_tip(
++        commit_reviewed_pinned(
++            &self.git,
+             &task_ref(goal),
+             goal_tip,
+             &[(Item::path(requirement), Some(bytes.to_vec()))],
+             &message,
++            pins,
+         )
+     }
+ 
+@@ -2573,18 +2602,7 @@ impl WorkItems {
+ 
+ /// Commit reviewed bytes on a ref only while it still points at `reviewed_tip`.
+ ///
+-/// This is the store's compare-and-swap used by attributed writes, including a gated goal
+-/// closure recorded from another module. A moved ref is [`StoreError::Conflict`].
+-pub(super) fn commit_reviewed(
+-    git: &Git,
+-    ref_name: &str,
+-    reviewed_tip: &str,
+-    changes: &[(String, Option<Vec<u8>>)],
+-    message: &str,
+-) -> Result<Commit, StoreError> {
+-    commit_reviewed_pinned(git, ref_name, reviewed_tip, changes, message, &[])
+-}
+-
++/// Other refs the person reviewed must still match as well.
+ fn commit_reviewed_pinned(
+     git: &Git, ref_name: &str, reviewed_tip: &str, changes: &[(String, Option<Vec<u8>>)],
+     message: &str, pins: &[(&str, &str)],
+diff --git a/desktop/crates/ui-egui/src/agent_chat/web.rs b/desktop/crates/ui-egui/src/agent_chat/web.rs
+index 2fddd1cf..612d921d 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/web.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/web.rs
+@@ -784,6 +784,12 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
+     let text = |name: &str| action.get(name).and_then(Value::as_str);
+     let index = |name: &str| action.get(name).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+     match text("type").ok_or("no type")? {
++        #[cfg(not(target_arch = "wasm32"))]
++        "ticket_work_items_request_open" | "ticket_work_items_request_respond" => {
++            let result = crate::tickets::receive_work_items_request(app, &action, true, text("type") == Some("ticket_work_items_request_open"));
++            ctx.request_repaint();
++            result?;
++        }
+         "dfm_check" => run_check(app),
+         "dfm_poll" => poll_check(app),
+         "finding" => {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index f5cb8d5d..762dfc51 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -1275,6 +1275,15 @@ pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot
+     work_items_inbox::page(app)
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn receive_work_items_request(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), String> {
++    if !from_chat && action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
++        return Err(STALE_PAGE.into());
++    }
++    work_items_inbox::receive_panel(app, action, from_chat, open)
++        .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned())
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn open_inbox_item(app: &mut SolveApp, item: &str) -> Result<(), work_items_inbox::ResponseError> {
+     observe_work_items(app);
+@@ -3232,6 +3241,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
+         // These three only send chat prompts. Assistant execution has its own write guard.
+         | "ticket_goal_round" | "ticket_run_all" | "ticket_ask_draft"
+         | "ticket_work_items_open" | "ticket_work_items_close" | "ticket_work_items_refresh" | "ticket_work_items_return_to_main"
++        | "ticket_work_items_request_open"
+         | "ticket_work_items_read_retry" | "ticket_work_items_history_targets"
+         | "ticket_work_items_history_read" | "ticket_work_items_history_close"
+         | "ticket_work_items_snapshot_open" | "ticket_work_items_snapshot_model" | "ticket_work_items_snapshot_close"
+@@ -3250,6 +3260,7 @@ fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
+         // These forms can write after confirmation; opening them is a write action.
+         | "ticket_work_items_setup" | "ticket_work_items_identity" | "ticket_work_items_create_project"
+         | "ticket_work_items_set_destination"
++        | "ticket_work_items_request_respond"
+         | "ticket_work_items_delegate_goal" | "ticket_work_items_resume_goal" | "ticket_work_items_requirement_write"
+         | "ticket_work_items_create" | "ticket_work_items_edit" | "ticket_work_items_comment"
+         | "ticket_work_items_requirement_add" | "ticket_work_items_compare" | "ticket_work_items_compare_prepare"
+@@ -3381,6 +3392,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         return result;
+     }
+     observe_work_items(app);
++    if kind == "ticket_work_items_request_open" || kind == "ticket_work_items_request_respond" {
++        let result = receive_work_items_request(app, &action, false, kind == "ticket_work_items_request_open");
++        answer(app, (n, ask, result.is_ok()));
++        ctx.request_repaint();
++        return result;
++    }
+     if kind == "ticket_work_items_delegate_goal" || kind == "ticket_work_items_resume_goal" || kind == "ticket_work_items_requirement_write" {
+         let result = work_items_delegation::receive(app, ctx, kind, &action);
+         answer(app, (n, ask, result.is_ok()));
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs b/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
+index 9830f44d..f78235ed 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_delegation.rs
+@@ -28,7 +28,6 @@ impl Owner {
+ enum RequirementChange {
+     Create { goal: String, seen: String, title: String, constraint: RequirementConstraint },
+     Edit { item: String, seen: String, title: String, constraint: Option<RequirementConstraint> },
+-    Carry { goal: String, seen: String, item: String },
+ }
+ 
+ #[derive(Deserialize)]
+@@ -161,9 +160,6 @@ fn record(checkout: &WorkItemsRootKey, writer: &RecordWriter, actor: &Actor, req
+         Change::Requirement(RequirementChange::Edit { item, seen, title, constraint }) =>
+             store.edit_panel_requirement(actor, &item, &seen, &title, constraint.map(Into::into))
+                 .map(|edited| Recorded::Requirement(!edited.skipped.is_empty())),
+-        Change::Requirement(RequirementChange::Carry { goal, seen, item }) =>
+-            store.panel_goal(&goal).and_then(|_| store.carry_requirement(actor, &goal, &item, &seen))
+-                .map(|_| Recorded::Requirement(false)),
+     };
+     result.map_err(|error| error.to_string())
+ }
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 810c9484..bbcec492 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -3,7 +3,7 @@
+ use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
+ 
+ use intcad_project::work_items::{Actor, Git, GitError, Item, StoreError, WorkItems, check::CheckError, deliver, format, gate, kinds, panel};
+-use serde::Serialize;
++use serde::{Deserialize, Serialize};
+ 
+ use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
+ 
+@@ -26,8 +26,13 @@ pub struct InboxSnapshot {
+     #[cfg(feature = "test-support")]
+     pub test_spawn_count: usize,
+     pub last_response: Option<ResponseOutcome>,
++    pub words: BTreeMap<&'static str, String>,
++    pub designs: Vec<DesignChoice>,
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Serialize)]
++pub struct DesignChoice { path: String, name: String }
++
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub struct GoalProgress {
+@@ -87,6 +92,7 @@ pub struct DeliveryTarget {
+ #[derive(Clone, Debug, PartialEq, Serialize)]
+ pub struct RequirementProgress {
+     pub item: String,
++    pub seen: Option<String>,
+     pub title: String,
+     pub description: String,
+     pub verdict: Verdict,
+@@ -98,7 +104,7 @@ pub struct RequirementProgress {
+     pub constraint: Option<Constraint>,
+ }
+ 
+-#[derive(Clone, Debug, PartialEq, Serialize)]
++#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+ #[serde(tag = "kind", rename_all = "camelCase")]
+ pub enum Constraint {
+     Manual,
+@@ -106,6 +112,16 @@ pub enum Constraint {
+     Envelope { design: String, max_mm: [f64; 3] },
+ }
+ 
++impl From<Constraint> for kinds::Constraint {
++    fn from(value: Constraint) -> Self {
++        match value {
++            Constraint::Manual => Self::Manual,
++            Constraint::Volume { design, max_mm3 } => Self::VolumeLimit { path: design, max_mm3 },
++            Constraint::Envelope { design, max_mm } => Self::Envelope { path: design, max_mm },
++        }
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+ pub enum Verdict { Pending, Pass, Miss, Waived, Uncovered, Unknown }
+@@ -123,6 +139,7 @@ pub struct RecordedOutcome {
+ pub enum OutcomeKind { Closed, Delivered, Undone }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
+ pub struct HumanRequest {
+     pub item: String,
+     pub seen: String,
+@@ -131,11 +148,14 @@ pub struct HumanRequest {
+     pub kind: RequestKind,
+     pub alternatives: Vec<kinds::Alternative>,
+     pub answerable: bool,
++    pub source: Option<kinds::Source>,
++    pub constraint: Option<Constraint>,
++    pub edited: bool,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+ #[serde(rename_all = "camelCase")]
+-pub enum RequestKind { Confirm, Choose, SetTarget }
++pub enum RequestKind { Confirm, Choose, SetTarget, Carry }
+ 
+ /// Constructed by native panels after their own admission checks.
+ pub struct HumanResponse {
+@@ -146,8 +166,12 @@ pub struct HumanResponse {
+     pub action: HumanAction,
+ }
+ 
++#[derive(Deserialize)]
++#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+ pub enum HumanAction {
+     Confirm,
++    Edit { title: String, constraint: Constraint },
++    Carry,
+     Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
+     SetTarget { name: String },
+     OpenItem,
+@@ -173,6 +197,8 @@ impl ResponseError {
+ #[serde(rename_all = "camelCase")]
+ pub struct ResponseOutcome {
+     pub item: String,
++    pub goal: String,
++    pub operation: &'static str,
+     pub error: Option<ResponseError>,
+     pub skipped_goals: Vec<String>,
+ }
+@@ -241,13 +267,14 @@ struct Projection {
+     unknown: bool,
+     incomplete: bool,
+     limited: bool,
++    designs: Vec<DesignChoice>,
+     #[cfg(feature = "test-support")]
+     spawn_count: usize,
+ }
+ 
+ fn scope(app: &mut SolveApp) -> Scope {
+     let live = work_items_session::context(app);
+-    let session = app.work_items_session.inbox_session(&live);
++    let session = app.work_items_session.inbox_session(&live, &app.agent_chat.conversation);
+     let writer = app.account.record_writer();
+     Scope { live, session, writer, assistant_available: work_items_session::dispatch::ready(app) }
+ }
+@@ -274,7 +301,9 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+     app.tickets.work_items_inbox.requested = true;
+     let state = &app.tickets.work_items_inbox;
+     let mut snapshot = state.snapshot.clone();
+-    if state.reading.is_some() {
++    snapshot.human_controls_ready = state.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some());
++    snapshot.words = request_words();
++    if state.reading.is_some() || state.writing.is_some() {
+         snapshot.refreshing = true;
+         snapshot.loaded = false;
+         for goal in &mut snapshot.goals {
+@@ -287,9 +316,45 @@ pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
+         }
+         suppress_success(&mut snapshot);
+     }
++    for request in &mut snapshot.requests {
++        request.answerable &= snapshot.loaded && !snapshot.read_only;
++    }
+     snapshot
+ }
+ 
++fn request_words() -> BTreeMap<&'static str, String> {
++    [
++        ("confirm", "ui.work_items_inbox_confirm"),
++        ("edit", "ui.work_items_requirement_edit"),
++        ("carry", "ui.work_items_inbox_carry"),
++        ("choose", "ui.work_items_goal_decide"),
++        ("reason", "ui.work_items_inbox_reason"),
++        ("target", "ui.work_items_goal_choose_destination"),
++        ("open", "ui.work_items_inbox_open"),
++        ("edited", "ui.work_items_inbox_edited"),
++        ("automatic", "ui.work_items_inbox_automatic"),
++        ("manual", "ui.work_items_inbox_manual"),
++        ("save", "ui.work_items_save"),
++        ("cancel", "ui.work_items_requirement_cancel"),
++        ("title", "ui.work_items_requirement_title"),
++        ("type", "ui.work_items_inbox_check_type"),
++        ("design", "ui.work_items_handoff_design"),
++        ("volume", "ui.work_items_inbox_volume"),
++        ("envelope", "ui.work_items_inbox_envelope"),
++        ("units", "ui.work_items_inbox_units"),
++        ("axisX", "ui.work_items_inbox_axis_x"),
++        ("axisY", "ui.work_items_inbox_axis_y"),
++        ("axisZ", "ui.work_items_inbox_axis_z"),
++        ("recorded", "ui.work_items_inbox_recorded"),
++        ("partial", "ui.work_items_requirement_carry_needed"),
++        ("changed", "ui.work_items_inbox_changed"),
++        ("signIn", "ui.tickets_sign_in_to_change"),
++        ("busy", "ui.work_items_inbox_busy"),
++        ("unavailable", "ui.work_items_inbox_unavailable"),
++        ("refused", "ui.work_items_inbox_refused"),
++    ].into_iter().map(|(name, id)| (name, crate::i18n::tr_reading(id).to_owned())).collect()
++}
++
+ fn suppress_success(snapshot: &mut InboxSnapshot) {
+     snapshot.unknown = true;
+     for goal in &mut snapshot.goals {
+@@ -345,7 +410,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             result => {
+                 if state.scope.as_ref() == Some(owner) {
+                     state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
+-                        item: String::new(), error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
++                        item: String::new(), goal: String::new(), operation: "", error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
+                     }));
+                 }
+                 state.writing = None;
+@@ -379,6 +444,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                     }
+                     state.snapshot.goals = data.goals;
+                     state.snapshot.requests = data.requests;
++                    state.snapshot.designs = data.designs;
+                     state.snapshot.unknown = data.unknown || data.incomplete;
+                     state.snapshot.loaded = true;
+                     state.snapshot.read_limited = data.limited;
+@@ -478,6 +544,7 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+     }
+     let mut goals = Vec::new();
+     let mut requests = Vec::new();
++    let mut edited_pending = BTreeMap::new();
+     let mut unknown = false;
+     let mut incomplete = !incomplete_waivers.is_empty() || !incomplete_history.is_empty() || tasks.iter().any(|task| task.item.is_none());
+     for found in tasks.iter().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
+@@ -538,17 +605,35 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                 Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
+                 Some(gate::RequirementVerdict::Waived { decision }) => (Verdict::Waived, Some(decision.clone())),
+                 Some(gate::RequirementVerdict::Pending) => (Verdict::Pending, None),
+-                Some(gate::RequirementVerdict::Uncovered(_) | gate::RequirementVerdict::NotInCandidate) => (Verdict::Uncovered, None),
++                Some(gate::RequirementVerdict::Uncovered(_) | gate::RequirementVerdict::NotInCandidate | gate::RequirementVerdict::NeedsCarry) => (Verdict::Uncovered, None),
+                 Some(gate::RequirementVerdict::MissingTaskBranch) if embedded.is_some() => (Verdict::Uncovered, None),
+                 _ => (Verdict::Unknown, None),
+             };
+-            if let Some((found, req, spec)) = &definition
+-                && spec.state == kinds::RequirementState::Pending
+-            {
+-                outstanding = true;
+-                verdict = Verdict::Pending;
+-                waiver = None;
+-                requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
++            if let Some((definition, req, spec)) = &definition {
++                let action = if spec.state == kinds::RequirementState::Pending {
++                    verdict = Verdict::Pending;
++                    waiver = None;
++                    Some(RequestKind::Confirm)
++                } else if matches!(evidence.map(|(_, verdict, _)| verdict),
++                    Some(gate::RequirementVerdict::NotInCandidate | gate::RequirementVerdict::NeedsCarry))
++                {
++                    Some(RequestKind::Carry)
++                } else {
++                    None
++                };
++                if let Some(kind) = action {
++                    outstanding = true;
++                    let mut row = request(item, definition, req, kind, Vec::new());
++                    row.source = spec.source.clone();
++                    row.constraint = Some(constraint_of(spec));
++                    if kind == RequestKind::Confirm {
++                        row.edited = *edited_pending.entry(&req.id).or_insert_with(|| {
++                            git.text(&["log", "-1", "--no-show-signature", "--format=%s", &definition.tip, "--", &Item::path(&req.id)])
++                                .is_ok_and(|subject| subject.starts_with("Work Items: edit "))
++                        });
++                    }
++                    requests.push(row);
++                }
+             }
+             goal_unknown |= verdict == Verdict::Unknown;
+             goal_incomplete |= definition.is_none() && embedded.is_none();
+@@ -557,13 +642,10 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+                 .or_else(|| embedded.as_ref().map(|(item, spec)| (item, spec)));
+             // A legacy definition can be read as content; its old format is not approval.
+             let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
+-            let constraint = metadata.map(|(_, spec)| match &spec.constraint {
+-                kinds::Constraint::Manual => Constraint::Manual,
+-                kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
+-                kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
+-            });
++            let constraint = metadata.map(|(_, spec)| constraint_of(spec));
+             requirements.push(RequirementProgress {
+                 item: link.id.clone(), title: metadata.map_or_else(String::new, |(item, _)| item.title.clone()),
++                seen: definition.as_ref().map(|(definition, _, _)| definition.tip.clone()),
+                 description: metadata.map_or_else(String::new, |(item, _)| item.description.clone()),
+                 verdict, waiver, measured: measurement.and_then(|check| check.measured),
+                 extents_mm: measurement.and_then(|check| check.extents_mm), source: metadata.and_then(|(_, spec)| spec.source.clone()),
+@@ -608,6 +690,9 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+         let current_ticket = copy_item.filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
+         let editing_here = copy_item == Some(item.id.as_str()) || current_ticket.is_some();
+         goal_unknown |= goal_incomplete;
++        if goal_incomplete {
++            for request in &mut requests[first_request..] { request.answerable = false; }
++        }
+         let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
+         let assistant_closure_ready = !legacy && satisfied
+             && gate.as_ref().is_some_and(|gate| gate.summary().assistant_can_close());
+@@ -638,13 +723,19 @@ fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, Store
+             incomplete: goal_incomplete,
+         });
+     }
++    let designs = if tasks.iter().any(|task| task.item.as_ref().is_some_and(|item| item.kind == "requirement")) {
++        store.panel_designs().unwrap_or_default().into_iter().map(|path| {
++            let name = Path::new(&path).file_stem().and_then(|name| name.to_str()).unwrap_or_default().into();
++            DesignChoice { path, name }
++        }).collect()
++    } else { Vec::new() };
+     match git.final_probe().refs(&patterns) {
+         Ok(current) if current == refs => {}
+         Ok(_) => return Err(StoreError::Refused("the inbox records changed while being read".into())),
+         Err(error) => return Err(error.into()),
+     }
+     Ok(Some(Projection {
+-        refs, goals, requests, unknown, incomplete: incomplete || limited, limited,
++        refs, goals, requests, designs, unknown, incomplete: incomplete || limited, limited,
+         #[cfg(feature = "test-support")]
+         spawn_count: intcad_project::work_items::git::test_spawn_count(),
+     }))
+@@ -660,7 +751,15 @@ fn check_error(error: CheckError) -> StoreError {
+ fn request(goal: &Item, found: &gate::LocalTask, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
+     HumanRequest {
+         item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
+-        kind, alternatives, answerable: false,
++        kind, alternatives, answerable: true, source: None, constraint: None, edited: false,
++    }
++}
++
++fn constraint_of(spec: &kinds::RequirementSpec) -> Constraint {
++    match &spec.constraint {
++        kinds::Constraint::Manual => Constraint::Manual,
++        kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
++        kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
+     }
+ }
+ 
+@@ -712,10 +811,10 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     let open = matches!(response.action, HumanAction::OpenItem);
+     if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
+     if state.writing.is_some() { return Err(ResponseError::Busy) }
+-    if !open && state.reading.is_some() {
++    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
++    if !open && (state.reading.is_some() || !state.snapshot.loaded) {
+         return Err(ResponseError::Unavailable);
+     }
+-    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
+     let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
+     if !open && goal.incomplete { return Err(ResponseError::Unavailable) }
+     if !open && (goal.legacy || goal.read_only) { return Err(ResponseError::Refused) }
+@@ -730,6 +829,9 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     }
+     let selected = match (&response.action, request.as_ref()) {
+         (HumanAction::Confirm, Some(request)) if request.kind == RequestKind::Confirm => None,
++        (HumanAction::Carry, Some(request)) if request.kind == RequestKind::Carry => None,
++        (HumanAction::Edit { .. }, _) if goal.requirements.iter().any(|row|
++            row.item == response.item && row.seen.as_deref() == Some(response.seen.as_str())) => None,
+         (HumanAction::Choose { alternative, waive, .. }, Some(request)) if request.kind == RequestKind::Choose => {
+             let choice = request.alternatives.iter().find(|choice| &choice.id == alternative).ok_or(ResponseError::Changed)?;
+             if waive.is_some() && choice.review.is_none() { return Err(ResponseError::Refused) }
+@@ -747,20 +849,53 @@ pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), Re
+     let (send, receive) = mpsc::channel();
+     let worker_checkout = checkout.clone();
+     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
++        let operation = match response.action {
++            HumanAction::Confirm => "confirm",
++            HumanAction::Edit { .. } => "edit",
++            HumanAction::Carry => "carry",
++            HumanAction::Choose { .. } => "choose",
++            HumanAction::SetTarget { .. } => "setTarget",
++            HumanAction::OpenItem => unreachable!("opened on the owner"),
++        };
+         let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
+         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
+-        let _ = send.send(ResponseOutcome { item: response.item, error, skipped_goals });
++        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, error, skipped_goals });
+     }).map_err(|_| ResponseError::Unavailable)?;
+     let state = &mut app.tickets.work_items_inbox;
+     state.writing = Some((scope, checkout, receive));
+     state.snapshot.generation = generation();
+-    state.snapshot.requests.clear();
+     state.snapshot.loaded = false;
+-    suppress_success(&mut state.snapshot);
+     state.snapshot.last_response = None;
+     Ok(())
+ }
+ 
++/// Both web surfaces submit the same native request identity. The chat surface
++/// may respond only for its bound goal; transcript messages are never decoded here.
++pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), ResponseError> {
++    let field = |name: &str| action[name].as_str().map(str::to_owned).ok_or(ResponseError::Changed);
++    let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
++    let goal = field("goal")?;
++    let item = field("item")?;
++    let seen = field("seen")?;
++    let action = if open { HumanAction::OpenItem } else {
++        let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
++        if matches!(response, HumanAction::OpenItem) { return Err(ResponseError::Refused) }
++        response
++    };
++    if !super::work_items_record::verify_shown_checkout(app) { return Err(ResponseError::Unavailable) }
++    observe(app);
++    if from_chat && !app.tickets.work_items_inbox.scope.as_ref()
++        .and_then(|scope| scope.session.as_ref()).is_some_and(|(bound, _)| bound == &goal)
++    {
++        return Err(ResponseError::Changed);
++    }
++    apply_human(app, HumanResponse { generation, goal, item, seen, action })?;
++    if open {
++        app.preferences.right_rail_open = crate::right_rail::Item::Tickets.id().to_owned();
++    }
++    Ok(())
++}
++
+ /// Set a missing destination from the current Tickets page, using the exact inbox request.
+ pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+     let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
+@@ -805,6 +940,10 @@ fn write(
+     let result = match &response.action {
+         HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
+             .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),
++        HumanAction::Carry => store.carry_requirement_pinned(actor, &goal.goal, &response.item, &goal.seen, Some(&response.seen))
++            .map(|_| Vec::new()),
++        HumanAction::Edit { title, constraint } => store.edit_panel_requirement_pinned(actor, &response.item, &response.seen, title, Some(constraint.clone().into()), &pins)
++            .map(|edited| edited.skipped.into_iter().map(|(goal, _)| goal).collect()),
+         HumanAction::Choose { alternative, reason, waive } =>
+             store.choose_decision_pinned(actor, &response.item, &response.seen, alternative, reason, waive.clone(), Some(&pins)).map(|_| Vec::new()),
+         HumanAction::SetTarget { .. } =>
+diff --git a/desktop/crates/ui-egui/src/work_items_session.rs b/desktop/crates/ui-egui/src/work_items_session.rs
+index b9ff9743..eb117a12 100644
+--- a/desktop/crates/ui-egui/src/work_items_session.rs
++++ b/desktop/crates/ui-egui/src/work_items_session.rs
+@@ -311,7 +311,10 @@ impl WindowWork {
+     }
+ 
+     #[cfg(not(target_arch = "wasm32"))]
+-    pub(crate) fn inbox_session(&self, live: &WindowContext) -> Option<(String, u64)> {
++    pub(crate) fn inbox_session(&self, live: &WindowContext, conversation: &std::sync::Arc<()>) -> Option<(String, u64)> {
++        if !self.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, conversation)) {
++            return None;
++        }
+         self.active.as_ref().filter(|binding| {
+             binding.window == live.window && binding.generation == live.generation
+                 && binding.identity == live.identity
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index a13bcc2b..6fa0939f 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -269,6 +269,7 @@
+     "src/tickets/WorkItemsGoalView.tsx",
+     "src/tickets/WorkItemsHistoryView.tsx",
+     "src/tickets/WorkItemsNotice.tsx",
++    "src/tickets/WorkItemsRequestCard.tsx",
+     "src/tickets/WorkItemsSnapshotView.tsx",
+     "src/tickets/WorkItemsView.tsx",
+     "src/tickets/icons.tsx",
+@@ -1546,8 +1547,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1998063,
+-      "sha256": "09a9511641008ec3e7695460b67cabdda4e09f31d76a4cb03b37204bfc19645f"
++      "bytes": 2005316,
++      "sha256": "b1200050f4c3464ab9c63d034a195330ae7ee8ab1f709cba28ab65d2d9cdd8b7"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/App.tsx b/desktop/packages/assistant-web/src/App.tsx
+index 0d779aa1..47a851cf 100644
+--- a/desktop/packages/assistant-web/src/App.tsx
++++ b/desktop/packages/assistant-web/src/App.tsx
+@@ -52,6 +52,7 @@ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
+ import { ChatShell } from '@/ds/components/ChatShell';
++import { WorkItemsRequestCards } from './tickets/WorkItemsRequestCard';
+ import { Combobox } from '@/ds/components/Combobox';
+ import type { ComboboxOption } from '@/ds/components/Combobox';
+ import {
+@@ -2533,6 +2534,8 @@ export function App({ state }: { state: AssistantState | null }) {
+   if (!state) return null;
+   const { strings } = state;
+   const connect = state.connect;
++  const inbox = state.workItemsInbox;
++  const boundGoal = inbox?.goals.find(goal => goal.session != null);
+   const explained = notReadyOf(state).find(agent => agent.id === setup);
+   const busy = state.state === 'busy';
+   // The page is made of what the agent says of its connections. One that is not running (not
+@@ -2615,6 +2618,7 @@ export function App({ state }: { state: AssistantState | null }) {
+                   </div>
+                 )}
+                 {confirmNew}
++                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} />}
+                 {signIn && <SignIn state={state} />}
+                 {turns.length === 0 && state.pending.length === 0 && !signIn && <Welcome state={state} />}
+                 {turns.map((turn, index) => {
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 79f0a093..95348a31 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -169,6 +169,7 @@ export interface MissingAgent {
+ }
+ 
+ export interface AssistantState {
++  workItemsInbox?: WorkItemsInbox;
+   items: Item[];
+   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
+   filePreview: { name: string; text: string; markdown: boolean } | null;
+@@ -679,14 +680,42 @@ export interface WorkItemsUnrecorded {
+ 
+ export interface WorkItemsInbox {
+   generation?: number;
++  humanControlsReady?: boolean;
++  readOnly?: boolean;
+   loaded: boolean;
+   refreshing?: boolean;
+   readNotice?: string | null;
+   goals: WorkItemsGoalProgress[];
+-  requests: { goal: string; item: string; seen?: string; answerable?: boolean; kind: 'confirm' | 'choose' | 'setTarget'; title: string }[];
+-  lastResponse?: { item: string; error?: string | null } | null;
++  requests: WorkItemsHumanRequest[];
++  designs?: WorkItemsDesignChoice[];
++  words?: WorkItemsRequestWords;
++  lastResponse?: { item: string; goal?: string; operation?: string; error?: 'signIn' | 'changed' | 'busy' | 'unavailable' | 'refused' | null;
++    skippedGoals?: string[] } | null;
+ }
+ 
++export type WorkItemsRequestWords = Record<
++  'confirm' | 'edit' | 'carry' | 'choose' | 'reason' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
++  'save' | 'cancel' | 'title' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
++  'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused', string>;
++
++export type RequestConstraint = { kind: 'manual' } | { kind: 'volume'; design: string; max_mm3: number } |
++  { kind: 'envelope'; design: string; max_mm: [number, number, number] };
++
++export interface WorkItemsHumanRequest {
++  goal: string; item: string; seen?: string; answerable?: boolean;
++  kind: 'confirm' | 'choose' | 'setTarget' | 'carry'; title: string;
++  source?: { quote?: string; path?: string; locator?: string } | null;
++  constraint?: RequestConstraint | null;
++  edited?: boolean;
++  alternatives?: { id: string; title: string; note: string }[];
++}
++
++export type WorkItemsHumanAnswer =
++  | { kind: 'confirm' | 'carry' }
++  | { kind: 'edit'; title: string; constraint: RequestConstraint }
++  | { kind: 'choose'; alternative: string; reason: string }
++  | { kind: 'setTarget'; name: string };
++
+ type GoalVerdict = 'pending' | 'pass' | 'miss' | 'waived' | 'uncovered' | 'unknown';
+ 
+ export interface WorkItemsGoalProgress {
+@@ -707,9 +736,9 @@ export interface WorkItemsGoalProgress {
+   satisfied: boolean;
+   assistantClosureReady: boolean;
+   requirements: {
+-    item: string; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
++    item: string; seen?: string | null; title: string; description?: string; verdict: GoalVerdict; confirmed?: boolean | null;
+     measured?: number | null; extentsMm?: number[] | null;
+-    constraint?: { kind: 'manual' } | { kind: 'volume'; max_mm3: number } | { kind: 'envelope'; max_mm: number[] };
++    constraint?: RequestConstraint | null;
+     source?: { quote?: string } | null;
+   }[];
+   tasks: { item: string; title: string; integrated: boolean }[];
+@@ -1045,17 +1074,20 @@ export type WorkItemsRequirementWriteReceipt = {
+ type WorkItemsRequirementConstraint = { kind: 'manual' } | { kind: 'volume'; path: string; max_mm3: number };
+ export type WorkItemsRequirementChange =
+   | { operation: 'create'; goal: string; seen: string; title: string; constraint: WorkItemsRequirementConstraint }
+-  | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint }
+-  | { operation: 'carry'; goal: string; seen: string; item: string };
++  | { operation: 'edit'; item: string; seen: string; title: string; constraint?: WorkItemsRequirementConstraint };
+ type WorkItemsPanelRecord = (
+   | { type: 'ticket_work_items_delegate_goal'; draft: { description: string; design: string; requirements: string[]; extract: boolean } }
+   | { type: 'ticket_work_items_requirement_write'; draft: WorkItemsRequirementChange }
+ ) & { request: string; context: string };
+ type WorkItemsOpenAssistant = { type: 'ticket_work_items_resume_goal'; context: string; generation: number; goal: string; seen: string };
++type WorkItemsRequestAction = (
++  | { type: 'ticket_work_items_request_open' }
++  | { type: 'ticket_work_items_request_respond'; response: WorkItemsHumanAnswer }
++) & { context?: string; generation: number; goal: string; item: string; seen: string };
+ 
+ type WorkItemsPanelAction = (
+   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
+-  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant
++  | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsRequestAction
+   | DeliveredSnapshotAction | DeliveredResultAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
+index 2ef363e8..4eb79bc6 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemRequirementForm.tsx
+@@ -13,7 +13,6 @@ const MAX_VOLUME_MM3 = 1e12;
+ export type RequirementEditor = { seen: string } & (
+   | { operation: 'create'; goal: string }
+   | { operation: 'edit'; item: string; title: string; volume?: { path: string; max_mm3: number } }
+-  | { operation: 'carry'; goal: string; item: string }
+ );
+ 
+ export function StandaloneRequirementForm({ editor, context, designs, receipt, words, canWrite, onClose }: {
+@@ -21,7 +20,6 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+   words: TicketsState['strings']; canWrite: boolean; onClose: () => void;
+ }) {
+   const editing = editor.operation === 'edit';
+-  const carrying = editor.operation === 'carry';
+   const [title, setTitle] = useState(editing ? editor.title : '');
+   const [volume, setVolume] = useState(editing && !!editor.volume);
+   const [path, setPath] = useState((editing && editor.volume?.path) || designs[0]?.path || '');
+@@ -34,10 +32,10 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+   const uncertain = noAnswer || reply?.status === 'uncertain';
+   const saved = reply?.status === 'saved' || reply?.status === 'carryNeeded';
+   const max = Number(maximum);
+-  const ready = carrying || (title.trim() && (!volume || (
++  const ready = title.trim() && (!volume || (
+     designs.some(choice => choice.path === path) && Number.isFinite(max) && max > 0 && max <= MAX_VOLUME_MM3
+-  )));
+-  const label = carrying ? words.workItemsRequirementCarry : editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
++  ));
++  const label = editing ? words.workItemsRequirementEdit : words.workItemsStandaloneRequirement;
+   return <form data-work-items-standalone-requirement aria-label={label}
+     className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => {
+       event.preventDefault();
+@@ -45,8 +43,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+       const id = request ?? workItemRequestId();
+       const constraint = volume ? { kind: 'volume' as const, path, max_mm3: max } : { kind: 'manual' as const };
+       let draft: WorkItemsRequirementChange;
+-      if (carrying) draft = editor;
+-      else if (editing) draft = { operation: 'edit', item: editor.item, seen: editor.seen, title, constraint: editor.volume ? constraint : undefined };
++      if (editing) draft = { operation: 'edit', item: editor.item, seen: editor.seen, title, constraint: editor.volume ? constraint : undefined };
+       else draft = { ...editor, title, constraint };
+       setRequest(id);
+       setNoAnswer(false);
+@@ -57,7 +54,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+       });
+     }}>
+     <h2 className="text-sm font-semibold">{label}</h2>
+-    {!carrying && <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
++    <fieldset className="space-y-2" disabled={request !== null || !canWrite}>
+       <label className="block text-sm" htmlFor="standalone-requirement-title">{words.workItemsRequirementTitle}</label>
+       <input id="standalone-requirement-title" value={title} maxLength={200} required
+         className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+@@ -77,7 +74,7 @@ export function StandaloneRequirementForm({ editor, context, designs, receipt, w
+           className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+           onChange={event => setMaximum(event.target.value)} />
+       </>}
+-    </fieldset>}
++    </fieldset>
+     {busy && <p role="status" className="text-sm">{words.workItemsHandoffRecording}</p>}
+     {uncertain && <p role="alert" className="text-sm">{words.workItemsHandoffUnverified}</p>}
+     {reply?.details && <TechnicalDetails words={words} text={reply.details} />}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+index 8a85b4a7..f0f69b3d 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalFlow.tsx
+@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
+ import { fill } from './shared';
++import { WorkItemsRequestCards } from './WorkItemsRequestCard';
+ 
+ type Words = TicketsState['strings'];
+ type Goal = WorkItemsGoalProgress;
+@@ -17,7 +18,7 @@ function counts(goal: Goal) {
+   };
+ }
+ 
+-type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant';
++type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry';
+ type Group = 'pending' | 'active' | 'completed';
+ type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean };
+ 
+@@ -34,6 +35,7 @@ function describeGoal(goal: Goal, request: Request | undefined, words: Words): N
+     }
+     return { kind: 'setTarget', group: 'pending', state: words.workItemsGoalDestinationMissing, action: words.workItemsGoalChooseDestination, step: 3 };
+   }
++  if (request?.kind === 'carry') return { kind: 'carry', group: 'pending', state: request.title, action: words.workItemsRequirementCarry, step: 0 };
+   if (goal.unknown && !goal.scanLayout) return {
+     kind: 'retry', group: 'active',
+     state: words.workItemsGoalProblem, action: words.workItemsRetryRead, step: 2,
+@@ -74,9 +76,10 @@ function progressText(goal: Goal, words: Words) {
+   ];
+ }
+ 
+-export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry }: {
++export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, openResult, openAssistant, create, retry, context }: {
+   inbox: WorkItemsInbox; words: Words; canCreate: boolean; canWrite: boolean;
+   otherGoals: { id: string; title: string | null; fetched: boolean }[];
++  context: string;
+   open: (id: string) => void; openResult: (id: string) => void; openAssistant: (goal: Goal) => void; create: (goal?: Goal) => void; retry: () => void;
+ }) {
+   const cards = inbox.goals.map(goal => ({ goal, next: goalNextStep(goal, goalRequest(inbox, goal), words) }));
+@@ -85,6 +88,8 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open,
+   const finished = cards.filter(({ next }) => next.group === 'completed');
+   const card = ({ goal, next }: typeof cards[number]) => {
+     const task = goal.tasks.find(task => task.item === goal.currentTicket);
++    const shared = inbox.humanControlsReady && inbox.words && inbox.requests.some(request => request.goal === goal.goal &&
++      (request.kind !== 'setTarget' || goal.targetChoices?.length));
+     return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
+       <h2 className="break-words text-sm font-semibold">
+         <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
+@@ -94,7 +99,8 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open,
+       <p className="break-words text-sm">{next.state}</p>
+       {task && !goal.unknown && <p className="break-words text-xs">{task.title}</p>}
+       {!goal.unknown && <p className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>}
+-      {next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
++      <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
++      {!shared && next.action && (!['new', 'setTarget', 'openAssistant'].includes(next.kind) || canWrite) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
+         disabled={next.kind === 'new' && !canCreate}
+         aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
+         onClick={() => {
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+new file mode 100644
+index 00000000..eb1c4929
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsRequestCard.tsx
+@@ -0,0 +1,173 @@
++import { useEffect, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type { RequestConstraint, WorkItemsGoalProgress, WorkItemsHumanAnswer, WorkItemsHumanRequest, WorkItemsInbox } from '../host';
++
++type Props = { inbox: WorkItemsInbox; goal: WorkItemsGoalProgress; context?: string };
++type Draft = {
++  seen: string; title: string; kind: RequestConstraint['kind']; design: string;
++  values: [string, string, string]; largerUnits: boolean;
++};
++
++/** The shared request list is a projection, including what remains after an answer. */
++export function WorkItemsRequestCards({ inbox, goal, context }: Props) {
++  const words = inbox.words;
++  if (!words || !inbox.humanControlsReady) return null;
++  const rows = inbox.requests.filter(row => row.goal === goal.goal && (row.kind !== 'setTarget' || goal.targetChoices?.length));
++  const response = inbox.lastResponse?.goal === goal.goal ? inbox.lastResponse : null;
++  return <>
++    {rows.map(row => <WorkItemsRequestCard key={`${row.kind}/${row.item}`} inbox={inbox} goal={goal} row={row} context={context} />)}
++    {response && <p role="status" className="text-sm">
++      {response.error ? words[response.error] : response.skippedGoals?.length ? words.partial : words.recorded}
++    </p>}
++  </>;
++}
++
++/** Same controls and revision pin in the goal panel and in the bound conversation. */
++export function WorkItemsRequestCard({ inbox, goal, row, context, editOnly = false, onClose }: Props & {
++  row: WorkItemsHumanRequest; editOnly?: boolean; onClose?: () => void;
++}) {
++  const words = inbox.words!;
++  const designs = inbox.designs ?? [];
++  const constraint = row.constraint;
++  const initialDraft = (): Draft => ({
++    seen: row.seen ?? '', title: row.title, kind: constraint?.kind ?? 'manual',
++    design: constraint && 'design' in constraint ? constraint.design : designs[0]?.path ?? '',
++    values: constraint?.kind === 'envelope' ? constraint.max_mm.map(String) as Draft['values']
++      : [constraint?.kind === 'volume' ? String(constraint.max_mm3) : '', '', ''],
++    largerUnits: false,
++  });
++  const [draft, setDraft] = useState<Draft | null>(() => editOnly ? initialDraft() : null);
++  const [choice, setChoice] = useState<{ seen?: string; value: string }>();
++  const [reason, setReason] = useState('');
++  const selected = choice?.seen === row.seen ? choice?.value ?? '' : '';
++  const enabled = !inbox.readOnly && inbox.loaded && row.answerable !== false && !goal.legacy && !goal.readOnly;
++  const send = (response?: WorkItemsHumanAnswer) => {
++    if (inbox.generation == null || !row.seen) return;
++    const target = { context, generation: inbox.generation, goal: row.goal, item: row.item, seen: row.seen };
++    if (!response) post({ type: 'ticket_work_items_request_open', ...target });
++    else if (enabled) post({ type: 'ticket_work_items_request_respond', ...target, response });
++  };
++  const stale = !!draft && draft.seen !== row.seen;
++  const editing = enabled && !stale;
++  const response = inbox.lastResponse;
++  useEffect(() => {
++    if (stale && response?.goal === row.goal && response.item === row.item && response.operation === 'edit' && !response.error) {
++      setDraft(null);
++      onClose?.();
++    }
++  }, [stale, response, row.goal, row.item, onClose]);
++  const validModel = designs.some(design => design.path === draft?.design);
++  const values = draft?.values.map(Number) ?? [];
++  let bound: RequestConstraint | null = null;
++  if (draft) {
++    if (draft.kind === 'manual') bound = { kind: 'manual' };
++    if (draft.kind === 'volume' && validModel && values[0] > 0) {
++      const max = values[0] * (draft.largerUnits ? 1000 : 1);
++      if (max <= 1e12) bound = { kind: 'volume', design: draft.design, max_mm3: max };
++    }
++    if (draft.kind === 'envelope' && validModel) {
++      const dimensions = values.map(value => value * (draft.largerUnits ? 10 : 1));
++      if (dimensions.every(value => value > 0 && value <= 1e9)) {
++        bound = { kind: 'envelope', design: draft.design, max_mm: [dimensions[0], dimensions[1], dimensions[2]] };
++      }
++    }
++  }
++  const alternatives = row.alternatives ?? [];
++  const selectedOption = alternatives.find(option => option.id === selected);
++  const targets = goal.targetChoices ?? [];
++  const selector = row.kind === 'choose' || row.kind === 'setTarget';
++  const action = {
++    confirm: words.confirm, carry: words.carry, choose: words.choose, setTarget: words.target,
++  }[row.kind];
++  return <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
++    <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
++    {row.edited && <p>{words.edited}</p>}
++    {row.source?.quote && <blockquote className="whitespace-pre-wrap break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
++    {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
++    {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
++    {constraint?.kind === 'volume' && <p>≤ {constraint.max_mm3} mm³</p>}
++    {constraint?.kind === 'envelope' && <p>≤ {constraint.max_mm.join(' × ')} mm</p>}
++    {draft ? <form className="space-y-2" onSubmit={event => {
++      event.preventDefault();
++      if (!editing || !bound || !draft.title.trim()) return;
++      send({ kind: 'edit', title: draft.title.trim(), constraint: bound });
++    }}>
++      <label className="block">{words.title}
++        <input className="block w-full rounded border border-border bg-background p-1" value={draft.title}
++          maxLength={200} readOnly={!editing} onChange={event => setDraft({ ...draft, title: event.target.value })} />
++      </label>
++      <label className="block">{words.type}
++        <select className="block w-full rounded border border-border bg-background p-1" value={draft.kind} aria-label={words.type}
++          aria-disabled={!editing} onChange={event => {
++            if (editing) setDraft({ ...draft, kind: event.target.value as Draft['kind'], largerUnits: false });
++          }}>
++          <option value="manual">{words.manual}</option>
++          <option value="volume">{words.volume}</option>
++          <option value="envelope">{words.envelope}</option>
++        </select>
++      </label>
++      {draft.kind !== 'manual' && <>
++        <label className="block">{words.design}
++          <select className="block w-full rounded border border-border bg-background p-1" value={draft.design} aria-label={words.design}
++            aria-disabled={!editing} onChange={event => { if (editing) setDraft({ ...draft, design: event.target.value }); }}>
++            <option value="">—</option>
++            {designs.map(design => <option key={design.path} value={design.path}>{design.name}</option>)}
++          </select>
++        </label>
++        <label className="block">{words.units}
++          <select className="block rounded border border-border bg-background p-1" value={draft.largerUnits ? 'cm' : 'mm'} aria-label={words.units}
++            aria-disabled={!editing} onChange={event => { if (editing) setDraft({ ...draft, largerUnits: event.target.value === 'cm' }); }}>
++            <option value="mm">{draft.kind === 'volume' ? 'mm³' : 'mm'}</option>
++            <option value="cm">{draft.kind === 'volume' ? 'cm³' : 'cm'}</option>
++          </select>
++        </label>
++        {(draft.kind === 'volume' ? [words.volume] : [words.axisX, words.axisY, words.axisZ]).map((label, index) =>
++          <label key={label} className="block">{label}
++            <input type="number" step="any" inputMode="decimal" className="block w-full rounded border border-border bg-background p-1"
++              value={draft.values[index]} readOnly={!editing} onChange={event => {
++                const values: Draft['values'] = [...draft.values];
++                values[index] = event.target.value;
++                setDraft({ ...draft, values });
++              }} />
++          </label>)}
++      </>}
++      {stale && <p role="status">{words.changed}</p>}
++      <div className="flex flex-wrap gap-2">
++        <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
++        <Button size="sm" type="button" variant="ghost" onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
++      </div>
++    </form> : <>
++      {selector && <label className="block">{action}
++        <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
++            value={selected} onChange={event => {
++              if (enabled) {
++                setChoice({ seen: row.seen, value: event.target.value });
++                setReason('');
++              }
++            }}>
++          <option value="">—</option>
++          {row.kind === 'choose' ? alternatives.map(option => <option key={option.id} value={option.id}>{option.title}</option>)
++            : targets.map(target => <option key={target.name} value={target.name}>{target.name}</option>)}
++        </select>
++      </label>}
++      {selectedOption?.note && (
++        <p className="whitespace-pre-wrap break-words">{selectedOption.note}</p>
++      )}
++      {row.kind === 'choose' && selected && <label className="block">{words.reason}
++        <textarea className="block w-full rounded border border-border bg-background p-1" rows={2} value={reason}
++          maxLength={500} readOnly={!enabled} onChange={event => setReason(event.target.value)} />
++      </label>}
++      <div className="flex flex-wrap gap-2">
++        <Button size="sm" aria-disabled={!enabled || (selector && !selected) || (row.kind === 'choose' && !reason.trim())} onClick={() => {
++          if (row.kind === 'confirm' || row.kind === 'carry') send({ kind: row.kind });
++          if (row.kind === 'choose' && selected && reason.trim()) send({ kind: 'choose', alternative: selected, reason: reason.trim() });
++          if (row.kind === 'setTarget' && selected) send({ kind: 'setTarget', name: selected });
++        }}>{action}</Button>
++        {row.kind === 'confirm' && <Button size="sm" variant="ghost" aria-disabled={!enabled}
++          onClick={() => { if (enabled) setDraft(initialDraft()); }}>{words.edit}</Button>}
++        <Button size="sm" variant="ghost" onClick={() => send()}>{words.open}</Button>
++      </div>
++    </>}
++  </section>;
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 67ce5cc2..0b9b0902 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -22,6 +22,7 @@ import { GitIdentity } from './GitIdentity';
+ import { ReadOnlyNotice } from './ReadOnlyNotice';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ import { GoalHome, WorkItemsGoalFlow, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
++import { WorkItemsRequestCard, WorkItemsRequestCards } from './WorkItemsRequestCard';
+ import type { WorkItemsGoalProgress, WorkItemsInbox } from '../host';
+ 
+ /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
+@@ -276,6 +277,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+   const showingRequirement = standaloneRequirement && (
+     standaloneRequirement.operation === 'edit' ? standaloneRequirement.item === detailId : standaloneRequirement.goal === detailId
+   );
++  const linkedGoal = standaloneRequirement?.operation === 'edit' && inbox?.words
++    ? inbox.goals.find(goal => !goal.legacy && goal.requirements.some(row => row.item === standaloneRequirement.item)) : undefined;
++  const linkedRequirement = linkedGoal?.requirements.find(row => row.item === detailId);
+   const [contributionLabel, setContributionLabel] = useState('');
+   const [contributionFolder, setContributionFolder] = useState('');
+   const [contributionLabelEdited, setContributionLabelEdited] = useState(false);
+@@ -451,6 +455,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+     nativeReply={goalReply} nativeUncertain={goalUncertain} focusDetail={focusDetail} setActive={setGoalOpen} />;
+   const goalAction = () => {
+     if (!flowGoal || !next) return null;
++    if (inbox?.humanControlsReady && inbox.words && ['confirm', 'choose', 'setTarget', 'carry'].includes(next.kind)) return null;
+     switch (next.kind) {
+       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
+         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
+@@ -650,7 +655,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+         ))}
+         {!detail ? (
+           <>
+-          {inbox && <GoalHome inbox={inbox} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
++          {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && designs.length > 0}
+             canWrite={canWrite} open={open} openResult={openNoticeHistory} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
+           <Manual className="mt-3 space-y-2">
+           {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+@@ -699,6 +704,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
+             {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
+               nextAction={goalAction()} />}
++            {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
+             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
+             {!goalReadOnly && <Manual className="space-y-3">
+             {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+@@ -726,14 +732,17 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
+                 className="flex flex-wrap items-center gap-2">
+                 <Button size="sm" variant="ghost" disabled={commentBlocksDefinition || goalBlocks}
+                   onClick={() => open(requirement.item)}>{requirement.title}</Button>
+-                {canWrite && requirement.confirmed && detail.editTarget && <Button size="sm" variant="ghost" disabled={owned || goalBlocks}
+-                  onClick={() => setStandaloneRequirement({ operation: 'carry', goal: detail.id, item: requirement.item,
+-                    seen: detail.editTarget!.tip })}>{words.workItemsRequirementCarry}</Button>}
+               </li>)}
+             </ul>}
+-            {standaloneRequirement && showingRequirement && <StandaloneRequirementForm editor={standaloneRequirement} context={context}
+-              designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
+-              onClose={() => setStandaloneRequirement(null)} />}
++            {standaloneRequirement && showingRequirement && (inbox && linkedGoal && linkedRequirement
++              ? <WorkItemsRequestCard editOnly inbox={inbox} goal={linkedGoal} context={context}
++                row={{ goal: linkedGoal.goal, item: linkedRequirement.item, seen: linkedRequirement.seen ?? undefined, kind: 'confirm',
++                  title: linkedRequirement.title, source: linkedRequirement.source, constraint: linkedRequirement.constraint,
++                  answerable: canWrite && !owned && !goalBlocks }}
++                onClose={() => setStandaloneRequirement(null)} />
++              : <StandaloneRequirementForm editor={standaloneRequirement} context={context}
++                designs={designs} receipt={requirementWrite} words={words} canWrite={canWrite && !owned && !goalBlocks}
++                onClose={() => setStandaloneRequirement(null)} />)}
+             {!inbox && canWrite && detail.editTarget && detail.definition?.kind === 'goal' && !hasRequirement && !detail.requirementError && (
+               <Button size="sm" variant="ghost" data-work-items-requirement-start
+                 disabled={owned || commentBlocksDefinition || !!view.definitionAdmissionError}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+index 7e84deb3..23719d7e 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-requirement.mjs
+@@ -78,3 +78,72 @@ await fixture(async function standaloneRequirement(page, push, language) {
+   assert.equal(await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_requirement_add').length), 0);
+   console.log(`standaloneRequirement (${language}): passed`);
+ });
++
++await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, language, strings) {
++  const zh = language === 'zh';
++  const goal = { goal: 'goal', title: 'Bracket', requirements: [], tasks: [], session: 12 };
++  const request = (item, title) => ({
++    item, title, goal: goal.goal, seen: `${item}-first`, kind: 'confirm', answerable: true,
++    source: { kind: 'person', quote: title }, constraint: { kind: 'manual' },
++  });
++  const holes = request('holes', 'Keep the mounting holes');
++  const finish = request('finish', 'Inspect the finish');
++  const words = { confirm: strings.workItemsInboxConfirm, edit: strings.workItemsRequirementEdit, manual: strings.workItemsInboxManual,
++    title: strings.workItemsRequirementTitle, type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
++    cancel: strings.workItemsCancel, open: strings.workItemsInboxOpen, volume: strings.workItemsInboxVolume,
++    design: strings.workItemsHandoffDesign, units: strings.workItemsInboxUnits, edited: strings.workItemsInboxEdited,
++    recorded: strings.workItemsInboxRecorded, partial: strings.workItemsRequirementCarryNeeded };
++  const designs = [{ path: 'Box.sc', name: 'Box' }, { path: 'Other.sc', name: 'Other' }];
++  const inbox = { loaded: true, humanControlsReady: true, generation: 2, goals: [goal], requests: [holes, finish], designs, words };
++  const sidebar = { workItems: { context: '1', items: [], error: null, detail: null }, workItemsInbox: inbox };
++  await push(sidebar);
++  const cards = page.locator('[data-work-items-request]');
++  assert.equal(await cards.count(), 2, 'partialConfirmationUpdatesBothSurfaces: the sidebar exposes each exact pending request');
++  const confirm = zh ? '确认这条要求' : 'Confirm requirement';
++  await cards.filter({ hasText: holes.title }).getByRole('button', { name: confirm, exact: true }).click();
++  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_request_respond'));
++  assert.equal(sent.seen, holes.seen);
++  assert.equal(sent.response.kind, 'confirm');
++  const next = { ...inbox, generation: 3, requests: [finish],
++    lastResponse: { item: holes.item, goal: goal.goal, operation: 'confirm', skippedGoals: ['another-copy'] } };
++  await push({ ...sidebar, workItemsInbox: next });
++  assert.equal(await cards.count(), 1);
++  const chat = {
++    view: 'assistant', workItemsInbox: next, state: 'ready', items: [], pending: [], notes: [],
++    attachments: [], loading: [], picked: { groups: [], omitted: null }, selection: { groups: [], omitted: null },
++    agents: [], modes: [], models: [], missing: [], skills: [], commands: [], running: true,
++    dfm: { display: 'off', selected: null }, permissions: 'ask', radius: 0,
++    strings: { ...strings, turnLabel: 'Message {n}' },
++  };
++  await push(chat);
++  assert.equal(await cards.count(), 1);
++  assert.equal(await cards.getByRole('button', { name: confirm, exact: true }).count(), 1);
++  await cards.getByRole('button', { name: zh ? '编辑要求' : 'Edit requirement', exact: true }).click();
++  const title = cards.getByRole('textbox');
++  await title.fill('Draft revision');
++  await push({ ...chat, workItemsInbox: { ...next, loaded: false, refreshing: true } });
++  assert.equal(await title.inputValue(), 'Draft revision');
++  assert.equal(await title.evaluate(node => node === document.activeElement), true);
++  await push(chat);
++  await cards.getByLabel(words.type, { exact: true }).selectOption('volume');
++  await cards.getByLabel(words.design, { exact: true }).selectOption('Other.sc');
++  await cards.getByLabel(words.units, { exact: true }).selectOption('cm');
++  await cards.getByLabel(words.volume, { exact: true }).fill('0.5');
++  await cards.getByRole('button', { name: words.save, exact: true }).click();
++  const edit = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
++  assert.deepEqual(edit.response, { kind: 'edit', title: 'Draft revision', constraint: { kind: 'volume', design: 'Other.sc', max_mm3: 500 } });
++  assert.equal(edit.seen, finish.seen);
++  const edited = { ...finish, seen: 'finish-edited', title: 'Draft revision', edited: true };
++  await push({ ...chat, workItemsInbox: { ...next, generation: 4, requests: [edited],
++    lastResponse: { item: finish.item, goal: goal.goal, operation: 'edit' } } });
++  assert.equal(await cards.getByText(words.edited, { exact: true }).count(), 1);
++  await cards.getByRole('button', { name: confirm, exact: true }).click();
++  const confirmation = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond').at(-1));
++  assert.deepEqual(confirmation.response, { kind: 'confirm' });
++  assert.equal(confirmation.seen, edited.seen);
++  assert.equal(await page.evaluate(() => window.messages.some(message => message.type === 'send')), false);
++  await push({ ...chat, items: [{ kind: 'text', index: 0, thought: false, objects: [], text: 'Confirm requirement: Inspect the finish' }],
++    workItemsInbox: { ...next, requests: [] } });
++  assert.equal(await cards.count(), 0);
++  console.log(`partialConfirmationUpdatesBothSurfaces (${language}): passed`);
++});
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs b/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
+index 1006afb9..ee5d0976 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/fixture.mjs
+@@ -30,6 +30,8 @@ export async function fixture(test) {
+           .filter(([key]) => key.startsWith('ui.'))
+           .map(([key, value]) => [key.slice(3).replace(/_plain$/, '').replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+         const page = await browser.newPage();
++        const crashes = [];
++        page.on('pageerror', error => crashes.push(error));
+         try {
+           await page.addInitScript(() => {
+             window.messages = [];
+@@ -44,10 +46,13 @@ export async function fixture(test) {
+             tickets: [], selected: null, record: [], error: null,
+           };
+           const push = async state => {
+-            await page.evaluate(value => window.__assistantHost.state(value), { ...initial, ...state });
++            const value = { ...initial, ...state };
++            if (state.view === 'assistant') delete value.view;
++            await page.evaluate(value => window.__assistantHost.state(value), value);
+             await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
++            if (crashes.length) throw crashes[0];
+           };
+-          await test(page, push, language);
++          await test(page, push, language, strings);
+         } finally {
+           await page.close();
+         }

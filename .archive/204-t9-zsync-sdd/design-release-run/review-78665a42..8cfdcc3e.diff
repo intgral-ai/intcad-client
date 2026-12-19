@@ -1,0 +1,107 @@
+diff --git a/.github/release-drafts/test_linux_appimage_zsync.py b/.github/release-drafts/test_linux_appimage_zsync.py
+index d1c88a15..21be0908 100644
+--- a/.github/release-drafts/test_linux_appimage_zsync.py
++++ b/.github/release-drafts/test_linux_appimage_zsync.py
+@@ -39,8 +39,10 @@ def rfc2822(epoch):
+ 
+ 
+ def zsync_bytes(*, name=NAME, length=len(DATA), sha1=SHA1, epoch=EPOCH,
+-                blocksize=2048, hash_lengths="2,2,4", url=NAME, mtime=None,
++                blocksize=2048, hash_lengths="2,2,4", url=None, mtime=None,
+                 version="0.6.2", extra=(), omit=(), body=None):
++    if url is None:
++        url = name
+     lines = [
+         f"zsync: {version}",
+         f"Filename: {name}",
+@@ -134,6 +136,15 @@ class ZsyncParserTests(unittest.TestCase):
+                                            sha1=SHA1, epoch=EPOCH)
+                 self.assertEqual(facts["blocksize"], blocksize)
+ 
++    def test_accepts_non_default_release_file_name_with_matching_url(self):
++        other = "intcad-0.4.2-linux-x86_64.AppImage"
++        raw = zsync_bytes(name=other, length=len(DATA), sha1=SHA1, epoch=EPOCH)
++        facts = zsync.verify_zsync(raw, name=other, length=len(DATA),
++                                   sha1=SHA1, epoch=EPOCH)
++        self.assertEqual(facts["name"], other)
++        self.assertIn(f"Filename: {other}\n".encode("ascii"), raw)
++        self.assertIn(f"URL: {other}\n".encode("ascii"), raw)
++
+     def test_refuses_wrong_expected_facts_and_malformed_header_values(self):
+         cases = {
+             "wrong expected length": (dict(), dict(length=len(DATA) + 1), r"Length"),
+@@ -327,8 +338,12 @@ def local_real_appimage():
+     raw = path.read_bytes()
+     expected = os.environ.get("INTCAD_REAL_APPIMAGE_SHA256")
+     if expected is not None:
+-        expected = expected.strip().lower()
+-        if hashlib.sha256(raw).hexdigest() != expected:
++        match = re.fullmatch(r"(?:sha256:)?([0-9a-f]{64})", expected)
++        if match is None:
++            raise AssertionError(
++                "INTCAD_REAL_APPIMAGE_SHA256 must be sha256:<64 lowercase hex> "
++                "or 64 lowercase hex")
++        if hashlib.sha256(raw).hexdigest() != match.group(1):
+             raise AssertionError(
+                 "INTCAD_REAL_APPIMAGE_SHA256 does not match the configured AppImage")
+     return path, raw
+@@ -349,14 +364,56 @@ def local_pinned_zsyncmake():
+ 
+ 
+ class RealAppImageReadTests(unittest.TestCase):
++    def configured_fixture(self):
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        path = Path(temporary.name) / NAME
++        raw = synthetic_appimage()
++        path.write_bytes(raw)
++        return path, raw, hashlib.sha256(raw).hexdigest()
++
++    def test_real_appimage_sha256_accepts_prefixed_and_bare_values(self):
++        path, raw, digest = self.configured_fixture()
++        for value in (f"sha256:{digest}", digest):
++            with self.subTest(value=value[:len("sha256:")]), patch.dict(
++                    os.environ,
++                    {"INTCAD_REAL_APPIMAGE": str(path),
++                     "INTCAD_REAL_APPIMAGE_SHA256": value}):
++                got, got_raw = local_real_appimage()
++                self.assertEqual((got, got_raw), (path, raw))
++
++    def test_real_appimage_sha256_rejects_other_formats_and_mismatch(self):
++        path, _, digest = self.configured_fixture()
++        invalid = (
++            "SHA256:" + digest, "sha256:" + digest.upper(),
++            "sha256:" + digest[:-1], digest + "0", " " + digest,
++            "sha256: " + digest, "md5:" + digest, "",
++        )
++        for value in invalid:
++            with self.subTest(value=value[:12]), patch.dict(
++                    os.environ,
++                    {"INTCAD_REAL_APPIMAGE": str(path),
++                     "INTCAD_REAL_APPIMAGE_SHA256": value}):
++                with self.assertRaisesRegex(
++                        AssertionError,
++                        r"INTCAD_REAL_APPIMAGE_SHA256 must be sha256:<64 lowercase hex> "
++                        r"or 64 lowercase hex"):
++                    local_real_appimage()
++        with patch.dict(
++                os.environ,
++                {"INTCAD_REAL_APPIMAGE": str(path),
++                 "INTCAD_REAL_APPIMAGE_SHA256": "sha256:" + "0" * 64}):
++            with self.assertRaisesRegex(AssertionError, r"does not match"):
++                local_real_appimage()
++
+     def test_real_r1_appimage_update_info_and_zsync_parser(self):
+         path, raw = local_real_appimage()
+         self.assertEqual(appimage.read_update_info(raw), appimage.UPDATE_INFO)
+         sha1 = hashlib.sha1(raw).hexdigest()
+         blocks = (len(raw) + 4095) // 4096
+-        payload = zsync_bytes(name=path.name, length=len(raw), sha1=sha1,
+-                              epoch=EPOCH, blocksize=4096, hash_lengths="2,2,5",
+-                              body=bytes(blocks * 7))
++        payload = zsync_bytes(name=path.name, url=path.name, length=len(raw),
++                              sha1=sha1, epoch=EPOCH, blocksize=4096,
++                              hash_lengths="2,2,5", body=bytes(blocks * 7))
+         facts = zsync.verify_zsync(payload, name=path.name, length=len(raw),
+                                    sha1=sha1, epoch=EPOCH)
+         self.assertEqual(facts["length"], len(raw))

@@ -1,0 +1,1765 @@
+0cd1990 Test r17a fix optional probe errors stay separate
+0bcd335 Update r17a fix1 indexed working hashes
+16a3034 Keep Inspect and goal replies reads; admit recovery per root
+2d53a7e Test r17a fix inspect, goal reads and per-root admission
+ desktop/SOURCES.tsv                                |   8 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 150 +++++++++++++++++++
+ .../src/assistant_web/work_items_record_tests.rs   | 165 ++++++++++++++++++++-
+ desktop/crates/project/src/work_items/action.rs    |  34 ++++-
+ desktop/crates/project/src/work_items/git.rs       |   2 +-
+ desktop/crates/project/src/work_items/mod.rs       |   2 +
+ desktop/crates/project/src/work_items/panel.rs     |  61 +++++---
+ desktop/crates/project/src/work_items/situation.rs |   6 +-
+ desktop/crates/ui-egui/src/save_job.rs             |  15 +-
+ desktop/crates/ui-egui/src/tickets.rs              |  40 ++++-
+ desktop/crates/ui-egui/src/tickets/goal.rs         |  25 +++-
+ .../ui-egui/src/tickets/work_items_record.rs       | 108 +++++++++-----
+ desktop/packages/assistant-web/dist/assistant.js   |   2 +-
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   2 +
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |   1 +
+ 16 files changed, 543 insertions(+), 82 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 05e171a..cc143f0 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -315,21 +315,21 @@ assets/render/starter/materials/exports/SURF-048/normal_open_gl.png	608c68bac694
+ assets/render/starter/materials/exports/SURF-048/roughness.png	f4a2da8787a375b8fd2f68920fd9fb9b57cffa45938b57f3f9bc93891f13ffd9	f4a2da8787a375b8fd2f68920fd9fb9b57cffa45938b57f3f9bc93891f13ffd9	verbatim-private-asset	ATTRIBUTION.md row: MIT OR Apache-2.0; rights register D5 notice-only
+ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acbd0cfaeaf7374f5ac9acc64fb954bece13499	d71a4bb9a809d547c899800a5acbd0cfaeaf7374f5ac9acc64fb954bece13499	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original clean-room English appearance authoring data
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	1f4d56ab49c9903dbddcf01e4ff80202c32ff763b34633827f5ad7c07f5c72fc	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	bed997c9cc0e85cbd6ad430fa0b6afa6086a284d09f2e1dd934a8bc18a4c7e75	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+ crates/account-native/src/http.rs	bf1ebb166140137530c31bf7dce6174a2e20efe25defaae52f8fbf220f8609eb	83870b34093fd355e40ea71523b4c3040c5393427a46dafb68479edd05df6890	derived	Private desktop account migration: crates/account-native/src/http.rs; no Server or contract-vector payload
+ crates/account-native/src/identity.rs	d69fc85d8c674ccb3278dbfb36692624b9860d9bd658538131c6a0f53621d216	42c5045d45a042ea59df6079c50f6d5f382cbc4876ea54feb4377c70275fa220	derived	Private desktop account migration: crates/account-native/src/identity.rs; no Server or contract-vector payload
+@@ -592,21 +592,21 @@ crates/ui-egui/src/render_workspace_ribbon.rs	d5d789a1917e5c099bb7258a4d47349bb1
+ crates/ui-egui/src/render_workspace_setups.rs	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	d9d34132a411f4c8861718c697b440ca65861a6d8bd1cde37cf801cd2becf1b2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	8a1a3b765f90b5b97d38cb7d3ff6dd2de4c388b76582a33436b9178aa8c6f32e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch3d.rs	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch_attachment_ui.rs	41c7ebff0acf5cd63a1c6910f284ca1ed5ba871f0cb6c34bca047784253f2d8d	95f408229234af4bd6d55d6d6f0498ef50c5e046d19df00c220ad3900c56fd00	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -629,21 +629,21 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	1909c0080a164280ab591bbaf384b44b9d3faf5927e226bd7a499b8e4d1a16cc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	1549948da3620a61e7d3d55e10133d27d6dd472cdd6ec5700269dd0d1c6fb354	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	8f7df3b03789282a121a5f98df24a9c9ae992b3df01421511189ef466d2dff66	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	4f87863d5b5d216fa5e5a71a9a0f5403139f0bc9489f8d758ee6c65132608f88	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1278,21 +1278,21 @@ assets/platforms/windows/solidcraft.en-us.wxl	9c3d28af73906d8166886cb74c150e0395
+ assets/icons/app/windows/exports/solidcraft.ico	a44030eba65bb79bca1fcbf49f75e6bd32e296454cee4d9637dd9df398f5160e	a44030eba65bb79bca1fcbf49f75e6bd32e296454cee4d9637dd9df398f5160e	verbatim	Private MSI source intake; SolidCraft artwork (MIT OR Apache-2.0); see packaging/windows/SOURCE-INTAKE.md
+ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9b99b101753c	d7af4b320430bc282d1559b36006487807cbac0db6a5eee0188e6fb33b6a1c96	derived	Historical PhotoCraft / SolidCraft contributors, Apache-2.0; replaced by local unconditional source-only hold; see packaging/macos/PROVENANCE.md
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	0214d7d86db3202455477ba59fd6ca988a0679b84829bdf475a52db4264eab55	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	373916f81d627cbee4f68e7b1de5224201c6f0508ec9e1171b3c3ea07bcec790	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/plan.mjs	82a78411b69d61e4a57147ad916d1168098a849918fb1177c4a27cc27313cd36	82a78411b69d61e4a57147ad916d1168098a849918fb1177c4a27cc27313cd36	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/problems.mjs	23e6a58ee32512767162cf7cf6c05eae14ad01d846cc736a57b756719c8f1449	23e6a58ee32512767162cf7cf6c05eae14ad01d846cc736a57b756719c8f1449	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index ce92452..7e47ad0 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -3210,20 +3210,58 @@ fn a_failed_delivery_rescans_recovery_without_refresh() {
+     intcad_project::work_items::set_test_publication_failure(true);
+     let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
+     intcad_project::work_items::set_test_publication_failure(false);
+     assert!(error.contains("injected publication failure"), "{error}");
+     ui::tickets::tick(&mut goal.app);
+     let journals = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+         .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")).count();
+     assert_eq!(journals, 0, "the failed delivery journal is recovered without Refresh");
+ }
+ 
++#[test]
++fn a_deferred_failed_delivery_rescan_keeps_its_recovery_admission() {
++    let mut goal = Goal::with_branches(&[]);
++    let task = format!("refs/heads/task/{}", "goal");
++    let task_tip = goal.git.resolve(&task).unwrap();
++    let mut changed = Session::default();
++    changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
++    let delivered = solidcraft_engine::io::write_design(&changed.doc);
++    let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered))]).unwrap();
++    let source = goal.git.commit_object(&tree, &[task_tip], "design change\n").unwrap();
++    goal.git.text(&["update-ref", &task, &source]).unwrap();
++    goal.tip = source;
++    let state = goal.state();
++    let context = state["workItemsContext"].as_str().unwrap().to_string();
++    goal.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    let main = goal.git.resolve("refs/heads/main").unwrap();
++    goal.send(json!({"type":"ticket_work_items_delivery_open","context":context,"target":"refs/heads/main","targetTip":main})).unwrap();
++    let comparison = goal.state()["workItems"]["comparison"]["id"].as_str().unwrap().to_string();
++    goal.send(json!({"type":"ticket_work_items_compare_prepare","context":context,"comparison":comparison})).unwrap();
++    let candidate = goal.state()["workItems"]["comparison"]["candidate"]["tree"].as_str().unwrap().to_string();
++    intcad_project::work_items::set_test_publication_failure(true);
++    let error = goal.send(json!({"type":"ticket_work_items_delivery_confirm","context":context,"comparison":comparison,"targetTip":main,"tree":candidate})).unwrap_err();
++    intcad_project::work_items::set_test_publication_failure(false);
++    assert!(error.contains("injected publication failure"), "{error}");
++    // The admitted write's rescan is deferred behind a save; a read retry happens in between.
++    let uid = goal.app.session.uid;
++    ui::save_job::begin_test_save(&mut goal.app, uid);
++    ui::tickets::tick(&mut goal.app);
++    let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
++    let _ = goal.send(json!({"type":"ticket_work_items_refresh","context":context}));
++    ui::tickets::tick(&mut goal.app);
++    ui::save_job::end_test_save(&mut goal.app);
++    for _ in 0..4 { ui::tickets::tick(&mut goal.app); goal.web.logic(&mut goal.app, &goal.ctx); }
++    let journals = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
++        .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json")).count();
++    assert_eq!(journals, 0, "the deferred admitted write lost its recovery admission");
++}
++
+ #[test]
+ fn tickets_delivery_into_the_open_main_reloads_the_design_session() {
+     let mut goal = Goal::with_branches(&[]);
+     let task = format!("refs/heads/task/{}", "goal");
+     let task_tip = goal.git.resolve(&task).unwrap();
+     let mut changed = Session::default();
+     changed.execute("solid.box", &json!({"length": 12, "width": 7, "height": 3})).unwrap();
+     std::sync::Arc::make_mut(&mut changed.doc).name = "Box".into();
+     let delivered = solidcraft_engine::io::write_design(&changed.doc);
+     let tree = goal.git.tree_from(Some(&task_tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+@@ -3489,10 +3527,122 @@ fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
+     let git = fixture.git.clone();
+     fixture.frame(vec![], false, |_| {
+         git.text(&["switch", "-qc", "other-checkout"]).unwrap();
+     });
+     // The owner admission runs after the branch switch; a real publication revalidates the
+     // checkout and reports Stale instead of writing.
+     fixture.settle_publication();
+     assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
+     assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
+ }
++
++/// Write a valid adoption archive through the real recovery path, leaving the work tree bytes.
++fn goal_adoption_archive(goal: &mut Goal, action: &str, saved: &[u8], worktree: &[u8], base: &[u8]) {
++    let git = goal.git.clone();
++    let path = goal.root.join("Box.sc");
++    std::fs::write(&path, worktree).unwrap();
++    let object = git.write_blob(saved).unwrap();
++    let old_object = git.write_blob(base).unwrap();
++    let journal = git.private("journal").unwrap().join(format!("{action}.json"));
++    std::fs::write(&journal, serde_json::to_vec(&json!({
++        "kind": "adoption", "action": action, "branch": "main", "base": "0".repeat(40),
++        "commit": null, "tree": null,
++        "paths": [{
++            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(saved),
++            "old_sha256": intcad_project::work_items::test_sha256(base), "old_exists": true,
++            "object": object, "old_object": old_object, "old_mode": "100644",
++        }],
++        "started_unix_nanos": 0,
++    })).unwrap()).unwrap();
++    intcad_project::work_items::recover(&git).unwrap();
++    ui::tickets::work_items_record_refreshed(&mut goal.app);
++    let state = goal.state();
++    assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
++        .any(|archive| archive["action"] == action), "{state}");
++}
++
++
++fn goal_adoption_journal(goal: &mut Goal, action: &str, bytes: &[u8]) {
++    let git = goal.git.clone();
++    std::fs::write(goal.root.join("Box.sc"), bytes).unwrap();
++    let head = git.resolve("HEAD").unwrap();
++    let old_object = git.text(&["rev-parse", "HEAD:Box.sc"]).unwrap();
++    let object = git.write_blob(bytes).unwrap();
++    let journal = json!({
++        "kind": "adoption", "action": action, "branch": "main", "base": head,
++        "commit": null, "tree": null,
++        "paths": [{
++            "path": "Box.sc", "new_sha256": intcad_project::work_items::test_sha256(bytes),
++            "old_exists": true, "object": object, "old_object": old_object, "old_mode": "100644",
++        }],
++        "started_unix_nanos": 0,
++    });
++    let path = git.private("journal").unwrap().join(format!("{action}.json"));
++    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
++}
++
++fn goal_pending_decisions(goal: &mut Goal, action: &str) {
++    let saved = Session::default();
++    let mut saved_session = saved;
++    saved_session.execute("solid.sphere", &json!({"diameter": 7})).unwrap();
++    let saved = solidcraft_engine::io::write_design(&saved_session.doc);
++    let mut base_session = Session::default();
++    base_session.execute("solid.box", &json!({"length": 3, "width": 4, "height": 5})).unwrap();
++    let base = solidcraft_engine::io::write_design(&base_session.doc);
++    let mut worktree_session = Session::default();
++    worktree_session.execute("solid.sphere", &json!({"diameter": 8})).unwrap();
++    let worktree = solidcraft_engine::io::write_design(&worktree_session.doc);
++    goal_adoption_archive(goal, action, &saved, &worktree, &base);
++    ui::tickets::test_set_pending_archive_decisions(&mut goal.app, action);
++    assert!(goal.state()["workItemsUnrecorded"]["restoreConfirm"].is_array(), "no restore decision");
++    assert_eq!(goal.state()["workItemsUnrecorded"]["discardConfirm"]["action"], action);
++}
++
++fn assert_goal_reply_is_a_read(goal: &mut Goal, settle: impl FnOnce(&mut Goal)) {
++    let action = format::new_id();
++    goal_pending_decisions(goal, &format!("{action}restore"));
++    let journal_action = format!("{action}journal");
++    goal_adoption_journal(goal, &journal_action, b"journal design\n");
++    let journal = goal.root.join(".git/intcad-work-items/journal").join(format!("{journal_action}.json"));
++    let head = goal.git.resolve("HEAD").unwrap();
++    settle(goal);
++    for _ in 0..4 {
++        goal.web.logic(&mut goal.app, &goal.ctx);
++        goal.web.finish_goal_frame(&mut goal.app, &goal.ctx);
++    }
++    let state = goal.state();
++    assert!(journal.exists(), "a goal read reply recovered the journal: {state}");
++    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "a goal read reply dropped the restore decision");
++    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "a goal read reply dropped the discard decision");
++    assert_eq!(goal.git.resolve("HEAD").unwrap(), head, "a goal read reply moved the checkout");
++}
++
++#[test]
++fn goal_review_reply_is_a_read_for_the_saved_changes_banner() {
++    let mut goal = Goal::new();
++    let reply = goal.request("review", "pending-review");
++    assert_goal_reply_is_a_read(&mut goal, |goal| {
++        goal.post(reply.clone());
++        goal.settle();
++    });
++}
++
++#[test]
++fn goal_history_replies_are_reads_for_the_saved_changes_banner() {
++    let mut goal = Goal::new();
++    let reply = goal.request("history", "goal-history");
++    assert_goal_reply_is_a_read(&mut goal, |goal| {
++        goal.post(reply.clone());
++        goal.settle();
++    });
++}
++
++
++#[test]
++fn goal_delivery_preview_reply_is_a_read_for_the_saved_changes_banner() {
++    let (mut goal, history) = delivered_history();
++    let preview = delivery_preview(&mut goal, &history);
++    assert_goal_reply_is_a_read(&mut goal, |goal| {
++        goal.post(preview.clone());
++        goal.settle();
++    });
++}
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 99bbad9..a219287 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -1394,20 +1394,22 @@ fn publication_archive(host: &mut Host, action: &str) -> String {
+         "started_unix_nanos": 0,
+     });
+     let manifest = json!({
+         "action": action,
+         "files": [{"path": path, "sha256": sha256_hex(item), "mode": "100644", "kind": "install", "label": "new"}],
+         "journal": journal,
+     });
+     let directory = git.private(&format!("recovery/{action}")).unwrap();
+     std::fs::create_dir_all(&directory).unwrap();
+     std::fs::write(directory.join("action.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
++    // The archive was written outside the scan that listed the previous archives.
++    ui::tickets::work_items_record_refreshed(&mut host.app);
+     let state = host.state();
+     assert!(state["workItemsUnrecorded"]["recoveryArchives"].as_array().unwrap().iter()
+         .any(|archive| archive["action"] == action), "{state}");
+     path
+ }
+ 
+ #[test]
+ fn publication_archive_can_be_discarded_only_after_confirmation() {
+     let mut host = Host::new("discard-publication");
+     let path = publication_archive(&mut host, "pubstuck");
+@@ -1595,20 +1597,171 @@ fn break_git_root(root: &PathBuf) -> PathBuf {
+     std::fs::rename(root.join(".git"), &moved).unwrap();
+     std::fs::create_dir(root.join(".git")).unwrap();
+     moved
+ }
+ 
+ fn restore_git_root(root: &PathBuf, moved: &PathBuf) {
+     std::fs::remove_dir(root.join(".git")).unwrap();
+     std::fs::rename(moved, root.join(".git")).unwrap();
+ }
+ 
++/// Make the design under `root` the active tab again.
++fn activate_root(app: &mut SolveApp, root: &std::path::Path) {
++    let index = ui::documents::open_sessions(app).iter()
++        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(root)))
++        .expect("the root still has an open design");
++    ui::documents::switch(app, index);
++}
++
++#[test]
++fn inspect_is_a_read_even_when_unsigned_or_stale() {
++    let mut unsigned = Host::signed_out("inspect-unsigned");
++    unsigned.state();
++    let journal = adoption_journal(&unsigned, "unsignedinspect", &design_bytes(5.0));
++    let context = unsigned.context();
++    unsigned.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
++    assert!(error.contains("sign in"), "{error}");
++    assert!(journal.exists(), "an unsigned Inspect recovered a journal");
++    // Signed in later, an Inspect with a stale message is still a read.
++    unsigned.app.account = ui::account::State::with_port(Box::new(Account));
++    let error = unsigned.send(json!({"type":"ticket_work_items_record_inspect","context":"outdated"})).unwrap_err();
++    assert!(error.contains("no longer current") || error.contains("selection"), "{error}");
++    for _ in 0..2 { unsigned.app.logic(&unsigned.ctx); }
++    assert!(journal.exists(), "a stale Inspect recovered a journal");
++}
++
++#[test]
++fn a_valid_inspect_does_not_recover_and_explicit_recovery_does() {
++    let mut host = Host::new("inspect-read-only");
++    host.state();
++    let journal = adoption_journal(&host, "validinspect", &design_bytes(5.0));
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
++    for _ in 0..3 { host.app.logic(&host.ctx); }
++    assert!(journal.exists(), "a valid read-only Inspect admitted recovery");
++    // Save- and owner-gated Inspect messages are reads too and must not admit recovery.
++    let uid = host.app.session.uid;
++    ui::save_job::begin_test_save(&mut host.app, uid);
++    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
++    assert!(error.contains("Wait") || error.contains("save"), "{error}");
++    ui::save_job::end_test_save(&mut host.app);
++    let gate = ui::tickets::test_stall_next_recovery_worker();
++    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
++    let error = host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap_err();
++    assert!(error.contains("in progress") || error.contains("Wait"), "{error}");
++    assert!(journal.exists(), "an owner-gated Inspect recovered a journal");
++    gate.send(()).unwrap();
++    host.wait_recovery();
++    assert!(!journal.exists(), "the explicit recovery did not resolve the journal");
++}
++
++#[test]
++fn a_failed_first_scan_does_not_leave_a_project_open_admission() {
++    let mut host = Host::new("first-scan-fails");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    let moved = break_git_root(&host.root);
++    let failed = host.state();
++    assert_eq!(failed["workItemsUnrecorded"]["error"]["situation"], "unknown", "{failed}");
++    restore_git_root(&host.root, &moved);
++    let journal = adoption_journal(&host, "failedopen", &design_bytes(5.0));
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    for _ in 0..3 { host.app.logic(&host.ctx); }
++    assert!(journal.exists(), "a failed first open left a free recovery admission");
++}
++
++fn private_entries(root: &std::path::Path) -> Vec<String> {
++    let directory = root.join(".git/intcad-work-items");
++    let mut entries = std::fs::read_dir(directory).map(|entries| entries.filter_map(Result::ok)
++        .map(|entry| format!("{}:{:?}", entry.file_name().to_string_lossy(), entry.file_type().map(|kind| kind.is_dir())))
++        .collect::<Vec<_>>()).unwrap_or_default();
++    entries.sort();
++    entries
++}
++
++#[test]
++fn a_failed_optional_probe_still_offers_the_goal_view() {
++    let mut host = Host::new("goal-probe-view");
++    let git = intcad_project::work_items::Git::open(&host.root).unwrap();
++    let head = git.resolve("HEAD").unwrap();
++    let goal = intcad_project::work_items::Item::new("goal".into(), "goal", "Bounded goal".into());
++    let tree = git.tree_from(Some(&head), &[
++        (intcad_project::work_items::Item::path("goal"),
++         Some(intcad_project::work_items::format::item_bytes(&goal).unwrap())),
++    ]).unwrap();
++    let tip = git.commit_object(&tree, &[head], "goal").unwrap();
++    git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
++    let context = host.context();
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    intcad_project::work_items::git::set_test_fail_command_after("for-each-ref", 0);
++    host.send(json!({"type":"ticket_work_items_open","context":context,"id":"goal"})).unwrap();
++    let state = host.state();
++    let detail = &state["workItems"]["detail"];
++    assert!(detail["error"].is_null(), "an optional probe hid the goal view: {detail}");
++    assert_eq!(detail["definition"]["id"], "goal", "{detail}");
++    assert!(!detail["locations"].as_array().unwrap().is_empty());
++    assert_eq!(detail["probeError"]["situation"], "unknown", "the probe error is separate: {detail}");
++    assert_eq!(detail["probeError"]["action"], "retry_read", "{detail}");
++}
++
++
++#[test]
++fn a_read_scan_does_not_create_private_state() {
++    let mut host = Host::new("scan-no-state");
++    let before = private_entries(&host.root);
++    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir(), "fixture starts without recovery state");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    ui::tickets::tick(&mut host.app);
++    assert_eq!(private_entries(&host.root), before, "a read scan created private state directories");
++    assert!(!host.root.join(".git/intcad-work-items/recovery").is_dir());
++}
++
++#[test]
++fn an_archive_read_failure_keeps_pending_decisions() {
++    let mut host = Host::new("archive-read-error");
++    let saved = design_bytes(7.0);
++    let worktree = design_bytes(8.0);
++    let base = design_bytes(9.0);
++    adoption_archive(&mut host, "archivefailure", &[("Box.sc", &saved, &worktree, Some(&base))]);
++    let context = host.context();
++    ui::tickets::test_set_pending_archive_decisions(&mut host.app, "archivefailure");
++    assert!(host.state()["workItemsUnrecorded"]["restoreConfirm"].is_array());
++    assert_eq!(host.state()["workItemsUnrecorded"]["discardConfirm"]["action"], "archivefailure");
++    let recovery = host.root.join(".git/intcad-work-items/recovery");
++    std::fs::remove_dir_all(&recovery).unwrap();
++    std::fs::write(&recovery, b"not a directory").unwrap();
++    let before = private_entries(&host.root);
++    host.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
++    for _ in 0..3 { host.app.logic(&host.ctx); }
++    let state = host.state();
++    assert_eq!(state["workItemsUnrecorded"]["error"]["situation"], "unknown", "an archive read failure is a read: {state}");
++    assert!(state["workItemsUnrecorded"]["restoreConfirm"].is_array(), "the restore decision was dropped: {state}");
++    assert!(state["workItemsUnrecorded"]["discardConfirm"].is_object(), "the discard decision was dropped: {state}");
++    assert_eq!(private_entries(&host.root), before, "the failed read created private state");
++}
++
++#[test]
++fn switching_roots_is_not_a_new_project_open() {
++    let mut host = Host::new("switch-roots");
++    host.state();
++    let (root_b, _) = open_second_project(&mut host.app);
++    ui::tickets::tick(&mut host.app);
++    let journal = adoption_journal(&host, "switchjournal", &design_bytes(5.0));
++    activate_root(&mut host.app, &host.root);
++    for _ in 0..4 { host.app.logic(&host.ctx); }
++    assert!(journal.exists(), "returning to A admitted another automatic recovery");
++    std::fs::remove_dir_all(root_b).unwrap();
++}
+ #[test]
+ fn a_failed_inspect_open_is_a_read_error_and_offers_no_recovery() {
+     let mut host = Host::new("inspect-open-read");
+     host.change_design();
+     std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+     ui::tickets::tick(&mut host.app);
+     let context = host.context();
+     assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(), "the fixture has a saved change");
+     let moved = break_git_root(&host.root);
+     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+@@ -2097,21 +2250,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
+             a = t1.wrapping_add(t2);
+         }
+         for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+             *slot = slot.wrapping_add(value);
+         }
+     }
+     h.iter().map(|value| format!("{value:08x}")).collect()
+ }
+ 
+ #[test]
+-fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
++fn record_recovery_refusal_keeps_inspect_read_only_until_explicit_recovery() {
+     let mut host = Host::new("recovery-inspect");
+     let base = host.count();
+     let git = intcad_project::work_items::Git::open(&host.root).unwrap();
+     // The first scan is clean; a valid unfinished adoption journal appears afterwards, as a
+     // crashed record would leave it.
+     host.state();
+     let context = host.context();
+     host.change_design();
+     let mut changed = host.app.session.scratch();
+     changed.execute("solid.sphere", &json!({"diameter": 9})).unwrap();
+@@ -2138,25 +2291,29 @@ fn record_recovery_refusal_offers_inspect_and_inspect_recovers() {
+     match &status.view {
+         ui::save_job::RecordStateView::NotRecorded { reason, retryable, identity, .. } => {
+             assert!(!retryable, "a fresh retry cannot succeed: {reason}");
+             assert!(!identity, "{reason}");
+             assert!(reason.contains("recover"), "the refusal names recovery: {reason}");
+         }
+         other => panic!("expected a refused record, got {other:?}"),
+     }
+     assert_eq!(host.count(), base, "nothing is committed by the refused record");
+ 
+-    // Inspect is the page's recovery action for this state: it resolves the journal and rereads
+-    // the banner instead of failing because the banner list is empty.
++    // Inspect is a read. Only the explicit Recover route may resolve the journal.
+     host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+-    assert!(!journal_dir.join("recoverytest.json").exists(), "Inspect resolved the unfinished journal");
++    for _ in 0..2 { host.app.logic(&host.ctx); }
++    assert!(journal_dir.join("recoverytest.json").exists(), "a read-only Inspect resolved the unfinished journal");
++    host.send(json!({"type":"ticket_work_items_recovery_run","context":context})).unwrap();
++    host.wait_recovery();
++    assert!(!journal_dir.join("recoverytest.json").exists(), "the explicit recovery did not resolve the journal");
+     assert_eq!(host.count(), base, "recovery never makes a second commit");
++    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
+     let state = host.state();
+     assert_eq!(state["workItemsUnrecorded"]["paths"], json!([host.relative()]), "the saved bytes are offered now: {state}");
+     assert_eq!(host.git_text(&["status", "--porcelain", "--untracked-files=no"]), "M Box.sc",
+         "the saved bytes stay in the work tree");
+ }
+ 
+ #[test]
+ fn tickets_ipc_has_one_identity_action_and_it_needs_no_sign_in() {
+     let global = std::env::temp_dir().join(format!("intcad-record-identity-ipc-{}", std::process::id()));
+     std::fs::create_dir_all(&global).unwrap();
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index b563cc6..45db475 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -3065,22 +3065,28 @@ pub struct RestoreConflict {
+     pub action: String,
+     pub path: String,
+     pub current_size: Option<u64>,
+     pub current_sha256: Option<String>,
+     pub saved_size: u64,
+     pub saved_sha256: String,
+ }
+ 
+ /// Every unresolved adoption archive in this repository's private recovery area.
+ pub fn recovery_archives(git: &Git) -> Result<Vec<RecoveryArchive>, ActionError> {
+-    let directory = git.private("recovery")?;
+-    let Ok(entries) = std::fs::read_dir(&directory) else { return Ok(Vec::new()) };
++    // A read must not create the private state directory. A missing archive area is empty; every
++    // other failure is a typed read error the page keeps visible.
++    let directory = git.private_read_path("recovery");
++    let entries = match std::fs::read_dir(&directory) {
++        Ok(entries) => entries,
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
++        Err(error) => return Err(ActionError::Io(error.to_string())),
++    };
+     let mut archives = Vec::new();
+     for entry in entries {
+         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+         if !entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?.is_dir() {
+             continue;
+         }
+         if entry.file_name() == "resolved" {
+             continue;
+         }
+         let manifest_path = entry.path().join("action.json");
+@@ -4697,20 +4703,25 @@ fn write_publication_journal(git: &Git, path: &Path, journal: &Journal) -> Resul
+         tests::interrupt_at("publication-manifest-prepared");
+         std::fs::rename(&temporary, path)
+     });
+     if let Err(error) = result {
+         let _ = std::fs::remove_file(&temporary);
+         return Err(ActionError::Io(format!("could not activate the publication journal: {error}")));
+     }
+     sync_archive_parents(path, git.git_dir())
+ }
+ 
++#[cfg(any(test, feature = "test-support"))]
++pub fn test_sha256(bytes: &[u8]) -> String {
++    sha256(bytes)
++}
++
+ fn sha256(bytes: &[u8]) -> String {
+     let digest = Sha256::digest(bytes);
+     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+ }
+ 
+ /// The bytes a path holds today, for diagnostics.
+ pub fn current_bytes(git: &Git, path: &str) -> Option<Vec<u8>> {
+     std::fs::read(git.root().join(path)).ok()
+ }
+ 
+@@ -7901,11 +7912,30 @@ pub(super) mod tests {
+             }
+             _ => serde_json::json!({"ok": false, "error": "record did not record"}),
+         };
+         let value = serde_json::json!({
+             "status": serde_json::to_value(&recorded).unwrap()["status"].clone(),
+             "recorded": recorded,
+             "revert": revert,
+         });
+         std::fs::write(&outcome_path, serde_json::to_vec(&value).unwrap()).unwrap();
+     }
++    #[test]
++    fn staged_entry_reads_glob_and_literal_magic_paths_on_both_git_handles() {
++        let (_parent, root, _design) = scratch_project("staged-magic");
++        let paths = ["glob[1].sc", "star*.sc", ":(magic).sc", "space name.sc"];
++        for path in paths {
++            std::fs::write(root.join(path), path.as_bytes()).unwrap();
++        }
++        let unbounded = Git::open(&root).unwrap();
++        unbounded.text(&["add", "-A"]).unwrap();
++        let bounded = Git::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(30), 100).unwrap();
++        for git in [&unbounded, &bounded] {
++            for path in paths {
++                let entry = staged_entry(git, path).unwrap();
++                assert!(entry.is_some(), "`{path}` was not read on this handle");
++            }
++        }
++        std::fs::remove_dir_all(_parent).unwrap();
++    }
++
+ }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 99aee18..a56d80d 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -338,21 +338,21 @@ thread_local! {
+ pub(crate) fn set_test_fail_blobs(fail: bool) {
+     TEST_FAIL_BLOBS.with(|value| value.set(fail));
+ }
+ #[cfg(any(test, feature = "test-support"))]
+ #[cfg_attr(not(test), allow(dead_code))]
+ pub(crate) fn set_test_fail_partial_clone_after(passes: usize) {
+     TEST_FAIL_PARTIAL_CLONE_AFTER.with(|value| value.set(Some(passes)));
+ }
+ #[cfg(any(test, feature = "test-support"))]
+ #[cfg_attr(not(test), allow(dead_code))]
+-pub(crate) fn set_test_fail_command_after(command: &str, passes: usize) {
++pub fn set_test_fail_command_after(command: &str, passes: usize) {
+     TEST_FAIL_COMMAND_AFTER.with(|value| *value.borrow_mut() = Some((command.to_owned(), passes)));
+ }
+ #[cfg(any(test, feature = "test-support"))]
+ fn take_test_blob_failure() -> Option<GitError> {
+     TEST_FAIL_BLOBS.with(|fail| fail.get()).then(|| injected_read_failure("cat-file blob"))
+ }
+ #[cfg(any(test, feature = "test-support"))]
+ fn take_test_partial_clone_failure() -> Option<GitError> {
+     TEST_FAIL_PARTIAL_CLONE_AFTER.with(|remaining| match remaining.get() {
+         Some(0) => {
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 64e003c..5a2d962 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -30,20 +30,22 @@ mod situation;
+ pub mod transport;
+ 
+ #[cfg(test)]
+ pub(crate) mod test_support;
+ 
+ /// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+ /// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+ /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+ #[cfg(feature = "test-support")]
+ pub use action::{set_test_publication_failure, set_test_replace_failure};
++#[cfg(any(test, feature = "test-support"))]
++pub use action::test_sha256;
+ pub use action::{
+     ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
+     RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
+     discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
+     recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+     unrecorded_changes, try_unrecorded_changes,
+ };
+ pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
+ pub use contribution::{
+     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 5e6c910..2b40849 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -456,20 +456,24 @@ struct Detail {
+     /// The contribution scan is still on a worker; known rows may stay but are not current.
+     #[serde(rename = "contributionsPending")]
+     contributions_pending: bool,
+     /// Why the contribution scan failed or reached its budget, as a read-only retry notice.
+     #[serde(rename = "contributionsError")]
+     contributions_error: Option<PageError>,
+     #[serde(rename = "deliveryTargets")]
+     delivery_targets: Vec<DeliveryTarget>,
+     #[serde(rename = "historyTargets")]
+     history_targets: HistoryTargets,
++    /// A failed optional probe. The definition and its own reads stay usable; only this notice
++    /// is shown, so it must not be `error` (that means the definition could not be read).
++    #[serde(rename = "probeError")]
++    probe_error: Option<PageError>,
+     error: Option<PageError>,
+ }
+ 
+ /// No request may change selection after its checkout has been replaced, even
+ /// when the new checkout contains the same stable item IDs.
+ #[derive(Default)]
+ pub struct Panel {
+     root: Option<PathBuf>,
+     context: u64,
+     history_generation: u64,
+@@ -2497,21 +2501,21 @@ impl From<&Discovery> for Row {
+         }
+     }
+ }
+ 
+ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+     let mut view = Detail {
+         id: discovery.id.clone(), definition: None, edit_target: None,
+         requirement_models: Vec::new(), requirement_error: None, volume_requirement: None,
+         events: Vec::new(),
+         locations: locations(discovery), contributions: Vec::new(), contributions_pending: false,
+-        contributions_error: None, delivery_targets: Vec::new(), error: None,
++        contributions_error: None, delivery_targets: Vec::new(), probe_error: None, error: None,
+         history_targets: HistoryTargets::Idle,
+     };
+     if !discovery.divergent() && discovery.errors().is_empty()
+         && let Some(found) = discovery.found.first()
+     {
+         match store.git().is_partial_clone() {
+             Ok(false) => {}
+             Ok(true) => {
+                 view.error = Some(PageError::new(
+                     Situation::ProjectUnusable,
+@@ -2533,71 +2537,63 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+                 }
+                 Err(_) => {}
+             }
+             if view.requirement_error.is_none() {
+                 view.requirement_error = panel_definition::requirement_admission(store.git(), &found.tip, &discovery.id)
+                     .err().map(|error| PageError::of_work_items_read(&error));
+             }
+             match panel_definition::volume_requirement(store.git(), &found.tip, &discovery.id) {
+                 Ok(requirement) => view.volume_requirement = requirement,
+                 Err(error) => {
+-                    if view.error.is_none() {
+-                        view.error = Some(PageError::of_work_items_read(&error));
+-                    }
++                    view.probe_error.get_or_insert_with(|| PageError::of_work_items_read(&error));
+                 }
+             }
+         }
+         if writable {
+             match panel_definition::edit_target(store.git(), discovery) {
+                 Ok(target) => view.edit_target = target,
+                 // A checkout that cannot take the edit (for example the task branch is open in
+                 // another worktree) is a true absence, not a failed read.
+                 Err(super::WorkItemsError::Action(super::ActionError::Verification(_))) => {}
+                 Err(error) => {
+-                    if view.error.is_none() {
+-                        view.error = Some(PageError::of_work_items_read(&error));
+-                    }
++                    view.probe_error.get_or_insert_with(|| PageError::of_work_items_read(&error));
+                 }
+             }
+         }
+         // These remain owner probes: each is one command under its own 1 s/1 budget.
+         let checked_out = store.git().final_probe().text(&["symbolic-ref", "--quiet", "HEAD"]).ok();
+         match store.git().final_probe().refs(&["refs/heads"]) {
+             Ok(refs) => {
+                 view.delivery_targets = refs.into_iter()
+                     .filter(|(reference, _)| is_panel_destination(reference))
+                     .map(|(reference, tip)| DeliveryTarget {
+                         open: checked_out.as_deref() == Some(reference.as_str()),
+                         reference,
+                         tip,
+                     }).collect();
+             }
+             Err(error) => {
+-                if view.error.is_none() {
+-                    view.error = Some(PageError::of_git_read(&error));
+-                }
++                view.probe_error.get_or_insert_with(|| PageError::of_git_read(&error));
+             }
+         }
+         match store.events_at(&discovery.id, &found.tip) {
+             Ok(mut events) => {
+                 for event in &mut events {
+                     check::label_git_check(event);
+                     if event.kind == "goal_closure" {
+                         event.extra.insert("actor_provenance".into(), "reported_unverified".into());
+                     }
+                 }
+                 view.events = events;
+             }
+             Err(error) => {
+-                if view.error.is_none() {
+-                    view.error = Some(PageError::of_store_read(&error));
+-                }
++                view.probe_error.get_or_insert_with(|| PageError::of_store_read(&error));
+             }
+         }
+     }
+     view
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use super::super::panel_compare::contributions;
+@@ -2708,20 +2704,21 @@ mod tests {
+             contributions_pending: false,
+             contributions_error: None,
+             contributions: vec![Contribution {
+                 reference: "refs/heads/work/t01/one".into(), tip: "c".repeat(40),
+                 label: Some("Alice".into()), author: Some("Alice Chen".into()), open: false,
+             }],
+             delivery_targets: vec![target("refs/heads/release", &"b".repeat(40))],
+             history_targets: HistoryTargets::Ready {
+                 branches: vec![branch("refs/heads/release", &"b".repeat(40))],
+             },
++            probe_error: None,
+             error: None,
+         };
+         let value = serde_json::to_value(&detail).unwrap();
+         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+         assert_eq!(keys, host_declared_keys("WorkItemsSnapshot", Some("detail")));
+         assert_eq!(value["deliveryTargets"], serde_json::json!([
+             {"reference": "refs/heads/release", "tip": "b".repeat(40), "open": false},
+         ]));
+         let row_keys: Vec<_> = value["contributions"][0].as_object().unwrap().keys().cloned().collect();
+         assert_eq!(row_keys, host_declared_keys("WorkItemsContribution", None));
+@@ -3257,22 +3254,23 @@ mod tests {
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn a_failed_destination_probe_is_shown_instead_of_an_empty_list() {
+         let (root, _git, _task) = work_items_repo();
+         let store = WorkItems::open(&root).unwrap();
+         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
+         crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
+         let view = detail(&store, &discovery, true);
+-        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+-        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
++        assert!(view.error.is_none(), "an optional probe hid the definition");
++        assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
++        assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
+         assert!(view.delivery_targets.is_empty());
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn a_failed_requirement_model_probe_is_shown_instead_of_an_empty_picker() {
+         let root = scratch_repo();
+         let design_path = root.join("Bracket.sc");
+         std::fs::write(&design_path, b"fixture design\n").unwrap();
+         crate::project::attach(&design_path).unwrap();
+@@ -3287,30 +3285,59 @@ mod tests {
+         let store = WorkItems::open(&root).unwrap();
+         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
+         crate::work_items::git::set_test_fail_command_after("ls-tree", 0);
+         let view = detail(&store, &discovery, true);
+         assert!(view.requirement_models.is_empty());
+         assert_eq!(view.requirement_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+         assert_eq!(view.requirement_error.as_ref().map(PageError::action), Some(Action::RetryRead));
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn a_failed_optional_probe_keeps_the_goal_view_and_is_separate() {
++        let root = scratch_repo();
++        let design_path = root.join("Bracket.sc");
++        std::fs::write(&design_path, b"fixture design\n").unwrap();
++        crate::project::attach(&design_path).unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "-A"]).unwrap();
++        git.text(&["commit", "-qm", "goal fixture"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let goal = Item::new("goal".into(), "goal", "Close bracket work".into());
++        let tree = git.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
++        let tip = git.commit_object(&tree, std::slice::from_ref(&head), "goal").unwrap();
++        git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
++        let store = WorkItems::open(&root).unwrap();
++        let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "goal").unwrap();
++        crate::work_items::git::set_test_fail_command_after("for-each-ref", 0);
++        let view = detail(&store, &discovery, true);
++        assert!(view.error.is_none(), "an optional probe hides the goal view");
++        assert_eq!(view.definition.as_ref().map(|item| item.id.as_str()), Some("goal"));
++        assert!(view.edit_target.is_some(), "the goal pin was lost");
++        assert!(!view.locations.is_empty());
++        let probe = serde_json::to_value(&view).unwrap()["probeError"].clone();
++        assert_eq!(probe["situation"], "unknown", "the optional probe error is separate: {probe}");
++        assert_eq!(probe["action"], "retry_read", "{probe}");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn a_failed_edit_target_probe_is_shown_instead_of_silent_absence() {
+         let (root, _git, _task) = work_items_repo();
+         let store = WorkItems::open(&root).unwrap();
+         let discovery = store.discover().unwrap().into_iter().find(|item| item.id == "t01").unwrap();
+         crate::work_items::git::set_test_fail_command_after("symbolic-ref", 0);
+         let view = detail(&store, &discovery, true);
+         assert!(view.edit_target.is_none());
+-        assert_eq!(view.error.as_ref().map(PageError::situation), Some(Situation::Unknown));
+-        assert_eq!(view.error.as_ref().map(PageError::action), Some(Action::RetryRead));
++        assert!(view.error.is_none(), "an optional probe hid the definition");
++        assert_eq!(view.probe_error.as_ref().map(PageError::situation), Some(Situation::Unknown));
++        assert_eq!(view.probe_error.as_ref().map(PageError::action), Some(Action::RetryRead));
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     fn linked_worktree(git: &Git, revision: &str, detached: bool, tag: &str) -> PathBuf {
+         let path = std::env::temp_dir().join(format!("intcad-panel-worktree-{}-{tag}", format::new_id()));
+         let path = path.to_string_lossy().into_owned();
+         let mut args = vec!["worktree", "add", "--quiet"];
+         if detached {
+             args.push("--detach");
+         }
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index f3e4e76..0039b33 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -1022,20 +1022,24 @@ impl PageError {
+     }
+ 
+     pub fn of_check_read(error: &CheckError) -> Self {
+         Self::new(Situation::of_check_read(error), error.to_string())
+     }
+ 
+     pub fn of_integration_read(error: &IntegrationError) -> Self {
+         Self::new(Situation::of_integration_read(error), error.to_string())
+     }
+ 
++    pub fn of_action_read(error: &ActionError) -> Self {
++        Self::new(Situation::of_action_read(error), error.to_string())
++    }
++
+     pub fn of_work_items_read(error: &WorkItemsError) -> Self {
+         Self::new(Situation::of_work_items_read(error), error.to_string())
+     }
+ 
+     pub fn of_contribution_read(error: &ContributionError) -> Self {
+         Self::new(Situation::of_contribution_read(error), error.to_string())
+     }
+ 
+     pub fn of_contribution(error: &ContributionError) -> Self {
+         match error {
+@@ -1087,21 +1091,21 @@ impl Situation {
+         match error {
+             StoreError::Git(error) => Self::of_git_read(error),
+             StoreError::Action(ActionError::Git(error)) => Self::of_git_read(error),
+             StoreError::Action(error) => Self::of_action_read(error),
+             // A read that failed before writing says so; no recovery is claimed.
+             StoreError::Io(_) | StoreError::GitMissing(_) => Self::Unknown,
+             other => Self::of_store(other),
+         }
+     }
+ 
+-    pub(crate) fn of_action_read(error: &ActionError) -> Self {
++    pub fn of_action_read(error: &ActionError) -> Self {
+         match error {
+             ActionError::Git(error) => Self::of_git_read(error),
+             // A read does not partially publish the project's files.
+             ActionError::Io(_) | ActionError::Verification(_) => Self::Unknown,
+             other => Self::of_action(other),
+         }
+     }
+ 
+     pub(crate) fn of_work_items_read(error: &WorkItemsError) -> Self {
+         match error {
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 9cbe197..740704a 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -554,23 +554,36 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply) {
+         intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
+         intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity } => {
+             RecordStateView::NotRecorded {
+                 reason: reason.clone(),
+                 situation: *situation,
+                 retryable: *retryable,
+                 identity: *identity,
+             }
+         }
+     };
+-    let status = RecordStatus { root: reply.root, path: reply.path, view };
++    let may_have_written = matches!(
++        &reply.outcome,
++        intcad_project::work_items::RecordOutcome::Recorded { warning: Some(_), .. }
++            | intcad_project::work_items::RecordOutcome::NotRecorded {
++                situation: intcad_project::work_items::Situation::Incomplete
++                    | intcad_project::work_items::Situation::Interrupted,
++                ..
++            }
++    );
++    let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
+     report(app, status);
+     crate::tickets::work_items_record_changed(app);
++    if may_have_written {
++        // A record that ran and may have left a journal admits only its own root's rescan.
++        crate::tickets::work_items_record_changed_for_root(app, &reply.root);
++    }
+     if let Some(task) = app.save_record.queued.take() {
+         spawn_record(app, task);
+     }
+ }
+ 
+ /// Show the last outcome beside the save's own status, and in the Work Items page.
+ fn report(app: &mut SolveApp, status: RecordStatus) {
+     let view = status.view.clone();
+     app.save_record.last = Some(status);
+     match view {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index e4b1392..98336fc 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -368,20 +368,45 @@ pub fn work_items_identity_saved(app: &mut SolveApp, root: &std::path::Path) {
+     let context = app.tickets.work_items.context();
+     app.tickets.work_items.clear_comparison_identity(root, &context);
+ }
+ 
+ /// Read the saved-changes banner again after a record, recovery or refresh.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_record_changed(app: &mut SolveApp) {
+     work_items_record::changed(app);
+ }
+ 
++/// Read the saved-changes banner again for one admitted write's checkout root.
++#[cfg(not(target_arch = "wasm32"))]
++pub fn work_items_record_changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
++    work_items_record::changed_for_root(app, root);
++}
++
++/// Read the saved-changes banner again for host tests without clearing pending decisions.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn work_items_record_refreshed(app: &mut SolveApp) {
++    work_items_record::refresh(app);
++}
++
++/// Seed both pending archive decisions for an archive already listed by the banner.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_set_pending_archive_decisions(app: &mut SolveApp, action: &str) {
++    use intcad_project::work_items::{DiscardConfirmation, RestoreConflict};
++    app.tickets.work_items_record.restore_confirm = Some(vec![RestoreConflict {
++        action: action.into(), path: "Box.sc".into(), current_size: Some(1),
++        current_sha256: Some("0".repeat(64)), saved_size: 1, saved_sha256: "1".repeat(64),
++    }]);
++    app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation {
++        action: action.into(), paths: vec!["Box.sc".into()],
++    });
++}
++
+ /// The tracked saved modifications the last banner scan listed, for host tests.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_unrecorded(app: &SolveApp) -> Vec<String> {
+     work_items_record::unrecorded(app).to_vec()
+ }
+ 
+ /// The recovery directories the last banner scan found, for host tests.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_manual_directories(app: &SolveApp) -> Vec<String> {
+     work_items_record::manual_directories(app).to_vec()
+@@ -2724,25 +2749,20 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     }
+     let review = goal::Operation::from_wire(kind);
+     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+         return Err("unknown Tickets review action".into());
+     }
+     if let Some(operation) = contribution::Operation::from_wire(kind) {
+         let result = contribution::receive(app, ctx, operation, &action);
+         ctx.request_repaint();
+         return result;
+     }
+-    if kind == "ticket_work_items_record_inspect" {
+-        // The banner's Recover/Inspect action is an explicit recovery request: its scan may
+-        // resolve an unfinished journal before the read-only worker lists the saved bytes.
+-        app.tickets.work_items_record.admit_recovery = true;
+-    }
+     observe_work_items(app);
+     if let Some(operation) = review {
+         let result = goal::receive(app, ctx, operation, &action);
+         answer(app, (n, ask, result.is_ok()));
+         ctx.request_repaint();
+         return result;
+     }
+     if kind.starts_with("ticket_work_items_snapshot_") || kind.starts_with("ticket_work_items_result_") {
+         let result = snapshot::receive(app, ctx, action);
+         ctx.request_repaint();
+@@ -2832,29 +2852,33 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+                     app.tickets.work_items.comparison_error(context, blocked_error.or_else(|| {
+                         result.as_ref().err().cloned().map(|message| intcad_project::work_items::PageError::refused(
+                             intcad_project::work_items::RefusalReason::SignIn, message,
+                         ))
+                     }));
+                 }
+             }
+             if !opening && result.is_err() {
+                 // A failed publication may already have written its journal; rescan so the
+                 // recovery banner appears without a manual Refresh.
+-                work_items_record::changed(app);
++                if let Some(root) = root(app) {
++                    work_items_record::changed_for_root(app, &root);
++                }
+             }
+             if result.is_ok() && !opening
+                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+             {
+                 if let Some(root) = root(app) {
+                     queue_reload_paths(app, &root, paths);
++                    work_items_record::changed_for_root(app, &root);
++                } else {
++                    work_items_record::changed(app);
+                 }
+-                work_items_record::changed(app);
+             }
+             result
+         }
+         "ticket_work_items_third_open" | "ticket_work_items_third_import" | "ticket_work_items_third_cancel" => {
+             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+             let context = field("context");
+             let id = field("comparison");
+             let result = if kind == "ticket_work_items_third_open" {
+                 let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+                     .and_then(|value| u8::try_from(value).ok()).unwrap_or_default();
+@@ -3036,21 +3060,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+             let accepted = match kind {
+                 "ticket_work_items_open" => action.get("id").and_then(serde_json::Value::as_str)
+                     .is_some_and(|id| app.tickets.work_items.open(context, id)),
+                 "ticket_work_items_refresh" => {
+                     // The legacy board and the unavailable view have no Work Items snapshot.
+                     // Refresh is still a real read there: reread the tickets and the saved-changes
+                     // banner. A snapshot keeps its pinned comparison open, only rereading the rest.
+                     if app.tickets.work_items.snapshot().is_none() {
+                         app.tickets.seen = None;
+                         refresh(app);
+-                        work_items_record::changed(app);
++                        work_items_record::refresh(app);
+                         true
+                     } else if app.tickets.work_items.refresh(context) {
+                         snapshot::dismiss(&mut app.tickets);
+                         goal::after_refresh(&mut app.tickets);
+                         contribution::after_refresh(&mut app.tickets);
+                         work_items_record::refresh(app);
+                         true
+                     } else {
+                         // A stale context or an open comparison refuses the full reread. It is
+                         // still a rejected read retry: do not invalidate the banner scan or
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 549b5f0..c2fc496 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -439,20 +439,22 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
+         app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed {
+             error: blocker,
+         } });
+         return;
+     }
+     enum Admitted {
+         Reply(Outcome),
+         Goal(GoalPublicationJob),
+         Delivery(DeliveryChangePublicationJob),
+     }
++    let mut reply_is_write = false;
++    let mut reply_root: Option<std::path::PathBuf> = None;
+     let admitted = {
+         let state = &mut app.tickets;
+         // Only here, on the native owner after observe() has checked the live
+         // checkout and account, may the consumed human decision be admitted.
+         let host = live_host(state);
+         match completion {
+             Completion::Review(result) => Admitted::Reply(match state.work_items.complete_goal_review(&host, result) {
+                 Ok(review) => Outcome::Ready { review, stale: false },
+                 Err(error) => Outcome::Failed { error },
+             }),
+@@ -472,33 +474,45 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
+                 Ok(closures) => Outcome::History { closures },
+                 Err(error) => Outcome::Failed { error },
+             }),
+             Completion::DeliveryPreview(result) => Admitted::Reply(match state.work_items.complete_delivery_change_preview(&host, result) {
+                 Ok(review) => Outcome::DeliveryReady { review },
+                 Err(result) => Outcome::DeliveryResult { result },
+             }),
+             Completion::DeliveryConfirm(completion) => match state.work_items.begin_delivery_change_publication(&host, completion) {
+                 Ok(job) => Admitted::Delivery(job),
+                 Err(result) => {
++                    // The admitted delivery publication ran; its failed rescan may resolve the
++                    // journal it left. The other replies in this match are reads.
++                    reply_is_write = true;
+                     if let Some(root) = state.work_items_goal.checkout.clone() {
++                        reply_root = Some(root.clone());
+                         record_delivery_publication(state, &result, &root);
+                     }
+                     Admitted::Reply(Outcome::DeliveryResult { result })
+                 }
+             },
+             Completion::Publish(_) | Completion::DeliveryPublish(_) => return,
+         }
+     };
+     match admitted {
+         Admitted::Reply(outcome) => {
+             app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+-            super::work_items_record::changed(app);
++            if reply_is_write {
++                if let Some(root) = reply_root {
++                    super::work_items_record::changed_for_root(app, &root);
++                } else {
++                    super::work_items_record::changed(app);
++                }
++            } else {
++                super::work_items_record::refresh(app);
++            }
+         }
+         Admitted::Goal(job) => {
+             let root = job.root().to_owned();
+             let unavailable = Completion::Publish(job.unavailable());
+             spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable);
+         }
+         Admitted::Delivery(job) => {
+             let root = job.root().to_owned();
+             let unavailable = Completion::DeliveryPublish(job.unavailable());
+             spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable);
+@@ -514,49 +528,56 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
+         .or_else(|| worker.unavailable.take())
+         .expect("an admitted publication always has an unavailable result");
+     apply_publication(app, worker.request, completion);
+ }
+ 
+ /// The owner takes one admitted publication result. `request` is the page's corroborating
+ /// request; reconciliation does not depend on the view still showing it.
+ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
+     let state = &mut app.tickets;
+     let mut reload = None;
++    let mut publication_root: Option<std::path::PathBuf> = None;
+     let outcome = match completion {
+         Completion::Publish(result) => {
+             let root = result.root().to_owned();
++            publication_root = Some(root.clone());
+             let publication = state.work_items.complete_goal_publication(result);
+             record_goal_publication(state, &request.item, &publication, &root);
+             Outcome::Publication { publication }
+         }
+         Completion::DeliveryPublish(result) => {
+             let root = result.root().to_owned();
++            publication_root = Some(root.clone());
+             let result = state.work_items.complete_delivery_change_publication(result);
+             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+                 && !paths.is_empty()
+             {
+                 reload = Some((root.clone(), paths.clone()));
+             }
+             record_delivery_publication(state, &result, &root);
+             Outcome::DeliveryResult { result }
+         }
+         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
+         | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
+     };
+     if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+         state.work_items_goal.reply = Some(Reply { request, outcome });
+     }
+     if let Some((root, paths)) = reload {
+         crate::tickets::queue_reload_paths(app, &root, paths);
+     }
+     // A revoked page reply loses only its text; the hold and reload above remain recorded.
+-    super::work_items_record::changed(app);
++    if let Some(root) = publication_root {
++        super::work_items_record::changed_for_root(app, &root);
++    } else {
++        super::work_items_record::changed(app);
++    }
+ }
+ 
+ fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
+     if let GoalPublication::Uncertain { receipt, error } = publication {
+         state.work_items_goal.uncertain.insert((root.to_owned(), item.to_owned()), Uncertain {
+             receipt: receipt.clone(), error: error.clone(),
+         });
+     }
+ }
+ 
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index 2a783e1..7e1b3c0 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -1,19 +1,19 @@
+ //! Saved changes that are not recorded yet, and the Work Items record status (#93).
+ //!
+ //! On a project open or an explicit panel refresh this calls `recover` for an interrupted
+ //! journal, then lists the tracked saved modifications `record_current` can adopt. A new design
+ //! file never committed is not listed: it records only through the save path. The banner is
+ //! read-only until the person clicks **Record now**; the record worker re-reads the list right
+ //! before recording, so no path is accepted from the page or from an older refresh.
+ 
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::path::PathBuf;
+ 
+ use serde::Serialize;
+ use serde_json::{Value, json};
+ 
+ use intcad_project::work_items::{RefusalReason,
+     DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
+     RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
+     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
+     try_unrecorded_changes,
+@@ -186,61 +186,84 @@ pub struct State {
+     /// A checked-out publication this scan finished or restored.
+     pub recovered: Option<RecoveryNotice>,
+     /// When a scan first found a save or load still writing.
+     pub(crate) deferred_since: Option<std::time::Instant>,
+     /// The root the wait belongs to; a project change resets it.
+     pub(crate) deferred_root: Option<PathBuf>,
+     /// The page's visible wait, or `None` when no scan is deferred.
+     pub wait: Option<RecoveryWait>,
+     /// The signed-in Recover anyway action asked to run despite the writer.
+     pub(crate) force_recovery: bool,
+-    /// The first checkout scanned in this state. Only this project-open scan may resolve an
+-    /// interrupted journal or an abandoned writer marker without an explicit Recover.
+-    pub(crate) initial_root: Option<PathBuf>,
+-    /// The page's next message is an explicit recovery request (its Recover/Inspect action), so
+-    /// the scan that precedes that dispatch may resolve an interrupted journal.
+-    pub(crate) admit_recovery: bool,
++    /// Every root with at least one design open in this window. A close/reopen is a new open.
++    pub(crate) open_roots: BTreeSet<PathBuf>,
++    /// Roots whose one automatic project-open recovery is still available.
++    pub(crate) project_open: BTreeSet<PathBuf>,
++    /// Roots whose admitted write or explicit recovery waits for the first real scan.
++    pub(crate) pending_recovery: BTreeSet<PathBuf>,
+     /// The page's Recover action after an incomplete publication, running on a worker.
+     pub recovering: Option<RecoveryRun>,
+     /// The page's Inspect action, reading the reported blobs on a worker.
+     pub inspecting: Option<InspectRun>,
+     /// The page's lock Recover action, proving and retiring a writer marker on a worker.
+     pub locking: Option<LockRun>,
+     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
+     #[cfg(feature = "test-support")]
+     pub test_recovery: Option<Vec<Recovery>>,
+ }
+ 
+ /// Read the banner again after a save recorded, a recovery ran, or the project changed. A
+ /// data-changing event invalidates the pending decisions its scan produced.
+ pub fn changed(app: &mut SolveApp) {
+     app.tickets.work_items_record.scanned = None;
+     app.tickets.work_items_record.inspect = None;
+     app.tickets.work_items_record.restore_confirm = None;
+     app.tickets.work_items_record.discard_confirm = None;
+-    // The event that triggers this rescan is an admitted write or a project change, not a
+-    // read retry. Its scan may resolve a journal or marker that write left behind.
+-    app.tickets.work_items_record.admit_recovery = true;
++}
++
++/// A write that ran on `root` may have left a journal. Its first real rescan of that root may
++/// resolve it; a deferred scan or another root must not consume this admission.
++pub fn changed_for_root(app: &mut SolveApp, root: &std::path::Path) {
++    changed(app);
++    app.tickets.work_items_record.pending_recovery.insert(root.to_owned());
+ }
+ 
+ /// Read the banner again for a read retry or panel refresh. This is not a write: pending
+ /// restore/discard decisions stay visible, and recovery is not admitted by the rescan.
+ pub fn refresh(app: &mut SolveApp) {
+     app.tickets.work_items_record.scanned = None;
+     app.tickets.work_items_record.inspect = None;
+ }
+ 
++/// Track designs open in this window by project root. A tab/project switch, a hidden panel and a
++/// transient no-snapshot frame are not opens; closing every design of a root and opening it later
++/// is. Also drops stale write admissions when their root closes.
++fn sync_open_roots(app: &mut SolveApp) {
++    let roots: BTreeSet<PathBuf> = crate::documents::open_sessions(app).into_iter()
++        .filter_map(|session| session.path.as_deref())
++        .filter_map(|path| intcad_project::project::Project::locate(std::path::Path::new(path)))
++        .collect();
++    let state = &mut app.tickets.work_items_record;
++    let closed: Vec<PathBuf> = state.open_roots.difference(&roots).cloned().collect();
++    for root in closed {
++        state.project_open.remove(&root);
++        state.pending_recovery.remove(&root);
++    }
++    let opened: Vec<PathBuf> = roots.difference(&state.open_roots).cloned().collect();
++    for root in opened {
++        state.project_open.insert(root);
++    }
++    state.open_roots = roots;
++}
++
+ /// Scan once for the open checkout; called from the Tickets frame and from `page_state`.
+ pub fn tick(app: &mut SolveApp) {
+-    // The explicit Recover/Inspect message admits the scan that precedes its dispatch. Take it
+-    // here so a tick that cannot scan never leaves a stale admission for a later read retry.
+-    let admit_recovery = std::mem::take(&mut app.tickets.work_items_record.admit_recovery);
++    sync_open_roots(app);
+     poll_background(app);
+     if app.tickets.work_items.snapshot().is_none() {
+         clear(&mut app.tickets.work_items_record);
+         return;
+     }
+     let Some(root) = crate::tickets::root(app) else {
+         clear(&mut app.tickets.work_items_record);
+         return;
+     };
+     let key = format!(
+@@ -286,55 +309,55 @@ pub fn tick(app: &mut SolveApp) {
+         let since = *state.deferred_since.get_or_insert_with(std::time::Instant::now);
+         state.wait = Some(RecoveryWait {
+             waiting: true,
+             can_force: since.elapsed() >= std::time::Duration::from_secs(30),
+         });
+         return;
+     }
+     app.tickets.work_items_record.deferred_since = None;
+     app.tickets.work_items_record.wait = None;
+     app.tickets.work_items_record.force_recovery = false;
++    // This is a real scan attempt: the automatic project-open admission is consumed even if the
++    // store cannot be opened. A write admission survives until a successful scan of its root.
++    let project_open = app.tickets.work_items_record.project_open.remove(root.as_path());
++    let pending_recovery = app.tickets.work_items_record.pending_recovery.contains(root.as_path());
+     app.tickets.work_items_record.scanned = Some(key);
+     // A read rescan keeps pending restore/discard decisions. They are cleared only when the
+     // scan is invalidated by a write or a project change, and are revalidated below otherwise.
+     app.tickets.work_items_record.inspect = None;
+     app.tickets.work_items_record.manual.clear();
+     app.tickets.work_items_record.error = None;
+     app.tickets.work_items_record.lock = None;
+     let state = &mut app.tickets.work_items_record;
+     let store = match WorkItems::open(&root) {
+         Ok(store) => store,
+         Err(error) => {
+             state.paths.clear();
+             state.error = Some(PageError::of_store_read(&error));
+             return;
+         }
+     };
++    state.pending_recovery.remove(root.as_path());
++    let admitted = project_open || pending_recovery;
+     let git = store.git();
+     let (journals, journal_error) = match journal_exists(git) {
+         Ok(found) => (found, None),
+         Err(error) => (false, Some(PageError::new(
+             Situation::Unknown,
+             format!("the saved-changes journal could not be read: {error}"),
+         ))),
+     };
+     if let Some(error) = journal_error.as_ref() {
+         state.error = Some(error.clone());
+     }
+-    // Only the first scan for this checkout is a project open, which may resolve an interrupted
+-    // journal. Later scans are reads: a journal or abandoned lock that appeared since the last
+-    // scan waits for an explicit Recover. The page's own Recover/Inspect dispatch admits one scan.
+-    let first_scan = state.initial_root.as_deref() != Some(root.as_path());
+-    if first_scan {
+-        state.initial_root = Some(root.clone());
+-    }
+-    let admitted = first_scan || admit_recovery;
++    // Only an automatic project open, an admitted write of this root, or an explicit recovery
++    // may resolve an interrupted journal. Read scans do not.
+     // A marker without a journal is a writer that exited after taking the lock and before it
+     // wrote anything: automatic recovery is safe only when no process holds the guard. That is
+     // certain for `Stale`; `Live` and every unverifiable state wait for the page's Recover action.
+     let mut lock = match Lock::presence(git) {
+         Ok(Presence::None) => None,
+         Ok(Presence::Live { pid }) => Some(LockNotice { pid, error: None }),
+         Ok(Presence::Stale { pid }) => {
+             if journals {
+                 Some(LockNotice { pid, error: None })
+             } else if let Some(error) = journal_error.clone() {
+@@ -395,30 +418,39 @@ pub fn tick(app: &mut SolveApp) {
+     };
+     if !recovered.is_empty() {
+         app.tickets.work_items.clear_recovery_holds(&root);
+     }
+     state.lock = lock;
+     let (notice, reload_paths) = apply_recovery(state, recovered);
+     state.recovered = notice;
+     state.manual.extend(recovery_directories(git));
+     state.manual.sort();
+     state.manual.dedup();
+-    state.archives = recovery_archives(git).unwrap_or_default();
+-    if state.restore_confirm.as_ref().is_some_and(|files| {
+-        files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+-    }) {
+-        state.restore_confirm = None;
+-    }
+-    if state.discard_confirm.as_ref().is_some_and(|confirm| {
+-        !state.archives.iter().any(|archive| archive.action == confirm.action)
+-    }) {
+-        state.discard_confirm = None;
++    match recovery_archives(git) {
++        Ok(archives) => {
++            state.archives = archives;
++            if state.restore_confirm.as_ref().is_some_and(|files| {
++                files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
++            }) {
++                state.restore_confirm = None;
++            }
++            if state.discard_confirm.as_ref().is_some_and(|confirm| {
++                !state.archives.iter().any(|archive| archive.action == confirm.action)
++            }) {
++                state.discard_confirm = None;
++            }
++        }
++        Err(error) => {
++            // An unread archive area is a read failure; it proves neither an empty list nor that
++            // a pending decision is stale, so keep both prompts and the last verified archives.
++            state.error.get_or_insert_with(|| PageError::of_action_read(&error));
++        }
+     }
+     state.paths = match try_unrecorded_changes(git) {
+         Ok(paths) => paths,
+         Err(error) => {
+             // A failed status or HEAD read is a typed read failure, never an empty banner.
+             state.error.get_or_insert_with(|| PageError::of_git_read(&error));
+             Vec::new()
+         }
+     };
+     if !reload_paths.is_empty() {
+@@ -476,22 +508,20 @@ pub(crate) fn recovery_reload_paths(outcomes: &[Recovery]) -> Vec<String> {
+     }
+     paths
+ }
+ 
+ fn clear(state: &mut State) {
+     state.scanned = None;
+     state.recovered = None;
+     state.deferred_since = None;
+     state.wait = None;
+     state.force_recovery = false;
+-    state.initial_root = None;
+-    state.admit_recovery = false;
+     state.paths.clear();
+     state.manual.clear();
+     state.archives.clear();
+     state.restore_confirm = None;
+     state.discard_confirm = None;
+     state.inspect = None;
+     state.error = None;
+     state.owner_errors.clear();
+     state.lock = None;
+ }
+@@ -671,21 +701,21 @@ fn recovery_archive(app: &mut SolveApp, kind: &str, action: &Value) -> Result<()
+                 app.tickets.work_items_record.discard_confirm = Some(DiscardConfirmation { action, paths });
+                 return Ok(());
+             }
+             DiscardOutcome::Discarded { .. } => {
+                 app.tickets.work_items_record.discard_confirm = None;
+             }
+         }
+     } else {
+         keep_recovery_archive(&git, id).map_err(|error| PageError::of_action(&error))?;
+     }
+-    changed(app);
++    changed_for_root(app, &root);
+     tick(app);
+     Ok(())
+ }
+ 
+ /// The page's Recover action after an incomplete publication: run recovery now and clear the
+ /// earlier hold once the journal is gone or archived. Recovery runs on a worker; its result is
+ /// reconciled on a later frame even if the page is closed.
+ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_project::work_items::PageError> {
+     use intcad_project::work_items::PageError;
+     let root = crate::tickets::root(app)
+@@ -722,23 +752,23 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
+                     .map_err(|error| PageError::of_store(&error))
+                     .and_then(|store| intcad_project::work_items::recover(store.git())
+                         .map_err(|error| PageError::of_action(&error)))
+             };
+             let _ = send.send(RecoveryReply { root, result });
+             repaint.request_repaint();
+         }
+     });
+     match spawned {
+         Ok(_) => {
+-            app.tickets.work_items_record.recovering = Some(RecoveryRun { root, result });
++            app.tickets.work_items_record.recovering = Some(RecoveryRun { root: root.clone(), result });
+             app.tickets.work_items_record.error = None;
+-            changed(app);
++            changed_for_root(app, &root);
+             Ok(())
+         }
+         Err(error) => Err(PageError::unknown(format!("the recovery worker could not start: {error}"))),
+     }
+ }
+ 
+ /// Take a finished recovery result on the owner. Holds are cleared for the recovered checkout
+ /// even when the page has moved on; banner state is applied only to the current checkout.
+ pub(crate) fn poll_recovery(app: &mut SolveApp) {
+     use std::sync::mpsc::TryRecvError;
+@@ -764,21 +794,21 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
+                 crate::tickets::queue_reload_paths(app, &reply.root, reload_paths);
+             }
+             if current.as_deref() != Some(reply.root.as_path()) {
+                 // Do not reread or rewrite the current project's banner for another checkout.
+                 return;
+             }
+             let state = &mut app.tickets.work_items_record;
+             state.error = None;
+             let (notice, _) = apply_recovery(state, outcomes);
+             state.recovered = notice;
+-            changed(app);
++            changed_for_root(app, &reply.root);
+         }
+         Err(error) => {
+             // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
+             // to its checkout, never to the project now on screen. Keep the failure visible
+             // instead of letting the next scan erase it.
+             if current.as_deref() == Some(reply.root.as_path()) {
+                 let key = scanned_key(app, &reply.root);
+                 let state = &mut app.tickets.work_items_record;
+                 state.error = Some(error);
+                 state.scanned = Some(key);
+@@ -819,21 +849,21 @@ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
+         return Err(PageError::refused(RefusalReason::WaitForSave, "Recovery has not waited 30 seconds for the save or file load"));
+     }
+     if crate::save_job::save_in_progress_within(app, &root)
+         || app.save_record.busy()
+         || app.file_load.busy_paths().any(|path| {
+             intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+         })
+     {
+         app.tickets.work_items_record.force_recovery = true;
+     }
+-    changed(app);
++    changed_for_root(app, &root);
+     tick(app);
+     Ok(())
+ }
+ 
+ /// The page's **Recover** action for the writer-lock banner. `recover` takes the guard and proves
+ /// the marker stale under it; a live writer's lock is refused, never retired. It runs on a worker.
+ fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+     let root = crate::tickets::root(app)
+         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+     if app.tickets.work_items_record.locking.is_some() {
+@@ -897,21 +927,21 @@ fn poll_lock(app: &mut SolveApp) {
+                 return;
+             }
+             app.tickets.work_items.clear_recovery_holds(&reply.root);
+             let state = &mut app.tickets.work_items_record;
+             state.error = None;
+             let (notice, paths) = apply_recovery(state, outcomes);
+             state.recovered = notice;
+             if !paths.is_empty() {
+                 crate::tickets::queue_reload_paths(app, &reply.root, paths);
+             }
+-            changed(app);
++            changed_for_root(app, &reply.root);
+         }
+         Err(error) => {
+             if current.as_deref() == Some(reply.root.as_path()) {
+                 let key = scanned_key(app, &reply.root);
+                 let state = &mut app.tickets.work_items_record;
+                 state.error = Some(error);
+                 state.scanned = Some(key);
+             } else {
+                 app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+             }
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 486e047..cc80cd0 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1536,22 +1536,22 @@
+     },
+     "CommitMono-700-Regular.woff2": {
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1965180,
+-      "sha256": "1f4d56ab49c9903dbddcf01e4ff80202c32ff763b34633827f5ad7c07f5c72fc"
++      "bytes": 1965293,
++      "sha256": "bed997c9cc0e85cbd6ad430fa0b6afa6086a284d09f2e1dd934a8bc18a4c7e75"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367809,
+       "sha256": "a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd"
+     }
+   }
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index e9d990e..4d84336 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -862,20 +862,22 @@ export interface WorkItemsSnapshot {
+     definition: { id: string; key?: string; title: string; description?: string; kind: string; links?: { rel: string; id: string }[] } | null;
+     events: { type: string; actor: string; text?: string; provenance?: string }[];
+     locations: WorkItemLocation[];
+     contributions?: WorkItemsContribution[];
+     /** The contribution scan is still on a worker; known rows may stay but are not current. */
+     contributionsPending?: boolean;
+     /** Why the scan failed or reached its read budget; the page shows a read-only retry notice. */
+     contributionsError?: WorkItemsError | null;
+     deliveryTargets?: { reference: string; tip: string; open?: boolean }[];
+     historyTargets?: WorkItemsHistoryTargets;
++    /** A failed optional probe; the definition, pin and locations stay usable. */
++    probeError?: WorkItemsError | null;
+     error: WorkItemsError | null;
+   } | null;
+   error: WorkItemsError | null;
+   createBase?: WorkItemDefinitionPin | null;
+   definitionAdmissionError?: WorkItemsError | null;
+   definitionReceipt?: WorkItemDefinitionReceipt | null;
+   requirementReceipt?: WorkItemRequirementReceipt | null;
+   comparison?: WorkItemsComparison | null;
+   comparisonError?: WorkItemsError | null;
+   /** The same refusal is a missing Git author identity; the page offers the one identity form. */
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 7e7ad5e..78edc5a 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -366,20 +366,21 @@ export function WorkItemsView({ view, words, canComment, setupError, historyBusy
+         {setupError && <div className="mb-3 text-destructive-foreground"><ErrorNotice error={setupError} words={words} context={context} /></div>}
+         {view.baselineMissing && (
+           <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2">
+             <p className="min-w-0 flex-1 text-sm">{words.workItemsSetupHint}</p>
+             <Button size="sm" onClick={() => ask({ type: 'ticket_work_items_setup' })}>
+               {words.workItemsSetupAction}
+             </Button>
+           </div>
+         )}
+         {error && <div className="mb-3"><ErrorNotice error={error} words={words} context={context} /></div>}
++        {detail?.probeError && <div className="mb-3"><ErrorNotice error={detail.probeError} words={words} context={context} /></div>}
+         {(recordText || record?.status === 'notRecorded') && (
+           <div role="status" data-work-items-record className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm">
+             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
+             {record?.status === 'notRecorded' && <div className="w-full"><ErrorNotice error={recordNotice!} words={words} context={context} /></div>}
+             {record?.status === 'recorded' && record.warning && (
+               <div className="w-full"><ErrorNotice error={record.warning} words={words} context={context} /></div>
+             )}
+           </div>
+         )}
+         {banner && unrecorded && (
+## dist files changed (generated, excluded from diff)
+ desktop/packages/assistant-web/dist/assistant.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)

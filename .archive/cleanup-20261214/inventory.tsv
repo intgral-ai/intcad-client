@@ -1,0 +1,84 @@
+path	repo	head	branch	index	tree	untracked	ignored	origin_tip	pr	decision
+design-system	design-system	da4115a9aa5cc532033d51f64f25afe9cc61fe5c	main	0	0	0	0	-	-	primary
+int1501-platform-eligibility-integration	int1501-platform-eligibility-integration	fcf686ed8f8564cdcc154c2a3fdc282aca6c7bbf	int1501/platform-qualify-diagnostics	0	0	0	1	refs/heads/int1501/platform-qualify-diagnostics	30:merged	object-dependencies
+.worktrees/platform-014-ci	int1501-platform-eligibility-integration	4980abafa4cf6e2c1069a76d3f2e65770a6091b1	fix/platform-014-ci	0	5	0	0	-	-	object-dependencies
+.worktrees/platform-014-ruling-spike	int1501-platform-eligibility-integration	4980abafa4cf6e2c1069a76d3f2e65770a6091b1	detached	0	4	0	0	-	-	object-dependencies
+.worktrees/platform-014-wire	int1501-platform-eligibility-integration	764435cc61758ad89d38c46ae6faaf14e82cc5ed	detached	0	0	0	1	-	-	object-dependencies
+.worktrees/platform-a445-spike	int1501-platform-eligibility-integration	bf8988db47105666e33d29a5fad32d4d95d857db	detached	0	12	0	0	-	-	object-dependencies
+.worktrees/platform-section-joints	int1501-platform-eligibility-integration	cfac758b42179e7580f77469d033b385f76c059c	wip/curved-wall	0	0	0	1	-	-	object-dependencies
+int1501-platform-sample-only	int1501-platform-sample-only	aaf47dbb172741b5ef71c19d8af775ff9fe99bfa	detached	0	0	0	1	-	-	object-dependencies
+intcad	intcad	202f8acda36d1009f7dc8ced69ff27479b63da53	sync/upstream-v0.41.0	0	663	0	4	-	-	primary
+.worktrees/legacy-int1481-font-notices	intcad	93da5886800de3871b51101eb147a3404092dad7	fix/int1481-embedded-font-notices	0	45	0	0	refs/heads/fix/int1481-embedded-font-notices	-	local-changes
+.worktrees/legacy-int1481-kernel-overlay	intcad	762d329085a53733d119a12fe86c212dd63ace72	detached	0	50	0	0	-	-	local-changes
+.worktrees/legacy-int1481-kernel185	intcad	c5f2f42fe6f06ed5c2c4ec1df04f7e9c6aae50ad	detached	0	62	0	0	refs/heads/feat/int1454-ui	185:closed	local-changes
+.worktrees/legacy-int1481-plan-b	intcad	ca30a873b7a538ac67abe52a9807fdf7e326833b	fix/installed-checks-plan-b	0	45	0	0	refs/heads/fix/installed-checks-plan-b	244:closed	local-changes
+.worktrees/legacy-int1481-stage762	intcad	762d329085a53733d119a12fe86c212dd63ace72	detached	0	45	0	0	-	-	local-changes
+.worktrees/legacy-int1497-cli-authority	intcad	e62751e287620c027b902f06bdff01c4d7543241	task/int1497-cli-authority	0	44	0	0	refs/heads/task/int1497-cli-authority	227:closed	local-changes
+.worktrees/legacy-int1497-control-bound	intcad	4d1446026242304166be3f1ca6ec38dd4f3c18b0	task/int1497-control-bound	0	44	0	0	refs/heads/task/int1497-control-bound	233:closed	local-changes
+.worktrees/legacy-int1497-gui-bridge	intcad	a48a61dc62d1b461b391fbcfe071b799bec8fce9	task/int1497-gui-bridge	0	44	0	0	refs/heads/task/int1497-gui-bridge	234:closed	local-changes
+.worktrees/legacy-int1497-monotonic-clock	intcad	e4edd2ffdfd7b6e57002a67093f71af7066aa704	task/int1497-monotonic-clock	0	44	0	0	refs/heads/task/int1497-monotonic-clock	235:closed	local-changes
+.worktrees/legacy-int1497-upgrade-prompt	intcad	2e77f20cb1707ff8d365d6718e1bb13fe21c45d8	task/int1497-upgrade-prompt	0	44	0	0	refs/heads/task/int1497-upgrade-prompt	232:closed	local-changes
+.worktrees/legacy-int1497-v013-integration	intcad	92352e689c17b2777b10c8a15a629b61ca77ffcc	task/int1497-v013-integration	0	44	0	0	-	-	local-changes
+.worktrees/legacy-int1503-mastra-rebase	intcad	2f66e9444bfe269859a144df0e96d246d7725e09	feat/int1503-mastra-release-skills	0	45	0	0	-	-	local-changes
+.worktrees/legacy-int1527-p3	intcad	e7425962a8996c8c1713ed42774a9fec616db9dd	feat/int1527-p3-acceptance	0	50	0	0	-	-	local-changes
+.worktrees/legacy-int1527-win-control	intcad	1e65fc13a1682e74af21317a738873091f76e9aa	fix/int1527-win-control	0	1	0	0	-	-	local-changes
+intcad/worktrees/cs-migration	intcad	7db657fa61dd1dfdc4616b70d61bed7acdf2e8a5	gate/post-promotion	0	44	0	1	refs/heads/gate/tag-push-post-promotion	239:closed	nested-repos
+intcad/worktrees/int1527-accept	intcad	572b24c15d2bbaae817406a666ffc9573072912b	detached	0	1	0	1	refs/heads/fix/int1527-manual-retry	279:merged	running-VM
+intcad/worktrees/int1527-win-repro	intcad	c1de6b1bcd21fe7914ad1fa85517c465130a3a06	local/int1527-win-diag-repro	0	1	0	1	-	-	running-VM
+intcad-client	intcad-client	ee4c57f90fd68714b79f6968f1ea3aad4720c34d	develop	0	0	0	1	-	-	primary
+.worktrees/client-014-entry	intcad-client	d61e420ad5e83880fda218ea74e753eebd27276b	fix/v014-work-items-entry	0	0	0	0	refs/heads/fix/v014-work-items-entry	176:open	unconfirmed
+.worktrees/client-014-joint	intcad-client	06b457955b910db4cb45616b421fc42d56532ce9	local/v014-joint-rehearsal	0	0	0	0	-	-	unconfirmed
+.worktrees/client-014-setup	intcad-client	035fddcc299029e2600e3608a2b426e3ca771aed	fix/v014-project-setup	0	0	0	0	refs/heads/fix/v014-project-setup	177:open	unconfirmed
+.worktrees/client-154-agent-first	intcad-client	bdcdd835b614fa000da6d7f2aa2ae9b8044aa818	feat/work-items-agent-first-p2t3	0	0	0	2	refs/heads/feat/work-items-agent-first-p2t3	-	ongoing-series
+.worktrees/client-204-agent-left-out	intcad-client	15f9694d01cb0dc97d8437f20d40c8d0c880c4c3	release/agent-leave-out-openapi	0	0	0	0	refs/heads/release/agent-leave-out-openapi	229:open	ongoing-series
+.worktrees/client-204-agent-licences	intcad-client	19273c8e398c4f0e50bfd8dd2ee0229f5b5020aa	release/agent-licences	0	0	0	0	refs/heads/release/agent-licences	221:merged	ongoing-series
+.worktrees/client-204-control-scratch	intcad-client	e611b1c8311f93df3ba61c14a53c8bf87508b701	detached	0	0	1	0	refs/heads/release/package-assemble-linux	225:merged	ongoing-series
+.worktrees/client-204-develop-ref	intcad-client	ee4c57f90fd68714b79f6968f1ea3aad4720c34d	detached	0	0	0	0	-	-	ongoing-series
+.worktrees/client-204-hosted-smoke	intcad-client	f5dc4d9367138d1cba79a7ab78a3795e303de709	release/hosted-tar-smoke	0	0	0	0	refs/heads/release/hosted-tar-smoke	222:merged	ongoing-series
+.worktrees/client-204-msi-licence	intcad-client	d66fe6078844f28ecb340fd5022f6b3219da153c	release/msi-licence-page	0	0	0	0	refs/heads/release/msi-licence-page	220:open	ongoing-series
+.worktrees/client-204-native-assemble	intcad-client	54ee19cf8b4d9671888b4f56a32c38a470c080ec	release/package-assemble-native	0	5	5	0	refs/heads/release/package-assemble-fanout	227:open	ongoing-series
+.worktrees/client-204-native-paths	intcad-client	75e4ab14f6ea9d77690bb71c882051098a0f9ed7	release/native-agent-paths	0	0	0	0	refs/heads/release/native-agent-paths	215:merged	ongoing-series
+.worktrees/client-204-release-control	intcad-client	54ee19cf8b4d9671888b4f56a32c38a470c080ec	release/package-assemble-fanout	0	0	1	0	refs/heads/release/package-assemble-fanout	227:open	ongoing-series
+.worktrees/client-204-release-notes	intcad-client	9dd4ffdafcdf72d8f5c75f1b90b999c05fbee5b8	docs/release-notes-0.1.4	0	0	0	0	-	-	ongoing-series
+.worktrees/client-int1452-cache-pilot	intcad-client	3fa713d8bd423b3c5db01284337ea3502cd27108	int1452/client-same-repo-cache-pilot	0	0	1	1	refs/heads/int1452/client-same-repo-cache-pilot	66:merged	local-changes
+.worktrees/client-int1501-stage0-offline	intcad-client	3fb50d47b1d3905ef7278c9a51c91ebea4347776	int1501/stage0-offline	0	0	0	0	-	-	unconfirmed
+.worktrees/client-int1501-synthetic-eight	intcad-client	9dff44229963046d7d06bf2fae01262c758379a5	rehearsal/int1501-rpm-only	0	0	0	0	-	-	unconfirmed
+.worktrees/client-int1510-rollout	intcad-client	dbf6638b12453fe039ede702dedd3e81758bae98	int1510/isolated-cache-clean	0	0	2	1	refs/heads/int1510/isolated-cache-clean	81:merged	local-changes
+intcad-doc	intcad-doc	3eebfde3f5a97bfb67eb681359e4502affd5c09d	docs/int1501-blacksmith-diagnostic	0	0	0	8	refs/heads/docs/int1501-blacksmith-diagnostic	59:merged	primary
+.worktrees/doc-014-readiness	intcad-doc	923934003a2c439bca70e50586d727fdd37121ca	prep/v014-readiness	0	0	0	1	refs/heads/prep/v014-readiness	78:open	ignored-review
+.worktrees/doc-69-work-items	intcad-doc	6103013e88dbf2b5b7bc0891814e5f3d0bf08bc6	docs/work-items-implementation	0	0	0	2	refs/heads/docs/work-items-implementation	69:open	ignored-review
+.worktrees/doc-int1501-handoff	intcad-doc	901a1357c05474bf235d44a7ed868046330a1c0a	docs/int1501-handoff	0	0	0	2	refs/heads/docs/int1501-handoff	52:merged	ignored-review
+.worktrees/doc-l3-forming	intcad-doc	f470566e813e8b5f4ba6c09caca8dda842940e67	docs/l3-forming-trace	0	0	0	1	refs/heads/docs/l3-forming-trace	39:merged	candidate: merged; verified live tip; no source edits; pyc only or clean
+.worktrees/doc-maintenance-standard	intcad-doc	f2ff8c7fad693b40f09fdde158cfcb983994372c	docs/maintenance-standard	0	0	0	1	refs/heads/docs/maintenance-standard	53:merged	candidate: merged; verified live tip; no source edits; pyc only or clean
+.worktrees/doc-nav-standard	intcad-doc	4f6aae5722f7ec7f6f7f181b7a1cd82e8f75de47	docs/navigability-standard	0	0	0	1	refs/heads/docs/navigability-standard	38:merged	candidate: merged; verified live tip; no source edits; pyc only or clean
+.worktrees/doc-runtime-batch	intcad-doc	2ff44088dc2c058a9251373568a74daa8cf4bb6b	docs/runtime-partial-batch	0	0	0	1	refs/heads/docs/runtime-partial-batch	45:merged	candidate: merged; verified live tip; no source edits; pyc only or clean
+.worktrees/doc-trace-every-evidence	intcad-doc	4c89b77b24a6f7fdb24747fb0dfbcd30de860bf9	docs/trace-every-evidence	0	0	0	7	refs/heads/docs/trace-every-evidence	50:merged	ignored-review
+.worktrees/doc-w2-sampling-audit	intcad-doc	ae5cc363931f2cee84daa403cb6a4318b834c29d	docs/w2-sampling-audit	0	0	0	1	-	-	ignored-review
+.worktrees/doc-w3-asset	intcad-doc	c83ba540bd96a856ccb9885c84dc923a15d1c8c5	docs/w3-asset-sample	0	0	0	1	-	-	ignored-review
+.worktrees/doc-w3-release-chain	intcad-doc	a160b6edc781ca85ac46d03d57d9901e24211da1	docs/w3-release-chain	0	0	0	1	-	-	ignored-review
+.worktrees/doc-wave2-signin	intcad-doc	af19fdffa25a33cfafa2565e01d528a3a867f3f3	docs/wave2-signin	0	0	0	1	-	-	ignored-review
+.worktrees/doc-wave3-validation	intcad-doc	17e131a97a9192d8682de902f6b26e82a4bb5c5b	docs/wave3-validation-selection	0	0	0	1	-	-	ignored-review
+intcad-platform	intcad-platform	0000000000000000000000000000000000000000	main	0	0	0	1	-	-	primary
+.worktrees/platform-int1452-prewarm	intcad-platform	1b164ae09a86e43d941c6684630dfaf408021613	int1452/platform-prewarm	0	0	0	0	refs/heads/int1452/platform-prewarm	10:merged	candidate: merged; verified live tip; no source edits; pyc only or clean
+.worktrees/platform-int1452-publish	intcad-platform	fcd1fbc8b0b5c983966568b045c0ee7c260a34b7	int1452/platform-existing-role	0	0	0	1	refs/heads/int1452/platform-existing-role	12:merged	ignored-review
+intcad-releases	intcad-releases	9d2a61efd6286f6a4e8dccd6022c55d1a4606889	main	0	0	0	1	-	-	primary
+intcad-server	intcad-server	d12a9b986792543d022388db9396bb1443742bd6	develop	0	0	8	2	-	-	primary
+solidcore-platform-union-stage	solidcore-platform-union-stage	5d0cb296b910808c64059075698c02a6eb195cf9	stage/platform-union-a445	0	0	0	0	-	-	object-dependencies
+.dev/work-items-botfix-target	intcad-client	-	-	-	-	-	-	-	-	candidate #101 #145; W11 R19-21 complete; two historical output scripts
+.dev/work-items-r22-target	intcad-client	-	-	-	-	-	-	-	-	candidate #145; R22-24 complete; three historical output scripts
+.dev/rel-agent-target	intcad-client	-	-	-	-	-	-	-	-	keep: active release series
+.dev/work-items-client-target	intcad-client	-	-	-	-	-	-	-	-	keep: active work-items and linked path
+intcad-server/.review-ci-docker.log	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-checks.log	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-diff.txt	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-commit.txt	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-evidence.md	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-docker-final.log	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.review-ci-pr-body.md	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+intcad-server/.release-ci-fix-body.md	intcad-server	-	-	-	-	-	-	-	-	candidate: untracked CI evidence to private archive
+.intcad-audit-20261214	workspace	-	-	-	-	-	-	-	-	retain legacy snapshot in place: unresolved infra/.npmrc provenance; client/pre-restore: 17 duplicate subtrees verified
+CONTEXT.md	workspace	-	-	-	-	-	-	-	-	keep: account glossary; no confirmed replacement
+docs/superpowers	workspace	-	-	-	-	-	-	-	-	keep: active plan and links
+.dev/migration-backup.hFEm4m4s	workspace	-	-	-	-	-	-	-	-	keep: rollback referenced by migration-progress.md
+.dev/work-items-*	workspace	-	-	-	-	-	-	-	-	keep evidence and scripts; historical output paths only
+.dev/release-builtin-agent	workspace	-	-	-	-	-	-	-	-	keep: ongoing release

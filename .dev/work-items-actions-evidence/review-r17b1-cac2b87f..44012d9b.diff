@@ -1,0 +1,1584 @@
+44012d9b Update indexed working hashes
+bd6f9990 Expect the other-changes refusal for an untracked note
+b4b2faa7 Expect the saved-changes delivery refusal
+52c3c3a5 Keep dirty-change classification inside publication budgets
+1414c0fc Regenerate the Work Items page bundle
+fec43222 Classify dirty changes and gate the notice's record action
+3bcc27a0 Test dirty-change classes, direct undo refusal and plain folder words
+ desktop/SOURCES.tsv                                |   6 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 111 ++++++++++++++++++++-
+ .../src/assistant_web/new_project_tests.rs         |   8 +-
+ .../assets/locales/pending/work-items-project.json |   8 +-
+ desktop/crates/project/src/work_items/action.rs    |  93 +++++++++++++----
+ desktop/crates/project/src/work_items/deliver.rs   |  47 ++++++++-
+ desktop/crates/project/src/work_items/git.rs       |  10 +-
+ desktop/crates/project/src/work_items/integrate.rs |  13 ++-
+ .../crates/project/src/work_items/panel_goal.rs    |  95 ++++++++++++++++--
+ .../project/src/work_items/panel_history_change.rs |  27 +++--
+ desktop/crates/project/src/work_items/situation.rs |  45 +++++++--
+ desktop/crates/project/src/work_items/store.rs     |   4 +-
+ desktop/crates/project/tests/page_error_summary.rs |   9 +-
+ .../crates/project/tests/work_items_commands.rs    |   2 +-
+ desktop/crates/project/tests/work_items_git.rs     |   2 +-
+ desktop/crates/ui-egui/src/new_project_baseline.rs |   2 +-
+ desktop/packages/assistant-web/dist/assistant.js   |  66 ++++++------
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ desktop/packages/assistant-web/src/host.ts         |   4 +-
+ .../assistant-web/src/tickets/ErrorNotice.tsx      |  19 +++-
+ .../packages/assistant-web/src/tickets/View.tsx    |   4 +-
+ 21 files changed, 468 insertions(+), 111 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 382e8b36..94b854b7 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -317,17 +317,17 @@ assets/render/selene/materials/appearance-pack.json	d71a4bb9a809d547c899800a5acb
+ assets/render/selene/scenes/shots.json	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	eee532c924abadfb41faa8d3ddc9088e591fcee55f00f16b20db04ebdc64174e	verbatim-private-catalog	MIT OR Apache-2.0; frozen ATTRIBUTION.md row: original shot, framing and staged-sequence authoring specification
+ LICENSE-APACHE	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ LICENSE-MIT	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ NOTICE	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	5d30e1a5739a5f75f58f97e99735b51527e6eb3f621c25956b5694a081516d22	verbatim-notice	upstream SolidCraft NOTICE/licence text; MIT OR Apache-2.0
+ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	e25aed0503e1c97da0b34d4230a2ba754d04f143a0ad1e75dd63a3e441772ba6	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	2f8586afbf8a5a6d04702521a2f199ef8c0e271378a190d82866fd852d7674b8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	1f514611a40c195fbfce5918742770b29364da2c523b9928ad8fb258c681b29e	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+ crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+ crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+@@ -1239,17 +1239,17 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	98cb6ec738ee8d046093ae87901a251aa69896bf2d350bbfc879c8f7321aca46	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	e784683696b04ba90a580d1df6b46f4866e65fd472e931f247954497ab75599d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-project.json	-	265cb3c76e8643920f85aa7a53971552b4bccdb5a132b52ddbf531af5195ea44	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	302db2f3038d13435fb11c21160321a35cffa1dfa766b645c47ca6fdc0967f32	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+@@ -1281,17 +1281,17 @@ packaging/macos/package.sh	9e6782969b3e3f3d4087eecfafce585d83756730e38e8415900b9
+ packaging/macos/dmg-requirements.txt	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	420d5e7bea6c395b60ffca5cf15a0d437e1f4dbe95f9fac01f955e3c02a42162	verbatim	Private source-only hash pins for MIT-licensed dmgbuild, ds_store and mac_alias; no wheels or dependency code; see packaging/macos/PROVENANCE.md
+ packaging/macos/verify-assistant-bundle.py	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	74dc0c6c60514ee78e0502130b0ea0ba87a632053e922dd5822dd57773a04da4	verbatim	Frozen SolidCraft packaging check; private source only; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/Info.plist.in	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	a8fbd03690bba8169fe430c39370f4f964ed831e6a64e4b6ed2da2841435f0ee	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/README.txt	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	d3503edea6eaf65be866a472dff40c2982f83e92cfc1f4953ea223f4659b7c42	verbatim	PhotoCraft / SolidCraft contributors; adapted PhotoCraft template, Apache-2.0; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa853ccb96ac77164fee40b1f2	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original settings, no dmgbuild code copied; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	a45e23cd94d3c4096b9f69b0f6cc632a9584bf09ce380677733460fa94ca203e	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	a6bf2729df0b2ad0d8acf9bf7d90b6dfb358ac11db01f8ba4c21f9a00b59f0b6	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/callback.mjs	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	7d10d881a737eb4b21a8ae5e6fa1a9ff962b86eca0dd3602f734c00d3a49837d	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/connections.mjs	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	80483223bddc2fea4b1cece7c491c33e64e732ab05755cb85998f2c689ddf36f	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/fence.mjs	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	574d366cf5bb504f7097abd8586d8111d56a4192269e6837606e8b69d2392a51	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/main.mjs	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	0f27bb3790d4e7d00e0ed46f5cecbf8f85d6be996ed62946512b024997efba55	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/models.mjs	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	38d1e438e4129e98e9a1a408aa1bd700588372f99724e71e705b4f811e77d346	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 1b1f3528..9b5aee29 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -1586,17 +1586,17 @@ fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
+         // change only has to be recorded before another write may start.
+         let mut changed = Session::default();
+         changed.execute("solid.box", &json!({"length": 9, "width": 4, "height": 3})).unwrap();
+         std::fs::write(goal.root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+ 
+         let mut confirm = goal.request("confirm", "confirm");
+         confirm["review"] = reply["id"].clone();
+         confirm["tree"] = reply["tree"].clone();
+-        goal.post(confirm);
++        goal.post(confirm.clone());
+         goal.settle();
+         let state = goal.state();
+         let failure = &state["workItemsGoal"]["publication"];
+         assert_eq!(failure["status"], "refused", "{language}: {state}");
+         let error = &failure["error"];
+         assert_eq!(error["situation"], "unrecorded_changes", "{language}: {state}");
+         assert_eq!(error["action"], "record_now", "{language}: {state}");
+         assert_eq!(error["summary"], summary, "{language}: {state}");
+@@ -1606,16 +1606,125 @@ fn tickets_goal_confirm_with_saved_changes_names_recording_them_first() {
+         assert!(details.contains("Box.sc"), "{language}: {details}");
+         let unrecorded = &state["workItemsUnrecorded"];
+         assert_eq!(state["workItemsCanComment"], true, "{language}: {state}");
+         assert!(
+             unrecorded["paths"].as_array().is_some_and(|paths| paths.iter().any(|path| path == "Box.sc")),
+             "{language}: the Record now control is offered for the saved design: {state}"
+         );
+         assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
++
++        // Pressing the named control records the saved design, and the same write is then admitted.
++        let mut close = confirm.clone();
++        close["type"] = "ticket_work_items_goal_close".into();
++        goal.post(close);
++        let context = goal.state()["workItemsContext"].as_str().unwrap().to_string();
++        goal.send(json!({"type": "ticket_work_items_record_now", "context": context})).unwrap();
++        ui::save_job::tick_record(&mut goal.app, true);
++        ui::tickets::tick(&mut goal.app);
++        assert!(goal.git.status().unwrap().is_empty(), "{language}: Record now left the saved change unrecorded");
++
++        let review = goal.request("review", "after-record");
++        goal.post(review);
++        goal.settle();
++        let reply = goal.state()["workItemsGoal"]["review"].clone();
++        assert_eq!(reply["canConfirm"], true, "{language}: {reply}");
++        let mut confirm = goal.request("confirm", "after-record-confirm");
++        confirm["review"] = reply["id"].clone();
++        confirm["tree"] = reply["tree"].clone();
++        goal.post(confirm);
++        goal.settle();
++        let state = goal.state();
++        assert_eq!(state["workItemsGoal"]["publication"]["status"], "recorded", "{language}: {state}");
++        assert_ne!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the admitted confirmation wrote the goal");
++    }
++}
++
++#[test]
++fn tickets_goal_confirm_with_other_changes_offers_no_record_now() {
++    for language in ["en", "zh"] {
++        let (summary, next) = if language == "zh" {
++            (
++                "项目文件夹中有 IntCAD 未做或无法从这里记录的更改。",
++                "请在文件夹中完成或放回这些更改，然后重试。",
++            )
++        } else {
++            (
++                "The project folder has changes IntCAD did not make or cannot record from here.",
++                "Finish or put back those changes in the folder, then try again.",
++            )
++        };
++        let mut goal = Goal::new();
++        goal.app.preferences.language = language.into();
++        goal.prepare_confirmation();
++        // An untracked note is not a saved design: Record now cannot record it.
++        std::fs::write(goal.root.join("notes.txt"), b"not a design\n").unwrap();
++        goal.settle();
++        let state = goal.state();
++        let failure = &state["workItemsGoal"]["publication"];
++        assert_eq!(failure["status"], "refused", "{language}: {state}");
++        let error = &failure["error"];
++        assert_eq!(error["situation"], "other_project_changes", "{language}: {state}");
++        assert_eq!(error["action"], "none", "{language}: {state}");
++        assert_eq!(error["summary"], summary, "{language}: {state}");
++        assert_eq!(error["next"], next, "{language}: {state}");
++        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
++        assert!(details.contains("notes.txt"), "{language}: {details}");
++        assert!(state["workItemsUnrecorded"]["paths"].as_array().is_some_and(|paths| paths.is_empty()),
++            "{language}: an untracked note was offered for recording: {state}");
++        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
++    }
++}
++
++#[test]
++fn tickets_goal_confirm_with_an_unfinished_merge_offers_no_record_now() {
++    for language in ["en", "zh"] {
++        let (summary, next) = if language == "zh" {
++            (
++                "项目文件夹处于由外部操作留下的未完成状态。",
++                "请让管理此文件夹的人完成或撤销该操作，然后重试。",
++            )
++        } else {
++            (
++                "The project folder is in an unfinished state from outside IntCAD.",
++                "Ask whoever manages the folder to finish or undo that operation, then try again.",
++            )
++        };
++        let mut goal = Goal::new();
++        goal.app.preferences.language = language.into();
++        let base = goal.git.resolve("refs/heads/main").unwrap();
++        let mut main_design = Session::default();
++        main_design.execute("solid.box", &json!({"length": 7, "width": 5, "height": 2})).unwrap();
++        let main_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&main_design.doc)))]).unwrap();
++        let main_commit = goal.git.commit_object(&main_tree, &[base.clone()], "save on main\n").unwrap();
++        goal.git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
++        goal.git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
++        let mut side_design = Session::default();
++        side_design.execute("solid.box", &json!({"length": 11, "width": 3, "height": 4})).unwrap();
++        let side_tree = goal.git.tree_from(Some(&base), &[("Box.sc".into(), Some(solidcraft_engine::io::write_design(&side_design.doc)))]).unwrap();
++        let side = goal.git.commit_object(&side_tree, &[base], "change on the side\n").unwrap();
++        goal.git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
++
++        goal.prepare_confirmation();
++        let merge = goal.git.output(&["merge", "--no-edit", "side"]).unwrap();
++        assert!(!merge.status.success(), "{language}: the side change did not conflict");
++        assert!(goal.git.status().unwrap().iter().any(|entry| entry.code == "UU"), "{language}: no conflicted entry");
++        goal.settle();
++        let state = goal.state();
++        let failure = &state["workItemsGoal"]["publication"];
++        assert_eq!(failure["status"], "refused", "{language}: {state}");
++        let error = &failure["error"];
++        assert_eq!(error["situation"], "unfinished_project", "{language}: {state}");
++        assert_eq!(error["action"], "none", "{language}: {state}");
++        assert_eq!(error["summary"], summary, "{language}: {state}");
++        assert_eq!(error["next"], next, "{language}: {state}");
++        let details = error["details"].as_str().unwrap_or_else(|| panic!("{language}: {state}"));
++        assert!(details.contains("UU Box.sc"), "{language}: {details}");
++        assert_eq!(goal.git.resolve(GOAL_REF).unwrap(), goal.tip, "{language}: the refused confirmation wrote nothing");
++        let _ = goal.git.output(&["merge", "--abort"]);
+     }
+ }
+ 
+ #[test]
+ fn tickets_goal_host_request_capacity_cannot_evict_an_accepted_id() {
+     let mut goal = Goal::new();
+     let first = goal.request("history", "first");
+     goal.post(first.clone());
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index b333a16e..0746c8c5 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -1103,19 +1103,19 @@ fn new_project_identity_write_failure_child() {
+         for key in ["user.name", "user.email"] {
+             assert!(git(&branch_root, &["config", "--local", "--unset", key]).status.success());
+         }
+         let head = git_text(&branch_root, &["rev-parse", "HEAD"]);
+         assert!(git(&branch_root, &["checkout", "--detach"]).status.success());
+         ui::new_project_baseline::open(&mut host.app, &branch_root);
+         edit_identity_field(&mut host, language, size, email_label, "local@example.invalid");
+         let checkout = if language == "zh" {
+-            "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。"
++            "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“检查”再次检查。"
+         } else {
+-            "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again."
++            "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “Check again” to check again."
+         };
+         assert!(git(&branch_root, &["checkout", "main"]).status.success());
+         assert_dialog_step(&mut host, language, size, checkout, Some("dialog:refresh_preview"));
+         assert_eq!(git_text(&branch_root, &["rev-parse", "HEAD"]), head);
+         assert_dialog_step(&mut host, language, size, invalid_note, None);
+         edit_identity_field(&mut host, language, size, name_label, "Local Person");
+         click_dialog(&mut host, language, size, "dialog:ok");
+         assert_eq!(git_text(&branch_root, &["rev-list", "--count", "HEAD"]), "2");
+@@ -1134,24 +1134,24 @@ fn new_project_identity_write_failure_child() {
+     }
+ }
+ 
+ #[test]
+ fn new_project_detached_checkout_shows_a_plain_branch_step_and_rereads() {
+     for language in ["en", "zh"] {
+         let (note, check, create, later) = if language == "zh" {
+             (
+-                "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“检查”再次检查。",
++                "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“检查”再次检查。",
+                 "检查",
+                 "开始版本历史",
+                 "暂不创建",
+             )
+         } else {
+             (
+-                "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “Check again” to check again.",
++                "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “Check again” to check again.",
+                 "Check again",
+                 "Start version history",
+                 "Not now",
+             )
+         };
+         let mut host = Host::new();
+         host.app.preferences.language = language.into();
+         let root = host.project(&format!("DetachedChoice{}", if language == "zh" { "Zh" } else { "En" }));
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index cc00e704..4636002c 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -11,17 +11,16 @@
+     "ui.work_items_baseline_create": "Save the files below as the first version",
+     "ui.work_items_baseline_commit_project": "Save the project files below as a new version",
+     "ui.work_items_baseline_existing": "The project already has a first version",
+     "ui.work_items_baseline_identity_save": "Save name and email",
+     "ui.work_items_baseline_identity_title": "Set name and email",
+     "ui.work_items_baseline_identity_intro": "Set the name and email shown with changes in this project’s version history.",
+     "ui.work_items_baseline_identity_needs_history": "This project does not have a place to save your name and email yet.",
+     "ui.work_items_baseline_identity_applied": "Name and email saved.",
+-    "ui.work_items_baseline_earlier_version": "This folder is showing an earlier saved version, not the latest version. Version history cannot be started here. Ask whoever set up this folder's version history to return it to the latest version, then choose “{check}” to check again.",
+     "ui.work_items_baseline_files": "Baseline files",
+     "ui.work_items_baseline_no_files": "No files will be added to the baseline",
+     "ui.work_items_baseline_pending": "Changes that must be reviewed first",
+     "ui.work_items_baseline_exclusions": "Excluded from the baseline",
+     "ui.work_items_baseline_exclusions_note": "Local caches, work in progress, and files not listed above are excluded.",
+     "ui.work_items_baseline_identity": "Your name and email will be saved for this project only.",
+     "ui.work_items_baseline_name": "Name",
+     "ui.work_items_baseline_email": "Email",
+@@ -40,17 +39,18 @@
+     "ui.work_items_baseline_not_saved": "Your name and email were not saved. Review the form, then choose “{action}”.",
+     "ui.work_items_baseline_history_not_created": "No version history was created.",
+     "ui.work_items_baseline_project_files_not_saved": "The project files were not saved to version history.",
+     "ui.work_items_baseline_retry_project_files": "The project files were not saved to version history. Review the current preview, then choose “{action}”.",
+     "ui.work_items_baseline_identity_not_saved": "Your name and email were not saved.",
+     "ui.work_items_baseline_close_next": "Choose “{cancel}”.",
+     "ui.work_items_baseline_set_up_history_next": "Choose “{cancel}”, then set up version history for this project.",
+     "ui.work_items_setup_action": "Set up version history",
+-    "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes."
++    "ui.work_items_setup_hint": "This project has no version history yet. Set it up to record Work Items and design changes.",
++    "ui.work_items_baseline_not_on_normal_line": "This folder is not on the project's normal line of work, so version history cannot be started or continued here. Ask whoever set up this folder to put it back on that line, then choose “{check}” to check again."
+   },
+   "zh": {
+     "ui.work_items_baseline_title": "版本历史",
+     "ui.work_items_baseline_intro": "请确认要在此项目中创建的版本历史。确认之前不会写入任何内容。",
+     "ui.work_items_baseline_install": "请先安装 Git，然后选择“{cancel}”并重新打开此步骤。",
+     "ui.work_items_baseline_git_missing_summary": "未安装 Git 或 Git 不可用。",
+     "ui.work_items_baseline_history": "版本历史",
+     "ui.work_items_baseline_history_create": "将在 {root} 为此项目开始版本历史",
+@@ -59,17 +59,16 @@
+     "ui.work_items_baseline_create": "将下列文件保存为初始版本",
+     "ui.work_items_baseline_commit_project": "将下列项目文件保存为新版本",
+     "ui.work_items_baseline_existing": "项目已有初始版本",
+     "ui.work_items_baseline_identity_save": "保存姓名和邮箱",
+     "ui.work_items_baseline_identity_title": "设置姓名和邮箱",
+     "ui.work_items_baseline_identity_intro": "设置此项目的版本历史中随更改显示的姓名和邮箱。",
+     "ui.work_items_baseline_identity_needs_history": "此项目还没有保存姓名和邮箱的位置。",
+     "ui.work_items_baseline_identity_applied": "姓名和邮箱已保存。",
+-    "ui.work_items_baseline_earlier_version": "此文件夹当前显示的是较早保存的版本，而不是最新版本。无法在此开始版本历史。请让设置此文件夹版本历史的人将其放回最新版本，然后选择“{check}”再次检查。",
+     "ui.work_items_baseline_files": "基线文件",
+     "ui.work_items_baseline_no_files": "不会向基线添加文件",
+     "ui.work_items_baseline_pending": "需要先检查的更改",
+     "ui.work_items_baseline_exclusions": "不纳入基线",
+     "ui.work_items_baseline_exclusions_note": "本地缓存、进行中的工作和上方未列出的文件不纳入基线。",
+     "ui.work_items_baseline_identity": "姓名和邮箱仅为此项目保存。",
+     "ui.work_items_baseline_name": "姓名",
+     "ui.work_items_baseline_email": "邮箱",
+@@ -88,11 +87,12 @@
+     "ui.work_items_baseline_not_saved": "姓名和邮箱未保存。请检查表单，然后选择“{action}”。",
+     "ui.work_items_baseline_history_not_created": "尚未创建版本历史。",
+     "ui.work_items_baseline_project_files_not_saved": "项目文件未保存到版本历史。",
+     "ui.work_items_baseline_retry_project_files": "项目文件未保存到版本历史。请查看当前预览，然后选择“{action}”。",
+     "ui.work_items_baseline_identity_not_saved": "姓名和邮箱未保存。",
+     "ui.work_items_baseline_close_next": "请选择“{cancel}”。",
+     "ui.work_items_baseline_set_up_history_next": "请选择“{cancel}”，然后为此项目设置版本历史。",
+     "ui.work_items_setup_action": "设置版本历史",
+-    "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。"
++    "ui.work_items_setup_hint": "此项目还没有版本历史。设置后即可记录工作项和设计更改。",
++    "ui.work_items_baseline_not_on_normal_line": "此文件夹不在项目的正常工作线上，因此无法在此开始或继续版本历史。请让设置此文件夹的人将其放回该工作线，然后选择“{check}”再次检查。"
+   }
+ }
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 3f5c67aa..9e12a6ac 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -45,18 +45,22 @@ use super::lock::{Lock, LockError};
+ #[derive(Debug)]
+ pub enum ActionError {
+     /// Git was unavailable or refused a command.
+     Git(GitError),
+     /// Another writer holds the lock.
+     Lock(LockError),
+     /// The repository configuration would rewrite or merge content implicitly.
+     UnsafeConfiguration(Vec<String>),
+-    /// The work tree or index was already dirty.
++    /// The work tree has only saved changes Record now can record.
+     Dirty(Vec<StatusEntry>),
++    /// The work tree has changes IntCAD did not make or cannot record from here.
++    OtherChanges(Vec<StatusEntry>),
++    /// The work tree is in an unfinished merge, rebase or conflict state from outside IntCAD.
++    UnfinishedChanges(Vec<StatusEntry>),
+     /// Git has no identity to author a commit.
+     Identity(String),
+     /// A path is not a safe repository-relative path.
+     Path(String),
+     /// A work-tree path is not a regular file inside the repository.
+     UnsafeFile(String),
+     /// The repository's attributes would convert a checked-out file's bytes.
+     UnsupportedCheckout(String),
+@@ -77,42 +81,93 @@ impl fmt::Display for ActionError {
+             Self::Lock(error) => write!(f, "{error}"),
+             Self::UnsafeConfiguration(found) => {
+                 write!(
+                     f,
+                     "this repository configures content rewriting or merge drivers ({}); Work Items will not record while they are active",
+                     found.join("; ")
+                 )
+             }
+-            Self::Dirty(entries) => {
+-                let list: Vec<String> = entries
+-                    .iter()
+-                    .take(8)
+-                    .map(|entry| format!("{} {}", entry.code, entry.path))
+-                    .collect();
+-                write!(
+-                    f,
+-                    "the project already has changes that are not committed ({}); inspect, adopt or recover them before recording new work",
+-                    list.join(", ")
+-                )
+-            }
++            Self::Dirty(entries) => write!(
++                f,
++                "the project has saved changes that are not recorded ({}); record them before recording new work",
++                status_list(entries)
++            ),
++            Self::OtherChanges(entries) => write!(
++                f,
++                "the project folder has changes IntCAD did not make or cannot record from here ({}); finish or put them back before recording new work",
++                status_list(entries)
++            ),
++            Self::UnfinishedChanges(entries) => write!(
++                f,
++                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD before recording new work",
++                status_list(entries)
++            ),
+             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
+             Self::Path(path) => write!(f, "`{path}` is not a safe repository-relative path"),
+             Self::UnsafeFile(message) => write!(f, "{message}"),
+             Self::UnsupportedCheckout(message) => write!(f, "{message}"),
+             Self::Io(message) => write!(f, "{message}"),
+             Self::Verification(message) => write!(f, "{message}"),
+             Self::Refused { message, .. } => write!(f, "{message}"),
+             Self::Format(error) => write!(f, "{error}"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for ActionError {}
+ 
++pub(super) fn status_list(entries: &[StatusEntry]) -> String {
++    entries
++        .iter()
++        .take(8)
++        .map(|entry| format!("{} {}", entry.code, entry.path))
++        .collect::<Vec<_>>()
++        .join(", ")
++}
++
++/// What a dirty checkout can offer the person. `Recordable` is exactly the set
++/// `record_current` accepts; `Unfinished` is an outside merge/rebase/conflict state.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum DirtyKind {
++    Recordable,
++    Other,
++    Unfinished,
++}
++
++fn unmerged_status(code: &str) -> bool {
++    matches!(code, "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU")
++}
++
++/// Classify the typed status entries with the same eligibility predicate Record now uses
++/// (`try_unrecorded_changes`), never by matching a message. A mixed checkout is `Other`.
++pub(super) fn classify_dirty(git: &Git, entries: &[StatusEntry]) -> DirtyKind {
++    if entries.iter().any(|entry| unmerged_status(&entry.code))
++        || checkout_operation_active(git).unwrap_or(false)
++    {
++        return DirtyKind::Unfinished;
++    }
++    let recordable: std::collections::BTreeSet<String> = try_unrecorded_changes(git)
++        .map(|paths| paths.into_iter().collect())
++        .unwrap_or_default();
++    if !recordable.is_empty() && entries.iter().all(|entry| recordable.contains(&entry.path)) {
++        DirtyKind::Recordable
++    } else {
++        DirtyKind::Other
++    }
++}
++
++pub(super) fn dirty_action(git: &Git, entries: Vec<StatusEntry>) -> ActionError {
++    match classify_dirty(git, &entries) {
++        DirtyKind::Recordable => ActionError::Dirty(entries),
++        DirtyKind::Other => ActionError::OtherChanges(entries),
++        DirtyKind::Unfinished => ActionError::UnfinishedChanges(entries),
++    }
++}
++
+ impl ActionError {
+     /// A refusal with its closed-set person-facing summary.
+     pub(crate) fn refused(reason: super::RefusalReason, message: impl Into<String>) -> Self {
+         Self::Refused { reason, message: message.into() }
+     }
+ 
+     /// Whether the refusal comes from Git having no author identity, through either origin.
+     pub fn is_identity(&self) -> bool {
+@@ -325,17 +380,17 @@ impl<'a> Writer<'a> {
+             ));
+         }
+         let unsafe_configuration = git.unsafe_configuration()?;
+         if !unsafe_configuration.is_empty() {
+             return Err(ActionError::UnsafeConfiguration(unsafe_configuration));
+         }
+         let dirty: Vec<StatusEntry> = git.blocking_status()?;
+         if !dirty.is_empty() {
+-            return Err(ActionError::Dirty(dirty));
++            return Err(dirty_action(git, dirty));
+         }
+         let (branch, base) = git.branch_tip()?;
+         git.require_identity()?;
+         Ok(Self {
+             git,
+             lock,
+             base,
+             branch,
+@@ -436,17 +491,17 @@ impl<'a> Writer<'a> {
+                 .map(|duration| duration.as_nanos())
+                 .unwrap_or(0),
+         };
+         write_json(&journal_path, &journal)?;
+ 
+         let outcome = (|| -> Result<ActionResult, ActionError> {
+             let dirty: Vec<_> = self.git.blocking_status()?;
+             if !dirty.is_empty() {
+-                return Err(ActionError::Dirty(dirty));
++                return Err(dirty_action(self.git, dirty));
+             }
+             if !original_is_intact(self.git, &journal, &backups)? {
+                 return Err(ActionError::Verification(
+                     "the project no longer matches the captured branch and index; inspect the pending action before retrying".into(),
+                 ));
+             }
+             #[cfg(test)]
+             tests::interrupt_at("before-install");
+@@ -1016,17 +1071,17 @@ fn refuse_checkout_conversion(
+     )))
+ }
+ 
+ pub(super) fn require_publication_base(git: &Git, reference: &str, commit: &str) -> Result<(), ActionError> {    if let Some(reason) = checkout_status_is_safe(git)? {
+         return Err(ActionError::Verification(reason));
+     }
+     let dirty: Vec<_> = git.blocking_status()?;
+     if !dirty.is_empty() {
+-        return Err(ActionError::Dirty(dirty));
++        return Err(dirty_action(git, dirty));
+     }
+     if git.text(&["symbolic-ref", "--quiet", "HEAD"])? != reference
+         || git.resolve("HEAD")? != commit
+         || git.text_without_hooks(&["write-tree"])? != git.commit_tree(commit)?
+     {
+         return Err(ActionError::Verification("the target branch or index changed before publication".into()));
+     }
+     Ok(())
+@@ -6325,31 +6380,31 @@ pub(super) mod tests {
+ 
+         std::fs::write(root.join(".~Bracket.sc.lock"), b"desktop editor lock").unwrap();
+         std::fs::write(root.join("Bracket.sc.bak"), b"desktop editor backup").unwrap();
+         require_publication_base(&git, "refs/heads/main", &head).unwrap();
+ 
+         std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
+         assert!(matches!(
+             require_publication_base(&git, "refs/heads/main", &head),
+-            Err(ActionError::Dirty(_))
+-        ));
++            Err(ActionError::OtherChanges(_))
++        ), "an untracked note is not a saved change Record now can record");
+         std::fs::remove_file(root.join("unrelated.txt")).unwrap();
+ 
+         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+         assert!(matches!(
+             require_publication_base(&git, "refs/heads/main", &head),
+             Err(ActionError::Dirty(_))
+         ), "a tracked design change must still block");
+         git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
+ 
+         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+         assert!(matches!(
+             require_publication_base(&git, "refs/heads/main", &head),
+-            Err(ActionError::Dirty(_))
++            Err(ActionError::OtherChanges(_))
+         ), "a lock without a sibling design must still block");
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn unrecorded_changes_lists_only_tracked_regular_file_modifications() {
+         let (parent, root, design) = scratch_project("unrecorded-narrow");
+         let git = Git::open(&root).unwrap();
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index d299ce52..dfe4b03e 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -83,19 +83,26 @@ impl From<GitError> for DeliveryError {
+ }
+ impl From<LockError> for DeliveryError {
+     fn from(error: LockError) -> Self {
+         Self::Lock(error)
+     }
+ }
+ impl From<ActionError> for DeliveryError {
+     fn from(error: ActionError) -> Self {
+-        // A checkout with saved changes is a refusal before any write, not an I/O failure.
+-        if matches!(error, ActionError::Dirty(_)) {
+-            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
++        // A dirty checkout is a refusal before any write, not an I/O failure. Keep the typed
++        // class so the page can name only a control that resolves it.
++        let carrier = match &error {
++            ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
++            ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
++            ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
++            _ => None,
++        };
++        if let Some(error) = carrier {
++            return Self::Git(error);
+         }
+         match error {
+             ActionError::Git(error) => Self::Git(error),
+             ActionError::Identity(message) => Self::Git(GitError::Identity(message)),
+             ActionError::Lock(error) => Self::Lock(error),
+             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+             other => Self::Io(other.to_string()),
+         }
+@@ -1093,16 +1100,50 @@ mod delivery_tests {
+             target: undo,
+             candidate: candidate.tree,
+             review: candidate.review,
+         }, "reported-actor", "approved").unwrap();
+         assert_ne!(again.commit, delivery.commit, "the changed task delivered again");
+         let _ = std::fs::remove_dir_all(parent);
+     }
+ 
++    #[test]
++    fn a_frozen_review_confirmed_after_an_undo_takes_the_direct_refusal() {
++        let (root, git, confirm, parent) = fixture();
++        let delivery = deliver(&root, &confirm, "reported-actor", "approved").unwrap();
++        let undo = revert(&root, "refs/heads/main", &delivery.commit, Some(1)).unwrap();
++        let review = format::new_id();
++        let candidate = confirm.candidate.clone();
++        let redo = git.commit_object(&candidate, &[undo.clone()], "re-delivery candidate\n").unwrap();
++        git.text(&["update-ref", &format!("refs/intcad/candidates/{review}"), &redo]).unwrap();
++        let frozen = integrate::FrozenReview {
++            item: Some(confirm.item.clone()),
++            source_ref: WorkItems::task_ref_for(&confirm.item),
++            source: confirm.source.clone(),
++            target_ref: "refs/heads/main".into(),
++            target: undo.clone(),
++            commit: redo,
++            tree: candidate.clone(),
++            parents: vec![undo.clone()],
++        };
++        let reviews = git.private("reviews").unwrap();
++        std::fs::write(reviews.join(format!("{review}.json")), serde_json::to_vec(&frozen).unwrap()).unwrap();
++        let error = deliver(&root, &Confirm {
++            review,
++            item: confirm.item,
++            source: confirm.source,
++            target_ref: "refs/heads/main".into(),
++            target: undo.clone(),
++            candidate,
++        }, "reported-actor", "approved").unwrap_err();
++        assert!(matches!(error, DeliveryError::Undone { .. }), "the direct path lost its typed refusal: {error:?}");
++        assert_eq!(git.resolve("refs/heads/main").unwrap(), undo, "the refused confirmation moved the target");
++        let _ = std::fs::remove_dir_all(parent);
++    }
++
+     #[test]
+     fn a_checked_out_delivery_refuses_saved_changes_without_publishing() {
+         let (root, git, confirm, parent) = fixture();
+         let base = git.resolve("refs/heads/main").unwrap();
+         let mut changed = solidcraft_engine::Session::default();
+         changed.execute("solid.box", &serde_json::json!({"length": 9, "width": 4, "height": 3})).unwrap();
+         std::fs::write(root.join("Box.sc"), solidcraft_engine::io::write_design(&changed.doc)).unwrap();
+ 
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 21fb3cd0..1bad1d17 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -29,18 +29,22 @@ pub enum GitError {
+     Busy {
+         command: String,
+         status: Option<i32>,
+         stderr: String,
+     },
+     /// Git has no author or committer identity to create a commit.
+     Identity(String),
+     /// The checkout has saved changes that are not recorded; a write admission refused before
+-    /// anything was written.
++    /// anything was written. Record now can record them.
+     UnrecordedChanges(String),
++    /// The checkout has changes IntCAD did not make or cannot record from here.
++    OtherChanges(String),
++    /// The checkout is in an unfinished merge, rebase or conflict state from outside IntCAD.
++    UnfinishedChanges(String),
+     /// The repository does not have the shape Work Items requires.
+     Repository(String),
+     /// The requested path is not inside this repository.
+     OutsideRepository(String),
+     /// The panel's read-only history budget was exhausted.
+     ReadLimited,
+ }
+ 
+@@ -65,17 +69,19 @@ impl fmt::Display for GitError {
+                     .unwrap_or_else(|| "signal".into());
+                 if stderr.trim().is_empty() {
+                     write!(f, "`git {command}` failed ({code})")
+                 } else {
+                     write!(f, "`git {command}` failed ({code}): {}", stderr.trim())
+                 }
+             }
+             Self::Identity(message) => write!(f, "Git has no author identity: {message}"),
+-            Self::UnrecordedChanges(message) => write!(f, "{message}"),
++            Self::UnrecordedChanges(message)
++            | Self::OtherChanges(message)
++            | Self::UnfinishedChanges(message) => write!(f, "{message}"),
+             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
+             Self::ReadLimited => write!(f, "reading the project history took too long; try again"),
+         }
+     }
+ }
+ 
+ impl std::error::Error for GitError {}
+ 
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 309b4f76..311750fe 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -77,19 +77,26 @@ impl From<GitError> for IntegrationError {
+ }
+ impl From<LockError> for IntegrationError {
+     fn from(error: LockError) -> Self {
+         Self::Lock(error)
+     }
+ }
+ impl From<ActionError> for IntegrationError {
+     fn from(error: ActionError) -> Self {
+-        // A checkout with saved changes is a refusal before any write, not an I/O failure.
+-        if matches!(error, ActionError::Dirty(_)) {
+-            return Self::Git(GitError::UnrecordedChanges(error.to_string()));
++        // A dirty checkout is a refusal before any write, not an I/O failure. Keep the typed
++        // class so the page can name only a control that resolves it.
++        let carrier = match &error {
++            ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
++            ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
++            ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
++            _ => None,
++        };
++        if let Some(error) = carrier {
++            return Self::Git(error);
+         }
+         match error {
+             ActionError::Git(error) => Self::Git(error),
+             ActionError::Lock(error) => Self::Lock(error),
+             ActionError::Path(path) => Self::Invalid(format!("`{path}` is not a safe path")),
+             other => Self::Io(other.to_string()),
+         }
+     }
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 063d5b9b..a1c8d243 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -855,18 +855,29 @@ fn publish_inner(
+             || task_refs(&read)? != inspected_refs)
+     };
+     if stale()? {
+         return Ok(GoalPublication::Stale);
+     }
+     let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
+     complete_local(&read)?;
+     // Check the Git transaction floor and hook configuration before prepare;
+-    // the full workspace check runs once, while the relevant refs are locked.
+-    panel_definition::available(&read).map_err(|error| invalid(error.to_string()))?;
++    // the full workspace check runs once, while the relevant refs are locked. An outside
++    // merge/rebase is retyped here only when that check refuses, so a clean publication keeps
++    // its Git spawn budget.
++    if let Err(error) = panel_definition::available(&read) {
++        if action::checkout_operation_active(&read).unwrap_or(false) {
++            let dirty = read.blocking_status().unwrap_or_default();
++            return Err(GitError::UnfinishedChanges(format!(
++                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
++                action::status_list(&dirty)
++            )));
++        }
++        return Err(invalid(error.to_string()));
++    }
+     let update = RefUpdate {
+         name: reference.clone(),
+         new: receipt.commit.clone(),
+         old: tip.clone(),
+     };
+     // Requires exclusive editing access, as definition publication does.
+     // With HEAD and the goal ref locked, recheck ownership, workspace and the
+     // compact ref inventory. Immutable Git objects need no second scan here.
+@@ -897,27 +908,40 @@ fn publish_inner(
+             error: super::PageError::interrupted(
+                 "Git acknowledged publication but its exact goal ref could not be verified",
+             ),
+         },
+     })
+ }
+ 
+ fn write_admission(git: &Git, reference: &str) -> Result<(), GitError> {
+-    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
+-    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
+-    require_unchecked(git, reference)?;
++    // Classify the checkout before the other admission reads. A conflict is already visible in
++    // the status entries, and this keeps the clean path's Git spawn count unchanged.
+     let dirty = git.blocking_status()?;
+     if !dirty.is_empty() {
+-        let paths: Vec<_> = dirty.iter().take(8).map(|entry| format!("{} {}", entry.code, entry.path)).collect();
+-        return Err(GitError::UnrecordedChanges(format!(
++        let details = format!(
+             "save or recover checkout changes before confirming goal closure ({})",
+-            paths.join(", ")
+-        )));
++            action::status_list(&dirty)
++        );
++        return Err(match action::classify_dirty(git, &dirty) {
++            action::DirtyKind::Recordable => GitError::UnrecordedChanges(details),
++            action::DirtyKind::Other => GitError::OtherChanges(details),
++            action::DirtyKind::Unfinished => GitError::UnfinishedChanges(details),
++        });
++    }
++    if let Err(error) = panel_definition::available(git) {
++        if action::checkout_operation_active(git).unwrap_or(false) {
++            return Err(GitError::UnfinishedChanges(
++                "the project folder is in an unfinished state from outside IntCAD".into(),
++            ));
++        }
++        return Err(invalid(error.to_string()));
+     }
++    action::require_no_unfinished_action(git).map_err(|error| invalid(error.to_string()))?;
++    require_unchecked(git, reference)?;
+     Ok(())
+ }
+ 
+ fn exact_file(git: &Git, commit: &str, path: &str, bytes: &[u8]) -> Result<bool, GitError> {
+     Ok(git.tree_entry(commit, path)?.is_some_and(|(mode, _)| mode == "100644")
+         && git.blob(commit, path)?.as_deref() == Some(bytes))
+ }
+ 
+@@ -1296,16 +1320,69 @@ mod tests {
+         assert_eq!(summary, "The project has saved changes that are not recorded yet.");
+         assert_eq!(next, "Use Record now to record the saved changes, then try again.");
+         let (summary_zh, next_zh) = page.localized(true);
+         assert_eq!(summary_zh, "项目中存在已保存但尚未记录的更改。");
+         assert_eq!(next_zh, "请使用“立即记录”记录这些已保存的更改，然后重试。");
+         assert!(page.details().contains("save or recover checkout changes"), "{page:?}");
+         assert!(page.details().contains("Bracket.sc"), "{page:?}");
+         assert_eq!(git.resolve("HEAD").unwrap(), head, "the refusal wrote nothing");
++        let recorded = super::super::action::record_current(&git, &["Bracket.sc".to_string()]);
++        assert!(
++            matches!(recorded, super::super::action::RecordOutcome::Recorded { .. }),
++            "Record now did not record the saved design: {recorded:?}"
++        );
++        write_admission(&git, goal).expect("the same write is admitted after Record now");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn goal_closure_admission_does_not_offer_record_now_for_other_or_unfinished_changes() {
++        // An untracked file is not a saved design; Record now cannot resolve it.
++        let root = super::super::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let goal = "refs/heads/task/goal";
++        git.text(&["update-ref", goal, &head]).unwrap();
++        std::fs::write(root.join("notes.txt"), b"not a design").unwrap();
++        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
++        assert_eq!(page.situation().code(), "other_project_changes", "{page:?}");
++        assert_eq!(page.action(), super::super::Action::None);
++        let (summary, next) = page.localized(false);
++        assert_eq!(summary, "The project folder has changes IntCAD did not make or cannot record from here.");
++        assert_eq!(next, "Finish or put back those changes in the folder, then try again.");
++        assert!(page.details().contains("notes.txt"), "{page:?}");
++        std::fs::remove_dir_all(root).unwrap();
++
++        // A conflicted merge is an unfinished state from outside IntCAD, not a saved change.
++        let root = super::super::test_support::scratch_repo();
++        std::fs::write(root.join("Bracket.sc"), b"design bytes").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Bracket.sc"]).unwrap();
++        git.text(&["commit", "-qm", "design"]).unwrap();
++        let base = git.resolve("HEAD").unwrap();
++        let main_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"main design".to_vec()))]).unwrap();
++        let main_commit = git.commit_object(&main_tree, &[base.clone()], "main change").unwrap();
++        git.text(&["update-ref", "refs/heads/main", &main_commit]).unwrap();
++        git.text(&["reset", "--hard", "refs/heads/main"]).unwrap();
++        let side_tree = git.tree_from(Some(&base), &[("Bracket.sc".into(), Some(b"side design".to_vec()))]).unwrap();
++        let side = git.commit_object(&side_tree, &[base], "side change").unwrap();
++        git.text(&["update-ref", "refs/heads/side", &side]).unwrap();
++        let merge = git.output(&["merge", "--no-edit", "side"]).unwrap();
++        assert!(!merge.status.success(), "the sides did not conflict");
++        let page = super::super::PageError::of_git(&write_admission(&git, goal).unwrap_err());
++        assert_eq!(page.situation().code(), "unfinished_project", "{page:?}");
++        assert_eq!(page.action(), super::super::Action::None);
++        let (summary, next) = page.localized(false);
++        assert_eq!(summary, "The project folder is in an unfinished state from outside IntCAD.");
++        assert_eq!(next, "Ask whoever manages the folder to finish or undo that operation, then try again.");
++        assert!(page.details().contains("UU Bracket.sc"), "{page:?}");
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_goal_closure_recomputes_then_stales() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let head = git.resolve("HEAD").unwrap();
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 0cd1517a..8864f5c5 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -608,17 +608,26 @@ pub(super) fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathC
+             before: file(old_mode, old_oid),
+             after: file(new_mode, new_oid),
+         });
+     }
+     Ok(paths)
+ }
+ 
+ fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
+-    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
++    if let Err(error) = panel_definition::available(git) {
++        if action::checkout_operation_active(git).unwrap_or(false) {
++            let dirty = git.blocking_status().unwrap_or_default();
++            return Err(GitError::UnfinishedChanges(format!(
++                "the project folder is in an unfinished merge, rebase or conflict state ({}); finish or undo it outside IntCAD",
++                action::status_list(&dirty)
++            )));
++        }
++        return Err(invalid(error.to_string()));
++    }
+     action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
+         action::ActionError::Git(error) => error,
+         other => invalid(other.to_string()),
+     })?;
+     require_delivery_target(git, target)?;
+     if action::bounded_worktree_operation_owns(git, target, until)
+         .map_err(|error| invalid(error.to_string()))?
+     {
+@@ -997,24 +1006,26 @@ fn publish_with_ack(
+     // A target checked out in this window is installed through the publication journal; another
+     // checkout was already refused by `write_admission`. Other Git clients do not honor the
+     // Work Items lock, so confirmation requires exclusive repository editing access.
+     let checked_out = action::current_ref(&read, &request.target);
+     let (ack, paths) = if checked_out {
+         match action::publish_target_outcome(git, update.clone(), &[]) {
+             Ok(publication) => (receive(Ok(())), publication.paths),
+             Err(error) => {
+-                let error = if matches!(error, action::ActionError::Dirty(_)) {
+-                    GitError::UnrecordedChanges(error.to_string())
+-                } else {
+-                    match error {
+-                        action::ActionError::Git(error) => error,
+-                        other => GitError::Repository(other.to_string()),
+-                    }
++                let dirty = match &error {
++                    action::ActionError::Dirty(_) => Some(GitError::UnrecordedChanges(error.to_string())),
++                    action::ActionError::OtherChanges(_) => Some(GitError::OtherChanges(error.to_string())),
++                    action::ActionError::UnfinishedChanges(_) => Some(GitError::UnfinishedChanges(error.to_string())),
++                    _ => None,
+                 };
++                let error = dirty.unwrap_or_else(|| match error {
++                    action::ActionError::Git(error) => error,
++                    other => GitError::Repository(other.to_string()),
++                });
+                 let error = if read.ref_target(&request.target).ok().flatten().as_deref() == Some(commit.as_str()) {
+                     DefinitionRefError::PossiblyCommitted(error)
+                 } else {
+                     DefinitionRefError::BeforeCommit(error)
+                 };
+                 (receive(Err(error)), Vec::new())
+             }
+         }
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index c5c59279..d88f9ac4 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -31,18 +31,23 @@ pub enum Situation {
+     /// Another program is using the project's Git index or writer lock.
+     Busy,
+     /// The project has changes Intcad did not make.
+     ForeignChanges,
+     /// Git is not installed, or older than Work Items requires.
+     GitMissing,
+     /// The design was saved but not recorded as a version.
+     NotRecorded,
+-    /// The checkout has saved changes that would not be part of this write.
++    /// The checkout has saved changes that would not be part of this write, and Record now
++    /// can record all of them.
+     UnrecordedChanges,
++    /// The checkout has changes IntCAD did not make or cannot record from here.
++    OtherProjectChanges,
++    /// The checkout is in an unfinished merge, rebase or conflict state from outside IntCAD.
++    UnfinishedProject,
+     /// This task's delivery was undone and the task has not changed since.
+     DeliveryUndone,
+     /// Something changed since the page looked.
+     Changed,
+     /// The project is not a usable Work Items repository.
+     ProjectUnusable,
+     /// Git has no author name and email for version records.
+     Identity,
+@@ -63,16 +68,18 @@ impl Situation {
+     /// The stable code the page reads.
+     pub fn code(self) -> &'static str {
+         match self {
+             Self::Busy => "busy",
+             Self::ForeignChanges => "foreign_changes",
+             Self::GitMissing => "git_missing",
+             Self::NotRecorded => "not_recorded",
+             Self::UnrecordedChanges => "unrecorded_changes",
++            Self::OtherProjectChanges => "other_project_changes",
++            Self::UnfinishedProject => "unfinished_project",
+             Self::DeliveryUndone => "delivery_undone",
+             Self::Changed => "changed",
+             Self::ProjectUnusable => "project_unusable",
+             Self::Identity => "identity",
+             Self::Slow => "slow",
+             Self::Interrupted => "interrupted",
+             Self::Incomplete => "incomplete",
+             Self::Refused => "refused",
+@@ -83,16 +90,18 @@ impl Situation {
+     /// The stable code, read back without matching message text.
+     pub fn from_code(code: &str) -> Option<Self> {
+         Some(match code {
+             "busy" => Self::Busy,
+             "foreign_changes" => Self::ForeignChanges,
+             "git_missing" => Self::GitMissing,
+             "not_recorded" => Self::NotRecorded,
+             "unrecorded_changes" => Self::UnrecordedChanges,
++            "other_project_changes" => Self::OtherProjectChanges,
++            "unfinished_project" => Self::UnfinishedProject,
+             "delivery_undone" => Self::DeliveryUndone,
+             "changed" => Self::Changed,
+             "project_unusable" => Self::ProjectUnusable,
+             "identity" => Self::Identity,
+             "slow" => Self::Slow,
+             "interrupted" => Self::Interrupted,
+             "incomplete" => Self::Incomplete,
+             "refused" => Self::Refused,
+@@ -119,16 +128,24 @@ impl Situation {
+             Self::NotRecorded => (
+                 "Your file is saved. It has not been recorded as a version yet.",
+                 "文件已保存，但尚未记录为版本。",
+             ),
+             Self::UnrecordedChanges => (
+                 "The project has saved changes that are not recorded yet.",
+                 "项目中存在已保存但尚未记录的更改。",
+             ),
++            Self::OtherProjectChanges => (
++                "The project folder has changes IntCAD did not make or cannot record from here.",
++                "项目文件夹中有 IntCAD 未做或无法从这里记录的更改。",
++            ),
++            Self::UnfinishedProject => (
++                "The project folder is in an unfinished state from outside IntCAD.",
++                "项目文件夹处于由外部操作留下的未完成状态。",
++            ),
+             Self::DeliveryUndone => (
+                 "This task's delivery was undone and the task has not changed since.",
+                 "此任务的交付已被撤销，且任务此后没有更改。",
+             ),
+             Self::Changed => (
+                 "Something changed since you looked.",
+                 "自你上次查看后，内容已发生变化。",
+             ),
+@@ -181,16 +198,24 @@ impl Situation {
+             Self::NotRecorded => (
+                 "Use Recover or Record now to record the saved file.",
+                 "请使用“恢复”或“立即记录”来记录已保存的文件。",
+             ),
+             Self::UnrecordedChanges => (
+                 "Use Record now to record the saved changes, then try again.",
+                 "请使用“立即记录”记录这些已保存的更改，然后重试。",
+             ),
++            Self::OtherProjectChanges => (
++                "Finish or put back those changes in the folder, then try again.",
++                "请在文件夹中完成或放回这些更改，然后重试。",
++            ),
++            Self::UnfinishedProject => (
++                "Ask whoever manages the folder to finish or undo that operation, then try again.",
++                "请让管理此文件夹的人完成或撤销该操作，然后重试。",
++            ),
+             Self::DeliveryUndone => (
+                 "Change the task and review it again, or restore the delivered files from the task's history.",
+                 "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
+             ),
+             Self::Changed => (
+                 "Refresh, then review it again.",
+                 "请刷新，然后重新查看。",
+             ),
+@@ -622,18 +647,18 @@ impl RefusalReason {
+                 "Return to the starting version, then try again.",
+                 "请回到起始版本，然后重试。",
+             ),
+             Self::SavedNotRecorded => (
+                 "Use Retry to record it.",
+                 "请使用“重试”来记录。",
+             ),
+             Self::SavedNotRecordedForeignChanges => (
+-                "Review or commit those changes, then use Retry.",
+-                "请检查或提交这些更改，然后使用“重试”。",
++                "Review or put back those changes, then use Retry.",
++                "请检查或放回这些更改，然后使用“重试”。",
+             ),
+             Self::SavedNotRecordedBusy => (
+                 "Wait a moment, then use Retry to record it.",
+                 "请稍等片刻，然后重试记录。",
+             ),
+             Self::ContributionLabel => (
+                 "Use 1–64 characters without line breaks or control characters.",
+                 "请使用 1–64 个字符，且不要包含换行或控制字符。",
+@@ -694,30 +719,30 @@ impl RefusalReason {
+                 "Refresh and try again.",
+                 "请刷新后重试。",
+             ),
+         }
+     }
+ }
+ 
+ impl Situation {
+-    pub const ALL: [Self; 14] = [
++    pub const ALL: [Self; 16] = [
+         Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::NotRecorded, Self::UnrecordedChanges,
+-        Self::DeliveryUndone, Self::Changed,
++        Self::OtherProjectChanges, Self::UnfinishedProject, Self::DeliveryUndone, Self::Changed,
+         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
+         Self::Refused, Self::Unknown,
+     ];
+ 
+     pub fn action(self) -> Action {
+         match self {
+             Self::Busy => Action::RetryRead,
+             Self::ForeignChanges => Action::Recover,
+             Self::GitMissing => Action::None,
+             Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
+-            Self::DeliveryUndone => Action::None,
++            Self::OtherProjectChanges | Self::UnfinishedProject | Self::DeliveryUndone => Action::None,
+             Self::Changed => Action::Refresh,
+             Self::ProjectUnusable => Action::Refresh,
+             Self::Identity => Action::Identity,
+             Self::Slow => Action::RetryRead,
+             Self::Interrupted => Action::Recover,
+             Self::Incomplete => Action::Recover,
+             Self::Refused => Action::Refresh,
+             Self::Unknown => Action::RetryRead,
+@@ -956,17 +981,17 @@ impl PageError {
+     pub fn of_record(error: &ActionError) -> Self {
+         let situation = match error {
+             ActionError::Git(GitError::Busy { .. }) => Situation::Busy,
+             ActionError::Lock(LockError::Busy { .. }) => Situation::Busy,
+             // A failed lock acquisition happens before any write, so the saved file is simply
+             // not recorded, never possibly published.
+             ActionError::Lock(LockError::Io { .. }) => Situation::NotRecorded,
+             ActionError::Identity(_) | ActionError::Git(GitError::Identity(_)) => Situation::Identity,
+-            ActionError::Dirty(_) => Situation::ForeignChanges,
++            ActionError::Dirty(_) | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_) => Situation::ForeignChanges,
+             ActionError::UnsafeConfiguration(_) | ActionError::Format(_) => Situation::ProjectUnusable,
+             ActionError::Refused { .. } => Situation::Refused,
+             _ => Situation::NotRecorded,
+         };
+         match error {
+             ActionError::Refused { reason, message } => Self::refused(*reason, message),
+             ActionError::UnsupportedCheckout(message) => {
+                 Self::new(Situation::ProjectUnusable, message).with_refusal(RefusalReason::LineEndings)
+@@ -1088,16 +1113,18 @@ impl Situation {
+     pub(crate) fn of_git(error: &GitError) -> Self {
+         match error {
+             GitError::Unavailable(_) => Self::GitMissing,
+             GitError::Busy { .. } => Self::Busy,
+             // A failed Git command may follow a write whose position is unknown.
+             GitError::Failed { .. } => Self::Incomplete,
+             GitError::Identity(_) => Self::Identity,
+             GitError::UnrecordedChanges(_) => Self::UnrecordedChanges,
++            GitError::OtherChanges(_) => Self::OtherProjectChanges,
++            GitError::UnfinishedChanges(_) => Self::UnfinishedProject,
+             GitError::Repository(_) | GitError::OutsideRepository(_) => Self::ProjectUnusable,
+             GitError::ReadLimited => Self::Slow,
+         }
+     }
+ 
+     pub(crate) fn of_git_read(error: &GitError) -> Self {
+         match error {
+             // A failed read command may follow a read whose position is unknown, but nothing
+@@ -1177,16 +1204,18 @@ impl Situation {
+ 
+     pub(crate) fn of_action(error: &ActionError) -> Self {
+         match error {
+             ActionError::Git(error) => Self::of_git(error),
+             ActionError::Lock(error) => Self::of_lock(error),
+             ActionError::UnsafeConfiguration(_) => Self::ProjectUnusable,
+             ActionError::UnsupportedCheckout(_) => Self::ProjectUnusable,
+             ActionError::Dirty(_) => Self::UnrecordedChanges,
++            ActionError::OtherChanges(_) => Self::OtherProjectChanges,
++            ActionError::UnfinishedChanges(_) => Self::UnfinishedProject,
+             ActionError::Identity(_) => Self::Identity,
+             // Path validation happens before a write.
+             ActionError::Path(_) => Self::Unknown,
+             // These can follow a partial write.
+             ActionError::Io(_) | ActionError::Verification(_) => Self::Incomplete,
+             ActionError::Refused { .. } => Self::Refused,
+             ActionError::UnsafeFile(_) => Self::ProjectUnusable,
+             ActionError::Format(_) => Self::ProjectUnusable,
+@@ -1310,16 +1339,18 @@ mod tests {
+     #[test]
+     fn every_situation_has_a_stable_code_and_words_in_both_languages() {
+         let all = [
+             Situation::Busy,
+             Situation::ForeignChanges,
+             Situation::GitMissing,
+             Situation::NotRecorded,
+             Situation::UnrecordedChanges,
++            Situation::OtherProjectChanges,
++            Situation::UnfinishedProject,
+             Situation::DeliveryUndone,
+             Situation::Changed,
+             Situation::ProjectUnusable,
+             Situation::Identity,
+             Situation::Slow,
+             Situation::Interrupted,
+             Situation::Incomplete,
+             Situation::Refused,
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index c18ff4f9..902fdc11 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -513,17 +513,17 @@ impl WorkItems {
+                     .iter()
+                     .filter(|entry| {
+                         !plan.baseline_files.contains_key(&entry.path)
+                             || !matches!(entry.code.as_str(), " M" | "??")
+                     })
+                     .cloned()
+                     .collect();
+                 if !unexpected.is_empty() {
+-                    return Err(StoreError::Action(ActionError::Dirty(unexpected)));
++                    return Err(StoreError::Action(super::action::dirty_action(&git, unexpected)));
+                 }
+                 let tree = git.tree_with_base(parent, &selected)?;
+                 let commit = git.commit_object(&tree, &[parent.to_string()], "Commit the project files\n")?;
+                 git.update_ref(&super::git::RefUpdate {
+                     name: branch,
+                     new: commit,
+                     old: parent.to_string(),
+                 })?;
+@@ -543,17 +543,17 @@ impl WorkItems {
+                 git.text_without_hooks(&["read-tree", &tree])?;
+             }
+         } else if identity.is_none() {
+             // A bare no-op confirmation keeps the old refusal for a dirty existing repository;
+             // the identity-only form must be usable precisely when a write is refused for a
+             // missing name and email, so writing the identity does not demand a clean tree.
+             let dirty: Vec<_> = git.blocking_status()?;
+             if !dirty.is_empty() {
+-                return Err(StoreError::Action(ActionError::Dirty(dirty)));
++                return Err(StoreError::Action(super::action::dirty_action(&git, dirty)));
+             }
+         }
+         Ok(Self { git })
+     }
+ 
+     /// Check ref names only; this does not need objects in a partial clone.
+     pub(super) fn has_task_refs(&self) -> Result<bool, StoreError> {
+         Ok(self.git.refs(&["refs/heads/task", "refs/remotes"])?.iter()
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index da752551..69c6658c 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -156,16 +156,19 @@ fn visible_words_do_not_name_git_internals() {
+         let (summary, next) = PageError::refused(RefusalReason::SelectMainline, "details").localized(zh);
+         assert!(!summary.to_lowercase().contains("parent"), "{summary}");
+         assert!(!summary.contains("父提交") && !next.contains("父提交"), "{summary} / {next}");
+         let (summary, next) = PageError::refused(RefusalReason::LineEndings, "details").localized(zh);
+         assert!(!summary.contains(".gitattributes") && !next.contains(".gitattributes"), "{summary} / {next}");
+         let (summary, next) = PageError::refused(RefusalReason::CheckoutMoved, "details").localized(zh);
+         assert!(!summary.to_lowercase().contains("checkout") && !next.to_lowercase().contains("checkout"));
+         assert!(!summary.contains("检出") && !next.contains("检出"), "{summary} / {next}");
++        let (summary, next) = PageError::refused(RefusalReason::SavedNotRecordedForeignChanges, "details").localized(zh);
++        assert!(!summary.to_lowercase().contains("commit") && !next.to_lowercase().contains("commit"), "{summary} / {next}");
++        assert!(!summary.contains("提交") && !next.contains("提交"), "{summary} / {next}");
+     }
+ }
+ 
+ #[test]
+ fn a_record_status_offers_retry_only_for_a_retryable_save() {
+     let retry = PageError::of_record_status(Situation::NotRecorded, true, false, "the record failed");
+     assert_eq!(retry.action(), Action::Retry);
+     let (summary, next) = retry.localized(false);
+@@ -263,23 +266,25 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+     use intcad_project::work_items::integrate::IntegrationError;
+     use intcad_project::work_items::lock::LockError;
+ 
+     let text = dynamic();
+     let git_all = vec![
+         GitError::Unavailable(text.clone()), GitError::Busy { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() },
+         GitError::Identity(text.clone()), GitError::UnrecordedChanges(text.clone()),
++        GitError::OtherChanges(text.clone()), GitError::UnfinishedChanges(text.clone()),
+         GitError::Repository(text.clone()), GitError::OutsideRepository(text.clone()), GitError::ReadLimited,
+     ];
+     for error in &git_all { assert_closed(&PageError::of_git(error), "git"); }
+     fn git_exhaustive(error: &GitError) {
+         match error {
+             GitError::Unavailable(_) | GitError::Busy { .. } | GitError::Failed { .. }
+-            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::Repository(_)
++            | GitError::Identity(_) | GitError::UnrecordedChanges(_) | GitError::OtherChanges(_)
++            | GitError::UnfinishedChanges(_) | GitError::Repository(_)
+             | GitError::OutsideRepository(_) | GitError::ReadLimited => {}
+         }
+     }
+     for error in &git_all { git_exhaustive(error); }
+ 
+     let lock_all = vec![
+         LockError::Busy { pid: Some(1), path: text.clone().into() },
+         LockError::Io { path: text.clone().into(), message: text.clone() },
+@@ -328,26 +333,28 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         }
+     }
+     for error in &store_all { store_exhaustive(error); }
+ 
+     let action_all = vec![
+         ActionError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
+         ActionError::Lock(LockError::Busy { pid: None, path: text.clone().into() }),
+         ActionError::UnsafeConfiguration(vec![text.clone()]), ActionError::Dirty(Vec::new()),
++        ActionError::OtherChanges(Vec::new()), ActionError::UnfinishedChanges(Vec::new()),
+         ActionError::Identity(text.clone()), ActionError::Path(text.clone()), ActionError::UnsafeFile(text.clone()),
+         ActionError::UnsupportedCheckout(text.clone()), ActionError::Io(text.clone()),
+         ActionError::Verification(text.clone()),
+         ActionError::Refused { reason: RefusalReason::TryAgain, message: text.clone() },
+         ActionError::Format(FormatError::UnsafeId(text.clone())),
+     ];
+     for error in &action_all { assert_closed(&PageError::of_action(error), "action"); }
+     fn action_exhaustive(error: &ActionError) {
+         match error {
+             ActionError::Git(_) | ActionError::Lock(_) | ActionError::UnsafeConfiguration(_) | ActionError::Dirty(_)
++            | ActionError::OtherChanges(_) | ActionError::UnfinishedChanges(_)
+             | ActionError::Identity(_) | ActionError::Path(_) | ActionError::UnsafeFile(_)
+             | ActionError::UnsupportedCheckout(_) | ActionError::Io(_) | ActionError::Verification(_)
+             | ActionError::Refused { .. } | ActionError::Format(_) => {}
+         }
+     }
+     for error in &action_all { action_exhaustive(error); }
+ 
+     let integration_all = vec![
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index e9ca6ed0..ae3557b7 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1619,17 +1619,17 @@ fn delivery_into_the_checked_out_main_installs_the_delivery_tree_and_keeps_head(
+ 
+ #[test]
+ fn delivery_into_a_dirty_checked_out_main_changes_nothing() {
+     use intcad_project::work_items::deliver;
+     let (root, git, _item, confirm) = checked_out_delivery();
+     let main = git.resolve("refs/heads/main").unwrap();
+     std::fs::write(root.join("Bracket.sc"), b"dirty local edit\n").unwrap();
+     let error = deliver::deliver(&root, &confirm, "reported-actor", "approved").unwrap_err().to_string();
+-    assert!(error.contains("changes that are not committed") && error.contains("Bracket.sc"), "{error}");
++    assert!(error.contains("saved changes that are not recorded") && error.contains("Bracket.sc"), "{error}");
+     assert_eq!(git.resolve("refs/heads/main").unwrap(), main);
+     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"dirty local edit\n");
+     std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn delivery_into_main_checked_out_in_another_worktree_names_that_folder() {
+     use intcad_project::work_items::{Git, deliver};
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 3f1ed3a7..88a7f7e0 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -273,17 +273,17 @@ fn an_action_with_no_tree_change_makes_no_commit() {
+     assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+ }
+ 
+ #[test]
+ fn a_dirty_work_tree_stops_before_mutation_but_runtime_cache_does_not() {
+     let (repo, git) = project("dirty");
+     repo.write("uncommitted.txt", b"mine");
+     let error = action::Writer::begin(&git).unwrap_err();
+-    assert!(matches!(error, action::ActionError::Dirty(_)), "{error}");
++    assert!(matches!(error, action::ActionError::OtherChanges(_)), "an untracked note is not a saved change Record now can record: {error}");
+     std::fs::remove_file(repo.path.join("uncommitted.txt")).unwrap();
+     repo.write(".intcad/cache/temp.bin", b"cache");
+     let writer = action::Writer::begin(&git);
+     assert!(writer.is_ok(), "a cache file is runtime-only");
+ }
+ 
+ #[test]
+ fn an_action_restores_the_work_tree_when_the_ref_moves_under_it() {
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 88f7f294..873e1c01 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -510,17 +510,17 @@ fn dialog_step(baseline: &Baseline) -> DialogStep {
+             } else {
+                 ("ui.work_items_baseline_history_not_created", "ui.work_items_baseline_not_found")
+             }),
+             CheckOutcome::NotFoundIdentity => Some(("ui.work_items_baseline_identity_not_saved", "ui.work_items_baseline_not_saved")),
+             _ => None,
+         };
+         if baseline.branch_required() {
+             let read = ReadAction::RefreshPreview;
+-            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_earlier_version", &[("check", read.label())])));
++            step.next = Some(("baseline_checkout_branch_next", localize("ui.work_items_baseline_not_on_normal_line", &[("check", read.label())])));
+             step.read = Some(read);
+         } else if baseline.needs_identity && !baseline.identity_valid() {
+             step.next = Some(("baseline_identity_fields_next", localize(
+                 "ui.work_items_baseline_identity_fields_next", &[("name", step.name), ("email", step.email)],
+             )));
+         } else if let Some((_, next)) = not_found.filter(|_| step.primary_enabled) {
+             step.next = Some(("baseline_check_result", localize(next, &[("action", step.primary)])));
+             return step;
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 8997976e..5ed22950 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1539,18 +1539,18 @@
+       "bytes": 68648,
+       "sha256": "7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d"
+     },
+     "MonaSans-VariableFont_wdth-wght.ttf": {
+       "bytes": 348692,
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1969078,
+-      "sha256": "2f8586afbf8a5a6d04702521a2f199ef8c0e271378a190d82866fd852d7674b8"
++      "bytes": 1969325,
++      "sha256": "1f514611a40c195fbfce5918742770b29364da2c523b9928ad8fb258c681b29e"
+     },
+     "index.html": {
+       "bytes": 822,
+       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
+     },
+     "style.css": {
+       "bytes": 367809,
+       "sha256": "a9f74ac932fcfb9816c1535f0b389a9d0fb57911a318962d8c57be54bc05d5dd"
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index d0f681f1..28cac35b 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -574,18 +574,18 @@ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Con
+   | 'Present' | 'Absent' | 'Refresh' | 'CurrentTip'}`;
+ 
+ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ 
+ /** One Work Items page error: the typed situation, the plain summary and next step, and the
+  * original technical text behind the disclosure. */
+ export interface WorkItemsError {
+   situation: 'busy' | 'foreign_changes' | 'git_missing' | 'not_recorded' | 'unrecorded_changes'
+-    | 'delivery_undone' | 'changed' | 'project_unusable' | 'identity' | 'slow' | 'interrupted'
+-    | 'incomplete' | 'refused' | 'unknown';
++    | 'other_project_changes' | 'unfinished_project' | 'delivery_undone' | 'changed'
++    | 'project_unusable' | 'identity' | 'slow' | 'interrupted' | 'incomplete' | 'refused' | 'unknown';
+   action: 'recover' | 'retry' | 'retry_read' | 'refresh' | 'record_now' | 'sign_in' | 'identity' | 'none';
+   summary: string;
+   next: string;
+   details: string;
+ }
+ 
+ /** The Work Items page's record status: the latest save adoption attempt for the open checkout. */
+ export type WorkItemsRecord =
+diff --git a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+index ea1ca4e5..061ce8b1 100644
+--- a/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
++++ b/desktop/packages/assistant-web/src/tickets/ErrorNotice.tsx
+@@ -1,15 +1,19 @@
+ import { createContext, useContext, useId, useState } from 'react';
+ import { post } from '../host';
+ import type { TicketsState, WorkItemsError } from '../host';
+ 
+ /** Whether this build has the title-bar account entry a page Sign in action can open. */
+ export const AccountEntry = createContext(true);
+ 
++/** Whether the signed-in native host may record a saved change right now; the banner uses
++ * the same `workItemsCanComment` gate. */
++export const WorkItemsCanWrite = createContext(true);
++
+ /** A view's own read retry, for a notice whose read can be repeated exactly. */
+ export type ErrorRetry = { label?: string; run: () => void };
+ 
+ /** `retry`: customize a read retry, or `null` to offer no button when the view cannot repeat
+  * its read. The record Retry route is never reachable from a read-only notice. */
+ const actionButton = (action: WorkItemsError['action'], words: TicketsState['strings'], context: string | undefined, retry?: ErrorRetry | null) => {
+   switch (action) {
+     case 'recover': return { label: words.workItemsRecordInspect, run: () => post({ type: 'ticket_work_items_recovery_run', context }) };
+@@ -32,23 +36,30 @@ export function ErrorNotice({ error, words, role = 'alert', context, retry }: {
+   words: TicketsState['strings'];
+   role?: 'alert' | 'status';
+   context?: string;
+   retry?: ErrorRetry | null;
+ }) {
+   const [open, setOpen] = useState(false);
+   const details = useId();
+   const accountEntry = useContext(AccountEntry);
+-  const action = error.action === 'sign_in' && !accountEntry ? null : actionButton(error.action, words, context, retry);
++  const canWrite = useContext(WorkItemsCanWrite);
++  // Signed out, the banner already replaces Record now with the sign-in route; the notice
++  // uses the same gate and never offers a record button the host would refuse.
++  const visible = error.action === 'record_now' && !canWrite
++    ? { ...error, action: 'sign_in' as const,
++        summary: words.workItemsRecordSignInSummary, next: words.workItemsRecordSignInNext }
++    : error;
++  const action = visible.action === 'sign_in' && !accountEntry ? null : actionButton(visible.action, words, context, retry);
+   return (
+     <div className="w-full break-words text-xs">
+       <div role={role}>
+-        <p>{error.summary}</p>
+-        {error.next && <p className="mt-0.5 text-muted-foreground">{error.next}</p>}
+-        {error.action === 'sign_in' && !accountEntry
++        <p>{visible.summary}</p>
++        {visible.next && <p className="mt-0.5 text-muted-foreground">{visible.next}</p>}
++        {visible.action === 'sign_in' && !accountEntry
+           ? <p className="mt-0.5 text-muted-foreground">{words.workItemsSignInUnavailable}</p>
+           : action && <button
+             type="button"
+             onClick={action.run}
+             className="mt-1 inline-flex items-center rounded border border-border px-2 py-0.5 text-start"
+           >
+             {action.label}
+           </button>}
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index b61fa7c9..da6c25a2 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -7,17 +7,17 @@ import { useLayoutEffect, useState } from 'react';
+ import type { TicketsState } from '../host';
+ import { ask, hear, pictureUrl } from '../host';
+ import { Board } from './Board';
+ import { GoalView } from './GoalView';
+ import { StateMark } from './icons';
+ import { full, lines, MAX_TEXT, MAX_TITLE, refusalText } from './shared';
+ import type { Full } from './shared';
+ import { TicketView } from './TicketView';
+-import { AccountEntry, LegacyErrorNotice } from './ErrorNotice';
++import { AccountEntry, LegacyErrorNotice, WorkItemsCanWrite } from './ErrorNotice';
+ import { WorkItemsUnavailable, WorkItemsView } from './WorkItemsView';
+ import { Button } from '@/ds/components/Button';
+ import { Dialog, DialogAction, DialogBody, DialogCancel, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+ import { Field, FieldLabel } from '@/ds/components/Field';
+ import { Input } from '@/ds/components/Input';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { Toaster } from '@/ds/components/Toaster';
+ 
+@@ -107,30 +107,32 @@ function NewTicket({ state, parent, tickets, onClose }: { state: TicketsState; p
+     </Dialog>
+   );
+ }
+ 
+ export function Tickets({ state }: { state: TicketsState }) {
+   // Record the host's answer sequence before child effects can send requests.
+   useLayoutEffect(() => hear(state), [state]);
+   if (state.workItems) return <AccountEntry.Provider value={state.workItemsAccountEntry !== false}>
++    <WorkItemsCanWrite.Provider value={state.workItemsCanComment === true}>
+     <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
+       setupError={state.workItemsSetupError}
+       historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+       goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+       goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+       contributionPage={state.workItemsContributionPage}
+       contributionPlan={state.workItemsContributionPlan} contribution={state.workItemsContribution}
+       contributionOpenError={state.workItemsContributionOpenError}
+       deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+       snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
+       snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+       record={state.workItemsRecord} unrecorded={state.workItemsUnrecorded}
+       notice={state.workItemsNotice} language={state.language}
+       thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />
++    </WorkItemsCanWrite.Provider>
+   </AccountEntry.Provider>;
+   // The legacy board remains for records it alone can show; otherwise the Work
+   // Items surface keeps its own words even before a project or snapshot exists.
+   const legacy = state.tickets.length > 0 || (state.goals?.length ?? 0) > 0;
+   if (!legacy) return <WorkItemsUnavailable state={state} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+ 

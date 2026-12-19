@@ -1,0 +1,3076 @@
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 141 +++-
+ .../assets/locales/pending/work-items-history.json |  82 +-
+ desktop/crates/project/src/work_items/action.rs    |  77 +-
+ desktop/crates/project/src/work_items/deliver.rs   |  15 +-
+ desktop/crates/project/src/work_items/git.rs       |   3 +-
+ desktop/crates/project/src/work_items/lock.rs      |  45 +-
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ desktop/crates/project/src/work_items/panel.rs     | 168 +++-
+ .../project/src/work_items/panel_history_change.rs | 901 +++++++++++++++++++++
+ .../crates/project/tests/work_items_commands.rs    | 455 +++++++++++
+ desktop/crates/ui-egui/src/tickets.rs              |  56 +-
+ desktop/crates/ui-egui/src/tickets/goal.rs         | 113 ++-
+ desktop/packages/assistant-web/dist/assistant.js   | 184 ++---
+ desktop/packages/assistant-web/inventory.json      |   5 +-
+ desktop/packages/assistant-web/src/host.ts         |  42 +-
+ .../packages/assistant-web/src/tickets/View.tsx    |   1 +
+ .../src/tickets/WorkItemsDeliveryChangeView.tsx    | 212 +++++
+ .../src/tickets/WorkItemsHistoryView.tsx           |  73 +-
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |   9 +-
+ .../plans/2026-12-08-work-items-panel-undo.md      |  11 +
+ 20 files changed, 2449 insertions(+), 145 deletions(-)
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index cf9ee35..b38b8e5 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -103,7 +103,7 @@ impl Goal {
+     fn ready(&self) {
+         let deadline = Instant::now() + Duration::from_secs(15);
+         while !ui::tickets::goal_completion_ready(&self.app) {
+-            assert!(Instant::now() < deadline, "the real Git goal worker never completed");
++            assert!(Instant::now() < deadline, "the real Git Tickets review worker never completed");
+             std::thread::yield_now();
+         }
+     }
+@@ -267,3 +267,142 @@ fn tickets_goal_host_retired_review_cannot_replace_a_new_ready_review() {
+ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
+     retired_request_cannot_replace_a_new_ready_review("history", "history");
+ }
++
++const DELIVERY_REF: &str = "refs/heads/main";
++
++fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
++    let mut fixture = Goal::new();
++    let git = fixture.git.clone();
++    let base = git.resolve(DELIVERY_REF).unwrap();
++    let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
++        .finish_review(Some("goal"), "review\n").unwrap();
++    let delivery = deliver::deliver(&fixture.root, &Confirm {
++        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
++        candidate: review.tree, review: review.review,
++    }, "original", "approved").unwrap();
++    git.text(&["checkout", "--detach", &base]).unwrap();
++    let context = fixture.state()["workItemsContext"].clone();
++    fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
++    fixture.post(json!({"type":"ticket_work_items_history_targets","context":context,"item":"goal"}));
++    let until = Instant::now() + Duration::from_secs(10);
++    loop {
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        if fixture.state()["workItems"]["detail"]["historyTargets"]["status"] == "ready" { break; }
++        assert!(Instant::now() < until, "branch picker did not complete: {}", fixture.state()["workItems"]);
++        std::thread::yield_now();
++    }
++    fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
++        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
++    let history = loop {
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        let history = fixture.state()["workItems"]["history"].clone();
++        if history["status"] == "receipts" { break history; }
++        assert!(Instant::now() < until, "receipt scan did not complete: {history}");
++        std::thread::yield_now();
++    };
++    before(&mut fixture);
++    let page = fixture.state()["workItemsGoalPage"].clone();
++    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
++        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
++        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
++    fixture.post(preview);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
++    fixture.settle();
++    let state = fixture.state();
++    assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
++    let view = &state["workItemsDeliveryChange"]["review"];
++    assert_eq!(view["commit"], delivery.commit);
++    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
++    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
++        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
++    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    fixture.post(confirm.clone());
++    fixture.ready();
++    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
++    (fixture, delivery.commit, confirm)
++}
++
++#[test]
++fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
++    let mut release = None;
++    let (mut fixture, tip, confirm) = prepare_delivery(|fixture| {
++        fixture.frame(vec![], false, |_| {});
++        let pos = ui::scenario::handle_at("rail:item:tickets").expect("laid-out Tickets rail button");
++        let pointer = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
++        fixture.frame(vec![egui::Event::PointerMoved(pos), pointer(true)], false, |_| {});
++        release = Some(pointer(false));
++    });
++    fixture.frame(vec![release.unwrap()], false, |_| {});
++    assert!(fixture.app.preferences.right_rail_open.is_empty(), "the actual egui rail button was closed");
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    fixture.frame(vec![], false, |app| app.preferences.right_rail_open = "tickets".into());
++    fixture.post(confirm);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_drops_ready_confirmation_on_os_close_with_unsaved_prompt() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    fixture.frame(vec![], true, |_| {});
++    assert!(!fixture.app.quit_requested && ui::documents::any_dirty(&fixture.app));
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    fixture.frame(vec![], false, |app| ui::documents::answer_prompt(app, ui::documents::Answer::Cancel));
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_records_only_in_the_visible_post_layout_frame() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    let git = fixture.git.clone();
++    fixture.frame(vec![], false, |_| assert_eq!(git.resolve(DELIVERY_REF).unwrap(), tip));
++    let recorded = git.resolve(DELIVERY_REF).unwrap();
++    assert_ne!(recorded, tip);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["commit"], recorded);
++}
++
++#[test]
++fn tickets_delivery_host_drains_queued_review_close_before_completing() {
++    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
++    let mut close = confirm.clone();
++    close["type"] = "ticket_work_items_delivery_change_close".into();
++    fixture.web.inbox.borrow_mut().push(close.to_string());
++    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], true, "the close IPC is still queued");
++    fixture.web.logic(&mut fixture.app, &fixture.ctx);
++    fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
++    assert!(fixture.state()["workItemsDeliveryChange"].is_null());
++    fixture.post(confirm);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_reloads_live_account_before_completing() {
++    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
++    fixture.frame(vec![], false, |app| app.account = ui::account::State::default());
++    let state = fixture.state();
++    assert!(state["workItemsDeliveryChange"].is_null());
++    assert_eq!(state["workItemsGoalBusy"], false);
++    assert_ne!(state["workItemsGoalPage"], confirm["page"]);
++    assert_eq!(state["workItemsCanComment"], false);
++    assert_eq!(state["workItems"]["history"]["status"], "receipts");
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++#[test]
++fn tickets_delivery_host_checks_live_git_checkout_before_completing() {
++    let (mut fixture, tip, _) = prepare_delivery(|_| {});
++    let git = fixture.git.clone();
++    fixture.frame(vec![], false, |_| {
++        git.text(&["switch", "-qc", "other-checkout"]).unwrap();
++    });
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "stale");
++}
+diff --git a/desktop/assets/locales/pending/work-items-history.json b/desktop/assets/locales/pending/work-items-history.json
+index d92315d..1f46436 100644
+--- a/desktop/assets/locales/pending/work-items-history.json
++++ b/desktop/assets/locales/pending/work-items-history.json
+@@ -26,7 +26,46 @@
+     "ui.work_items_history_present": "Original receipt bytes match at this tip",
+     "ui.work_items_history_absent": "Original receipt bytes are missing or changed at this tip",
+     "ui.work_items_history_undone": "Verified undo active",
+-    "ui.work_items_history_not_undone": "No active verified undo"
++    "ui.work_items_history_not_undone": "No active verified undo",
++    "ui.work_items_change_undo": "Review delivery undo",
++    "ui.work_items_change_restore": "Review one-file restore",
++    "ui.work_items_change_close": "Close delivery review",
++    "ui.work_items_change_preview_restore": "Preview one-file restore",
++    "ui.work_items_change_confirm_undo": "Confirm delivery undo",
++    "ui.work_items_change_confirm_restore": "Confirm one-file restore",
++    "ui.work_items_change_undo_scope": "Undo reverses the verified delivery, not the branch history. Only confirmation can record a commit on the selected local branch, which must not be checked out.",
++    "ui.work_items_change_restore_scope": "Restore does not undo the delivery.",
++    "ui.work_items_change_restore_write_scope": "Only confirmation can record the chosen file version on the selected local branch, which must not be checked out.",
++    "ui.work_items_change_version": "Exact restore version",
++    "ui.work_items_change_choose_version": "Choose an exact version",
++    "ui.work_items_change_delivery_version": "Delivery commit",
++    "ui.work_items_change_parent_version": "Delivery target parent",
++    "ui.work_items_change_path": "Literal regular-file path",
++    "ui.work_items_change_path_too_long": "The path must be at most 1,024 bytes in UTF-8.",
++    "ui.work_items_change_tip": "Pinned branch tip",
++    "ui.work_items_change_parents": "Delivery parents in order",
++    "ui.work_items_change_parent": "Parent",
++    "ui.work_items_change_mainline": "Merge mainline",
++    "ui.work_items_change_choose_mainline": "Choose parent 1 to keep the target side",
++    "ui.work_items_change_exclusive": "I have exclusive editing access to this local repository.",
++    "ui.work_items_change_reading": "Reading a preview. Nothing is being recorded…",
++    "ui.work_items_change_ready": "Preview ready. Review the pinned evidence before confirming.",
++    "ui.work_items_change_preparing": "Preparing the confirmed change…",
++    "ui.work_items_change_recorded": "The change was recorded on the local branch. Reload local branches to inspect its new tip.",
++    "ui.work_items_change_commit": "Delivery change commit",
++    "ui.work_items_change_no_change": "No change was needed. Nothing was recorded.",
++    "ui.work_items_change_conflict": "The change conflicts with later edits. Nothing was recorded.",
++    "ui.work_items_change_stale": "The pinned history or checkout is no longer current. Nothing was recorded. Reload local branches and choose a pin again.",
++    "ui.work_items_change_limited": "The change check reached its limit. Nothing was recorded.",
++    "ui.work_items_change_refused": "The local change was refused. Nothing was recorded.",
++    "ui.work_items_change_uncertain": "The change may have been recorded. Inspect the local branch. Do not retry.",
++    "ui.work_items_change_checkout": "Active checkout",
++    "ui.work_items_change_detached": "Detached checkout",
++    "ui.work_items_change_checkout_tip": "Active checkout commit",
++    "ui.work_items_change_paths": "File evidence (not a prediction of how later edits will merge)",
++    "ui.work_items_change_before": "Before",
++    "ui.work_items_change_after": "After",
++    "ui.work_items_change_actual_source": "Pinned restore source"
+   },
+   "zh": {
+     "ui.work_items_history_open": "交付历史",
+@@ -55,6 +94,45 @@
+     "ui.work_items_history_present": "此顶端提交中的回执内容与原始回执相同",
+     "ui.work_items_history_absent": "此顶端提交中的原始回执缺失或内容已改变",
+     "ui.work_items_history_undone": "已验证的撤销当前有效",
+-    "ui.work_items_history_not_undone": "当前没有有效的已验证撤销"
++    "ui.work_items_history_not_undone": "当前没有有效的已验证撤销",
++    "ui.work_items_change_undo": "审查撤销交付",
++    "ui.work_items_change_restore": "审查单文件恢复",
++    "ui.work_items_change_close": "关闭交付审查",
++    "ui.work_items_change_preview_restore": "预览单文件恢复",
++    "ui.work_items_change_confirm_undo": "确认撤销交付",
++    "ui.work_items_change_confirm_restore": "确认恢复单个文件",
++    "ui.work_items_change_undo_scope": "撤销会反转已验证的交付，不会改写分支历史。只有确认后才会在所选本地分支记录提交，且该分支不得处于检出状态。",
++    "ui.work_items_change_restore_scope": "恢复文件不会撤销交付。",
++    "ui.work_items_change_restore_write_scope": "只有确认后才会将文件所选版本记录到选定的本地分支，且该分支不得处于检出状态。",
++    "ui.work_items_change_version": "要恢复的确切版本",
++    "ui.work_items_change_choose_version": "选择一个确切版本",
++    "ui.work_items_change_delivery_version": "交付提交",
++    "ui.work_items_change_parent_version": "交付的目标侧父提交",
++    "ui.work_items_change_path": "普通文件的字面路径",
++    "ui.work_items_change_path_too_long": "路径采用 UTF-8 编码时不得超过 1,024 字节。",
++    "ui.work_items_change_tip": "选定的分支顶端提交",
++    "ui.work_items_change_parents": "按顺序列出的交付父提交",
++    "ui.work_items_change_parent": "父提交",
++    "ui.work_items_change_mainline": "合并主线",
++    "ui.work_items_change_choose_mainline": "选择父提交 1 以保留目标侧",
++    "ui.work_items_change_exclusive": "我拥有此本地仓库的独占编辑权限。",
++    "ui.work_items_change_reading": "正在读取预览，不会记录更改…",
++    "ui.work_items_change_ready": "预览已就绪。请核对选定的依据后再确认。",
++    "ui.work_items_change_preparing": "正在准备已确认的更改…",
++    "ui.work_items_change_recorded": "更改已记录到本地分支。请重新读取本地分支以检查新的顶端提交。",
++    "ui.work_items_change_commit": "交付更改提交",
++    "ui.work_items_change_no_change": "无需更改，未记录任何内容。",
++    "ui.work_items_change_conflict": "此更改与后续编辑冲突，未记录任何内容。",
++    "ui.work_items_change_stale": "选定的历史或检出状态已变化，未记录任何内容。请重新读取本地分支并选择提交。",
++    "ui.work_items_change_limited": "更改检查达到读取限制，未记录任何内容。",
++    "ui.work_items_change_refused": "本地更改被拒绝，未记录任何内容。",
++    "ui.work_items_change_uncertain": "此更改可能已记录。请检查本地分支，不要重试。",
++    "ui.work_items_change_checkout": "当前检出",
++    "ui.work_items_change_detached": "分离头指针检出",
++    "ui.work_items_change_checkout_tip": "当前检出的提交",
++    "ui.work_items_change_paths": "文件依据（不预测后续编辑的合并结果）",
++    "ui.work_items_change_before": "更改前",
++    "ui.work_items_change_after": "更改后",
++    "ui.work_items_change_actual_source": "选定的恢复来源"
+   }
+ }
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index d071993..0d8ed92 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -400,8 +400,32 @@ impl<'a> Writer<'a> {
+ }
+ 
+ pub(super) fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError> {
++    inspect_journal(git, None)
++}
++
++/// The native delivery owner shares its ref-transaction deadline with this
++/// inventory. As with bounded Git reads, this is not an OS filesystem timeout.
++pub(super) fn require_no_unfinished_action_bounded(
++    git: &Git, until: std::time::Instant,
++) -> Result<(), ActionError> {
++    inspect_journal(git, Some(until))
++}
++
++fn inspect_journal(git: &Git, until: Option<std::time::Instant>) -> Result<(), ActionError> {
++    const MAX_ENTRIES: usize = 1024;
++    let check_time = || {
++        if until.is_some_and(|until| std::time::Instant::now() >= until) {
++            return Err(ActionError::Git(GitError::ReadLimited));
++        }
++        Ok(())
++    };
++    check_time()?;
+     let path = git.private("journal")?;
+-    for entry in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))? {
++    for (index, entry) in std::fs::read_dir(path).map_err(|error| ActionError::Io(error.to_string()))?.enumerate() {
++        check_time()?;
++        if until.is_some() && index >= MAX_ENTRIES {
++            return Err(GitError::ReadLimited.into());
++        }
+         let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+         if entry.path().extension().is_some_and(|extension| extension == "json") {
+             return Err(ActionError::Verification(
+@@ -409,7 +433,7 @@ pub(super) fn require_no_unfinished_action(git: &Git) -> Result<(), ActionError>
+             ));
+         }
+     }
+-    Ok(())
++    check_time()
+ }
+ 
+ pub(super) fn current_ref(git: &Git, reference: &str) -> bool {
+@@ -433,11 +457,29 @@ pub(super) fn ensure_target_checkout(git: &Git, reference: &str) -> Result<(), A
+ }
+ 
+ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionError> {
++    inspect_worktree_operations(git, reference, None)
++}
++
++/// Native delivery publication also needs to bound marker reads in the
++/// authorization callback, not just the Git children it starts.
++pub(super) fn bounded_worktree_operation_owns(
++    git: &Git, reference: &str, until: std::time::Instant,
++) -> Result<bool, ActionError> {
++    inspect_worktree_operations(git, reference, Some(until))
++}
++
++fn inspect_worktree_operations(git: &Git, reference: &str, until: Option<std::time::Instant>) -> Result<bool, ActionError> {
++    let budget = || ActionError::Verification("could not verify worktree operations within the publication budget".into());
++    let within = || {
++        if until.is_some_and(|until| std::time::Instant::now() >= until) { Err(budget()) } else { Ok(()) }
++    };
+     let common = git.root().join(git.text(&["rev-parse", "--git-common-dir"])?);
+     let mut registrations = vec![common.clone()];
+     match std::fs::read_dir(common.join("worktrees")) {
+         Ok(entries) => {
+-            for entry in entries {
++            for (index, entry) in entries.enumerate() {
++                within()?;
++                if until.is_some() && index >= 1024 { return Err(budget()); }
+                 let entry = entry.map_err(|error| ActionError::Io(error.to_string()))?;
+                 let kind = entry.file_type().map_err(|error| ActionError::Io(error.to_string()))?;
+                 if kind.is_dir() {
+@@ -451,7 +493,8 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
+     let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+     for registration in registrations {
+         for marker in ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"] {
+-            match std::fs::read_to_string(registration.join(marker)) {
++            within()?;
++            match read_worktree_marker(&registration, marker, until.is_some()) {
+                 Ok(branch) if branch.trim_end_matches(['\r', '\n']) == reference
+                     || (marker == "BISECT_START" && branch.trim_end_matches(['\r', '\n']) == short) => return Ok(true),
+                 Ok(_) => {}
+@@ -459,7 +502,8 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
+                 Err(error) => return Err(ActionError::Io(format!("could not check `{marker}`: {error}"))),
+             }
+         }
+-        match std::fs::read_to_string(registration.join("rebase-merge/update-refs")) {
++        within()?;
++        match read_worktree_marker(&registration, "rebase-merge/update-refs", until.is_some()) {
+             Ok(pending) => {
+                 let mut rows = pending.lines();
+                 let object_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+@@ -482,6 +526,29 @@ fn worktree_operation_owns(git: &Git, reference: &str) -> Result<bool, ActionErr
+     Ok(false)
+ }
+ 
++fn read_worktree_marker(registration: &Path, marker: &str, bounded: bool) -> std::io::Result<String> {
++    let path = registration.join(marker);
++    if !bounded {
++        return std::fs::read_to_string(path);
++    }
++    use std::io::{Error, ErrorKind, Read};
++    let invalid = || Error::new(ErrorKind::InvalidData, "expected a small, regular Git operation marker");
++    if let Some((dir, _)) = marker.split_once('/')
++        && !std::fs::symlink_metadata(registration.join(dir))?.is_dir()
++    {
++        return Err(invalid());
++    }
++    let metadata = std::fs::symlink_metadata(&path)?;
++    const MAX: u64 = 64 * 1024;
++    if !metadata.is_file() || metadata.len() > MAX {
++        return Err(invalid());
++    }
++    let mut text = String::new();
++    std::fs::File::open(path)?.take(MAX + 1).read_to_string(&mut text)?;
++    if text.len() as u64 > MAX { return Err(invalid()); }
++    Ok(text)
++}
++
+ pub(super) fn require_no_publication_hooks(git: &Git) -> Result<(), ActionError> {
+     let configured = git.output(&["config", "--get", "core.hooksPath"])?;
+     if configured.status.code() != Some(1) {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index b677ad4..3efc649 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -483,7 +483,7 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
+ }
+ 
+ /// A message is only a locator. Compare the recorded path, mode and object changes.
+-fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, DeliveryError> {
++pub(super) fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, DeliveryError> {
+     let undo_parents = git.parents(undo)?;
+     let change_parents = git.parents(change)?;
+     let (Some(target), Some(mainline)) = (undo_parents.first(), change_parents.first()) else {
+@@ -508,11 +508,20 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
+     // three-way text merge and compare its output; do not invoke repository merge drivers.
+     let expected = raw_delta_entries(&expected)?;
+     let actual = raw_delta_entries(&actual)?;
+-    if !expected.keys().eq(actual.keys()) {
++    if actual.keys().any(|path| !expected.contains_key(path)) {
+         return Ok(false);
+     }
+     for (path, inverse) in expected {
+-        let observed = actual[path];
++        let Some(&observed) = actual.get(path) else {
++            // The revert can omit a path already at the mainline version
++            // (including an already deleted path). Compare exact tree entries
++            // instead of interpreting its absence from a diff as evidence.
++            let Ok(path) = std::str::from_utf8(path) else { return Ok(false) };
++            if git.tree_entry(target, path)? != git.tree_entry(mainline, path)? {
++                return Ok(false);
++            }
++            continue;
++        };
+         if inverse == observed {
+             continue;
+         }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index c761d54..8ef21f2 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -1012,7 +1012,8 @@ fn bounded_history_output<S: AsRef<OsStr>>(
+     command
+         // Do not invoke signature verification, transport helpers (even on old Git),
+         // or use grafts/commit graphs in place of the recorded parent objects.
+-        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false", "--literal-pathspecs"])
++        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false",
++            "-c", "advice.graftFileDeprecated=false", "--literal-pathspecs"])
+         .env("GIT_ALLOW_PROTOCOL", "")
+         .env("GIT_OPTIONAL_LOCKS", "0")
+         .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
+diff --git a/desktop/crates/project/src/work_items/lock.rs b/desktop/crates/project/src/work_items/lock.rs
+index 8307118..a69afa9 100644
+--- a/desktop/crates/project/src/work_items/lock.rs
++++ b/desktop/crates/project/src/work_items/lock.rs
+@@ -66,6 +66,24 @@ struct OwnerRecord {
+     guard_identity: Option<[u64; 2]>,
+ }
+ 
++// Valid guard tokens are IDs (at most 128 ASCII bytes). The owner record
++// written below is much smaller than its separate diagnostic budget.
++const MAX_GUARD_BYTES: u64 = 128;
++const MAX_OWNER_BYTES: u64 = 4096;
++
++fn read_lock_bytes(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
++    let mut bytes = Vec::new();
++    reader.take(limit + 1).read_to_end(&mut bytes)?;
++    if bytes.len() as u64 > limit {
++        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "existing writer lock data exceeds its size limit"));
++    }
++    Ok(bytes)
++}
++
++fn read_owner_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
++    read_lock_bytes(File::open(path)?, MAX_OWNER_BYTES)
++}
++
+ /// A kernel-locked guard and a diagnostic owner record. Never unlink the guard.
+ /// The local filesystem must support file locks and hard links.
+ #[derive(Debug)]
+@@ -154,8 +172,9 @@ impl Lock {
+         };
+         #[cfg(not(unix))]
+         let identity = None;
+-        let mut token = String::new();
+-        guard.0.read_to_string(&mut token).map_err(guard_io)?;
++        let token = read_lock_bytes(&mut guard.0, MAX_GUARD_BYTES).map_err(guard_io)?;
++        let token = String::from_utf8(token)
++            .map_err(|error| guard_io(std::io::Error::new(std::io::ErrorKind::InvalidData, error)))?;
+         super::format::safe_id(&token).map_err(|_| LockError::Io {
+             path: guard_path.clone(), message: "the existing writer guard has no valid token; repair the guard before retrying".into(),
+         })?;
+@@ -181,7 +200,7 @@ impl Lock {
+         if recover {
+             match std::fs::symlink_metadata(&path) {
+                 Ok(meta) if meta.is_file() => {
+-                    let record = std::fs::read(&path).ok()
++                    let record = read_owner_bytes(&path).ok()
+                         .and_then(|bytes| serde_json::from_slice::<OwnerRecord>(&bytes).ok())
+                         .filter(|record| identity.is_some() && record.guard_identity == identity
+                             && record.guard_token.as_deref() == Some(token.as_str()))
+@@ -253,7 +272,7 @@ impl Lock {
+ 
+ fn busy(path: &Path) -> LockError {
+     let pid = if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+-        std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
++        read_owner_bytes(path).ok().and_then(|bytes| serde_json::from_slice::<Held>(&bytes).ok()).map(|held| held.pid)
+     } else { None };
+     LockError::Busy { pid, path: path.to_path_buf() }
+ }
+@@ -263,8 +282,8 @@ impl Drop for Lock {
+         // Only the lock this process made is removed; a replaced lock belongs to another writer.
+         if self.retire_marker
+             && std::fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+-            && let Ok(text) = std::fs::read_to_string(&self.path)
+-            && let Ok(found) = serde_json::from_str::<OwnerRecord>(&text)
++            && let Ok(bytes) = read_owner_bytes(&self.path)
++            && let Ok(found) = serde_json::from_slice::<OwnerRecord>(&bytes)
+             && found.pid == self.held.pid
+             && found.started_unix_nanos == self.held.started_unix_nanos
+             && found.guard_token.as_deref() == Some(self.token.as_str())
+@@ -354,6 +373,20 @@ mod tests {
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn panel_delivery_acquisition_caps_an_existing_guard_before_decoding_its_contents() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let guard = git.private("lock").unwrap().join("writer.guard");
++        let mut bytes = vec![b'a'; 4096];
++        bytes.push(0xff);
++        std::fs::write(&guard, &bytes).unwrap();
++        let result = Lock::acquire(&git);
++        assert!(result.unwrap_err().to_string().contains("size limit"));
++        assert_eq!(std::fs::read(guard).unwrap(), bytes);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn recovery_never_reclaims_a_legacy_lock_without_kernel_ownership_evidence() {
+         let root = super::super::test_support::scratch_repo();
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 291bec9..3f78e83 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -20,6 +20,7 @@ mod panel_definition;
+ mod panel_delivery;
+ mod panel_editor;
+ mod panel_goal;
++mod panel_history_change;
+ mod panel_preview;
+ mod panel_third;
+ pub mod store;
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 3087523..91e0dde 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1,6 +1,6 @@
+ //! Local snapshots and native actions for the existing Tickets view.
+ 
+-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}};
++use std::{collections::{BTreeMap, BTreeSet, VecDeque}, path::{Path, PathBuf}, sync::{Arc, Weak}};
+ 
+ use serde::Serialize;
+ 
+@@ -10,11 +10,17 @@ use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git:
+ use super::panel_compare::{Branch, Comparison, contributions};
+ use super::panel_definition::{self, Request as DefinitionRequest};
+ use super::panel_goal;
++use super::panel_history_change as delivery_change;
+ use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+ pub use super::panel_goal::{GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, read_goal_history};
++pub use super::panel_history_change::{
++    DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
++    DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
++    DeliveryParent, DeliveryPathChange, DeliveryVersion,
++};
+ 
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -264,12 +270,152 @@ pub struct Panel {
+     pending_goal_confirmation: Option<panel_goal::Request>,
+     goal_review: Option<panel_goal::Review>,
+     uncertain_goals: BTreeSet<String>,
++    delivery_change_flight: Weak<()>,
++    pending_delivery_preview: Option<delivery_change::Request>,
++    delivery_change_review: Option<delivery_change::Review>,
++    pending_delivery_confirmation: Option<delivery_change::Request>,
++    uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
+ }
+ 
+ // Do not evict a request that may be redelivered with the same checkout context.
+ const MAX_DEFINITION_REQUESTS: usize = 512;
+ 
+ impl Panel {
++    /// A signed-in read-only review of an exact receipt in the displayed history.
++    /// Target, tip and item are taken from that history, never from a free-form revision.
++    pub fn begin_delivery_change_preview(
++        &mut self, host: &Host, context: &str, generation: &str, commit: &str, receipt_path: &str,
++        operation: DeliveryChange,
++    ) -> Result<DeliveryChangePreviewJob, DeliveryChangeOutcome> {
++        use delivery_change::refused;
++        let actor = panel_definition::actor(host).map_err(|_| refused("sign in to review or confirm a delivery change"))?;
++        let history = self.delivery_history(context, generation).ok_or(DeliveryChangeOutcome::Stale)?;
++        let receipt = history_receipt(history, commit, receipt_path)
++            .ok_or_else(|| refused("choose a verified receipt in the displayed local history"))?;
++        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
++        if self.uncertain_delivery_targets.contains(&(git.root().to_owned(), history.request.target.clone())) {
++            return Err(refused("a delivery change may have been recorded; inspect the local branch before trying again in a new session"));
++        }
++        if self.delivery_change_flight.upgrade().is_some() {
++            return Err(refused("a delivery change preview or confirmation is already running"));
++        }
++        let request = delivery_change::Request {
++            id: format::new_id(), context: context.into(), generation: generation.into(), actor: actor.into(),
++            item: history.request.item.clone(), target: history.request.target.clone(), tip: history.request.tip.clone(),
++            commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
++            receipt_parent: receipt.target.clone(), receipt_undone: receipt.undone, operation,
++        };
++        let flight = Arc::new(());
++        self.delivery_change_flight = Arc::downgrade(&flight);
++        self.delivery_change_review = None;
++        self.pending_delivery_preview = Some(request.clone());
++        Ok(DeliveryChangePreviewJob { git, request, flight })
++    }
++
++    pub fn complete_delivery_change_preview(
++        &mut self, host: &Host, completion: DeliveryChangePreviewCompletion,
++    ) -> Result<DeliveryChangePreview, DeliveryChangeOutcome> {
++        if self.pending_delivery_preview.as_ref() != Some(&completion.request) {
++            return Err(DeliveryChangeOutcome::Stale);
++        }
++        self.pending_delivery_preview = None;
++        self.delivery_change_live(host, &completion.request)?;
++        let review = completion.result?;
++        let view = review.view.clone();
++        self.delivery_change_review = Some(review);
++        Ok(view)
++    }
++
++    /// Explicit affirmative action. The single-use review is consumed before
++    /// dispatch, and there is no path from the worker to a writeable ref.
++    pub fn begin_delivery_change_confirmation(
++        &mut self, host: &Host, context: &str, review_id: &str, mainline: Option<u32>, exclusive_access: bool,
++    ) -> Result<DeliveryChangeConfirmJob, DeliveryChangeOutcome> {
++        use delivery_change::refused;
++        let review = self.delivery_change_review.as_ref().filter(|review| {
++            review.view.id == review_id && review.view.request.context == context
++        }).ok_or(DeliveryChangeOutcome::Stale)?;
++        if let Err(error) = self.delivery_change_live(host, &review.view.request) {
++            self.delivery_change_review = None;
++            return Err(error);
++        }
++        if !exclusive_access {
++            return Err(refused("confirm exclusive editing access to the local repository"));
++        }
++        match (&review.view.request.operation, review.view.parents.len(), mainline) {
++            (DeliveryChange::Undo, 2, Some(1)) | (DeliveryChange::Undo, 1, None) | (DeliveryChange::Restore { .. }, _, None) => {}
++            (DeliveryChange::Undo, 2, _) => return Err(refused("explicitly choose parent 1, the delivery target parent")),
++            _ => return Err(refused("this operation does not accept a merge mainline")),
++        }
++        if self.delivery_change_flight.upgrade().is_some() {
++            return Err(refused("a delivery change preview or confirmation is already running"));
++        }
++        let git = self.store.as_ref().ok_or_else(|| refused("the local project is unavailable"))?.git().clone();
++        let review = self.delivery_change_review.take().expect("matched native delivery review");
++        let flight = Arc::new(());
++        self.delivery_change_flight = Arc::downgrade(&flight);
++        self.pending_delivery_confirmation = Some(review.view.request.clone());
++        Ok(DeliveryChangeConfirmJob { git, review, mainline, flight })
++    }
++
++    /// Call on the native owner after observing the live checkout and account.
++    /// A confirmation is consumed whether publication succeeds, fails or is uncertain.
++    pub fn complete_delivery_change_confirmation(
++        &mut self, host: &Host, completion: DeliveryChangeConfirmCompletion,
++    ) -> DeliveryChangeOutcome {
++        if self.pending_delivery_confirmation.as_ref() != Some(&completion.request) {
++            return DeliveryChangeOutcome::Stale;
++        }
++        self.pending_delivery_confirmation = None;
++        if let Err(outcome) = self.delivery_change_live(host, &completion.request) {
++            return outcome;
++        }
++        let Some(store) = &self.store else { return delivery_change::refused("the local project is unavailable") };
++        let result = match completion.result {
++            Ok(prepared) => delivery_change::publish(store.git(), prepared),
++            Err(outcome) => outcome,
++        };
++        if matches!(result, DeliveryChangeOutcome::Uncertain { .. }) {
++            self.uncertain_delivery_targets.insert((store.git().root().to_owned(), completion.request.target));
++        }
++        result
++    }
++
++    /// Revocation does not stop a worker already preparing unreachable objects.
++    /// Its flight remains occupied until the worker and its completion are dropped.
++    pub fn cancel_delivery_change(&mut self, context: &str) -> bool {
++        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.clear_delivery_change()
++    }
++
++    fn clear_delivery_change(&mut self) -> bool {
++        let preview = self.pending_delivery_preview.take().is_some();
++        let review = self.delivery_change_review.take().is_some();
++        let confirmation = self.pending_delivery_confirmation.take().is_some();
++        preview || review || confirmation
++    }
++
++    fn delivery_history(&self, context: &str, generation: &str) -> Option<&HistoryView> {
++        let view = self.snapshot.as_ref().filter(|view| view.context == context && view.comparison.is_none())?;
++        let history = view.history.as_ref().filter(|history| history.request.generation == generation)?;
++        view.detail.as_ref().filter(|detail| detail.id == history.request.item)?;
++        Some(history)
++    }
++
++    fn delivery_change_live(&self, host: &Host, request: &delivery_change::Request) -> Result<(), DeliveryChangeOutcome> {
++        if !panel_definition::actor(host).is_ok_and(|actor| actor == request.actor) {
++            return Err(delivery_change::refused("the signed-in account changed; start a new delivery review"));
++        }
++        if !self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
++            history.request.item == request.item && history.request.target == request.target && history.request.tip == request.tip
++                && history_receipt(history, &request.commit, &request.receipt_path).is_some_and(|receipt| {
++                    receipt.target == request.receipt_parent && receipt.undone == request.receipt_undone
++                })
++        }) {
++            return Err(DeliveryChangeOutcome::Stale);
++        }
++        Ok(())
++    }
++
+     /// Native signed-in Tickets only. Admit the selected goal's exact local tip
+     /// from this checkout's snapshot. The detached job cannot publish.
+     pub fn begin_goal_review(&mut self, host: &Host, context: &str, item: &str, tip: &str) -> Result<GoalReviewJob, String> {
+@@ -415,7 +561,9 @@ impl Panel {
+         let request = HistoryTargetsRequest { context: context.into(), generation: self.history_generation.to_string(), item: item.into() };
+         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
+         view.history = None;
+-        Ok(HistoryTargetsJob { git: git.clone(), request })
++        let job = HistoryTargetsJob { git: git.clone(), request };
++        self.clear_delivery_change();
++        Ok(job)
+     }
+ 
+     /// Observe the live checkout before accepting picker or scan results.
+@@ -448,7 +596,9 @@ impl Panel {
+             target: pin.reference.clone(), tip: pin.tip.clone(),
+         };
+         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
+-        Ok(HistoryJob { git: git.clone(), request })
++        let job = HistoryJob { git: git.clone(), request };
++        self.clear_delivery_change();
++        Ok(job)
+     }
+ 
+     /// The caller observes the live checkout immediately before delivery. This
+@@ -475,7 +625,7 @@ impl Panel {
+         if let Some(detail) = view.detail.as_mut() {
+             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
+         }
+-        closed
++        self.clear_delivery_change() || closed
+     }
+ 
+     /// Create a private writable copy of one pinned stage for the native editor.
+@@ -560,6 +710,7 @@ impl Panel {
+         let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.clear_delivery_change();
+         Ok(())
+     }
+ 
+@@ -582,6 +733,7 @@ impl Panel {
+             .map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.clear_delivery_change();
+         Ok(())
+     }
+ 
+@@ -811,6 +963,7 @@ impl Panel {
+         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+         view.history = None;
+         self.clear_goal_review();
++        self.clear_delivery_change();
+         true
+     }
+ 
+@@ -871,10 +1024,12 @@ impl Panel {
+         view.detail = None;
+         view.history = None;
+         self.clear_goal_review();
++        self.clear_delivery_change();
+         true
+     }
+ 
+     fn read(&mut self, id: Option<&str>) {
++        self.clear_delivery_change();
+         self.store = None;
+         self.discovered.clear();
+         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
+@@ -926,6 +1081,11 @@ impl Drop for Panel {
+     }
+ }
+ 
++fn history_receipt<'a>(history: &'a HistoryView, commit: &str, path: &str) -> Option<&'a HistoryReceipt> {
++    let HistoryState::Receipts { receipts } = &history.state else { return None };
++    receipts.iter().find(|receipt| receipt.commit == commit && receipt.path == path)
++}
++
+ fn comparison_authorized(host: &Host) -> Result<(), String> {
+     comparison_account(host).map(|_| ())
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+new file mode 100644
+index 0000000..966ce56
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -0,0 +1,901 @@
++//! Receipt-bound Tickets writes. Workers can prepare objects, not publish refs.
++
++use std::{
++    ffi::OsStr,
++    path::PathBuf,
++    process::{Command, Output},
++    sync::Arc,
++    time::{Duration, Instant},
++};
++
++use serde::{Deserialize, Serialize};
++
++use super::{
++    Git, Lock, action, deliver, format,
++    git::{DefinitionRefError, GitError, RefUpdate},
++    git_history_process::capture_history_output,
++    panel_definition,
++};
++
++#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
++#[serde(tag = "operation", rename_all = "snake_case")]
++pub enum DeliveryChange {
++    Undo,
++    Restore {
++        version: DeliveryVersion,
++        path: String,
++    },
++}
++
++#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum DeliveryVersion {
++    Delivery,
++    TargetParent,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub(super) struct Request {
++    #[serde(skip)]
++    pub id: String,
++    pub context: String,
++    pub generation: String,
++    pub item: String,
++    pub target: String,
++    pub tip: String,
++    pub commit: String,
++    pub receipt_path: String,
++    #[serde(skip)]
++    pub receipt_parent: String,
++    #[serde(skip)]
++    pub receipt_undone: bool,
++    pub actor: String,
++    #[serde(flatten)]
++    pub operation: DeliveryChange,
++}
++
++#[derive(Clone, Debug, Serialize)]
++pub struct DeliveryParent {
++    pub number: u32,
++    pub commit: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct DeliveryFile {
++    pub mode: String,
++    pub object: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct DeliveryPathChange {
++    pub path: String,
++    pub before: Option<DeliveryFile>,
++    pub after: Option<DeliveryFile>,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliveryChangePreview {
++    pub id: String,
++    #[serde(flatten)]
++    pub(super) request: Request,
++    pub parents: Vec<DeliveryParent>,
++    pub paths: Vec<DeliveryPathChange>,
++    pub source_commit: Option<String>,
++    pub checkout_ref: Option<String>,
++    pub checkout_tip: String,
++}
++
++#[derive(Clone, Debug, Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum DeliveryChangeOutcome {
++    Recorded {
++        target: String,
++        commit: String,
++    },
++    NoChange,
++    Conflict {
++        paths: Vec<String>,
++    },
++    Stale,
++    Limited,
++    Refused {
++        error: String,
++    },
++    /// Never retry this automatically: only the caller can inspect the live ref.
++    Uncertain {
++        target: String,
++        commit: String,
++        error: String,
++    },
++}
++
++pub(super) fn refused(error: impl Into<String>) -> DeliveryChangeOutcome {
++    DeliveryChangeOutcome::Refused {
++        error: error.into(),
++    }
++}
++
++fn invalid(message: impl Into<String>) -> GitError {
++    GitError::Repository(message.into())
++}
++
++impl From<GitError> for DeliveryChangeOutcome {
++    fn from(error: GitError) -> Self {
++        match error {
++            GitError::ReadLimited => Self::Limited,
++            _ => refused(error.to_string()),
++        }
++    }
++}
++
++pub struct DeliveryChangePreviewJob {
++    pub(super) git: Git,
++    pub(super) request: Request,
++    pub(super) flight: Arc<()>,
++}
++
++pub struct DeliveryChangePreviewCompletion {
++    pub(super) request: Request,
++    pub(super) result: Result<Review, DeliveryChangeOutcome>,
++    pub(super) _flight: Arc<()>,
++}
++
++pub(super) struct Review {
++    pub view: DeliveryChangePreview,
++}
++
++impl DeliveryChangePreviewJob {
++    pub fn run(self) -> DeliveryChangePreviewCompletion {
++        let result = preview(&self.git, &self.request);
++        DeliveryChangePreviewCompletion {
++            request: self.request,
++            result,
++            _flight: self.flight,
++        }
++    }
++
++    pub fn unavailable(self) -> DeliveryChangePreviewCompletion {
++        DeliveryChangePreviewCompletion {
++            request: self.request,
++            result: Err(refused("the delivery preview worker is unavailable")),
++            _flight: self.flight,
++        }
++    }
++}
++
++pub struct DeliveryChangeConfirmJob {
++    pub(super) git: Git,
++    pub(super) review: Review,
++    pub(super) mainline: Option<u32>,
++    pub(super) flight: Arc<()>,
++}
++
++pub struct DeliveryChangeConfirmCompletion {
++    pub(super) request: Request,
++    pub(super) result: Result<Prepared, DeliveryChangeOutcome>,
++    pub(super) _flight: Arc<()>,
++}
++
++pub(super) struct Prepared {
++    review: Review,
++    commit: Option<String>,
++}
++
++impl DeliveryChangeConfirmJob {
++    pub fn run(self) -> DeliveryChangeConfirmCompletion {
++        let request = self.review.view.request.clone();
++        let result = prepare(&self.git, self.review, self.mainline);
++        DeliveryChangeConfirmCompletion {
++            request,
++            result,
++            _flight: self.flight,
++        }
++    }
++
++    pub fn unavailable(self) -> DeliveryChangeConfirmCompletion {
++        DeliveryChangeConfirmCompletion {
++            request: self.review.view.request,
++            result: Err(refused("the delivery confirmation worker is unavailable")),
++            _flight: self.flight,
++        }
++    }
++}
++
++fn checkout(git: &Git) -> Result<(Option<String>, String), GitError> {
++    let output = git.output(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
++    let reference = match output.status.code() {
++        Some(0) => {
++            let reference = std::str::from_utf8(&output.stdout)
++                .map_err(|_| invalid("invalid checkout ref"))?
++                .trim_end();
++            let resolved = git.text(&["symbolic-ref", "--quiet", "HEAD"])?;
++            if !reference.starts_with("refs/heads/") || resolved != reference {
++                return Err(invalid("the active checkout points to a symbolic alias"));
++            }
++            Some(reference.to_owned())
++        }
++        Some(1) if output.stderr.is_empty() => None,
++        _ => return Err(invalid("could not inspect the active checkout ref")),
++    };
++    Ok((reference, git.resolve("HEAD^{commit}")?))
++}
++
++fn direct(git: &Git, target: &str, tip: &str) -> Result<bool, GitError> {
++    Ok(git
++        .direct_history_branches(target)?
++        .iter()
++        .any(|(name, oid)| name == target && oid == tip))
++}
++
++fn unchanged(git: &Git, view: &DeliveryChangePreview) -> Result<bool, GitError> {
++    Ok(git.live_location_matches()?
++        && direct(git, &view.request.target, &view.request.tip)?
++        && checkout(git)? == (view.checkout_ref.clone(), view.checkout_tip.clone()))
++}
++
++fn require_unchecked(git: &Git, target: &str) -> Result<(), GitError> {
++    let listing = git.output(&["worktree", "list", "--porcelain"])?;
++    // Porcelain C-quotes paths containing unusual bytes. Branch records
++    // contain neither spaces nor newlines and name the resolved checkout ref.
++    if !listing.status.success() || !listing.stderr.is_empty() {
++        return Err(invalid(
++            "could not verify local worktree ownership of the delivery target",
++        ));
++    }
++    if listing.stdout.split(|&byte| byte == b'\n').any(|line| {
++        let line = line.strip_suffix(b"\r").unwrap_or(line);
++        line.strip_prefix(b"branch ")
++            .is_some_and(|name| name.eq_ignore_ascii_case(target.as_bytes()))
++    }) {
++        return Err(invalid(
++            "the delivery target is checked out; switch off it before confirming",
++        ));
++    }
++    Ok(())
++}
++
++fn preview(git: &Git, request: &Request) -> Result<Review, DeliveryChangeOutcome> {
++    use DeliveryChangeOutcome::{NoChange, Stale};
++    let read = git.bounded_history(false);
++    if !read.live_location_matches()? || !direct(&read, &request.target, &request.tip)? {
++        return Err(Stale);
++    }
++    let (checkout_ref, checkout_tip) = checkout(&read)?;
++    // The native history generation already verified this receipt at this
++    // exact immutable tip. Do not replay historical text merges in a preview:
++    // history's verifier may need external scratch, while preview must not.
++    if matches!(request.operation, DeliveryChange::Undo) && request.receipt_undone {
++        return Err(NoChange);
++    }
++    let revisions = read.parents(&request.commit)?;
++    let ([parent] | [parent, _]) = revisions.as_slice() else {
++        return Err(refused(
++            "the verified delivery does not have a supported parent list",
++        ));
++    };
++    if parent != &request.receipt_parent {
++        return Err(Stale);
++    }
++    let inverse = delta(&read, &request.commit, parent)?;
++    let (paths, source_commit) = match &request.operation {
++        DeliveryChange::Undo => {
++            for entry in &inverse {
++                safe_regular_change(entry)?;
++                regular_file(&read, &request.tip, &entry.path)?;
++            }
++            (inverse, None)
++        }
++        DeliveryChange::Restore { version, path } => {
++            safe_path(path)?;
++            if !inverse.iter().any(|entry| &entry.path == path) {
++                return Err(refused("choose a file changed by this delivery"));
++            }
++            let source = match version {
++                DeliveryVersion::Delivery => &request.commit,
++                DeliveryVersion::TargetParent => parent,
++            };
++            let after = regular_file(&read, source, path)?
++                .ok_or_else(|| refused("the chosen version does not contain this regular file"))?;
++            let before = regular_file(&read, &request.tip, path)?;
++            (
++                vec![DeliveryPathChange {
++                    path: path.clone(),
++                    before,
++                    after: Some(after),
++                }],
++                Some(source.clone()),
++            )
++        }
++    };
++    let view = DeliveryChangePreview {
++        id: request.id.clone(),
++        request: request.clone(),
++        parents: revisions
++            .into_iter()
++            .enumerate()
++            .map(|(index, commit)| DeliveryParent {
++                number: index as u32 + 1,
++                commit,
++            })
++            .collect(),
++        paths,
++        source_commit,
++        checkout_ref,
++        checkout_tip,
++    };
++    if !unchanged(&read, &view)? {
++        return Err(Stale);
++    }
++    // History can always be read while checked out; a write review cannot.
++    require_unchecked(&read, &request.target)?;
++    Ok(Review { view })
++}
++
++fn safe_path(path: &str) -> Result<(), GitError> {
++    let valid = path.len() <= 1024
++        && path.split('/').count() <= 32
++        && path.split('/').all(|component| {
++            let leaf = component
++                .split('.')
++                .next()
++                .unwrap_or_default()
++                .to_ascii_uppercase();
++            !component.is_empty()
++                && !matches!(component, "." | "..")
++                && !component.eq_ignore_ascii_case(".git")
++                && !component.eq_ignore_ascii_case("git~1")
++                && !component.ends_with(['.', ' '])
++                && !matches!(leaf.as_str(), "CON" | "PRN" | "AUX" | "NUL")
++                && !["COM", "LPT"].iter().any(|prefix| {
++                    leaf.strip_prefix(prefix).is_some_and(|tail| {
++                        matches!(
++                            tail,
++                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
++                        )
++                    })
++                })
++                && !component
++                    .chars()
++                    .any(|c| c.is_control() || "\\:<>\"|?*".contains(c))
++        });
++    if !valid {
++        return Err(invalid(
++            "the selected path is not a supported literal file path",
++        ));
++    }
++    Ok(())
++}
++
++fn is_regular(file: &DeliveryFile) -> bool {
++    matches!(file.mode.as_str(), "100644" | "100755")
++}
++
++fn safe_regular_change(entry: &DeliveryPathChange) -> Result<(), GitError> {
++    safe_path(&entry.path)?;
++    if !entry.before.iter().chain(&entry.after).all(is_regular) {
++        return Err(invalid(format!("`{}` is not a regular file", entry.path)));
++    }
++    Ok(())
++}
++
++fn regular_file(git: &Git, commit: &str, path: &str) -> Result<Option<DeliveryFile>, GitError> {
++    for (end, _) in path.match_indices('/') {
++        if git
++            .tree_entry(commit, &path[..end])?
++            .is_some_and(|(mode, _)| mode != "040000")
++        {
++            return Err(invalid(format!(
++                "`{path}` crosses a non-directory path in the selected tree"
++            )));
++        }
++    }
++    match git.tree_entry(commit, path)? {
++        Some((mode, object)) if matches!(mode.as_str(), "100644" | "100755") => {
++            Ok(Some(DeliveryFile { mode, object }))
++        }
++        None => Ok(None),
++        _ => Err(invalid(format!(
++            "`{path}` is not a regular file in the selected tree"
++        ))),
++    }
++}
++
++fn delta(git: &Git, from: &str, to: &str) -> Result<Vec<DeliveryPathChange>, GitError> {
++    let args = [
++        "diff-tree",
++        "--no-commit-id",
++        "-r",
++        "-z",
++        "--raw",
++        "--no-abbrev",
++        "--no-renames",
++        from,
++        to,
++    ];
++    let output = git.output(&args)?;
++    let malformed = || invalid("could not read the exact Git tree delta");
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(invalid(format!(
++            "could not read the exact Git tree delta: {}",
++            String::from_utf8_lossy(&output.stderr).trim()
++        )));
++    }
++    let text = std::str::from_utf8(&output.stdout).map_err(|_| malformed())?;
++    if !text.is_empty() && !text.ends_with('\0') {
++        return Err(malformed());
++    }
++    let mut fields = text.split_terminator('\0');
++    let mut paths = Vec::new();
++    while let Some(header) = fields.next() {
++        if paths.len() == 256 {
++            return Err(GitError::ReadLimited);
++        }
++        let path = fields.next().ok_or_else(malformed)?;
++        let mut meta = header
++            .strip_prefix(':')
++            .ok_or_else(malformed)?
++            .split_ascii_whitespace();
++        let [
++            Some(old_mode),
++            Some(new_mode),
++            Some(old_oid),
++            Some(new_oid),
++            Some(_),
++            None,
++        ] = std::array::from_fn(|_| meta.next())
++        else {
++            return Err(malformed());
++        };
++        let file = |mode: &str, object: &str| {
++            (mode != "000000").then(|| DeliveryFile {
++                mode: mode.into(),
++                object: object.into(),
++            })
++        };
++        paths.push(DeliveryPathChange {
++            path: path.into(),
++            before: file(old_mode, old_oid),
++            after: file(new_mode, new_oid),
++        });
++    }
++    Ok(paths)
++}
++
++fn write_admission(git: &Git, target: &str, until: Instant) -> Result<(), GitError> {
++    panel_definition::available(git).map_err(|error| invalid(error.to_string()))?;
++    action::require_no_unfinished_action_bounded(git, until).map_err(|error| match error {
++        action::ActionError::Git(error) => error,
++        other => invalid(other.to_string()),
++    })?;
++    require_unchecked(git, target)?;
++    if action::bounded_worktree_operation_owns(git, target, until)
++        .map_err(|error| invalid(error.to_string()))?
++    {
++        return Err(invalid(
++            "the delivery target belongs to an in-progress rebase or bisect",
++        ));
++    }
++    Ok(())
++}
++
++fn prepare(
++    git: &Git,
++    review: Review,
++    mainline: Option<u32>,
++) -> Result<Prepared, DeliveryChangeOutcome> {
++    use DeliveryChangeOutcome::Stale;
++    let view = &review.view;
++    let request = &view.request;
++    let until = Instant::now() + Duration::from_secs(30);
++    let read = git.bounded_reads(until, 192);
++    if !unchanged(&read, view)? {
++        return Err(Stale);
++    }
++    write_admission(&read, &request.target, until)?;
++    let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
++    if !unchanged(&read, view)? {
++        return Err(Stale);
++    }
++    if matches!(request.operation, DeliveryChange::Restore { .. })
++        && view.paths[0].before == view.paths[0].after
++    {
++        return Ok(Prepared {
++            review,
++            commit: None,
++        });
++    }
++    let scratch = PrivateGit::create(&read, until)?;
++    let message = match &request.operation {
++        DeliveryChange::Undo => {
++            scratch.checked(
++                ["checkout", "--detach", &request.tip],
++                "check out the pinned tip in the private repository",
++            )?;
++            let mut args = vec!["revert", "--no-commit", "--strategy=ort", "-Xno-renames"];
++            if mainline.is_some() {
++                args.extend(["--mainline", "1"]);
++            }
++            args.push(&request.commit);
++            let output = scratch.run(args, true)?;
++            if !output.status.success() {
++                return Err(scratch.revert_error(&output)?);
++            }
++            format!(
++                "Work Items: undo delivery {}\n\nWork-Items-Reverts: {}\n",
++                request.commit, request.commit
++            )
++        }
++        DeliveryChange::Restore { .. } => {
++            let change = &view.paths[0];
++            let file = change
++                .after
++                .as_ref()
++                .expect("review pins a regular source file");
++            let base_tree = read.commit_tree(&request.tip)?;
++            scratch.checked(
++                ["read-tree", &base_tree],
++                "read the target tree into the private index",
++            )?;
++            let entry = format!("{},{},{}", file.mode, file.object, change.path);
++            scratch.checked(
++                ["update-index", "--add", "--cacheinfo", &entry],
++                "copy the pinned file entry into the private index",
++            )?;
++            format!(
++                "Work Items: restore one file from {}\n",
++                view.source_commit
++                    .as_deref()
++                    .expect("restore pins a source")
++            )
++        }
++    };
++    let tree = scratch.checked(["write-tree"], "write the prepared tree")?;
++    if read.commit_tree(&request.tip)? == tree {
++        return Ok(Prepared {
++            review,
++            commit: None,
++        });
++    }
++    // No ref is written by commit-tree. Disable configured signing programs.
++    // Publication is a different owner-only phase.
++    let commit = read.text(&[
++        "commit-tree",
++        &tree,
++        "-p",
++        &request.tip,
++        "--no-gpg-sign",
++        "-m",
++        &message,
++    ])?;
++    if read.parents(&commit)? != [request.tip.clone()] || read.commit_tree(&commit)? != tree {
++        return Err(refused("could not verify the prepared delivery change"));
++    }
++    match &request.operation {
++        DeliveryChange::Restore { .. } if delta(&read, &request.tip, &commit)? == view.paths => {}
++        DeliveryChange::Undo
++            if deliver::has_inverse_delta(&read, &commit, &request.commit).map_err(
++                |error| match error {
++                    deliver::DeliveryError::Git(error) => DeliveryChangeOutcome::from(error),
++                    _ => refused(error.to_string()),
++                },
++            )? => {}
++        _ => {
++            return Err(refused(
++                "the prepared commit did not exactly match the reviewed change",
++            ));
++        }
++    }
++    Ok(Prepared {
++        review,
++        commit: Some(commit),
++    })
++}
++
++/// A detached checkout with completely independent Git config/index/worktree
++/// registration. A linked revert worktree would inherit merge/filter config
++/// and local attributes; do not use one for untrusted repository content.
++struct PrivateGit {
++    path: PathBuf,
++    objects: PathBuf,
++    until: Instant,
++}
++
++impl PrivateGit {
++    fn create(git: &Git, until: Instant) -> Result<Self, GitError> {
++        let temp = std::env::temp_dir().canonicalize().map_err(scratch_io)?;
++        let common = git
++            .root()
++            .join(git.text(&["rev-parse", "--git-common-dir"])?)
++            .canonicalize()
++            .map_err(scratch_io)?;
++        let objects = git
++            .root()
++            .join(git.text(&["rev-parse", "--git-path", "objects"])?)
++            .canonicalize()
++            .map_err(scratch_io)?;
++        if temp.starts_with(git.root())
++            || temp.starts_with(git.git_dir())
++            || temp.starts_with(&common)
++            || temp.starts_with(&objects)
++        {
++            return Err(invalid(
++                "preparing a delivery change requires a temporary directory outside the repository",
++            ));
++        }
++        let object_format = git.text(&["rev-parse", "--show-object-format"])?;
++        let format = match object_format.as_str() {
++            "sha1" => "--object-format=sha1",
++            "sha256" => "--object-format=sha256",
++            _ => return Err(invalid("unsupported Git object format")),
++        };
++        let path = temp.join(format!("intcad-delivery-{}", format::new_id()));
++        let mut builder = std::fs::DirBuilder::new();
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::DirBuilderExt;
++            builder.mode(0o700);
++        }
++        builder.create(&path).map_err(scratch_io)?;
++        let scratch = Self {
++            path,
++            objects,
++            until,
++        };
++        if !scratch
++            .run(["init", "--quiet", "--template=", format], false)?
++            .status
++            .success()
++        {
++            return Err(invalid(
++                "could not initialize the private delivery repository",
++            ));
++        }
++        Ok(scratch)
++    }
++
++    fn run<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
++        &self,
++        args: I,
++        shared_objects: bool,
++    ) -> Result<Output, GitError> {
++        let mut git = Command::new("git");
++        // In particular, ignore injected config, templates, alternate object
++        // paths and tracing destinations. Never consult system/global config.
++        for (name, _) in std::env::vars_os() {
++            if name
++                .to_string_lossy()
++                .to_ascii_uppercase()
++                .starts_with("GIT_")
++            {
++                git.env_remove(name);
++            }
++        }
++        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
++        git.current_dir(&self.path)
++            .env("GIT_CONFIG_NOSYSTEM", "1")
++            .env("GIT_CONFIG_GLOBAL", null)
++            .env("GIT_ATTR_NOSYSTEM", "1")
++            .env("GIT_ALLOW_PROTOCOL", "")
++            .env("GIT_TERMINAL_PROMPT", "0")
++            .env("GIT_NO_LAZY_FETCH", "1")
++            .env("GIT_AUTHOR_NAME", "IntCAD")
++            .env("GIT_AUTHOR_EMAIL", "intcad@localhost")
++            .env("GIT_COMMITTER_NAME", "IntCAD")
++            .env("GIT_COMMITTER_EMAIL", "intcad@localhost")
++            .env("LC_ALL", "C")
++            .args([
++                "--no-pager",
++                "--no-replace-objects",
++                "-c",
++                "core.quotepath=true",
++                "-c",
++                "core.protectNTFS=true",
++                "-c",
++                "core.protectHFS=true",
++                "-c",
++                "core.attributesFile=",
++                "-c",
++                "gc.auto=0",
++                "-c",
++                "maintenance.auto=false",
++                "-c",
++                "rerere.enabled=false",
++                "-c",
++                "submodule.recurse=false",
++                "-c",
++                "commit.gpgSign=false",
++            ])
++            .args(args);
++        if shared_objects {
++            git.env("GIT_OBJECT_DIRECTORY", &self.objects);
++        }
++        capture_history_output(&mut git, 256 * 1024, self.until)
++    }
++
++    fn checked<const N: usize>(
++        &self,
++        args: [&str; N],
++        operation: &str,
++    ) -> Result<String, GitError> {
++        let output = self.run(args, true)?;
++        if !output.status.success() {
++            return Err(invalid(format!(
++                "Git could not {operation}: {}",
++                String::from_utf8_lossy(&output.stderr).trim()
++            )));
++        }
++        Ok(std::str::from_utf8(&output.stdout)
++            .map_err(|_| invalid("invalid private Git output"))?
++            .trim_end()
++            .to_owned())
++    }
++
++    fn revert_error(&self, output: &Output) -> Result<DeliveryChangeOutcome, GitError> {
++        let unmerged = self.checked(
++            ["ls-files", "--unmerged", "-z"],
++            "list private revert conflicts",
++        )?;
++        let mut paths = std::collections::BTreeSet::new();
++        for row in unmerged.split_terminator('\0') {
++            let (_, path) = row
++                .split_once('\t')
++                .ok_or_else(|| invalid("invalid private Git conflict entry"))?;
++            if paths.len() == 256 {
++                return Err(GitError::ReadLimited);
++            }
++            paths.insert(path.to_owned());
++        }
++        Ok(if paths.is_empty() {
++            refused(format!(
++                "Git could not prepare a clean undo: {}",
++                String::from_utf8_lossy(&output.stderr).trim()
++            ))
++        } else {
++            DeliveryChangeOutcome::Conflict {
++                paths: paths.into_iter().collect(),
++            }
++        })
++    }
++}
++
++impl Drop for PrivateGit {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.path);
++    }
++}
++
++fn scratch_io(error: std::io::Error) -> GitError {
++    invalid(format!("could not use private delivery scratch: {error}"))
++}
++
++pub(super) fn publish(git: &Git, prepared: Prepared) -> DeliveryChangeOutcome {
++    publish_with_ack(git, prepared, |result| result).unwrap_or_else(Into::into)
++}
++
++fn publish_with_ack(
++    git: &Git,
++    prepared: Prepared,
++    receive: impl FnOnce(Result<(), DefinitionRefError>) -> Result<(), DefinitionRefError>,
++) -> Result<DeliveryChangeOutcome, GitError> {
++    use DeliveryChangeOutcome::{Recorded, Stale, Uncertain};
++    let Prepared { review, commit } = prepared;
++    let view = &review.view;
++    let request = &view.request;
++    let until = Instant::now() + Duration::from_secs(5);
++    let read = git.bounded_reads(until, 64);
++    if !unchanged(&read, view)? {
++        return Ok(Stale);
++    }
++    let _lock = Lock::acquire(&read).map_err(|error| invalid(error.to_string()))?;
++    write_admission(&read, &request.target, until)?;
++    let Some(commit) = commit else {
++        return Ok(if unchanged(&read, view)? {
++            DeliveryChangeOutcome::NoChange
++        } else {
++            Stale
++        });
++    };
++    let update = RefUpdate {
++        name: request.target.clone(),
++        new: commit.clone(),
++        old: request.tip.clone(),
++    };
++    // Other Git clients do not honor the Work Items lock. Confirmation requires
++    // exclusive repository editing access; also recheck ownership with the
++    // target and current checkout locked, immediately before the commit command.
++    let ack =
++        receive(
++            read.publish_definition_ref_bounded(&update, &view.checkout_tip, until, || {
++                if !unchanged(&read, view)? {
++                    return Err(invalid("the target or checkout changed during publication"));
++                }
++                write_admission(&read, &request.target, until)
++            }),
++        );
++    let target = update.name;
++    Ok(match ack {
++        Err(DefinitionRefError::BeforeCommit(_))
++            if unchanged(&read, view).is_ok_and(|same| !same) =>
++        {
++            Stale
++        }
++        Err(DefinitionRefError::BeforeCommit(error)) => error.into(),
++        Err(DefinitionRefError::PossiblyCommitted(error)) => Uncertain {
++            target,
++            commit,
++            error: error.to_string(),
++        },
++        Ok(()) if direct(&read, &target, &commit).unwrap_or(false) => Recorded { target, commit },
++        Ok(()) => Uncertain {
++            target,
++            commit,
++            error: "Git acknowledged publication but the exact ref could not be verified".into(),
++        },
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn panel_delivery_change_lost_ack_remains_uncertain_after_real_ref_publication() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let (checkout_ref, checkout_tip) = checkout(&git).unwrap();
++        let target = "refs/heads/history-change-test";
++        git.text(&["update-ref", target, &head]).unwrap();
++        let tree = git
++            .tree_from(
++                Some(&head),
++                &[("model.txt".into(), Some(b"prepared".to_vec()))],
++            )
++            .unwrap();
++        let commit = git
++            .definition_commit(&tree, &head, "prepared delivery change")
++            .unwrap();
++        let request = Request {
++            id: "test".into(),
++            context: "1".into(),
++            generation: "1".into(),
++            item: "item".into(),
++            target: target.into(),
++            tip: head,
++            commit: checkout_tip.clone(),
++            receipt_path: "test".into(),
++            receipt_parent: String::new(),
++            receipt_undone: false,
++            actor: "reviewer".into(),
++            operation: DeliveryChange::Undo,
++        };
++        let view = DeliveryChangePreview {
++            id: request.id.clone(),
++            request,
++            parents: vec![],
++            paths: vec![],
++            source_commit: None,
++            checkout_ref,
++            checkout_tip,
++        };
++        let prepared = Prepared {
++            review: Review { view },
++            commit: Some(commit.clone()),
++        };
++        let outcome = publish_with_ack(&git, prepared, |actual| {
++            actual.expect("real Git committed the transaction");
++            Err(DefinitionRefError::PossiblyCommitted(invalid(
++                "fixture lost the acknowledgement",
++            )))
++        })
++        .unwrap();
++        assert!(
++            matches!(outcome, DeliveryChangeOutcome::Uncertain { target: reported, commit: candidate, .. }
++            if reported == target && candidate == commit)
++        );
++        assert_eq!(git.resolve(target).unwrap(), commit);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index ab332e6..19e06d0 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1546,6 +1546,461 @@ fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json
+     serde_json::to_value(panel.snapshot().unwrap()).unwrap()["history"].clone()
+ }
+ 
++const CHANGE_TARGET: &str = "refs/heads/main";
++const CHANGE_FILE: &str = "design[1].txt";
++
++struct DeliveryChangeFixture {
++    root: PathBuf,
++    git: intcad_project::work_items::Git,
++    panel: intcad_project::work_items::panel::Panel,
++    host: Host,
++    item: String,
++    parent: String,
++    commit: String,
++    receipt: String,
++    tip: String,
++}
++
++impl DeliveryChangeFixture {
++    fn new(later: &[(&str, Option<&[u8]>)]) -> Self {
++        Self::with_model(later, b"old\n", b"delivered\n", true)
++    }
++
++    fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
++        use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
++        let (root, git, panel, item) = history_panel();
++        std::fs::write(root.join(CHANGE_FILE), old).unwrap();
++        #[cfg(unix)]
++        if executable_baseline {
++            use std::os::unix::fs::PermissionsExt;
++            std::fs::set_permissions(root.join(CHANGE_FILE), std::fs::Permissions::from_mode(0o755)).unwrap();
++        }
++        git.text(&["add", "--", CHANGE_FILE]).unwrap();
++        if executable_baseline {
++            git.text(&["update-index", "--chmod=+x", "--", CHANGE_FILE]).unwrap();
++        }
++        git.text(&["commit", "-qm", "base model"]).unwrap();
++        let parent = git.resolve(CHANGE_TARGET).unwrap();
++        let task = format!("refs/heads/task/{item}");
++        let item_path = Item::path(&item);
++        let record = git.blob(&task, &item_path).unwrap();
++        let tree = git.tree_from(Some(&parent), &[
++            (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
++        ]).unwrap();
++        let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
++        git.text(&["update-ref", &task, &source]).unwrap();
++        let review = integrate::Integration::start(&root, &task, "main").unwrap()
++            .finish_review(Some(&item), "review\n").unwrap();
++        let delivery = deliver::deliver(&root, &Confirm {
++            item: item.clone(), source, target_ref: CHANGE_TARGET.into(), target: parent.clone(),
++            candidate: review.tree, review: review.review,
++        }, "original", "approved").unwrap();
++        let comment = Item::event_path(&item, "later-decision");
++        let mut changes = vec![(comment, Some(br#"{"v":1,"type":"decision","actor":"later","text":"preserve this"}"#.to_vec()))];
++        changes.extend(later.iter().map(|(path, bytes)| (path.to_string(), bytes.map(<[u8]>::to_vec))));
++        let tree = git.tree_from(Some(&delivery.commit), &changes).unwrap();
++        git.text(&["checkout", "--detach", &parent]).unwrap();
++        let tip = git.commit_object(&tree, &[delivery.commit.clone()], "later decisions").unwrap();
++        git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++        let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
++            account: "reviewer".into(), name: "Reviewer".into(),
++        }), ..Default::default() };
++        let mut fixture = Self {
++            root, git, panel, host, item, parent, commit: delivery.commit, receipt: delivery.receipt, tip,
++        };
++        fixture.reload();
++        fixture
++    }
++
++    fn reload(&mut self) {
++        let context = self.panel.context();
++        assert!(self.panel.refresh(&context));
++        load_history_targets(&mut self.panel, &context, &self.item);
++        let job = self.panel.begin_history(&context, &self.item, CHANGE_TARGET, &self.tip).unwrap();
++        assert!(self.panel.complete_history(job.run()));
++        assert_eq!(history_state(&self.panel)["status"], "receipts");
++    }
++
++    fn preview(&mut self, operation: intcad_project::work_items::panel::DeliveryChange)
++        -> Result<intcad_project::work_items::panel::DeliveryChangePreview, intcad_project::work_items::panel::DeliveryChangeOutcome>
++    {
++        let generation = history_state(&self.panel)["generation"].as_str().unwrap().to_owned();
++        let job = self.panel.begin_delivery_change_preview(
++            &self.host, &self.panel.context(), &generation, &self.commit, &self.receipt, operation,
++        )?;
++        self.panel.complete_delivery_change_preview(&self.host, job.run())
++    }
++
++    fn confirm(&mut self, id: &str, mainline: Option<u32>, exclusive: bool)
++        -> Result<intcad_project::work_items::panel::DeliveryChangeConfirmJob, intcad_project::work_items::panel::DeliveryChangeOutcome>
++    {
++        self.panel.begin_delivery_change_confirmation(&self.host, &self.panel.context(), id, mainline, exclusive)
++    }
++}
++
++impl Drop for DeliveryChangeFixture {
++    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
++}
++
++#[test]
++fn panel_delivery_undo_previews_without_writing_and_preserves_later_decisions() {
++    use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome}};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let checkout = f.git.resolve("HEAD").unwrap();
++    let before = |f: &DeliveryChangeFixture| (
++        f.git.refs(&["refs"]).unwrap(),
++        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
++        std::fs::read(f.git.git_dir().join("index")).unwrap(),
++    );
++    let unchanged = before(&f);
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    assert_eq!(view.parents[0].number, 1);
++    assert_eq!(view.parents[0].commit, f.parent);
++    assert_eq!(view.parents[1].number, 2);
++    assert!(view.paths.iter().any(|entry| entry.path == CHANGE_FILE));
++    assert_eq!(before(&f), unchanged);
++    assert!(f.confirm(&view.id, None, true).is_err());
++    assert!(f.confirm(&view.id, Some(2), true).is_err());
++    assert!(f.confirm(&view.id, Some(1), false).is_err());
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++    assert_eq!(f.git.text(&["worktree", "list", "--porcelain"]).unwrap(), unchanged.2);
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    assert!(f.confirm(&view.id, Some(1), true).is_err());
++    assert_eq!(f.git.resolve("HEAD").unwrap(), checkout);
++    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
++    assert!(f.git.blob(&commit, &Item::event_path(&f.item, "later-decision")).unwrap().is_some());
++    f.tip = commit;
++    f.reload();
++    let row = &history_state(&f.panel)["receipts"][0];
++    assert_eq!(row["commit"], f.commit);
++    assert_eq!(row["undone"], true);
++}
++
++#[test]
++fn panel_delivery_restore_writes_one_literal_path_without_marking_undo() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[("design1.txt", Some(b"keep\n")), (CHANGE_FILE, Some(b"newer\n"))]);
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation.clone()).unwrap();
++    let shown = serde_json::to_value(&view).unwrap();
++    assert_eq!(shown["id"], view.id);
++    assert_eq!(shown["context"], f.panel.context());
++    assert_eq!(shown["target"], CHANGE_TARGET);
++    assert_eq!(shown["tip"], f.tip);
++    assert_eq!(shown["commit"], f.commit);
++    assert_eq!(shown["receiptPath"], f.receipt);
++    assert_eq!(shown["operation"], "restore");
++    assert_eq!(shown["version"], "target_parent");
++    assert_eq!(shown["sourceCommit"], f.parent);
++    assert_eq!(shown["paths"][0]["after"]["mode"], "100755");
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    assert_eq!(f.git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &f.tip, &commit]).unwrap(), CHANGE_FILE);
++    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
++    assert_eq!(f.git.blob(&commit, "design1.txt").unwrap().unwrap(), b"keep\n");
++    assert_eq!(
++        f.git.text(&["--literal-pathspecs", "ls-tree", &commit, "--", CHANGE_FILE]).unwrap(),
++        f.git.text(&["--literal-pathspecs", "ls-tree", &f.parent, "--", CHANGE_FILE]).unwrap(),
++    );
++    f.tip = commit;
++    f.reload();
++    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::NoChange));
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++    let another = f.preview(DeliveryChange::Restore {
++        version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into(),
++    }).unwrap();
++    let completion = f.confirm(&another.id, None, true).unwrap().run();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.commit]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++}
++
++#[test]
++fn panel_delivery_change_rejects_unverified_receipts_and_unsafe_restore_paths() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let nested = format!("{CHANGE_FILE}/child");
++    let mut f = DeliveryChangeFixture::new(&[(CHANGE_FILE, None), (&nested, Some(b"keep\n"))]);
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    for (commit, receipt) in [("HEAD", f.receipt.as_str()), (&f.parent, &f.receipt), (&f.commit, CHANGE_FILE)] {
++        assert!(f.panel.begin_delivery_change_preview(
++            &f.host, &context, &generation, commit, receipt, DeliveryChange::Undo,
++        ).is_err());
++    }
++    for path in [CHANGE_FILE, "design1.txt", "../elsewhere", ":(glob)*", "fake//name", ".GIT/config"] {
++        let result = f.preview(DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: path.into() });
++        assert!(matches!(result, Err(Outcome::Refused { .. })), "{path}: {result:?}");
++    }
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++    assert_eq!(f.git.blob(&f.tip, &nested).unwrap().unwrap(), b"keep\n");
++}
++
++#[test]
++fn panel_delivery_undo_reports_overlapping_edits_as_a_conflict_without_publication() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome};
++    let mut f = DeliveryChangeFixture::new(&[(CHANGE_FILE, Some(b"overlapping edit\n"))]);
++    let worktrees = f.git.text(&["worktree", "list", "--porcelain"]).unwrap();
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    assert!(matches!(&outcome, Outcome::Conflict { paths } if paths == &[CHANGE_FILE]), "{outcome:?}");
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++    assert_eq!(f.git.text(&["worktree", "list", "--porcelain"]).unwrap(), worktrees);
++}
++
++#[test]
++fn panel_delivery_restore_then_undo_accepts_only_proven_mainline_omissions() {
++    use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let original_tip = f.tip.clone();
++    let tree = f.git.tree_from(Some(&original_tip), &[(f.receipt.clone(), None)]).unwrap();
++    f.tip = f.git.commit_object(&tree, &[original_tip.clone()], &format!("Forged partial undo\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    f.reload();
++    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
++    assert_eq!(f.git.blob(&f.tip, CHANGE_FILE).unwrap().unwrap(), b"delivered\n");
++    let tree = f.git.tree_from(Some(&original_tip), &[(CHANGE_FILE.into(), Some(b"old\n".to_vec()))]).unwrap();
++    let wrong_mode = f.git.commit_object(&tree, &[original_tip.clone()], "mainline bytes, different mode").unwrap();
++    let tree = f.git.tree_from(Some(&wrong_mode), &[(f.receipt.clone(), None), (Item::path(&f.item), None)]).unwrap();
++    f.tip = f.git.commit_object(&tree, &[wrong_mode], &format!("Forged undo omitting a mode change\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    f.reload();
++    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
++    f.tip = original_tip;
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    f.reload();
++    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    f.tip = commit;
++    f.reload();
++    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], false);
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    let Outcome::Recorded { commit, .. } = outcome else { panic!("{outcome:?}") };
++    assert_eq!(f.git.blob(&commit, CHANGE_FILE).unwrap().unwrap(), b"old\n");
++    assert!(f.git.blob(&commit, &Item::event_path(&f.item, "later-decision")).unwrap().is_some());
++    assert!(!f.git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &f.tip, &commit]).unwrap().lines().any(|path| path == CHANGE_FILE));
++    f.tip = commit;
++    f.reload();
++    assert_eq!(history_state(&f.panel)["receipts"][0]["undone"], true);
++}
++
++#[test]
++fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
++    use intcad_project::work_items::Item;
++    let padding = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
++    let old = format!("old\n{padding}tail\n");
++    let delivered = format!("delivered\n{padding}tail\n");
++    let later = format!("delivered\n{padding}later\n");
++    let merged = format!("old\n{padding}later\n");
++    // Both historical sides are regular non-executable files so history must
++    // verify a text merge, not an exact inverse or mode-only change.
++    let mut f = DeliveryChangeFixture::with_model(&[(CHANGE_FILE, Some(later.as_bytes()))], old.as_bytes(), delivered.as_bytes(), false);
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (CHANGE_FILE.into(), Some(merged.into_bytes())), (f.receipt.clone(), None), (Item::path(&f.item), None),
++    ]).unwrap();
++    f.tip = f.git.commit_object(&tree, &[f.tip.clone()], &format!("text revert\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    let scratch = f.root.with_extension("preview-scratch");
++    std::fs::create_dir(&scratch).unwrap();
++    let result = Command::new(std::env::current_exe().unwrap())
++        .args(["--ignored", "--exact", "panel_delivery_text_undo_scratch_child", "--nocapture"])
++        .env("INTCAD_TEST_DELIVERY_ROOT", &f.root).env("INTCAD_TEST_DELIVERY_ITEM", &f.item)
++        .env("INTCAD_TEST_DELIVERY_TIP", &f.tip).env("INTCAD_TEST_DELIVERY_COMMIT", &f.commit)
++        .env("INTCAD_TEST_DELIVERY_RECEIPT", &f.receipt).env("INTCAD_TEST_DELIVERY_SCRATCH", &scratch)
++        .env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch)
++        .output().unwrap();
++    if scratch.is_file() { std::fs::remove_file(&scratch).unwrap(); }
++    else { let _ = std::fs::remove_dir(&scratch); }
++    assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
++}
++
++#[test]
++#[ignore = "child for panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo"]
++fn panel_delivery_text_undo_scratch_child() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryVersion, Panel};
++    let env = |key| std::env::var(format!("INTCAD_TEST_DELIVERY_{key}")).unwrap();
++    let root = PathBuf::from(env("ROOT"));
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    let context = panel.context();
++    let item = env("ITEM");
++    assert!(panel.open(&context, &item));
++    load_history_targets(&mut panel, &context, &item);
++    let job = panel.begin_history(&context, &item, CHANGE_TARGET, &env("TIP")).unwrap();
++    assert!(panel.complete_history(job.run()));
++    let history = history_state(&panel);
++    assert_eq!(history["receipts"][0]["undone"], true, "{history}");
++    let scratch = PathBuf::from(env("SCRATCH"));
++    std::fs::remove_dir(&scratch).unwrap();
++    std::fs::write(&scratch, b"scratch is unavailable").unwrap();
++    let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
++        account: "reviewer".into(), name: "Reviewer".into(),
++    }), ..Default::default() };
++    let job = panel.begin_delivery_change_preview(&host, &context, history["generation"].as_str().unwrap(),
++        &env("COMMIT"), &env("RECEIPT"),
++        DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: CHANGE_FILE.into() },
++    ).unwrap();
++    panel.complete_delivery_change_preview(&host, job.run()).unwrap();
++    assert_eq!(std::fs::read(scratch).unwrap(), b"scratch is unavailable");
++}
++
++#[test]
++fn panel_delivery_owner_refuses_a_journal_inventory_over_budget() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let journal = f.git.git_dir().join("intcad-work-items/journal");
++    std::fs::create_dir_all(&journal).unwrap();
++    for index in 0..1025 {
++        std::fs::write(journal.join(format!("{index}.unrelated")), b"").unwrap();
++    }
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    assert!(matches!(outcome, Outcome::Limited), "{outcome:?}");
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++}
++
++#[test]
++fn panel_delivery_change_refuses_late_moves_and_symbolic_targets_even_at_the_same_oid() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.commit]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.commit);
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    f.git.text(&["update-ref", "refs/heads/referent", &f.tip]).unwrap();
++    f.git.text(&["symbolic-ref", CHANGE_TARGET, "refs/heads/referent"]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++    assert_eq!(f.git.resolve("refs/heads/referent").unwrap(), f.tip);
++    assert_eq!(f.git.text(&["symbolic-ref", CHANGE_TARGET]).unwrap(), "refs/heads/referent");
++}
++
++#[test]
++fn panel_delivery_change_refuses_a_late_linked_checkout_and_cooperating_writer() {
++    use intcad_project::work_items::{Lock, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let lock = Lock::acquire(&f.git).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Refused { .. }));
++    drop(lock);
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let linked = f.root.join("linked");
++    f.git.text(&["worktree", "add", linked.to_str().unwrap(), "main"]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Refused { .. }));
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
++    let linked_git = intcad_project::work_items::Git::open(&linked).unwrap();
++    f.git.text(&["symbolic-ref", "refs/heads/alias-to-main", CHANGE_TARGET]).unwrap();
++    linked_git.text(&["symbolic-ref", "--no-recurse", "HEAD", "refs/heads/alias-to-main"]).unwrap();
++    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
++}
++
++#[test]
++fn panel_delivery_change_refuses_a_target_owned_by_a_detached_rebase() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let view = f.preview(DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() }).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let linked = f.root.join("linked");
++    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.tip]).unwrap();
++    let linked_git = intcad_project::work_items::Git::open(&linked).unwrap();
++    let rebase = linked_git.git_dir().join("rebase-merge");
++    std::fs::create_dir(&rebase).unwrap();
++    std::fs::write(rebase.join("head-name"), format!("{CHANGE_TARGET}\n")).unwrap();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    assert!(matches!(&outcome, Outcome::Refused { error } if error.contains("in-progress rebase")), "{outcome:?}");
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++}
++
++#[test]
++fn panel_delivery_change_discards_late_account_and_selection_and_keeps_one_worker() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    let restore = || DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let mut different = f.host.clone();
++    different.account.as_mut().unwrap().account = "different".into();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&different, completion), Outcome::Refused { .. }));
++    assert!(f.confirm(&view.id, None, true).is_err());
++    let view = f.preview(restore()).unwrap();
++    let job = f.confirm(&view.id, None, true).unwrap();
++    assert!(f.panel.cancel_delivery_change(&f.panel.context()));
++    assert!(matches!(f.preview(restore()), Err(Outcome::Refused { .. })));
++    let completion = job.run();
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++    let view = f.preview(restore()).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    f.panel.observe(None);
++    assert!(matches!(f.panel.complete_delivery_change_confirmation(&f.host, completion), Outcome::Stale));
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++}
++
++#[test]
++fn panel_delivery_restore_refuses_a_symlink_at_the_exact_selected_path() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};
++    let mut f = DeliveryChangeFixture::new(&[]);
++    // Synthesize the symlink directly in the object database, even on
++    // platforms where creating a working-tree symlink requires privileges.
++    let index = "GIT_INDEX_FILE";
++    let path = f.root.join("fixture.index");
++    let git = |args: &[&str]| {
++        let output = std::process::Command::new("git").args(args).current_dir(&f.root).env(index, &path).output().unwrap();
++        assert!(output.status.success(), "{output:?}");
++        String::from_utf8(output.stdout).unwrap().trim().to_owned()
++    };
++    let link = f.git.write_blob(b"outside").unwrap();
++    git(&["read-tree", &f.tip]);
++    git(&["update-index", "--add", "--cacheinfo", &format!("120000,{link},{CHANGE_FILE}")]);
++    let tree = git(&["write-tree"]);
++    f.tip = f.git.commit_object(&tree, &[f.tip.clone()], "symlink at target").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
++    f.reload();
++    let result = f.preview(DeliveryChange::Restore { version: DeliveryVersion::Delivery, path: CHANGE_FILE.into() });
++    assert!(matches!(result, Err(Outcome::Refused { .. })), "{result:?}");
++    assert_eq!(f.git.resolve(CHANGE_TARGET).unwrap(), f.tip);
++}
++
++#[cfg(unix)]
++#[test]
++fn panel_delivery_undo_does_not_execute_configured_drivers_or_signers() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome};
++    let mut f = DeliveryChangeFixture::new(&[(".gitattributes", Some(b"*.txt filter=probe merge=probe\n"))]);
++    let called = f.root.join("driver-called");
++    let driver = f.root.join("probe");
++    use std::os::unix::fs::PermissionsExt;
++    std::fs::write(&driver, format!("#!/bin/sh\ntouch '{}'\nexit 99\n", called.display())).unwrap();
++    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
++    let include = f.git.git_dir().join("fixture.inc");
++    std::fs::write(&include, format!("[filter \"probe\"]\n\tsmudge = '{}'\n[merge \"probe\"]\n\tdriver = '{}'\n", driver.display(), driver.display())).unwrap();
++    f.git.text(&["config", "--local", "include.path", include.to_str().unwrap()]).unwrap();
++    f.git.text(&["config", "--local", "gpg.program", driver.to_str().unwrap()]).unwrap();
++    f.git.text(&["config", "--local", "commit.gpgSign", "true"]).unwrap();
++    let review = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&review.id, Some(1), true).unwrap().run();
++    let outcome = f.panel.complete_delivery_change_confirmation(&f.host, completion);
++    assert!(matches!(outcome, Outcome::Recorded { .. }), "{outcome:?}");
++    assert!(!called.exists());
++}
++
+ #[test]
+ fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
+     let (_root, git, mut panel, item) = history_panel();
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 9627119..20ff57d 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -280,7 +280,7 @@ pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
+     goal::invalidate(&mut app.tickets);
+ }
+ 
+-/// Whether a detached Tickets goal result is ready for the native owner.
++/// Whether a detached Tickets review result is ready for the native owner.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn goal_completion_ready(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.completion_ready()
+@@ -292,7 +292,7 @@ pub fn poll_goal(app: &mut SolveApp, ctx: &egui::Context) {
+     goal::poll(app, ctx, false);
+ }
+ 
+-/// Only this post-layout WebView path may finish a live goal request.
++/// Only this post-layout WebView path may finish a live review request.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn goal_frame(app: &mut SolveApp, ctx: &egui::Context, visible: bool, inbox_settled: bool) {
+     goal::visibility(app, visible);
+@@ -1282,8 +1282,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "workItemsGoalPage": goal.page(),
+             "workItemsGoalBusy": goal.busy(),
+-            "workItemsGoal": goal.reply,
++            "workItemsGoal": goal.reply(false),
+             "workItemsGoalUncertain": goal.uncertain(&work_items),
++            "workItemsDeliveryChange": goal.reply(true),
++            "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1569,16 +1571,21 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         ctx.request_repaint();
+         return result;
+     }
++    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
++        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
++        ctx.request_repaint();
++        return result;
++    }
+     if app.tickets.work_items_goal.busy()
+         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+     {
+         answer(app, (n, ask, false));
+         ctx.request_repaint();
+-        return Err("a goal operation is still running".into());
++        return Err("a Tickets review is still running".into());
+     }
+     // Old controls have their own receipts. Do not swallow a queued write;
+-    // revoke goal authority before handling it instead.
++    // revoke review authority before handling it instead.
+     if kind.starts_with("ticket_work_items_") && kind != "ticket_work_items_refresh"
+         && action.get("context").and_then(serde_json::Value::as_str) == Some(app.tickets.work_items.context().as_str())
+     {
+@@ -2273,6 +2280,45 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
++        ("workItemsChangeUndo", "ui.work_items_change_undo"),
++        ("workItemsChangeRestore", "ui.work_items_change_restore"),
++        ("workItemsChangeClose", "ui.work_items_change_close"),
++        ("workItemsChangePreviewRestore", "ui.work_items_change_preview_restore"),
++        ("workItemsChangeConfirmUndo", "ui.work_items_change_confirm_undo"),
++        ("workItemsChangeConfirmRestore", "ui.work_items_change_confirm_restore"),
++        ("workItemsChangeUndoScope", "ui.work_items_change_undo_scope"),
++        ("workItemsChangeRestoreScope", "ui.work_items_change_restore_scope"),
++        ("workItemsChangeRestoreWriteScope", "ui.work_items_change_restore_write_scope"),
++        ("workItemsChangeVersion", "ui.work_items_change_version"),
++        ("workItemsChangeChooseVersion", "ui.work_items_change_choose_version"),
++        ("workItemsChangeDeliveryVersion", "ui.work_items_change_delivery_version"),
++        ("workItemsChangeParentVersion", "ui.work_items_change_parent_version"),
++        ("workItemsChangePath", "ui.work_items_change_path"),
++        ("workItemsChangePathTooLong", "ui.work_items_change_path_too_long"),
++        ("workItemsChangeTip", "ui.work_items_change_tip"),
++        ("workItemsChangeParents", "ui.work_items_change_parents"),
++        ("workItemsChangeParent", "ui.work_items_change_parent"),
++        ("workItemsChangeMainline", "ui.work_items_change_mainline"),
++        ("workItemsChangeChooseMainline", "ui.work_items_change_choose_mainline"),
++        ("workItemsChangeExclusive", "ui.work_items_change_exclusive"),
++        ("workItemsChangeReading", "ui.work_items_change_reading"),
++        ("workItemsChangeReady", "ui.work_items_change_ready"),
++        ("workItemsChangePreparing", "ui.work_items_change_preparing"),
++        ("workItemsChangeRecorded", "ui.work_items_change_recorded"),
++        ("workItemsChangeCommit", "ui.work_items_change_commit"),
++        ("workItemsChangeNoChange", "ui.work_items_change_no_change"),
++        ("workItemsChangeConflict", "ui.work_items_change_conflict"),
++        ("workItemsChangeStale", "ui.work_items_change_stale"),
++        ("workItemsChangeLimited", "ui.work_items_change_limited"),
++        ("workItemsChangeRefused", "ui.work_items_change_refused"),
++        ("workItemsChangeUncertain", "ui.work_items_change_uncertain"),
++        ("workItemsChangeCheckout", "ui.work_items_change_checkout"),
++        ("workItemsChangeDetached", "ui.work_items_change_detached"),
++        ("workItemsChangeCheckoutTip", "ui.work_items_change_checkout_tip"),
++        ("workItemsChangePaths", "ui.work_items_change_paths"),
++        ("workItemsChangeBefore", "ui.work_items_change_before"),
++        ("workItemsChangeAfter", "ui.work_items_change_after"),
++        ("workItemsChangeActualSource", "ui.work_items_change_actual_source"),
+         ("workItemsGoalReview", "ui.work_items_goal_review"),
+         ("workItemsGoalHeading", "ui.work_items_goal_heading"),
+         ("workItemsGoalClose", "ui.work_items_goal_close"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 52c3197..99db2ee 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -1,7 +1,9 @@
+-//! A Tickets-only owner for goal review, affirmative confirmation, and pinned history.
++//! Tickets-only review workers. Goal and delivery changes share one owner,
++//! request scope, and post-layout publication gate.
+ use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread, time::Duration};
+ 
+ use intcad_project::work_items::panel::{
++    DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
+     GoalClosure, GoalConfirmCompletion, GoalPublication, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+ };
+ use serde::Serialize;
+@@ -22,10 +24,11 @@ pub(super) struct State {
+     checkout: Option<PathBuf>,
+     worker: Option<Worker>,
+     accepted: BTreeSet<String>,
+-    pub(super) reply: Option<Reply>,
++    reply: Option<Reply>,
+     // Keep a hold even if the person leaves this checkout and returns in the
+     // same desktop session. History is read-only and never lifts the hold.
+     uncertain: BTreeMap<(PathBuf, String), Uncertain>,
++    delivery_holds: BTreeMap<(PathBuf, String), DeliveryChangeOutcome>,
+ }
+ 
+ #[derive(PartialEq, Eq)]
+@@ -59,6 +62,15 @@ impl State {
+         self.hold(item)
+     }
+ 
++    pub(super) fn reply(&self, delivery: bool) -> Option<&Reply> {
++        self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
++    }
++
++    pub(super) fn delivery_hold(&self, snapshot: &Value) -> Option<&DeliveryChangeOutcome> {
++        let target = snapshot["history"]["target"].as_str()?;
++        self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
++    }
++
+     fn hold(&self, item: &str) -> Option<&Uncertain> {
+         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
+     }
+@@ -73,6 +85,12 @@ struct Request {
+     operation: &'static str,
+ }
+ 
++impl Request {
++    fn delivery(&self) -> bool {
++        self.operation.starts_with("delivery_")
++    }
++}
++
+ #[derive(Serialize)]
+ pub(super) struct Reply {
+     #[serde(flatten)]
+@@ -88,6 +106,8 @@ enum Outcome {
+     Ready { review: GoalReviewView, stale: bool },
+     History { closures: Vec<GoalClosure> },
+     Publication { publication: GoalPublication },
++    DeliveryReady { review: DeliveryChangePreview },
++    DeliveryResult { result: DeliveryChangeOutcome },
+     Stale,
+     Failed { error: String },
+ }
+@@ -96,6 +116,8 @@ enum Completion {
+     Review(GoalReviewCompletion),
+     Confirm(GoalConfirmCompletion),
+     History(Result<Vec<GoalClosure>, String>),
++    DeliveryPreview(DeliveryChangePreviewCompletion),
++    DeliveryConfirm(DeliveryChangeConfirmCompletion),
+ }
+ 
+ struct Worker {
+@@ -106,7 +128,9 @@ struct Worker {
+ }
+ 
+ fn dismiss(state: &mut super::State) {
+-    state.work_items.cancel_goal_review(&state.work_items.context());
++    let context = state.work_items.context();
++    state.work_items.cancel_goal_review(&context);
++    state.work_items.cancel_delivery_change(&context);
+     state.work_items_goal.reply = None;
+ }
+ 
+@@ -125,6 +149,10 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
+ /// permanently revoke confirmation when Refresh observes a different pin.
+ pub(super) fn after_refresh(state: &mut super::State) {
+     let Some(reply) = &state.work_items_goal.reply else { return };
++    if reply.request.delivery() {
++        invalidate(state);
++        return;
++    }
+     if matches!(reply.outcome, Outcome::Publication { .. } | Outcome::Stale | Outcome::Failed { .. })
+         || pin_is_selected(state, &reply.request)
+     {
+@@ -241,7 +269,7 @@ fn complete(state: &mut super::State, worker: Worker) {
+     let host = live_host(state);
+     let Ok(completion) = worker.result.try_recv() else {
+         dismiss(state);
+-        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the goal worker stopped".into() } });
++        state.work_items_goal.reply = Some(Reply { request: worker.request, outcome: Outcome::Failed { error: "the Tickets worker stopped".into() } });
+         return;
+     };
+     let outcome = match completion {
+@@ -267,6 +295,19 @@ fn complete(state: &mut super::State, worker: Worker) {
+             Ok(closures) => Outcome::History { closures },
+             Err(error) => Outcome::Failed { error },
+         },
++        Completion::DeliveryPreview(result) => match state.work_items.complete_delivery_change_preview(&host, result) {
++            Ok(review) => Outcome::DeliveryReady { review },
++            Err(result) => Outcome::DeliveryResult { result },
++        },
++        Completion::DeliveryConfirm(completion) => {
++            let result = state.work_items.complete_delivery_change_confirmation(&host, completion);
++            if let DeliveryChangeOutcome::Uncertain { target, .. } = &result
++                && let Some(root) = &state.work_items_goal.checkout
++            {
++                state.work_items_goal.delivery_holds.insert((root.clone(), target.clone()), result.clone());
++            }
++            Outcome::DeliveryResult { result }
++        }
+     };
+     state.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+ }
+@@ -277,7 +318,7 @@ fn spawn(
+ ) {
+     let (send, result) = mpsc::channel();
+     let repaint = ctx.clone();
+-    let thread = thread::Builder::new().name("work-item-goal".into()).spawn(move || {
++    let thread = thread::Builder::new().name("work-item-review".into()).spawn(move || {
+         let _ = send.send(run());
+         repaint.request_repaint();
+     });
+@@ -287,7 +328,7 @@ fn spawn(
+         Ok(thread) => state.work_items_goal.worker = Some(Worker { thread, result, epoch, request }),
+         Err(_) => {
+             dismiss(state);
+-            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the goal worker could not start".into() } });
++            state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error: "the Tickets worker could not start".into() } });
+         }
+     }
+ }
+@@ -298,7 +339,10 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         "confirm" => "confirm",
+         "history" => "history",
+         "close" => "close",
+-        _ => return Err("unknown goal action".into()),
++        "delivery_preview" => "delivery_preview",
++        "delivery_confirm" => "delivery_confirm",
++        "delivery_close" => "delivery_close",
++        _ => return Err("unknown Tickets review action".into()),
+     };
+     observe(app);
+     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+@@ -311,12 +355,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         context: field("context").into(), item: field("item").into(), tip: field("tip").into(), request: field("request").into(), operation,
+     };
+     if request.request.is_empty() || request.request.len() > 128 {
+-        return Err("invalid goal request ID".into());
++        return Err("invalid Tickets request ID".into());
+     }
+-    if operation == "close" {
++    if matches!(operation, "close" | "delivery_close") {
+         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+             reply.request.request == request.request && reply.request.context == request.context
+                 && reply.request.item == request.item && reply.request.tip == request.tip
++                && reply.request.delivery() == request.delivery()
+         }) {
+             dismiss(state);
+         }
+@@ -327,7 +372,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+         return Ok(());
+     }
+     if accepted.len() == MAX_REQUESTS_PER_GENERATION {
+-        return Err("Tickets goal request limit reached; close and reopen Tickets".into());
++        return Err("Tickets review request limit reached; close and reopen Tickets".into());
+     }
+     accepted.insert(request.request.clone());
+     if state.work_items_goal.busy() || state.work_items_history.is_some()
+@@ -343,6 +388,54 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     let host = live_host(state);
+     let held = state.work_items_goal.hold(&request.item).is_some();
+     let outcome = match operation {
++        "delivery_preview" => {
++            let change: DeliveryChange = serde_json::from_value(action["change"].clone())
++                .map_err(|_| "invalid delivery change")?;
++            let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
++                let history = &view["history"];
++                [("item", request.item.as_str()), ("context", request.context.as_str()), ("tip", request.tip.as_str()),
++                    ("target", field("target")), ("generation", field("generation"))]
++                    .into_iter().all(|(key, value)| history[key].as_str() == Some(value))
++            });
++            if !selected {
++                return Ok(()); // An obsolete selection may not displace a live review.
++            }
++            dismiss(state);
++            match state.work_items.begin_delivery_change_preview(
++                &host, &request.context, field("generation"), field("commit"), field("receiptPath"), change,
++            ) {
++                Ok(job) => {
++                    spawn(state, request, ctx, || Completion::DeliveryPreview(job.run()));
++                    return Ok(());
++                }
++                Err(result) => Outcome::DeliveryResult { result },
++            }
++        }
++        "delivery_confirm" => {
++            if !state.work_items_goal.reply(true).is_some_and(|reply| {
++                reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
++                    && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
++            }) {
++                return Ok(()); // No exact live review; do not consume another review.
++            }
++            let mainline = match &action["mainline"] {
++                Value::Null => None,
++                Value::Number(value) if value.as_u64() == Some(1) => Some(1),
++                _ => return Err("invalid delivery mainline".into()),
++            };
++            match state.work_items.begin_delivery_change_confirmation(
++                &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
++            ) {
++                Ok(job) => {
++                    spawn(state, request, ctx, || Completion::DeliveryConfirm(job.run()));
++                    return Ok(());
++                }
++                Err(result) => {
++                    dismiss(state);
++                    Outcome::DeliveryResult { result }
++                }
++            }
++        }
+         "review" if !held => {
+             dismiss(state);
+             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index e57e0e0..b15105f 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -260,6 +260,7 @@
+     "src/tickets/WorkItemDefinitionForm.tsx",
+     "src/tickets/WorkItemDefinitionMessages.tsx",
+     "src/tickets/WorkItemsComparisonView.tsx",
++    "src/tickets/WorkItemsDeliveryChangeView.tsx",
+     "src/tickets/WorkItemsGoalView.tsx",
+     "src/tickets/WorkItemsHistoryView.tsx",
+     "src/tickets/WorkItemsView.tsx",
+@@ -1538,8 +1539,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1910498,
+-      "sha256": "0f683676edb10bdb658b263e703d819838cfb72ec60db5ce32d8709489b8d727"
++      "bytes": 1920365,
++      "sha256": "384d4bc7ed2e155a91ec2f164dbabc371bc67b86ecf3b89057aa36e528d1a636"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 4e7f150..2a3e86d 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -517,7 +517,13 @@ export type TicketStringKey =
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
+-  | WorkItemsGoalString;
++  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
++
++type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
++  | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
++  | 'Path' | 'PathTooLong' | 'Tip' | 'Parents' | 'Parent' | 'Mainline' | 'ChooseMainline' | 'Exclusive' | 'Reading' | 'Ready' | 'Preparing'
++  | 'Recorded' | 'Commit' | 'NoChange' | 'Conflict' | 'Stale' | 'Limited' | 'Refused' | 'Uncertain' | 'Checkout' | 'Detached'
++  | 'CheckoutTip' | 'Paths' | 'Before' | 'After' | 'ActualSource'}`;
+ 
+ type WorkItemsGoalString = `workItemsGoal${'Review' | 'Heading' | 'Close' | 'Confirm' | 'History' | 'HistoryHeading'
+   | 'HistoryClose' | 'HistoryStale' | 'Reading' | 'Confirming' | 'HistoryReading' | 'Pass' | 'Miss' | 'Uncovered' | 'Stale' | 'Refused' | 'Recorded'
+@@ -562,6 +568,36 @@ type WorkItemsGoalAction = WorkItemsGoalRequest & { page: string } & (
+   | { type: 'ticket_work_items_goal_review' | 'ticket_work_items_goal_history' | 'ticket_work_items_goal_close' }
+   | { type: 'ticket_work_items_goal_confirm'; tree: string; review: string }
+ );
++
++export type WorkItemsDeliveryChange =
++  | { operation: 'undo' }
++  | { operation: 'restore'; version: 'delivery' | 'target_parent'; path: string };
++interface WorkItemsDeliveryFile { mode: string; object: string }
++export type WorkItemsDeliveryPreview = WorkItemsDeliveryChange & {
++  id: string; context: string; item: string; generation: string; target: string; tip: string; commit: string;
++  receiptPath: string; actor: string; parents: { number: number; commit: string }[]; sourceCommit: string | null;
++  checkoutRef: string | null; checkoutTip: string;
++  paths: { path: string; before: WorkItemsDeliveryFile | null; after: WorkItemsDeliveryFile | null }[];
++};
++export type WorkItemsDeliveryHold = { target: string; commit: string; error: string };
++export type WorkItemsDeliveryResult =
++  | { status: 'recorded'; target: string; commit: string }
++  | { status: 'no_change' | 'stale' | 'limited' }
++  | { status: 'conflict'; paths: string[] }
++  | { status: 'refused'; error: string }
++  | ({ status: 'uncertain' } & WorkItemsDeliveryHold);
++export type WorkItemsDeliveryChangeReply = WorkItemsGoalRequest & { operation: 'delivery_preview' | 'delivery_confirm' } & (
++  | { status: 'pending' }
++  | { status: 'failed'; error: string }
++  | { status: 'delivery_ready'; review: WorkItemsDeliveryPreview }
++  | { status: 'delivery_result'; result: WorkItemsDeliveryResult }
++);
++type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
++  | { type: 'ticket_work_items_delivery_change_preview'; generation: string; target: string; commit: string;
++      receiptPath: string; change: WorkItemsDeliveryChange }
++  | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
++  | { type: 'ticket_work_items_delivery_change_close' }
++);
+ type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+ export type WorkItemsHistoryTargets =
+   | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+@@ -654,7 +690,7 @@ export type WorkItemsComparisonOpen =
+   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+ 
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+@@ -686,6 +722,8 @@ export interface TicketsState {
+   workItemsGoalBusy?: boolean;
+   workItemsGoal?: WorkItemsGoalReply | null;
+   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
++  workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
++  workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 3c31283..b131f7e 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -117,6 +117,7 @@ export function Tickets({ state }: { state: TicketsState }) {
+     historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
++    deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+new file mode 100644
+index 0000000..c8d64e2
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDeliveryChangeView.tsx
+@@ -0,0 +1,212 @@
++import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type {
++  TicketsState, WorkItemsDeliveryChange, WorkItemsDeliveryPreview, WorkItemsDeliveryResult, WorkItemsHistoryReceipt,
++} from '../host';
++
++type Words = TicketsState['strings'];
++type Version = Extract<WorkItemsDeliveryChange, { operation: 'restore' }>['version'];
++type Attempt =
++  | { request: string; operation: 'delivery_preview'; change: WorkItemsDeliveryChange }
++  | { request: string; operation: 'delivery_confirm'; review: WorkItemsDeliveryPreview };
++
++const fieldClass = 'w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus';
++const pathEncoder = new TextEncoder();
++// Match the native literal restore path limit, which counts UTF-8 bytes.
++const MAX_RESTORE_PATH_BYTES = 1024;
++
++export function WorkItemsDeliveryChangeView({ context, page, generation, item, target, tip, receipt, operation,
++  busy, words, nativeReply, onClose, onPinExpired }: {
++  context: string; page: string; generation: string; item: string; target: string; tip: string;
++  receipt: WorkItemsHistoryReceipt; operation: WorkItemsDeliveryChange['operation']; busy: boolean; words: Words;
++  nativeReply: TicketsState['workItemsDeliveryChange']; onClose: () => void; onPinExpired: () => void;
++}) {
++  const [attempt, setAttempt] = useState<Attempt | null>(null);
++  const requestInFlight = useRef(false);
++  const heading = useRef<HTMLHeadingElement>(null);
++  const status = useRef<HTMLDivElement>(null);
++  const pathErrorId = useId();
++  const [version, setVersion] = useState<Version | ''>('');
++  const [path, setPath] = useState('');
++  const [mainline, setMainline] = useState('');
++  const [exclusive, setExclusive] = useState(false);
++  const undo = operation === 'undo';
++  const reply = attempt && nativeReply?.request === attempt.request && nativeReply.operation === attempt.operation
++    && nativeReply.context === context && nativeReply.item === item && nativeReply.tip === tip ? nativeReply : null;
++  const result = reply?.status === 'delivery_result' ? reply.result : null;
++  const evidence = reply?.status === 'delivery_ready' ? reply.review : attempt?.operation === 'delivery_confirm' ? attempt.review : null;
++  const review = evidence?.context === context && evidence.generation === generation && evidence.item === item
++    && evidence.target === target && evidence.tip === tip && evidence.commit === receipt.commit && evidence.receiptPath === receipt.path
++    && evidence.operation === operation ? evidence : null;
++  const requested = attempt?.operation === 'delivery_preview' ? attempt.change : null;
++  const exactVersion = requested?.operation !== 'restore' || (review?.operation === 'restore'
++    && review.path === requested.path && review.version === requested.version
++    && review.sourceCommit === (requested.version === 'delivery' ? receipt.commit : receipt.target));
++  const mergeUndo = undo && review?.parents.length === 2;
++  const targetParent = mergeUndo ? review.parents[0] : undefined;
++  const pending = attempt !== null && (!reply || reply.status === 'pending');
++  const ready = reply?.status === 'delivery_ready' && !!review && exactVersion;
++  const failed = reply?.status === 'failed' ? reply.error : reply?.status === 'delivery_ready' && (!review || !exactVersion) ? '' : null;
++  const invalidPin = result?.status === 'stale' || result?.status === 'recorded';
++  const pathTooLong = pathEncoder.encode(path).length > MAX_RESTORE_PATH_BYTES;
++  const canPreviewRestore = !!version && path.length > 0 && !pathTooLong && !busy;
++
++  const preview = useCallback((change: WorkItemsDeliveryChange) => {
++    if (requestInFlight.current) return;
++    requestInFlight.current = true;
++    const request = requestId();
++    setAttempt({ request, operation: 'delivery_preview', change });
++    post({ type: 'ticket_work_items_delivery_change_preview', page, context, item, tip, request, generation, target,
++      commit: receipt.commit, receiptPath: receipt.path, change });
++  }, [page, context, item, tip, generation, target, receipt.commit, receipt.path]);
++
++  useLayoutEffect(() => {
++    heading.current?.focus();
++    if (undo) preview({ operation: 'undo' });
++  }, [undo, preview]);
++  useLayoutEffect(() => {
++    if (invalidPin) onPinExpired();
++  }, [invalidPin, onPinExpired]);
++  useLayoutEffect(() => {
++    if (ready || result?.status || failed !== null) status.current?.focus();
++  }, [ready, result?.status, failed]);
++
++  const close = () => {
++    if (attempt) post({ type: 'ticket_work_items_delivery_change_close', page, context, item, tip, request: attempt.request });
++    onClose();
++  };
++  const canConfirm = ready && !busy && exclusive && (!mergeUndo || (targetParent?.number === 1 && mainline === '1'));
++  const confirm = () => {
++    if (!canConfirm || !review || attempt?.operation !== 'delivery_preview') return;
++    const request = requestId();
++    status.current?.focus();
++    setAttempt({ request, operation: 'delivery_confirm', review });
++    post({ type: 'ticket_work_items_delivery_change_confirm', page, context, item, tip, request, review: review.id,
++      mainline: mergeUndo ? 1 : undefined, exclusive: true });
++  };
++  return (
++    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-delivery-review">
++      <h1 id="work-item-delivery-review" ref={heading} tabIndex={-1}
++        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
++        {undo ? words.workItemsChangeUndo : words.workItemsChangeRestore}
++      </h1>
++      <div className="space-y-2 text-sm">
++        <p>{undo ? words.workItemsChangeUndoScope : words.workItemsChangeRestoreScope}</p>
++        {!undo && <p>{words.workItemsChangeRestoreWriteScope}</p>}
++        {/* Keep the live region mounted before the first update and through each result. */}
++        <div ref={status} tabIndex={-1} role="status" className="space-y-2 focus-visible:outline-2 focus-visible:outline-border-focus">
++          {pending && <p>{attempt?.operation === 'delivery_confirm' ? words.workItemsChangePreparing : words.workItemsChangeReading}</p>}
++          {ready && <p>{words.workItemsChangeReady}</p>}
++          {result && <DeliveryResult result={result} words={words} />}
++          {failed !== null && <><p>{words.workItemsChangeRefused}</p>{failed && <p className="break-all">{failed}</p>}</>}
++        </div>
++      </div>
++      <dl className="space-y-2 text-xs">
++        <Pin label={words.workItemsHistoryBranch} value={target} />
++        <Pin label={words.workItemsChangeTip} value={tip} />
++        <Pin label={words.workItemsHistoryCommit} value={receipt.commit} />
++        <Pin label={words.workItemsHistoryPath} value={receipt.path} />
++        {review && <>
++          <Pin label={words.workItemsGoalActor} value={review.actor} />
++          <Pin label={words.workItemsChangeCheckout} value={review.checkoutRef ?? words.workItemsChangeDetached} />
++          <Pin label={words.workItemsChangeCheckoutTip} value={review.checkoutTip} />
++          {review.sourceCommit !== null && <Pin label={words.workItemsChangeActualSource} value={review.sourceCommit} />}
++        </>}
++      </dl>
++      {!undo && !attempt && <form className="space-y-3" onSubmit={event => {
++        event.preventDefault();
++        if (!canPreviewRestore || !version) return;
++        // The focused input or submit button is about to unmount.
++        status.current?.focus();
++        preview({ operation: 'restore', version, path });
++      }}>
++        <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangeVersion}</span>
++          <select className={fieldClass} value={version} onChange={event => {
++            const value = event.target.value;
++            setVersion(value === 'delivery' || value === 'target_parent' ? value : '');
++          }}>
++            <option value="">{words.workItemsChangeChooseVersion}</option>
++            <option value="delivery">{words.workItemsChangeDeliveryVersion}: {receipt.commit}</option>
++            <option value="target_parent">{words.workItemsChangeParentVersion}: {receipt.target}</option>
++          </select>
++        </label>
++        <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangePath}</span>
++          <input className={fieldClass} value={path} spellCheck={false} aria-invalid={pathTooLong || undefined}
++            aria-describedby={pathTooLong ? pathErrorId : undefined} onChange={event => setPath(event.target.value)} />
++        </label>
++        <div aria-live="polite" className="text-sm">
++          {pathTooLong && <p id={pathErrorId}>{words.workItemsChangePathTooLong}</p>}
++        </div>
++        <Button type="submit" size="sm" disabled={!canPreviewRestore}>{words.workItemsChangePreviewRestore}</Button>
++      </form>}
++      {review && <>
++        <div className="space-y-2 text-xs">
++          <h2 className="font-medium">{words.workItemsChangeParents}</h2>
++          <ol className="space-y-1">
++            {review.parents.map(parent => <li key={parent.number}>
++              {words.workItemsChangeParent} {parent.number}: <code className="break-all">{parent.commit}</code>
++            </li>)}
++          </ol>
++        </div>
++        <div className="space-y-2 text-xs">
++          <h2 className="font-medium">{words.workItemsChangePaths}</h2>
++          <ul className="space-y-2">
++            {review.paths.map(entry => <li key={entry.path} className="rounded border border-border p-2">
++              <p className="break-all whitespace-pre-wrap font-mono">{entry.path}</p>
++              <dl className="space-y-1">
++                <Pin label={words.workItemsChangeBefore} value={entry.before ? `${entry.before.mode} ${entry.before.object}` : words.workItemsFileAbsent} />
++                <Pin label={words.workItemsChangeAfter} value={entry.after ? `${entry.after.mode} ${entry.after.object}` : words.workItemsFileAbsent} />
++              </dl>
++            </li>)}
++          </ul>
++        </div>
++      </>}
++      {ready && <>
++        {targetParent && <label className="block space-y-1 text-sm">
++          <span>{words.workItemsChangeMainline}</span>
++          <select className={fieldClass} value={mainline} onChange={event => setMainline(event.target.value)}>
++            <option value="">{words.workItemsChangeChooseMainline}</option>
++            <option value="1">{words.workItemsChangeParent} 1: {targetParent.commit}</option>
++          </select>
++        </label>}
++        <label className="flex items-start gap-2 text-sm">
++          <input type="checkbox" className="mt-1" checked={exclusive} onChange={event => setExclusive(event.target.checked)} />
++          {words.workItemsChangeExclusive}
++        </label>
++        <Button size="sm" variant="primary" disabled={!canConfirm} onClick={confirm}>
++          {undo ? words.workItemsChangeConfirmUndo : words.workItemsChangeConfirmRestore}
++        </Button>
++      </>}
++      <Button size="sm" variant="ghost" onClick={close}>{words.workItemsChangeClose}</Button>
++    </section>
++  );
++}
++
++function Pin({ label, value }: { label: string; value: string }) {
++  return <div><dt className="font-medium">{label}</dt><dd className="break-all whitespace-pre-wrap font-mono">{value}</dd></div>;
++}
++
++export function DeliveryResult({ result, words }: { result: WorkItemsDeliveryResult; words: Words }) {
++  const message = {
++    recorded: words.workItemsChangeRecorded, no_change: words.workItemsChangeNoChange, conflict: words.workItemsChangeConflict,
++    stale: words.workItemsChangeStale, limited: words.workItemsChangeLimited, refused: words.workItemsChangeRefused,
++    uncertain: words.workItemsChangeUncertain,
++  }[result.status];
++  return <>
++    <p>{message}</p>
++    {(result.status === 'uncertain' || result.status === 'recorded') && <dl className="space-y-2 text-xs">
++      <Pin label={words.workItemsHistoryBranch} value={result.target} />
++      <Pin label={words.workItemsChangeCommit} value={result.commit} />
++    </dl>}
++    {result.status === 'conflict' && <ul>{result.paths.map(path => <li className="break-all whitespace-pre-wrap font-mono" key={path}>{path}</li>)}</ul>}
++    {(result.status === 'uncertain' || result.status === 'refused') && <p className="break-all">{result.error}</p>}
++  </>;
++}
++
++// The ask counter resets on WebView reload; review actions never reuse it.
++function requestId() {
++  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+index 4b08ee2..1cbf0e8 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -1,8 +1,9 @@
+ import { ChevronLeft, RefreshCw } from 'lucide-react';
+-import { useCallback, useEffect, useRef, useState } from 'react';
++import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+ import { ask, ticketAnswer } from '../host';
+ import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
++import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
+ 
+ type Words = TicketsState['strings'];
+ type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
+@@ -10,8 +11,10 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
+   | { status: 'accepted'; generation: string }
+   | { status: 'unavailable' };
+ 
+-export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose }: {
++export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
+   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
++  page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
++  nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
+ }) {
+   const { context } = view;
+   const heading = useRef<HTMLHeadingElement>(null);
+@@ -19,10 +22,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+   const [picker, setPicker] = useState<Picker>({ status: 'starting', request: null });
+   const [selected, setSelected] = useState<WorkItemDefinitionPin | null>(null);
+   const [scan, setScan] = useState<Scan | null>(null);
++  const [review, setReview] = useState<{
++    operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
++  } | null>(null);
++  const [pinExpired, setPinExpired] = useState(false);
++  const markPinExpired = useCallback(() => setPinExpired(true), []);
++  const returnFromReview = useRef(false);
++  const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
++  const triggerKey = useRef('');
+   const loadTargets = useCallback(() => {
+     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
+     setSelected(null);
+     setScan(null);
++    setPinExpired(false);
+   }, [context, item]);
+   useEffect(() => {
+     heading.current?.focus();
+@@ -62,14 +74,29 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+   const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
+   const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
+     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
++  const active = signedIn && page && history?.status === 'receipts' && review?.page === page
++    && review.generation === history.generation ? review : null;
++  useLayoutEffect(() => {
++    if (review && !active) {
++      returnFromReview.current = true;
++      setReview(null);
++    }
++    if (!active && returnFromReview.current) {
++      const trigger = reviewButtons.current.get(triggerKey.current);
++      if (trigger && !trigger.disabled) trigger.focus();
++      else heading.current?.focus();
++      returnFromReview.current = false;
++    }
++  }, [active, review]);
+   const start = () => {
+-    if (!pin || busy || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
+     setScan({ status: 'starting', previous: result?.generation,
+       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
+   };
+   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
+   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
+-  const locked = busy || pendingTargets || pendingScan;
++  const locked = busy || reviewBusy || pendingTargets || pendingScan;
++  const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
+   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
+     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
+     : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
+@@ -84,7 +111,12 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+       <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
+       </header>
+-      <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
++      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
++        target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
++        busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
++          returnFromReview.current = true;
++          setReview(null);
++        }} /> : <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
+         <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
+           {words.workItemsHistoryOpen}
+         </h1>
+@@ -93,7 +125,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+         <div className="space-y-2 rounded-md border border-border p-3">
+           {branches && <>
+             <label htmlFor="work-item-history-branch" className="block text-xs font-medium">{words.workItemsHistoryBranch}</label>
+-            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || history?.status === 'stale'}
++            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || pinExpired || history?.status === 'stale'}
+               className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
+               onChange={event => {
+                 setSelected(branches.find(branch => branch.reference === event.target.value) ?? null);
+@@ -106,7 +138,7 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+           </>}
+           <div className="flex flex-wrap gap-2">
+             <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={locked} onClick={loadTargets}>{words.workItemsHistoryReload}</Button>
+-            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || history?.status === 'stale'} onClick={start}>
++            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || pinExpired || history?.status === 'stale'} onClick={start}>
+               {words.workItemsHistoryInspect}
+             </Button>}
+           </div>
+@@ -114,16 +146,36 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose
+         <div role="status" className="text-sm">
+           {pickerMessage && <p>{pickerMessage}</p>}
+           {historyMessage && <p>{historyMessage}</p>}
++          {pinExpired && !historyMessage && <p>{words.workItemsHistoryStale}</p>}
++          {hold && <DeliveryResult words={words} result={{ ...hold, status: 'uncertain' }} />}
+         </div>
+         {history?.status === 'receipts' && <ul className="space-y-2">
+-          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words} />)}
++          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
++            {signedIn && page && <div className="flex flex-wrap gap-2">
++              {(['undo', 'restore'] as const).map(operation => {
++                const key = `${receipt.commit}/${receipt.path}/${operation}`;
++                return <Button key={operation} size="sm" variant="ghost"
++                  ref={element => {
++                    if (element instanceof HTMLButtonElement) reviewButtons.current.set(key, element);
++                    else reviewButtons.current.delete(key);
++                  }}
++                  disabled={locked || pinExpired || !!hold || (operation === 'undo' && receipt.undone)}
++                  onClick={() => {
++                    triggerKey.current = key;
++                    setReview({ operation, receipt, page, generation: history.generation });
++                  }}>
++                  {operation === 'undo' ? words.workItemsChangeUndo : words.workItemsChangeRestore}
++                </Button>;
++              })}
++            </div>}
++          </Receipt>)}
+         </ul>}
+-      </section>
++      </section>}
+     </div>
+   );
+ }
+ 
+-function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: Words }) {
++function Receipt({ receipt, words, children }: { receipt: WorkItemsHistoryReceipt; words: Words; children: React.ReactNode }) {
+   const fields = [
+     [words.workItemsHistoryCommit, receipt.commit],
+     [words.workItemsHistoryPath, receipt.path],
+@@ -143,6 +195,7 @@ function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words:
+       </dl>
+       <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>
+       <p>{receipt.undone ? words.workItemsHistoryUndone : words.workItemsHistoryNotUndone}</p>
++      {children}
+     </li>
+   );
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 03b60f9..a12ed5d 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -14,13 +14,14 @@ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+ export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+-  goalPage, goalBusy, goalReply, goalUncertain }: {
++  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
++  deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
+ }) {
+   const { context, detail, items } = view;
+   const byId = new Map(items.map(row => [row.id, row]));
+@@ -126,7 +127,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+     else if (previous.current) rows.current.get(previous.current)?.focus();
+     previous.current = detailId;
+   }, [detailId]);
+-  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
++  // The shared review worker may belong to this very history screen. Keep
++  // history mounted during preparation, but still gate unrelated entry points.
++  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor
++    && !waiting && !refreshing && reply?.status !== 'uncertain' && !comparisonPending && !inGoal;
+   useEffect(() => {
+     if (!inHistory && historyItem !== null) setHistoryItem(null);
+     if (!inHistory && returnFromHistory.current) {
+@@ -150,6 +154,7 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+   if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++    page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
+     onClose={() => {
+       returnFromHistory.current = true;
+       setHistoryItem(null);
+diff --git a/docs/superpowers/plans/2026-12-08-work-items-panel-undo.md b/docs/superpowers/plans/2026-12-08-work-items-panel-undo.md
+new file mode 100644
+index 0000000..a8d5ec8
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-08-work-items-panel-undo.md
+@@ -0,0 +1,11 @@
++# Native delivery undo and one-file restore implementation plan
++
++> For agentic workers: use subagent-driven development and test-driven development, with independent task and final reviews.
++
++**Goal:** Add the targeted #98 Case 11 gap to the existing Tickets delivery history, per accepted Docs `c84f637`. Undoing a delivery and restoring one file are distinct operations.
++
++**Design:** Only work from a verified receipt and an explicit direct local target and displayed tip. The preview is bounded and read-only, and binds the active checkout, history selection, account, exact receipt and operation. Show numbered parents of the delivery and require explicit parent 1 for merge undo. Restore uses an explicitly selected exact version from that receipt (delivery commit or its target parent) and one literal regular-file path; this is not undo. Both publish only to an unchecked-out target and require exclusive repository editing access. No arbitrary merge revert, remote writes, conflict editor, worktree synchronization, history viewer checkout, or Assistant/MCP writes.
++
++- [x] **Native:** Real Git red/green coverage for read-only pins/preview, full undo retaining later unrelated changes and visible verified receipt history, one-file restore preserving unrelated changes and not marking undo, stale/moved/aliased checked-out targets, conflicts/no-op, file-directory collisions, account/context change and replay. Use the already verified native history without rescanning or creating scratch before confirmation. Worker preparation cannot publish, and the native owner uses bounded expected-old publication. Shared undo verification allows an omitted path only if its mode/object or absence already equals mainline. Independent review passed: 16 focused tests and 191 full project tests passed, 8 ignored.
++- [ ] **Tickets:** Add distinct focused read-only previews and affirmative actions to verified history, show full pins and text outcomes incl stale, conflict/no-op/uncertain; cancel revoked or late requests before publication. EN/ZH, browser and native host regressions, regenerate the pinned bundle.
++- [ ] **Delivery:** Independent native, Tickets and final reviews, exact project/desktop/MCP/bundle/browser/attribution evidence, draft push and #98 update. #99 signed-in real-window acceptance and final Docs revision remain separate.

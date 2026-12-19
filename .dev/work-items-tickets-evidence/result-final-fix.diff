@@ -1,0 +1,268 @@
+diff stat (dist/assistant.js content excluded below; it is listed in this stat)
+
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 125 ++++++++++++++++++++-
+ desktop/crates/ui-egui/src/tickets.rs              |   3 +-
+ desktop/crates/ui-egui/src/tickets/goal.rs         |   6 +
+ desktop/packages/assistant-web/dist/assistant.js   |   2 +-
+ desktop/packages/assistant-web/inventory.json      |   4 +-
+ .../src/tickets/WorkItemsSnapshotView.tsx          |  14 ++-
+ 6 files changed, 140 insertions(+), 14 deletions(-)
+
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index b9a29ab..70acfe4 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -10,10 +10,17 @@ use super::{AssistantWeb, SolveApp};
+ 
+ const GOAL_REF: &str = "refs/heads/task/goal";
+ 
+-struct Account(&'static str);
++struct Account {
++    label: &'static str,
++    event: Option<ui::account::LifecycleEvent>,
++}
++impl Account {
++    fn signed_in(label: &'static str) -> Self { Self { label, event: None } }
++    fn lifecycle(label: &'static str, event: ui::account::LifecycleEvent) -> Self { Self { label, event: Some(event) } }
++}
+ impl AccountPort for Account {
+     fn view(&self) -> AccountView {
+-        AccountView { signed_in: true, account_label: Some(self.0.into()), ..AccountView::signed_out() }
++        AccountView { signed_in: !self.label.is_empty(), account_label: (!self.label.is_empty()).then(|| self.label.into()), ..AccountView::signed_out() }
+     }
+     fn refresh_status(&mut self) -> Result<AccountView, Refusal> { Ok(self.view()) }
+     fn delete_account_guide(&self) -> DeleteAccountGuide { DeleteAccountGuide { help_url: "", steps: &[] } }
+@@ -22,6 +29,7 @@ impl AccountPort for Account {
+     fn sign_in(&mut self) -> Result<(), Refusal> { unreachable!() }
+     fn sign_out(&mut self) -> Result<(), Refusal> { unreachable!() }
+     fn switch_account(&mut self) -> Result<(), Refusal> { unreachable!() }
++    fn take_lifecycle_event(&mut self) -> Option<ui::account::LifecycleEvent> { self.event.take() }
+ }
+ 
+ struct Goal {
+@@ -67,7 +75,7 @@ impl Goal {
+         session.path = Some(path.to_string_lossy().into_owned());
+         session.mark_saved();
+         let mut app = SolveApp::new(session, Default::default());
+-        app.account = ui::account::State::with_port(Box::new(Account("alice")));
++        app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
+         app.home.open = false;
+         app.preferences.right_rail = true;
+         app.preferences.part_tickets = true;
+@@ -938,7 +946,7 @@ fn tickets_result_host_keeps_recorded_result_across_account_transitions() {
+     // A switch to a different account keeps an open result inspection and the
+     // recorded outcome, then still admits a fresh inspection.
+     fixture.frame(vec![], false, |app| {
+-        app.account = ui::account::State::with_port(Box::new(Account("bob")));
++        app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+     });
+     let switched = fixture.state();
+     assert_eq!(switched["workItemsSnapshot"]["status"], "ready", "{switched}");
+@@ -958,7 +966,7 @@ fn tickets_result_host_keeps_recorded_result_across_a_direct_account_switch() {
+     let (mut fixture, history) = delivered_history();
+     let commit = recorded_delivery(&mut fixture, &history);
+     fixture.frame(vec![], false, |app| {
+-        app.account = ui::account::State::with_port(Box::new(Account("bob")));
++        app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+     });
+     let state = fixture.state();
+     assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "{state}");
+@@ -1011,6 +1019,113 @@ fn tickets_result_host_models_the_recorded_result_with_correlated_errors() {
+     }
+ }
+ 
++#[test]
++fn tickets_result_host_keeps_recorded_result_through_drained_sign_out() {
++    use ui::account::LifecycleEvent;
++    let (mut fixture, history) = delivered_history();
++    let commit = recorded_delivery(&mut fixture, &history);
++    let open = result_open(&mut fixture, &history, &commit, "pending-before-sign-out");
++    fixture.post(open.clone());
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
++    // The production path: account::poll raises an event, drain_account_lifecycle
++    // ends the old session and revokes Tickets authority before the next paint.
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("", LifecycleEvent::SignedOut)));
++    fixture.app.drain_account_lifecycle();
++    let state = fixture.state();
++    assert_eq!(state["workItemsCanComment"], false);
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "drained sign-out lost the recorded result");
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
++    assert!(!state["workItemsSnapshot"].is_null(), "drained sign-out dismissed the pending result inspection");
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++    fixture.post(json!({"type":"ticket_work_items_result_close","page":open["page"],
++        "context":open["context"],"result":open["request"]}));
++    let again = result_open(&mut fixture, &history, &commit, "after-drained-sign-out");
++    fixture.post(again);
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++}
++
++#[test]
++fn tickets_result_host_keeps_recorded_result_through_drained_account_switch() {
++    use ui::account::LifecycleEvent;
++    let (mut fixture, history) = delivered_history();
++    let commit = recorded_delivery(&mut fixture, &history);
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("bob", LifecycleEvent::AccountSwitched)));
++    fixture.app.drain_account_lifecycle();
++    let state = fixture.state();
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["status"], "recorded", "drained switch lost the recorded result");
++    assert_eq!(state["workItemsDeliveryChange"]["result"]["commit"], commit);
++    let open = result_open(&mut fixture, &history, &commit, "after-drained-switch");
++    fixture.post(open);
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++}
++
++#[test]
++fn tickets_result_host_drained_account_change_drops_pending_confirmation_and_late_reply() {
++    use ui::account::LifecycleEvent;
++    let (mut fixture, tip, confirm) = prepare_delivery(|_| {});
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::lifecycle("bob", LifecycleEvent::AccountSwitched)));
++    fixture.app.drain_account_lifecycle();
++    let state = fixture.state();
++    assert!(state["workItemsDeliveryChange"].is_null(), "a pending confirmation survived the drained switch");
++    assert_eq!(state["workItemsGoalBusy"], true, "a still-running confirmation keeps its worker slot");
++    fixture.ready();
++    fixture.frame(vec![], false, |_| {});
++    let late = fixture.state();
++    assert!(late["workItemsDeliveryChange"].is_null(), "a late completion took ownership after the account changed");
++    assert_eq!(late["workItemsGoalBusy"], false);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    fixture.post(confirm);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false, "the retired confirmation restarted a worker");
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++}
++
++fn declared_ticket_keys(host: &str) -> std::collections::BTreeSet<String> {
++    let start = host.find("export type TicketStringKey =").expect("Tickets word type");
++    let union = &host[start..start + host[start..].find(';').expect("end of the Tickets word type")];
++    let mut keys = std::collections::BTreeSet::new();
++    // Literal members, in source order: 'title' | 'workItemsNew' | ...
++    for token in union.split('\'').skip(1).step_by(2) {
++        if !token.is_empty() && token.chars().all(|character| character.is_ascii_alphanumeric()) {
++            keys.insert(token.to_owned());
++        }
++    }
++    // Template-literal members: `workItemsResult${'Heading' | 'Close' | ...}`.
++    for prefix in ["WorkItemsSnapshotString", "WorkItemsDeliveryChangeString", "WorkItemsResultString", "WorkItemsGoalString"] {
++        let marker = format!("type {prefix} = `");
++        let start = host.find(&marker).unwrap_or_else(|| panic!("missing {prefix}"));
++        let template = &host[start + marker.len()..];
++        let open = template.find("${").expect("template member list");
++        let close = template.find('}').expect("template member list end");
++        let stem = &template[..open];
++        for name in template[open + 2..close].split('|') {
++            let name = name.trim().trim_matches('\'');
++            if !name.is_empty() {
++                keys.insert(format!("{stem}{name}"));
++            }
++        }
++    }
++    keys
++}
++
++#[test]
++fn tickets_page_strings_cover_every_key_the_page_declares_in_english_and_chinese() {
++    let host = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/assistant-web/src/host.ts")).unwrap();
++    let keys = declared_ticket_keys(&host);
++    assert!(keys.len() > 150, "the page declares {} Tickets words", keys.len());
++    assert!(keys.contains("workItemsResultEvidenceOverflow"));
++    assert!(keys.contains("workItemsResultDefinitionAbsentRestore"));
++    let mut fixture = Goal::new();
++    for language in ["en", "zh"] {
++        fixture.app.preferences.language = language.into();
++        let strings = fixture.state()["strings"].clone();
++        let missing: Vec<_> = keys.iter().filter(|key| strings.get(*key).is_none()).collect();
++        assert!(missing.is_empty(), "{language} page_strings is missing {missing:?}");
++    }
++}
++
+ #[test]
+ fn tickets_delivery_host_drops_ready_confirmation_on_rail_close_and_rejects_old_page() {
+     let mut release = None;
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 37ee8e7..f949da5 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -269,7 +269,7 @@ pub fn goal_page_reset(app: &mut SolveApp, ready: bool) {
+ /// Explicit account transitions revoke even if the new sign-in has the same label.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn goal_account_changed(app: &mut SolveApp) {
+-    goal::invalidate(&mut app.tickets);
++    goal::account_changed(&mut app.tickets);
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -2340,6 +2340,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsResultCommit", "ui.work_items_result_commit"),
+         ("workItemsResultChangedPaths", "ui.work_items_result_changed_paths"),
+         ("workItemsResultEvidence", "ui.work_items_result_evidence"),
++        ("workItemsResultEvidenceOverflow", "ui.work_items_result_evidence_overflow"),
+         ("workItemsResultNoEvidence", "ui.work_items_result_no_evidence"),
+         ("workItemsResultActorNote", "ui.work_items_result_actor_note"),
+         ("workItemsResultDefinitionAbsent", "ui.work_items_result_definition_absent"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 1699839..232904b 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -180,6 +180,12 @@ fn account_transition(state: &mut super::State) {
+     }
+ }
+ 
++/// An explicit sign-out or account switch drained from the account port. The
++/// same transition as `observe` sees, even when the account label is unchanged.
++pub(super) fn account_changed(state: &mut super::State) {
++    account_transition(state);
++}
++
+ /// Refresh is allowed with a displayed review. Keep its old evidence but
+ /// permanently revoke confirmation when Refresh observes a different pin.
+ pub(super) fn after_refresh(state: &mut super::State) {
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 9e98ec0..e9c5977 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1540,8 +1540,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1936248,
+-      "sha256": "51770492acd3a676d7153d3beea236960d9cd2a57ab6029d8fbc6a24e745d30a"
++      "bytes": 1936405,
++      "sha256": "0f168d568da02ba53be1b57b528757faaa938ebf90cce74f2e29087c94663746"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+index 1f2ba13..5309c05 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -38,9 +38,8 @@ export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalO
+     !!pin?.id && pin.context === context && pin.generation === attempt.generation && pin.commit === attempt.commit;
+   const pinnedSnapshot = (pin: DeliveredSnapshotPin | null | undefined) => !!pin?.id && pinned(pin)
+     && !!snapshot && pin.item === snapshot.item && pin.receiptPath === snapshot.receiptPath;
+-  const exactInventory = kind === 'snapshot'
+-    ? pinnedSnapshot(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current)
+-    : pinned(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
++  const exactInventory = (kind === 'snapshot' ? pinnedSnapshot(inventoryPin) : pinned(inventoryPin))
++    && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
+   const view = exactInventory && reply?.status === 'ready' ? reply.view : null;
+   const resultView = view && 'header' in view ? view : null;
+   const snapshotView = view && 'header' in view ? null : view;
+@@ -223,8 +222,13 @@ function Evidence({ evidence, overflow, words }: { evidence: DeliveredResultEvid
+ function Applicability({ applicability, words }: { applicability: DeliveredResultEvidence['applicability']; words: Words }) {
+   if (applicability.status === 'locally_recomputed') {
+     const result = applicability.check.result;
+-    return <p>{result === 'pass' ? words.workItemsResultRecomputedPass
+-      : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>;
++    const uncovered = applicability.check.uncovered ?? [];
++    return <>
++      <p>{result === 'pass' ? words.workItemsResultRecomputedPass
++        : result === 'miss' ? words.workItemsResultRecomputedMiss : words.workItemsResultRecomputedUnmeasured}</p>
++      {result !== 'pass' && result !== 'miss' && uncovered.length > 0 &&
++        <p className="break-words text-xs text-muted-foreground">{uncovered.join(' ')}</p>}
++    </>;
+   }
+   if (applicability.status === 'stale') {
+     return <p className="break-words">{words.workItemsResultEvidenceStale}: {applicability.reasons.join(' ')}</p>;

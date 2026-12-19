@@ -1,0 +1,790 @@
+diff --git a/.github/release-drafts/agent_tree.py b/.github/release-drafts/agent_tree.py
+index 2faf88aa..bc53e0a3 100644
+--- a/.github/release-drafts/agent_tree.py
++++ b/.github/release-drafts/agent_tree.py
+@@ -901,8 +901,15 @@ def _job_paths(environ):
+     revision = environ.get("INTCAD_AGENT_SOURCE_COMMIT")
+     intake._require(intake._matches(intake.COMMIT, revision),
+                     "invalid INTCAD_AGENT_SOURCE_COMMIT")
+-    lock = package_tools.load_tool_lock(Path(environ.get("INTCAD_AGENT_TOOL_LOCK")
+-                                             or TOOL_LOCK))
++    lock_path = Path(environ.get("INTCAD_AGENT_TOOL_LOCK") or TOOL_LOCK).resolve()
++    relative = ".github/release-drafts/package_tools.lock.json"
++    intake._require(
++        lock_path.parts[-3:] == (".github", "release-drafts", "package_tools.lock.json"),
++        "invalid agent tool lock control path")
++    control = lock_path.parents[2]
++    lock = package_tools.load_tool_lock(
++        lock_path, control=control,
++        workflow_sha=environ.get("GITHUB_WORKFLOW_SHA"), relative=relative)
+     return Path(temp), Path(workspace) / "candidate", revision, lock
+ 
+ 
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index a80a3181..6f11d098 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -644,19 +644,17 @@ def _hash_stream(stream):
+ 
+ 
+ def _hash_path(path):
+-    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+-             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+-    descriptor = os.open(path, flags)
+     try:
+-        info = os.fstat(descriptor)
+-        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+-                 and not (getattr(info, "st_file_attributes", 0)
+-                          & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)),
+-                 "tarball byte source must be a regular single-link file")
+-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
++        with producer._regular(path) as stream:
++            info = os.fstat(stream.fileno())
++            _require(info.st_nlink == 1,
++                     "tarball byte source must be a regular single-link file")
+             measured, digest = _hash_stream(stream)
+-    finally:
+-        os.close(descriptor)
++    except Refused:
++        raise
++    except (OSError, producer.Refused):
++        raise Refused(
++            "tarball byte source must be a regular single-link file") from None
+     _require(measured == info.st_size, "tarball bytes changed while reading")
+     return measured, digest
+ 
+diff --git a/.github/release-drafts/native_package_workflow.py b/.github/release-drafts/native_package_workflow.py
+index 01ee73e7..0fbb6e24 100644
+--- a/.github/release-drafts/native_package_workflow.py
++++ b/.github/release-drafts/native_package_workflow.py
+@@ -32,7 +32,7 @@ INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+ # package_inputs.MAX_ARTIFACT_PAGE_BYTES; not imported here to avoid a cycle.
+ _LISTING_BYTES = 4 * 1024 * 1024
+ _LISTING_ROUTE = re.compile(
+-    r"repos/intgral-ai/intcad-client/actions/runs/[1-9][0-9]{0,19}/"
++    r"repos/intgral-ai/intcad-client/actions/runs/([1-9][0-9]{0,19})/"
+     r"artifacts\?per_page=100&page=[1-5]"
+ )
+ 
+@@ -52,19 +52,26 @@ class ClientArtifactRedirect(HTTPRedirectHandler):
+ 
+ 
+ class Reader:
+-    def __init__(self, token):
++    def __init__(self, token, *, listing_run_id=None):
+         intake._require(token and re.fullmatch(r"[!-~]+", token), "missing native artifact token")
++        if listing_run_id is not None:
++            intake._require(type(listing_run_id) is int
++                            and 0 < listing_run_id < 10**20,
++                            "invalid native artifact listing run")
+         self.token = token
++        self.listing_run_id = listing_run_id
+         self.opener = build_opener(ProxyHandler({}), ClientArtifactRedirect())
+ 
+     def _read(self, path, limit, sink):
+-        intake._require(
+-            re.fullmatch(
+-                r"repos/intgral-ai/intcad-client/actions/artifacts/"
+-                r"[1-9][0-9]*(?:/zip)?", path) is not None
+-            or (_LISTING_ROUTE.fullmatch(path) is not None
+-                and limit == _LISTING_BYTES),
+-            "invalid native artifact route")
++        allowed = re.fullmatch(
++            r"repos/intgral-ai/intcad-client/actions/artifacts/"
++            r"[1-9][0-9]*(?:/zip)?", path) is not None
++        if not allowed and self.listing_run_id is not None:
++            listing = _LISTING_ROUTE.fullmatch(path)
++            allowed = (listing is not None
++                       and int(listing.group(1)) == self.listing_run_id
++                       and limit == _LISTING_BYTES)
++        intake._require(allowed, "invalid native artifact route")
+         request = Request("https://api.github.com/" + path, headers={
+             "Authorization": "Bearer " + self.token, "User-Agent": "IntCAD-private-packaging",
+         })
+@@ -183,8 +190,19 @@ def extract_materials(path, approval_digest, binding, kind, stage, kit):
+ def _prepare_msi(env, work, context, *, now=None):
+     import package_inputs
+     import package_inputs_workflow as inputs_workflow
++    import package_tools
+ 
+-    tools_lock = intake._load_tool_lock(env)
++    policy_path = Path(intake._environment_text(
++        env, "INTCAD_LINUX_TAR_POLICY")).resolve()
++    intake._require(
++        policy_path.parts[-3:] == (
++            ".github", "release-drafts", "linux_tarball_policy.json"),
++        "invalid tarball policy control path")
++    control = policy_path.parents[2]
++    relative = ".github/release-drafts/package_tools.lock.json"
++    tools_lock = package_tools.load_tool_lock(
++        control / relative, control=control,
++        workflow_sha=context["workflow_sha"], relative=relative)
+     pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
+         env.get(INPUT_PINS_ENV), "msi", context, tools_lock)
+     binding_sha256 = intake._environment_text(
+@@ -211,7 +229,8 @@ def _prepare_msi(env, work, context, *, now=None):
+         and payload["name"] == payload_name,
+         "MSI inputs pins payload differs from the windows job outputs")
+     work.mkdir(mode=0o700)
+-    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
++    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"],
++                    listing_run_id=context["run_id"])
+     sampled, min_lifetime = package_inputs._sampled_time(
+         now, package_inputs.MIN_LIFETIME)
+     outer = work / "inputs-upload.zip"
+diff --git a/.github/release-drafts/package_tools.py b/.github/release-drafts/package_tools.py
+index c26efc96..86579d4d 100644
+--- a/.github/release-drafts/package_tools.py
++++ b/.github/release-drafts/package_tools.py
+@@ -344,12 +344,31 @@ def tool_opener():
+     return build_opener(ProxyHandler({}), ToolRedirect())
+ 
+ 
+-def load_tool_lock(path: Path) -> ToolLock:
+-    """Load the reviewed tool lock, refusing anything outside its schema."""
+-    try:
+-        raw = intake._read_regular(path, MAX_LOCK_BYTES, "tool lock")
+-    except FileNotFoundError:
+-        raise Refused("tool lock is missing") from None
++def load_tool_lock(path: Path, *, control=None, workflow_sha=None,
++                   relative=None) -> ToolLock:
++    """Load the reviewed tool lock, refusing anything outside its schema.
++
++    When ``control``, ``workflow_sha`` and ``relative`` are given, the
++    worktree bytes must equal the exact Git blob of the trusted workflow
++    revision; this fails closed on line-ending conversion or tampering.
++    """
++    if control is not None or workflow_sha is not None or relative is not None:
++        import control_git
++        intake._require(isinstance(control, Path) and control.is_absolute()
++                        and type(workflow_sha) is str
++                        and type(relative) is str and bool(relative),
++                        "invalid control tool lock verification context")
++        try:
++            raw = control_git.verified_control_file(
++                path, control=control, workflow_sha=workflow_sha,
++                relative=relative, limit=MAX_LOCK_BYTES)
++        except control_git.ControlFileError as error:
++            raise Refused(str(error)) from None
++    else:
++        try:
++            raw = intake._read_regular(path, MAX_LOCK_BYTES, "tool lock")
++        except FileNotFoundError:
++            raise Refused("tool lock is missing") from None
+     document = intake._json(raw, "tool lock")
+     intake._require(
+         type(document) is dict
+diff --git a/.github/release-drafts/test_agent_tree.py b/.github/release-drafts/test_agent_tree.py
+index a4729c62..3a3d93bc 100644
+--- a/.github/release-drafts/test_agent_tree.py
++++ b/.github/release-drafts/test_agent_tree.py
+@@ -13,6 +13,7 @@ from pathlib import Path
+ import shutil
+ import stat
+ import struct
++import subprocess
+ import tempfile
+ import unittest
+ import warnings
+@@ -97,6 +98,27 @@ class Case(unittest.TestCase):
+         (windows / "VC-RUNTIME-NOTICE.txt").write_bytes(b"notice")
+         (windows / "VC-RUNTIME-TERMS.txt").write_bytes(b"terms")
+ 
++    def control_tool_lock(self):
++        if not hasattr(self, "_control_tool_lock"):
++            control = self.root / "control"
++            path = control / ".github/release-drafts/package_tools.lock.json"
++            path.parent.mkdir(parents=True)
++            path.write_bytes((self.root / "lock.json").read_bytes())
++
++            def git(*args):
++                subprocess.run(["git", "-C", str(control), *args], check=True,
++                               capture_output=True, text=True)
++
++            git("init", "-q")
++            git("config", "user.name", "Test")
++            git("config", "user.email", "test@example.com")
++            git("add", "-A")
++            git("commit", "-qm", "fixture")
++            self._control_tool_lock = (control, path, subprocess.check_output(
++                ["git", "-C", str(control), "rev-parse", "HEAD"],
++                text=True).strip())
++        return self._control_tool_lock
++
+     def agent(self, target=LINUX, name="built", files=None, smoke=None):
+         root = self.root / name / "mastra-agent"
+         for path, (raw, mode) in (files or tree_files(target)).items():
+@@ -1092,11 +1114,13 @@ class LogTests(Case):
+         shutil.rmtree(temp, ignore_errors=True)
+         temp.mkdir()
+         (self.root / "candidate").mkdir(exist_ok=True)
++        _, lock_path, workflow_sha = self.control_tool_lock()
+         return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                 "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
+-                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
++                "GITHUB_WORKFLOW_SHA": workflow_sha,
++                "GITHUB_WORKSPACE": str(self.root),
+                 "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
+-                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json")}
++                "INTCAD_AGENT_TOOL_LOCK": str(lock_path)}
+ 
+     def run_main(self, build, argv=("build", "--platform", "linux-x64")):
+         environ = self.environment()
+@@ -1184,11 +1208,13 @@ class CommandTests(Case):
+         output.write_bytes(b"")
+         temp = self.root / "runner-temp"
+         temp.mkdir(exist_ok=True)
++        _, lock_path, workflow_sha = self.control_tool_lock()
+         return {"RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
+                 "GITHUB_RUN_ID": "17", "GITHUB_RUN_ATTEMPT": "1",
+-                "GITHUB_WORKFLOW_SHA": "a" * 40, "GITHUB_WORKSPACE": str(self.root),
++                "GITHUB_WORKFLOW_SHA": workflow_sha,
++                "GITHUB_WORKSPACE": str(self.root),
+                 "INTCAD_AGENT_SOURCE_COMMIT": REVISION,
+-                "INTCAD_AGENT_TOOL_LOCK": str(self.root / "lock.json"),
++                "INTCAD_AGENT_TOOL_LOCK": str(lock_path),
+                 "ImageOS": "macos15", "ImageVersion": "20261201.0001",
+                 "RUNNER_ARCH": "ARM64", **more}, output
+ 
+@@ -1221,7 +1247,34 @@ class CommandTests(Case):
+         self.assertEqual(values["target"], MACOS)
+         self.assertEqual(set(values), {"tree_sha256", "record_sha256", "target",
+                                        "file_count", "total_bytes", "tree_bytes"})
+-        self.assertEqual(json.loads((folder / agent_tree.RECORD_NAME).read_bytes())["run"], RUN)
++        self.assertEqual(
++            json.loads((folder / agent_tree.RECORD_NAME).read_bytes())["run"],
++            {**RUN, "workflowSha": self.control_tool_lock()[2]})
++
++    def test_crlf_tool_lock_worktree_is_refused_before_build(self):
++        (self.root / "candidate").mkdir()
++        _, lock_path, _ = self.control_tool_lock()
++        original = lock_path.read_bytes()
++        converted = original.replace(b", ", b",\r\n")
++        self.assertNotEqual(original, converted)
++        lock_path.write_bytes(converted)
++        called = []
++        environ, output = self.environment()
++        try:
++            with patch.object(agent_tree.package_tools, "build_agent",
++                              side_effect=lambda *a, **k: called.append(1)):
++                self.assertEqual(
++                    self.main(["build", "--platform", "macos-arm64"], environ), 1)
++        finally:
++            lock_path.write_bytes(original)
++        self.assertEqual(called, [])
++        self.assertEqual(output.read_bytes(), b"")
++        # The restored LF worktree passes the same check.
++        with patch.object(agent_tree.package_tools, "build_agent",
++                          lambda *a, **k: self.agent(MACOS, "lf")):
++            self.assertEqual(
++                self.main(["build", "--platform", "macos-arm64"], environ), 0)
++        self.assertIn("tree_sha256=", output.read_text(encoding="utf-8"))
+ 
+     def test_linux_build_must_have_smoked(self):
+         (self.root / "candidate").mkdir()
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index a5a1cc2d..ca211b17 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -1637,6 +1637,41 @@ class MeasureZipEntriesTests(unittest.TestCase):
+             self.measure(raw, label="ZIP64 zip")
+ 
+ 
++class HashPathTests(unittest.TestCase):
++    def test_hash_path_reuses_the_regular_single_link_guard(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            path = root / "bytes.bin"
++            raw = b"synthetic tarball bytes\n"
++            path.write_bytes(raw)
++            self.assertEqual(consumer._hash_path(path), (len(raw), sha(raw)))
++            link = root / "link.bin"
++            link.symlink_to(path)
++            with self.assertRaisesRegex(
++                    consumer.Refused, "regular single-link file"):
++                consumer._hash_path(link)
++            hard = root / "hard.bin"
++            os.link(path, hard)
++            with self.assertRaisesRegex(
++                    consumer.Refused, "regular single-link file"):
++                consumer._hash_path(path)
++            hard.unlink()
++            before = os.lstat(path)
++
++            class ReparseStat:
++                st_mode = stat.S_IFREG | 0o644
++                st_ino = before.st_ino
++                st_dev = before.st_dev
++                st_file_attributes = getattr(
++                    stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
++
++            with patch.object(producer.os, "lstat",
++                              return_value=ReparseStat()):
++                with self.assertRaisesRegex(
++                        consumer.Refused, "regular single-link file"):
++                    consumer._hash_path(path)
++
++
+ class RegisteredWorkflowContractTests(unittest.TestCase):
+     AUTHORIZE_STEP = (
+         "Select the same-run Linux inputs pins for this protected attempt")
+diff --git a/.github/release-drafts/test_native_package_readback.py b/.github/release-drafts/test_native_package_readback.py
+index 5b6a84d5..099960bd 100644
+--- a/.github/release-drafts/test_native_package_readback.py
++++ b/.github/release-drafts/test_native_package_readback.py
+@@ -130,7 +130,7 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+             redirects.redirect_request(request, None, 302, "", {},
+                                        "https://productionresultssa30.blob.core.windows.net.example/signed")
+ 
+-    def test_native_reader_accepts_run_listing_and_rejects_other_routes(self):
++    def test_native_reader_enables_only_the_authorized_run_listing(self):
+         class Response:
+             def __enter__(self):
+                 return self
+@@ -149,14 +149,30 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+                 self.urls.append(request.full_url)
+                 return Response()
+ 
+-        opener = Opener()
+-        reader = workflow.Reader("fixture-token")
+-        reader.opener = opener
+         listing = ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                    "?per_page=100&page=1")
++        other_run = listing.replace("/runs/17/", "/runs/18/")
++        for factory in (
++                lambda: workflow.Reader("fixture-token"),
++                lambda: workflow.Reader("fixture-token", listing_run_id=18),
++        ):
++            reader = factory()
++            reader.opener = Opener()
++            with self.assertRaises(workflow.intake.Refused):
++                reader.fetch(listing, 4 * 1024 * 1024)
++            self.assertEqual(reader.opener.urls, [])
++        for bad in (0, True, "17"):
++            with self.subTest(listing_run_id=bad):
++                with self.assertRaises(workflow.intake.Refused):
++                    workflow.Reader("fixture-token", listing_run_id=bad)
++
++        opener = Opener()
++        reader = workflow.Reader("fixture-token", listing_run_id=17)
++        reader.opener = opener
+         self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"")
+         self.assertEqual(opener.urls, ["https://api.github.com/" + listing])
+         for path, limit in (
++                (other_run, 4 * 1024 * 1024),
+                 (listing, 1024),
+                 ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                  "?per_page=100&page=6", 4 * 1024 * 1024),
+@@ -165,6 +181,8 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+             with self.subTest(path=path, limit=limit):
+                 with self.assertRaises(workflow.intake.Refused):
+                     reader.fetch(path, limit)
++        self.assertEqual(reader.fetch(
++            "repos/intgral-ai/intcad-client/actions/artifacts/17", 1024), b"")
+ 
+     def test_frozen_msi_recipe_has_required_inputs_and_retains_upgrade_identity(self):
+         kit, stage = Path("/kit"), Path("/stage")
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 0dd51605..aaedea54 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -1436,7 +1436,9 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+ 
+     def setUp(self):
+         super().setUp()
+-        self.policy_path = self.make_policy(enabled=True)
++        self.policy_path = (
++            self.control / ".github/release-drafts/linux_tarball_policy.json")
++        self.write_policy(enabled=True)
+         (self.native_pins_text, self.native_pins, self.native_context,
+          self.native_wrapped, self.native_artifact_id) = self._msi_upload()
+         with ZipFile(io.BytesIO(self.native_wrapped)) as archive:
+@@ -1448,18 +1450,13 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+                 self.native_outer_members["approval-msi.zip"])) as archive:
+             self.native_approval_raw = archive.read("approval.json")
+ 
+-    def make_policy(self, *, enabled, lock_raw=None):
+-        directory = self.next_serial("native-policy")
+-        directory.mkdir()
+-        policy = directory / "linux_tarball_policy.json"
+-        policy.write_bytes(json.dumps({
++    def write_policy(self, *, enabled):
++        self.policy_path.write_bytes(json.dumps({
+             "schemaVersion": intake.POLICY_SCHEMA_VERSION,
+             "kind": intake.POLICY_KIND,
+             "enabled": enabled,
+         }, sort_keys=True).encode("utf-8"))
+-        (directory / intake.TOOL_LOCK_NAME).write_bytes(
+-            self.lock_raw if lock_raw is None else lock_raw)
+-        return policy
++        return self.policy_path
+ 
+     def prepare_environment(self, pins_text=None, *, policy=None, **changes):
+         pins = self.native_pins
+@@ -1476,6 +1473,7 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+             "PAYLOAD_ID": str(payload["artifactId"]),
+             "PAYLOAD_SHA256": payload["digest"],
+             "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
++            "PATH": os.environ.get("PATH", ""),
+             "INTCAD_LINUX_TAR_OUTPUT": str(
+                 self.next_serial("native-output")),
+         })
+@@ -1508,8 +1506,15 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+         context = self.native_context if context is None else context
+         work = self.next_serial("native-msi")
+         reader = FakeReader(self.routes())
+-        with patch.object(native_workflow, "Reader", return_value=reader):
++        calls = []
++
++        def make_reader(*args, **kwargs):
++            calls.append((args, kwargs))
++            return reader
++
++        with patch.object(native_workflow, "Reader", side_effect=make_reader):
+             native_workflow.prepare("msi", env, work, context, now=now)
++        self.reader_calls = calls
+         return work, env, reader
+ 
+     def refuse_without_reader(self, env, context=None):
+@@ -1562,6 +1567,36 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+                          self.blobs[ADMISSION_NAME])
+         self.assertEqual((work / "payload.zip").read_bytes(),
+                          self.blobs[MSI_PAYLOAD_NAME])
++        self.assertEqual(self.reader_calls, [(
++            ("synthetic-native-read-token",),
++            {"listing_run_id": RUN_ID})])
++
++    def test_msi_prepare_rejects_crlf_tool_lock_worktree_bytes(self):
++        lock_path = self.control / ".github/release-drafts" / intake.TOOL_LOCK_NAME
++        original = lock_path.read_bytes()
++        converted = original.replace(b", ", b",\r\n")
++        self.assertNotEqual(original, converted)
++        lock_path.write_bytes(converted)
++        try:
++            env = self.prepare_environment()
++            work = self.next_serial("native-msi-refused")
++            with patch.object(native_workflow, "Reader",
++                              side_effect=AssertionError(
++                                  "artifact reader created for bad control lock")):
++                with self.assertRaisesRegex(
++                        intake.Refused,
++                        "differs from the trusted workflow Git blob"):
++                    native_workflow.prepare(
++                        "msi", env, work, self.native_context, now=NOW)
++            self.assertEqual(self.read_output(env), {})
++        finally:
++            lock_path.write_bytes(original)
++        # The unchanged LF worktree passes and reads the lock normally.
++        env = self.prepare_environment()
++        work, env, reader = self.run_prepare(env)
++        self.assertEqual(self.read_output(env)["approval_sha256"],
++                         self.native_pins["formats"]["msi"]["approvalSha256"])
++        self.assertEqual(reader.requests, list(self.target_requests()))
+ 
+     def test_msi_prepare_main_reads_explicit_pins_and_writes_output(self):
+         env = self.prepare_environment()
+@@ -1727,7 +1762,7 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+                          self.native_artifact_id, self.native_wrapped)
+ 
+     def test_msi_prepare_refuses_a_disabled_policy(self):
+-        disabled = self.make_policy(enabled=False)
++        disabled = self.write_policy(enabled=False)
+         env = self.prepare_environment(policy=disabled)
+         with patch.object(sys, "argv",
+                           ["native_package_workflow.py", "msi", "prepare"]), \
+diff --git a/.github/scripts/control_git.py b/.github/scripts/control_git.py
+new file mode 100644
+index 00000000..e110091d
+--- /dev/null
++++ b/.github/scripts/control_git.py
+@@ -0,0 +1,128 @@
++"""Read control files from the trusted workflow's Git blobs.
++
++On Windows Git checkouts may rewrite line endings in the control worktree.
++A control file whose bytes are digested against the Linux control side must
++therefore equal the exact blob of the trusted workflow SHA.  The helper reads
++the worktree bytes as a single-link regular file and compares them with
++``git cat-file blob <sha>:<path>`` from a hardened Git invocation that disables
++system/global configuration, replacement objects and prompt access.  Any
++mismatch or Git failure is refused; callers never fall back to unverified
++worktree bytes.
++"""
++
++import os
++from pathlib import Path
++import re
++import stat
++import subprocess
++import tempfile
++
++
++MAX_CONTROL_BYTES = 8 * 1024 * 1024
++GIT_TIMEOUT = 30
++_COMMIT = re.compile(r"[0-9a-f]{40}")
++_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
++
++
++class ControlFileError(ValueError):
++    """A control worktree file does not match the trusted Git blob."""
++
++
++def _require(condition, message):
++    if not condition:
++        raise ControlFileError(message)
++
++
++def _git_environment(home):
++    environment = dict(os.environ)
++    environment.update({
++        "GIT_NO_REPLACE_OBJECTS": "1",
++        "GIT_TERMINAL_PROMPT": "0",
++        "GIT_CONFIG_NOSYSTEM": "1",
++        "GIT_CONFIG_GLOBAL": os.devnull,
++        "GIT_ATTR_NOSYSTEM": "1",
++        "HOME": str(home),
++        "XDG_CONFIG_HOME": str(home),
++    })
++    return environment
++
++
++def _git_bytes(control, home, *arguments):
++    try:
++        result = subprocess.run(
++            ["git", "--no-replace-objects", "-C", str(control),
++             "-c", "core.fsmonitor=false", *arguments],
++            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++            stdin=subprocess.DEVNULL, env=_git_environment(home),
++            timeout=GIT_TIMEOUT, check=False,
++        )
++    except (OSError, subprocess.SubprocessError):
++        raise ControlFileError("control Git query is unavailable") from None
++    _require(result.returncode == 0, "control Git query failed")
++    return result.stdout
++
++
++def _safe_relative(relative):
++    parts = relative.split("/") if type(relative) is str else []
++    _require(bool(parts) and all(
++        part and part not in (".", "..") and "\\" not in part and "\x00" not in part
++        for part in parts), "invalid control file path")
++    return "/".join(parts)
++
++
++def control_blob(control, workflow_sha, relative, limit=MAX_CONTROL_BYTES):
++    """Return the exact blob bytes of one control file at ``workflow_sha``."""
++    _require(isinstance(control, Path) and control.is_absolute()
++             and control.is_dir() and not control.is_symlink(),
++             "control checkout is missing")
++    _require(type(workflow_sha) is str
++             and _COMMIT.fullmatch(workflow_sha) is not None,
++             "invalid trusted workflow SHA")
++    relative = _safe_relative(relative)
++    _require(type(limit) is int and limit > 0, "invalid control file limit")
++    with tempfile.TemporaryDirectory(prefix="intcad-control-git-") as home:
++        refs = _git_bytes(control, home, "for-each-ref", "--format=%(refname)",
++                          "refs/replace/")
++        _require(not refs.strip(), "control repository uses replace objects")
++        resolved = _git_bytes(control, home, "rev-parse", "--verify",
++                              f"{workflow_sha}^{{commit}}")
++        _require(resolved.decode("ascii", "replace").strip() == workflow_sha,
++                 "control commit is not the trusted revision")
++        raw = _git_bytes(control, home, "cat-file", "blob",
++                         f"{workflow_sha}:{relative}")
++    _require(0 < len(raw) <= limit, "control blob is unavailable or too large")
++    return raw
++
++
++def read_worktree_file(path, limit=MAX_CONTROL_BYTES):
++    """Read one control worktree file, refusing links and reparse points."""
++    path = Path(path)
++    try:
++        info = os.lstat(path)
++        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
++                 and not (getattr(info, "st_file_attributes", 0) & _REPARSE),
++                 "control worktree file is not a regular single-link file")
++        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
++                 | getattr(os, "O_BINARY", 0))
++        descriptor = os.open(path, flags)
++        with os.fdopen(descriptor, "rb") as stream:
++            opened = os.fstat(stream.fileno())
++            _require(os.path.samestat(info, opened),
++                     "control worktree file changed while opening")
++            raw = stream.read(limit + 1)
++    except ControlFileError:
++        raise
++    except OSError:
++        raise ControlFileError("control worktree file is unreadable") from None
++    _require(0 < len(raw) <= limit, "control worktree file is out of bounds")
++    return raw
++
++
++def verified_control_file(path, *, control, workflow_sha, relative,
++                          limit=MAX_CONTROL_BYTES):
++    """Return worktree bytes only when they equal the trusted Git blob."""
++    raw = read_worktree_file(path, limit)
++    expected = control_blob(control, workflow_sha, relative, limit)
++    _require(raw == expected,
++             "control worktree file differs from the trusted workflow Git blob")
++    return raw
+diff --git a/.github/scripts/desktop_build_policy.py b/.github/scripts/desktop_build_policy.py
+index aa7e0c3a..fc8479ee 100644
+--- a/.github/scripts/desktop_build_policy.py
++++ b/.github/scripts/desktop_build_policy.py
+@@ -20,6 +20,11 @@ import sys
+ import tempfile
+ from pathlib import Path, PurePosixPath
+ 
++_SCRIPTS = Path(__file__).resolve().parent
++if str(_SCRIPTS) not in sys.path:
++    sys.path.insert(0, str(_SCRIPTS))
++import control_git
++
+ REPOSITORY = "intgral-ai/intcad-client"
+ REPOSITORY_ID = 1472230509
+ ACTOR_ID = 61653609
+@@ -255,9 +260,40 @@ def parse_account_config(raw):
+     return validate_account_config(values)
+ 
+ 
+-def account_config(path=None):
+-    """Return the validated production account values and the file's ``sha256:`` digest."""
+-    path = ACCOUNT_CONFIG_PATH if path is None else Path(path)
++def _windows():
++    return os.name == "nt"
++
++
++def account_config(path=None, *, control=None, workflow_sha=None):
++    """Return the validated production account values and the file's ``sha256:`` digest.
++
++    On Windows (or when the verification context is given explicitly), the
++    default control file must equal the trusted workflow commit's exact Git
++    blob; a CRLF conversion, tampered file or missing context is refused.
++    """
++    if path is None:
++        path = ACCOUNT_CONFIG_PATH
++        verify = control is not None or workflow_sha is not None or _windows()
++        if verify:
++            if workflow_sha is None:
++                workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA")
++            if control is None:
++                control = path.parents[2]
++            require(control is not None and workflow_sha is not None,
++                    "incomplete production account config verification context")
++            require(path.parts[-3:] == (
++                ".github", "release-drafts", "production_account_config.json"),
++                "invalid production account config control path")
++            try:
++                raw = control_git.verified_control_file(
++                    path, control=Path(control), workflow_sha=workflow_sha,
++                    relative=".github/release-drafts/production_account_config.json",
++                    limit=MAX_ACCOUNT_CONFIG_BYTES)
++            except control_git.ControlFileError as error:
++                raise PolicyError(str(error)) from None
++            return parse_account_config(raw), "sha256:" + hashlib.sha256(raw).hexdigest()
++    else:
++        path = Path(path)
+     try:
+         info = os.lstat(path)
+         require(stat.S_ISREG(info.st_mode), "production account config is not a regular file")
+diff --git a/.github/scripts/test_desktop_build_policy.py b/.github/scripts/test_desktop_build_policy.py
+index 1f7f1b2d..8df0d589 100644
+--- a/.github/scripts/test_desktop_build_policy.py
++++ b/.github/scripts/test_desktop_build_policy.py
+@@ -330,6 +330,42 @@ class AccountConfigTests(unittest.TestCase):
+             with self.assertRaises(policy.PolicyError):
+                 policy.account_config(path)
+ 
++    def test_control_blob_check_refuses_crlf_worktree_and_accepts_lf(self):
++        raw = policy.ACCOUNT_CONFIG_PATH.read_bytes()
++        self.assertIn(b"\n", raw)
++        self.assertNotEqual(raw, raw.replace(b"\n", b"\r\n"))
++        with tempfile.TemporaryDirectory() as temp:
++            control = Path(temp) / "control"
++            path = control / ".github/release-drafts/production_account_config.json"
++            path.parent.mkdir(parents=True)
++            path.write_bytes(raw)
++            git(control, "init", "-q")
++            git(control, "config", "user.name", "Test")
++            git(control, "config", "user.email", "test@example.com")
++            git(control, "add", "-A")
++            git(control, "commit", "-qm", "fixture")
++            sha = git(control, "rev-parse", "HEAD")
++            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
++            with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
++                    patch.object(policy, "_windows", return_value=True), \
++                    patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
++                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
++                path.write_bytes(raw.replace(b"\n", b"\r\n"))
++                with self.assertRaisesRegex(
++                        policy.PolicyError,
++                        "differs from the trusted workflow Git blob"):
++                    policy.account_config()
++                path.write_bytes(raw)
++                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
++                for bad in ("b" * 40, "", "not-a-commit"):
++                    with self.subTest(workflow_sha=bad), \
++                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": bad}):
++                        with self.assertRaises(policy.PolicyError):
++                            policy.account_config()
++                with patch.dict(os.environ, {}, clear=True):
++                    with self.assertRaises(policy.PolicyError):
++                        policy.account_config()
++
+ 
+ class SourceDateEpochTests(unittest.TestCase):
+     def test_committer_time_comes_from_the_verified_commit_object(self):
+diff --git a/.github/scripts/test_desktop_release_caller.py b/.github/scripts/test_desktop_release_caller.py
+index 52afd016..649cd50f 100644
+--- a/.github/scripts/test_desktop_release_caller.py
++++ b/.github/scripts/test_desktop_release_caller.py
+@@ -418,6 +418,35 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         self.assertEqual(job.count("github.token"), 2)
+         self.assertIn("inputs_windows", needs(job))
+ 
++    def test_every_windows_job_control_checkout_disables_line_end_conversion(self):
++        import release_workflow_rules as rules
++
++        doc = rules.load({
++            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
++        })["workflows/desktop-build.yml"]
++        windows = []
++        for job in rules.job_names(doc):
++            runs_on = doc.get(("jobs", job, "runs-on"))
++            if runs_on is None or not runs_on.text.startswith("windows-"):
++                continue
++            windows.append(job)
++            control = [
++                step for step in rules.steps(doc, job)
++                if (doc.get(step + ("with", "path")) is not None
++                    and doc.get(step + ("with", "path")).text == "control")
++            ]
++            self.assertEqual(len(control), 1, job)
++            env = control[0] + ("env",)
++            values = {key: doc.get(env + (key,)).text
++                      for key in doc.children(env)}
++            self.assertEqual(values, {
++                "GIT_CONFIG_COUNT": "1",
++                "GIT_CONFIG_KEY_0": "core.autocrlf",
++                "GIT_CONFIG_VALUE_0": "false",
++            }, job)
++        self.assertEqual(set(windows),
++                         {"windows", "agent_windows_smoke", "windows_msi"})
++
+     def test_native_installer_jobs_only_wait_for_their_own_build(self):
+         for name, build, kind, dependencies in (
+                 ("windows_msi", "windows", "msi",
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 6198f5e9..cd1b2d68 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -59,6 +59,10 @@ jobs:
+       - &control
+         name: Check out the trusted workflow revision
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        env:
++          GIT_CONFIG_COUNT: '1'
++          GIT_CONFIG_KEY_0: core.autocrlf
++          GIT_CONFIG_VALUE_0: 'false'
+         with:
+           ref: ${{ github.workflow_sha }}
+           path: control

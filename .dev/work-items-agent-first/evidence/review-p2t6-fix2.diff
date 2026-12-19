@@ -1,0 +1,528 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 7ac43fc4..b373a233 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -396,7 +396,7 @@ crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	afe5de78753066562a55d3b8a815477abe978924574fcc7f825e00aee3dba72d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	9b86c661a4257be79b2a10ca18ea84696e18da821f073db86e86c74ca8ab6586	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	bc4690fbcf68a71db0894c093ddef4fc0c3ecb83edf7d75b3eb9b377cdf90fe4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -636,8 +636,8 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	28aedfaa2b5b2e2635c106e7d5d651804fe8d0066b474243e27114ea6a842b4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-crates/ui-egui/src/tickets/goal.rs	-	4c298a16e40d30b066dec9c633198fb12ca26bdfdfb678c5a319ea3bf17baf87	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	9cae76c493cad275e61148be538756acc45c0ae97053ba51cb5cc5b0837714c2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets/goal.rs	-	f04e5585da4c7f416a13192d6003ded6d7955d69865cc53fbdd4abf9729ff155	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -705,8 +705,8 @@ crates/ui-egui/src/view_angles.rs	05e3dcd5f15361578f8417b99696beb772e86df78efdda
+ crates/ui-egui/src/view_confirm.rs	ee3806ef83155472adf3c3c249cb1ca3c5254a188ef9f08765de7c78c37c8bef	ee3806ef83155472adf3c3c249cb1ca3c5254a188ef9f08765de7c78c37c8bef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/view_gizmo.rs	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/view_pick.rs	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/viewport.rs	613ca316c1f4dbd61093ca8ce0627013eb61ec76c7fba433aa2401ebea93625a	d8485400e4308561ae79169e6bbb51959e422ffeda8c327892addbb4bdd0fd22	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/work_items_session/dispatch.rs	-	0bc097447617e497f7dcc32098faacea78cb9d61332032d4a1b1c76dc7327efe	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
++crates/ui-egui/src/viewport.rs	613ca316c1f4dbd61093ca8ce0627013eb61ec76c7fba433aa2401ebea93625a	4a75aed77d8670992b1b8a00e2e096f05d69e04262d8c2717b6f5ea50eaaedc2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/work_items_session/dispatch.rs	-	ba229bc27badfbec07caef68e907acfe00849de92fd3c5254ef87066b9f0cb1d	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
+ crates/ui-egui/src/viewport_details.rs	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_layout.rs	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_status.rs	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1243,7 +1243,7 @@ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafe
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	027b6ece9291698c60eb39544de51272fe0e0abd3f2192a55838cce25a8091f3	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-window-action.json	-	69aea99957b957b0de4e8d01d959cc70750e4c5903fef9306b3f43b230fb5990	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
++assets/locales/pending/work-items-window-action.json	-	5b97e4e2b0e64ed9451c32afdf82fa55c8700266f74e1d88668ed1a28da825c3	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	a7e185599403f9158a7e4a06939e86c81aa9a0ee311847bc4cc90edcb0052141	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 390c6abf..5d74c616 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -462,21 +462,71 @@ fn window_work_tab_switch_keeps_the_cancelled_approval_in_its_original_design()
+     bind_window_goal(&mut fixture);
+     fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::Ask;
+     let refs = fixture.git.text(&["show-ref"]).unwrap();
+-    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.deliver_goal", json!({}));
++    let reply = ui::agent_chat::test_pump_work_command(
++        &mut fixture.app, "work_item.comment", json!({"id":"goal","text":"An unapproved comment"}),
++    );
++    assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
++    open_other_work_design(&mut fixture);
++    assert_eq!(reply.try_recv().unwrap()["ok"], false);
++    let notice = "The assistant's request was not carried out because you switched designs. Nothing changed. Ask again if you still want it.";
++    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's cancellation");
++    ui::documents::switch(&mut fixture.app, 0);
++    assert!(shows_design_notice(&mut fixture, notice), "A did not display its cancellation");
++    assert!(!shows_cancelled_restore(&mut fixture), "An unapproved comment was described as confirmed");
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
++    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's cancellation");
++    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
++}
++
++#[test]
++fn window_work_tab_switch_keeps_the_created_contribution_in_its_original_design() {
++    let mut fixture = Goal::new();
++    bind_window_goal(&mut fixture);
++    fixture.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
++    let reply = ui::agent_chat::test_pump_work_command(&mut fixture.app, "work_item.start_contribution", json!({}));
+     assert!(matches!(reply.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
++    // The pump admitted the worker, but its result has not run on the owner yet.
++    open_other_work_design(&mut fixture);
++    let result = settle_work_reply(&mut fixture, reply);
++    let created = fixture.git.text(&["for-each-ref", "--format=%(worktreepath)", "refs/heads/work/goal/"]).unwrap();
++    assert_eq!(created.lines().count(), 1, "{created}");
++    fixture.worktrees.push(PathBuf::from(created));
++    assert_eq!(result["status"], "created_not_opened", "{result}");
++    let notice = "open the copy from the contribution list in Tickets";
++    assert!(!shows_design_notice(&mut fixture, notice), "B displayed A's contribution result");
++    ui::documents::switch(&mut fixture.app, 0);
++    assert!(shows_design_notice(&mut fixture, notice), "A did not display how to open its contribution");
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
++    assert!(!shows_design_notice(&mut fixture, notice), "Bob saw Alice's contribution result");
++    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
++    assert!(shows_design_notice(&mut fixture, notice), "Alice lost the contribution result after changing accounts");
++}
++
++#[test]
++fn window_work_requires_a_confirmed_requirement_before_closure_or_delivery() {
++    let mut fixture = Goal::bare();
++    bind_window_goal(&mut fixture);
++    let run = ui::agent_chat::test_run_work_command;
++    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({}));
++    assert_eq!(review["ok"], true, "{review}");
++    let gate = run(&mut fixture.app, &fixture.ctx, "work_item.gate", json!({}));
++    assert_eq!(gate["satisfied"], true, "{gate}");
++    let refs = fixture.git.text(&["show-ref"]).unwrap();
++    for command in ["work_item.close_goal", "work_item.deliver_goal"] {
++        let result = run(&mut fixture.app, &fixture.ctx, command, json!({}));
++        assert_eq!(result["errorDetails"]["code"], "REQUIREMENT_CONFIRMATION_REQUIRED", "{result}");
++        assert!(result["error"].as_str().unwrap().contains("confirm at least one requirement in the Tickets panel"));
++    }
++    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
++}
++
++fn open_other_work_design(fixture: &mut Goal) {
+     let other_path = fixture.root.join("Other.sc");
+     std::fs::copy(fixture.root.join("Box.sc"), &other_path).unwrap();
+     let mut other = Session::default();
+     other.path = Some(other_path.to_string_lossy().into_owned());
+     other.mark_saved();
+     ui::documents::open_tab(&mut fixture.app, other).unwrap();
+-    assert_eq!(reply.try_recv().unwrap()["ok"], false);
+-    assert!(!shows_cancelled_restore(&mut fixture), "B displayed A's cancellation");
+-    ui::documents::switch(&mut fixture.app, 0);
+-    assert!(shows_cancelled_restore(&mut fixture), "A did not display its cancellation");
+-    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in("bob")));
+-    assert!(!shows_cancelled_restore(&mut fixture), "Bob saw Alice's cancellation");
+-    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs);
+ }
+ 
+ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>) -> Value {
+@@ -494,7 +544,9 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
+ fn bind_window_goal(fixture: &mut Goal) {
+     use intcad_project::work_items::{Actor, WorkItems};
+     let store = WorkItems::open(&fixture.root).unwrap();
+-    fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
++    if fixture.git.blob(&fixture.tip, &Item::path("limit")).unwrap().is_some() {
++        fixture.git.text(&["update-ref", "refs/heads/task/limit", &fixture.tip]).unwrap();
++    }
+     fixture.tip = store.set_delivery_target(
+         &Actor::human("alice").unwrap(), "goal", &fixture.tip, "refs/heads/main",
+     ).unwrap().commit;
+@@ -4269,16 +4321,20 @@ fn cancelled_restore() -> (Goal, usize, usize, Temp, String) {
+ }
+ 
+ fn shows_cancelled_restore(fixture: &mut Goal) -> bool {
+-    fn contains_notice(shape: &egui::Shape) -> bool {
++    shows_design_notice(fixture, "Switching designs stopped the confirmed change.")
++}
++
++fn shows_design_notice(fixture: &mut Goal, message: &str) -> bool {
++    fn contains_notice(shape: &egui::Shape, message: &str) -> bool {
+         match shape {
+-            egui::Shape::Text(text) => text.galley.text().contains("Switching designs stopped the confirmed change."),
+-            egui::Shape::Vec(shapes) => shapes.iter().any(contains_notice),
++            egui::Shape::Text(text) => text.galley.text().contains(message),
++            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| contains_notice(shape, message)),
+             _ => false,
+         }
+     }
+     ui::scenario::clear_handles();
+     fixture.app.logic(&fixture.ctx);
+-    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape))
++    fixture.frame(vec![], false, |_| {}).shapes.iter().any(|shape| contains_notice(&shape.shape, message))
+ }
+ 
+ #[test]
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+index c19f2696..21982a9d 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_contribution_tests.rs
+@@ -301,7 +301,6 @@ fn window_work_contribution_exists_when_its_design_cannot_open() {
+     assert_eq!(result["ok"], true, "{result}");
+     assert_eq!(result["status"], "created_not_opened", "{result}");
+     assert!(result["message"].as_str().unwrap().contains("Tickets"));
+-    assert!(ui::agent_chat::web::state(&mut host.app).contains("The contribution copy was created"));
+     assert!(ui::work_items_session::admit(&mut host.app, &original).is_ok());
+ }
+ 
+diff --git a/desktop/assets/locales/pending/work-items-window-action.json b/desktop/assets/locales/pending/work-items-window-action.json
+index e1639f7a..41b28a40 100644
+--- a/desktop/assets/locales/pending/work-items-window-action.json
++++ b/desktop/assets/locales/pending/work-items-window-action.json
+@@ -12,6 +12,8 @@
+     "ui.window_work_action_wait_for_decision": "Wait for the person to make the open decision in Tickets.",
+     "ui.window_work_action_integrate_ticket": "Integrate the remaining ticket work before continuing.",
+     "ui.window_work_action_gate_blocked": "Review the goal's remaining requirements in Tickets before continuing.",
++    "ui.window_work_action_requirement_confirmation_required": "A person must confirm at least one requirement in the Tickets panel before the assistant can close or deliver this goal.",
++    "ui.window_work_action_unapproved_tab_switched": "The assistant's request was not carried out because you switched designs. Nothing changed. Ask again if you still want it.",
+     "ui.window_work_contribution_created_not_opened": "The contribution copy was created, but its design did not open. To try again, open the copy from the contribution list in Tickets.",
+     "ui.window_work_action_save_or_discard": "Save or discard the open design's changes before delivering.",
+     "ui.window_work_action_unverified": "The result could not be verified. Check Part Tickets before trying again."
+@@ -29,6 +31,8 @@
+     "ui.window_work_action_wait_for_decision": "请等待用户在零件工单中处理待决事项。",
+     "ui.window_work_action_integrate_ticket": "请先整合尚未整合的工单成果，再继续。",
+     "ui.window_work_action_gate_blocked": "请先在零件工单中查看目标尚未满足的要求，再继续。",
++    "ui.window_work_action_requirement_confirmation_required": "必须先由用户在零件工单面板中确认至少一项要求，助手才能关闭或交付此目标。",
++    "ui.window_work_action_unapproved_tab_switched": "因切换了设计，助手的请求未执行。没有发生任何更改。如仍需执行，请重新提出请求。",
+     "ui.window_work_contribution_created_not_opened": "贡献副本已创建，但设计未能打开。可在零件工单的贡献列表中打开该副本并重试。",
+     "ui.window_work_action_save_or_discard": "交付前，请保存或放弃打开的设计中的更改。",
+     "ui.window_work_action_unverified": "无法确认结果。请先查看零件工单，再重试。"
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index aa24fd8a..a0ae6fee 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -2092,7 +2092,7 @@ pub(crate) fn record_departing_work_approval(app: &mut SolveApp) {
+         pending.cancellation_at(app.session.path.as_deref())
+     });
+     if let Some((checkout, design, account)) = origin {
+-        crate::tickets::record_cancelled_work_approval(app, checkout, design, account);
++        crate::tickets::record_design_notice(app, checkout, design, account, crate::tickets::DesignNotice::UnapprovedRequest);
+     }
+ }
+ 
+@@ -2931,13 +2931,6 @@ pub(crate) fn record_sign_in_notice(app: &mut SolveApp) {
+     app.agent_chat.notice(Phrase::theirs(crate::execution_guard::SIGN_IN_TO_CHANGE), true);
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(crate) fn record_contribution_not_opened(app: &mut SolveApp, turn: Option<&Arc<std::sync::atomic::AtomicBool>>) {
+-    if turn.is_some_and(|active| app.agent_chat.turn.as_ref().is_some_and(|turn| Arc::ptr_eq(active, &turn.active))) {
+-        app.agent_chat.notice(Phrase::id("ui.window_work_contribution_created_not_opened"), false);
+-    }
+-}
+-
+ /// Host tests: start the turn on a copy of the design and hand one request to the preview route
+ /// exactly as [`hand_over`] does while the preview runs.
+ #[cfg(feature = "test-support")]
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 98a64e3e..79d05c99 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -749,7 +749,7 @@ pub(crate) fn finish_window_delivery(
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+-pub(crate) use goal::{cancelled_delivery_message, dismiss_cancelled_delivery, record_cancelled_work_approval};
++pub(crate) use goal::{DesignNotice, design_notice_message, dismiss_design_notice, record_design_notice};
+ 
+ /// Whether the page's Recover action is running on a worker, for the host and tests.
+ #[cfg(not(target_arch = "wasm32"))]
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index d7e846e5..fbc68d16 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -76,12 +76,29 @@ pub(super) struct State {
+     // same desktop session. History is read-only and never lifts the hold.
+     uncertain: BTreeMap<(RootKey, String), Uncertain>,
+     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
+-    cancelled_delivery: BTreeMap<(RootKey, String), CancelledDelivery>,
++    design_notices: BTreeMap<(RootKey, String, String), DesignNotice>,
+ }
+ 
+-struct CancelledDelivery {
+-    account: String,
+-    switched_design: bool,
++#[derive(Clone, Copy)]
++pub(crate) enum DesignNotice {
++    PanelConfirmation { switched_design: bool },
++    ContributionCreated,
++    UnapprovedRequest,
++}
++
++impl DesignNotice {
++    fn message(self) -> &'static str {
++        match self {
++            Self::PanelConfirmation { switched_design: true } => "ui.work_items_confirmed_change_tab_switched",
++            Self::PanelConfirmation { switched_design: false } => "ui.work_items_confirmed_change_review_closed",
++            Self::ContributionCreated => "ui.window_work_contribution_created_not_opened",
++            Self::UnapprovedRequest => "ui.window_work_action_unapproved_tab_switched",
++        }
++    }
++
++    fn is_panel_confirmation(self) -> bool {
++        matches!(self, Self::PanelConfirmation { .. })
++    }
+ }
+ 
+ #[derive(Clone, PartialEq, Eq)]
+@@ -151,7 +168,7 @@ impl State {
+ 
+     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
+         self.clear_delivery_holds(checkout);
+-        self.cancelled_delivery.retain(|(key, _), _| key != checkout);
++        self.design_notices.retain(|(key, _, _), _| key != checkout);
+         self.uncertain.retain(|(held, _), _| held != checkout);
+         self.deferred_publications.retain(|result| &result.checkout != checkout);
+     }
+@@ -275,7 +292,7 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+         && let (Some(design), Some(account)) = (live.design.clone(), live.actor.clone())
+     {
+         let switched_design = current.is_some_and(|path| path != design);
+-        goal.cancelled_delivery.insert((root, design), CancelledDelivery { account, switched_design });
++        goal.design_notices.insert((root, design, account), DesignNotice::PanelConfirmation { switched_design });
+     }
+     dismiss(state);
+     snapshot::invalidate(state);
+@@ -283,37 +300,36 @@ fn invalidate_from_design(state: &mut super::State, current: Option<&str>) {
+     state.work_items_goal.accepted.clear();
+ }
+ 
+-pub(crate) fn cancelled_delivery_message(app: &mut SolveApp) -> Option<&'static str> {
++pub(crate) fn design_notice_message(app: &mut SolveApp) -> Option<&'static str> {
+     let account = app.account.record_writer_account();
+-    let results = &mut app.tickets.work_items_goal.cancelled_delivery;
+-    results.retain(|_, result| Some(result.account.as_str()) == account);
++    let notices = &mut app.tickets.work_items_goal.design_notices;
++    notices.retain(|(_, _, owner), notice| !notice.is_panel_confirmation() || Some(owner.as_str()) == account);
++    let account = account?;
+     let design = app.session.path.as_deref()?;
+-    if app.home.open || !results.keys().any(|(_, path)| path == design) {
++    if app.home.open || !notices.keys().any(|(_, path, owner)| path == design && owner == account)
++    {
+         return None;
+     }
++    let (design, account) = (design.to_owned(), account.to_owned());
+     root(app);
+     let checkout = super::work_items_record::readable_checkout(app)?.clone();
+-    let result = app.tickets.work_items_goal.cancelled_delivery.get(&(checkout, app.session.path.clone()?))?;
+-    Some(if result.switched_design {
+-        "ui.work_items_confirmed_change_tab_switched"
+-    } else {
+-        "ui.work_items_confirmed_change_review_closed"
+-    })
++    app.tickets.work_items_goal.design_notices.get(&(checkout, design, account))
++        .map(|notice| notice.message())
+ }
+ 
+-pub(crate) fn record_cancelled_work_approval(
+-    app: &mut SolveApp, checkout: RootKey, design: String, account: String,
++pub(crate) fn record_design_notice(
++    app: &mut SolveApp, checkout: RootKey, design: String, account: String, notice: DesignNotice,
+ ) {
+-    if app.account.record_writer_account() == Some(account.as_str()) {
+-        app.tickets.work_items_goal.cancelled_delivery.insert(
+-            (checkout, design), CancelledDelivery { account, switched_design: true },
+-        );
+-    }
++    app.tickets.work_items_goal.design_notices.insert((checkout, design, account), notice);
+ }
+ 
+-pub(crate) fn dismiss_cancelled_delivery(app: &mut SolveApp) {
+-    if let (Some(checkout), Some(design)) = (super::work_items_record::readable_checkout(app).cloned(), app.session.path.clone()) {
+-        app.tickets.work_items_goal.cancelled_delivery.remove(&(checkout, design));
++pub(crate) fn dismiss_design_notice(app: &mut SolveApp) {
++    if let (Some(checkout), Some(design), Some(account)) = (
++        super::work_items_record::readable_checkout(app).cloned(),
++        app.session.path.clone(),
++        app.account.record_writer_account(),
++    ) {
++        app.tickets.work_items_goal.design_notices.remove(&(checkout, design, account.to_owned()));
+     }
+ }
+ 
+@@ -326,7 +342,7 @@ pub(super) fn reset(state: &mut super::State, ready: bool) {
+ /// any open result inspection. Every actionable review, confirmation, pending
+ /// worker reply and snapshot receipt view is revoked exactly as before.
+ fn account_transition(state: &mut super::State) {
+-    state.work_items_goal.cancelled_delivery.clear();
++    state.work_items_goal.design_notices.retain(|_, notice| !notice.is_panel_confirmation());
+     let context = state.work_items.context();
+     state.work_items.cancel_goal_review(&context);
+     state.work_items.cancel_delivery_change(&context);
+@@ -1020,8 +1036,13 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operat
+                 Value::Number(value) if value.as_u64() == Some(1) => Some(1),
+                 _ => return Err("invalid delivery mainline".into()),
+             };
+-            if let (Some(root), Some(design)) = (state.work_items_goal.checkout.clone(), app.session.path.clone()) {
+-                state.work_items_goal.cancelled_delivery.remove(&(root, design));
++            if let (Some(checkout), Some(design), Some(account)) = (
++                state.work_items_goal.checkout.clone(), app.session.path.clone(), app.account.record_writer_account(),
++            ) && let std::collections::btree_map::Entry::Occupied(notice) =
++                state.work_items_goal.design_notices.entry((checkout, design, account.to_owned()))
++                && notice.get().is_panel_confirmation()
++            {
++                notice.remove();
+             }
+             match state.work_items.begin_delivery_change_confirmation(
+                 &host, &request.context, field("review"), mainline, action["exclusive"].as_bool() == Some(true),
+diff --git a/desktop/crates/ui-egui/src/viewport.rs b/desktop/crates/ui-egui/src/viewport.rs
+index c19aa8a4..2b484854 100644
+--- a/desktop/crates/ui-egui/src/viewport.rs
++++ b/desktop/crates/ui-egui/src/viewport.rs
+@@ -5663,13 +5663,13 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
+     let placement_hint =
+         app.tool.as_ref().filter(|tool| matches!(tool.cmd, "canvas.insert" | "canvas.decal")).map(|tool| crate::tools::hint(tool.cmd));
+     #[cfg(not(target_arch = "wasm32"))]
+-    let cancelled_delivery = crate::tickets::cancelled_delivery_message(app);
++    let design_notice = crate::tickets::design_notice_message(app);
+     #[cfg(target_arch = "wasm32")]
+-    let cancelled_delivery: Option<&str> = None;
++    let design_notice: Option<&str> = None;
+     // Nothing to show or time: an idle window skips the layout. The offer is checked too, as its clock
+     // runs from the frames `due` sees.
+     if placement_hint.is_none()
+-        && cancelled_delivery.is_none()
++        && design_notice.is_none()
+         && app.status.is_none()
+         && app.computing_since().is_none()
+         && app.agent_computing().is_none()
+@@ -5760,7 +5760,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
+         free.max.y = r.top() - t.space_8;
+     }
+     #[cfg(not(target_arch = "wasm32"))]
+-    if let Some(message) = cancelled_delivery
++    if let Some(message) = design_notice
+         && let Some(toast) = paint_toast_ext(
+             ui, free, crate::i18n::format(message, &[]), ToastLead::Dot(true), &[],
+             ToastExtras { close: Some("toast:cancelled_delivery:close"), ..Default::default() },
+@@ -5771,7 +5771,7 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
+         free.max.y = r.top() - t.space_8;
+         shown.push(r);
+         if toast.closed {
+-            crate::tickets::dismiss_cancelled_delivery(app);
++            crate::tickets::dismiss_design_notice(app);
+             ui.ctx().request_repaint();
+         }
+     }
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index c0de03b1..b8a648ee 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -126,6 +126,7 @@ pub enum Reason {
+     WaitForDecision,
+     IntegrationRequired,
+     GateBlocked,
++    RequirementConfirmationRequired,
+     Dirty,
+     Unverified,
+ }
+@@ -171,6 +172,10 @@ impl WorkFailure {
+                 "ui.window_work_action_integrate_ticket",
+             ),
+             Reason::GateBlocked => ("GATE_BLOCKED", "ui.window_work_action_gate_blocked"),
++            Reason::RequirementConfirmationRequired => (
++                "REQUIREMENT_CONFIRMATION_REQUIRED",
++                "ui.window_work_action_requirement_confirmation_required",
++            ),
+             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
+             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
+         };
+@@ -211,6 +216,7 @@ struct Worker {
+     writes: bool,
+     kind: Kind,
+     delivery: Option<crate::tickets::WindowDeliveryNotice>,
++    contribution_origin: Option<(crate::tickets::WorkItemsRootKey, String)>,
+     result: mpsc::Receiver<Result<Outcome, WorkFailure>>,
+     reply: Option<control::WindowWorkCompletion>,
+ }
+@@ -331,11 +337,12 @@ pub(crate) fn submit(app: &mut SolveApp, mut req: ControlRequest) {
+         && let Some((checkout, design)) = &pending.origin
+         && app.session.path.as_deref() != Some(design.as_str())
+     {
+-        crate::tickets::record_cancelled_work_approval(
++        crate::tickets::record_design_notice(
+             app,
+             checkout.clone(),
+             design.clone(),
+             pending.lease.actor().account.clone(),
++            crate::tickets::DesignNotice::UnapprovedRequest,
+         );
+     }
+     if let Err(error) = execution_guard::admit(app, &mut req) {
+@@ -507,6 +514,14 @@ fn start_with_effect(
+     let document = app.session.document_stamp();
+     let (send, result) = mpsc::channel();
+     let (writes, kind) = (action.writes(), action.kind());
++    let contribution_origin = if kind == Kind::StartContribution {
++        app.session
++            .path
++            .clone()
++            .map(|design| (copy.clone(), design))
++    } else {
++        None
++    };
+     std::thread::Builder::new()
+         .name("window-work".into())
+         .spawn(move || {
+@@ -537,6 +552,7 @@ fn start_with_effect(
+         writes,
+         kind,
+         delivery,
++        contribution_origin,
+         result,
+         reply: None,
+     });
+@@ -769,6 +785,9 @@ fn execute(
+                         unintegrated_tickets,
+                     });
+                 }
++                if gate["confirmedRequirements"].as_u64() == Some(0) {
++                    return Err(WorkFailure::new(Reason::RequirementConfirmationRequired));
++                }
+                 params.insert("goal".into(), json!(goal));
+             }
+             params.insert("review".into(), json!(review.id));
+@@ -877,6 +896,7 @@ fn check_complete(kind: Kind, value: &Value) -> Result<(), WorkFailure> {
+             ids(value, "unintegratedTickets")?;
+             !value["current"].is_boolean()
+                 || !value["satisfied"].is_boolean()
++                || value["confirmedRequirements"].as_u64().is_none()
+                 || !rows("unreadableItems")?.is_empty()
+                 || rows("requirements")?
+                     .iter()
+@@ -950,8 +970,14 @@ pub(crate) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             if opened {
+                 Ok(json!({}))
+             } else {
+-                if current {
+-                    crate::agent_chat::record_contribution_not_opened(app, worker.turn.as_ref());
++                if let Some((checkout, design)) = worker.contribution_origin {
++                    crate::tickets::record_design_notice(
++                        app,
++                        checkout,
++                        design,
++                        worker.lease.actor().account.clone(),
++                        crate::tickets::DesignNotice::ContributionCreated,
++                    );
+                 }
+                 let message = crate::i18n::Locale::for_language(&app.preferences.language)
+                     .format("ui.window_work_contribution_created_not_opened", &[]);
+@@ -1017,7 +1043,8 @@ fn chat_result(kind: Kind, value: Value) -> Value {
+                 json!({"id":row["id"], "verdict":row["verdict"], "decision":row["decision"]})
+             ).collect();
+             json!({"current":value["current"], "satisfied":value["satisfied"], "openDecisions":value["openDecisions"],
+-                "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements})
++                "unintegratedTickets":value["unintegratedTickets"], "requirements":requirements,
++                "confirmedRequirements":value["confirmedRequirements"]})
+         }
+         Kind::History => json!({"receipts":value["receipts"].as_array().map(Vec::len)}),
+         _ => json!({"recorded":value["recorded"]}),

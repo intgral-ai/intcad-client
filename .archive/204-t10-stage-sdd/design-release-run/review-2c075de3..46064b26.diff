@@ -1,0 +1,542 @@
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index 6763fb3d..4d9693de 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -94,11 +94,15 @@ import sys
+ import tarfile
+ import time
+ import zipfile
++import zlib
+ 
+ import linux_build_payload as payload
+ import linux_build_payload_github as transport
+ import make_linux_tarball as producer
+-from verify_release_bytes import Blocked, check_zip_members
++from verify_release_bytes import (
++    ZIP_DESCRIPTOR, Blocked, check_zip_members, measure_payload,
++    read_local_header,
++)
+ 
+ # The strict fan-out intake lives with the other registered workflow scripts.
+ _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+@@ -692,6 +696,71 @@ def _read_zip_entries(path, limits):
+     return raw
+ 
+ 
++def _measure_zip_entries(path, limits, label="ZIP archive"):
++    """Stream the exact regular members of one bounded ZIP and hash them.
++
++    The member allowlist and per-member size limits are explicit. Declared
++    central/local headers, descriptors, CRC and the real decompressed byte
++    length must agree with the declared size; duplicate, missing, extra,
++    directory, symlink and oversized members are refused without holding the
++    member contents in memory.
++    """
++    _require(isinstance(limits, dict) and bool(limits)
++             and all(type(name) is str and bool(name)
++                     and type(limit) is int and limit > 0
++                     for name, limit in limits.items()),
++             f"invalid {label} member limits")
++    measured = {}
++    try:
++        with open(path, "rb") as stream:
++            with zipfile.ZipFile(stream) as archive:
++                entries = archive.infolist()
++                names = [entry.filename for entry in entries]
++                _require(len(entries) == len(limits)
++                         and len(set(names)) == len(names)
++                         and set(names) == set(limits),
++                         f"{label} member set mismatch")
++                for row in entries:
++                    name = row.filename
++                    _require(row.orig_filename == name and not row.is_dir()
++                             and not (row.external_attr & 0x18)
++                             and stat.S_IFMT(row.external_attr >> 16)
++                             in (0, stat.S_IFREG),
++                             f"{label} member is not a regular file")
++                    _require(row.compress_type in (
++                        zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
++                        and not row.flag_bits & 1,
++                        f"{label} member uses unsupported ZIP options")
++                    limit = limits[name]
++                    _require(type(row.file_size) is int
++                             and 0 < row.file_size <= limit,
++                             f"{label} member exceeds its size limit")
++                    # ZipExtFile stops at the declared size; verify the local
++                    # and central records, then measure the real streamed bytes.
++                    with archive.open(row):
++                        pass
++                    has_descriptor = read_local_header(stream, row)
++                    digest, crc = measure_payload(
++                        stream, row.compress_size, row.compress_type,
++                        row.file_size)
++                    if has_descriptor:
++                        descriptor = ZIP_DESCRIPTOR.pack(
++                            b"PK\x07\x08", row.CRC, row.compress_size,
++                            row.file_size)
++                        _require(stream.read(len(descriptor)) == descriptor,
++                                 f"{label} member descriptor is inconsistent")
++                    _require(crc == row.CRC, f"{label} member CRC mismatch")
++                    measured[name] = digest
++    except Refused:
++        raise
++    except Blocked:
++        raise Refused(f"{label} is invalid") from None
++    except (OSError, EOFError, RuntimeError, ValueError,
++            NotImplementedError, zipfile.BadZipFile, zlib.error):
++        raise Refused(f"{label} is invalid") from None
++    return measured
++
++
+ def _read_zip_member(path, name, limit):
+     try:
+         with open(path, "rb") as stream:
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index c93a21c6..add832a1 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -202,6 +202,38 @@ def member_set(lane):
+     return {MANIFEST_MEMBER}
+ 
+ 
++def member_limits(lane):
++    """Return the exact size limit of each inner member for one lane.
++
++    This is the single source for the producer's copies and publish validation
++    and for downstream consumers such as ``payload_record``.  Approval-archive
++    ZIPs carry the complete native approval tree (up to the native payload ZIP
++    limit for MSI and the Linux transport limit for Linux); the inner
++    ``approval.json``, DMG manifest and evidence documents keep their own
++    unchanged limits.
++    """
++    _require(lane in LANES, "invalid package input lane")
++    limits = {}
++    for name in member_set(lane):
++        if name.startswith("approval-"):
++            limits[name] = (
++                native_workflow.ZIP_LIMIT if lane == "msi"
++                else intake.MAX_APPROVAL_ARCHIVE_BYTES)
++        elif name == AUXILIARY_MEMBER:
++            limits[name] = intake.MAX_AUXILIARY_ARCHIVE_BYTES
++        elif name == MANIFEST_MEMBER:
++            limits[name] = package_assemble_native.MAX_STAGE_MANIFEST_BYTES
++        else:
++            limits[name] = EVIDENCE_LIMIT
++    return limits
++
++
++def upload_limit(lane):
++    """Return the outer upload bound derived from the lane member limits."""
++    limits = member_limits(lane)
++    return sum(limits.values()) + 1024 * 1024
++
++
+ def _lane(environ):
+     lane = environ.get(LANE_ENV)
+     _require(lane in LANES, "invalid package input lane")
+@@ -439,14 +471,17 @@ def _artifact_pins(lane_input, agent):
+ 
+ def _format_record(publisher, kind, artifacts, *, approval_limit):
+     member = approval_member(kind)
++    limits = None if kind == "flatpak" else member_limits(
++        "msi" if kind == "msi" else "linux")
+     if hasattr(artifacts, "kit_archive"):
+-        archive, archive_expected, archive_limit = (
+-            artifacts.kit_archive, artifacts.kit_archive_sha256,
+-            intake.MAX_APPROVAL_ARCHIVE_BYTES)
++        archive, archive_expected = (
++            artifacts.kit_archive, artifacts.kit_archive_sha256)
+     else:
+-        archive, archive_expected, archive_limit = (
+-            artifacts.archive, artifacts.archive_sha256,
+-            native_workflow.ZIP_LIMIT)
++        archive, archive_expected = (
++            artifacts.archive, artifacts.archive_sha256)
++    archive_limit = (
++        limits[member] if limits is not None
++        else intake.MAX_APPROVAL_ARCHIVE_BYTES)
+     _, archive_digest = publisher.add_file(
+         member, archive, expected=archive_expected,
+         limit=archive_limit, label=f"{kind} approval archive")
+@@ -464,7 +499,9 @@ def _format_record(publisher, kind, artifacts, *, approval_limit):
+         path = artifacts.evidence[key]
+         evidence_key = evidence_member(kind, key)
+         _, digest = publisher.add_file(
+-            evidence_key, path, limit=EVIDENCE_LIMIT,
++            evidence_key, path,
++            limit=(limits[evidence_key] if limits is not None
++                   else EVIDENCE_LIMIT),
+             label=f"{kind} evidence {key}")
+         record["evidence"][key] = {"member": evidence_key, "sha256": digest}
+         if kind in ("tar", "deb", "rpm", "appimage"):
+@@ -473,7 +510,9 @@ def _format_record(publisher, kind, artifacts, *, approval_limit):
+     if hasattr(artifacts, "inventory"):
+         inventory_key = inventory_member(kind)
+         _, digest = publisher.add_file(
+-            inventory_key, artifacts.inventory, limit=EVIDENCE_LIMIT,
++            inventory_key, artifacts.inventory,
++            limit=(limits[inventory_key] if limits is not None
++                   else EVIDENCE_LIMIT),
+             label=f"{kind} inventory")
+         record["inventory"] = {"member": inventory_key, "sha256": digest}
+     return record
+@@ -506,7 +545,7 @@ def _assemble_linux(lane_input, agent, tools_lock, candidate, root,
+     _, auxiliary_digest = publisher.add_file(
+         AUXILIARY_MEMBER, staged.auxiliary_archive,
+         expected=staged.auxiliary_archive_sha256,
+-        limit=intake.MAX_AUXILIARY_ARCHIVE_BYTES,
++        limit=member_limits("linux")[AUXILIARY_MEMBER],
+         label="Linux shared auxiliary archive")
+     formats = {}
+     for kind in LINUX_FORMATS:
+@@ -549,14 +588,13 @@ def _assemble_dmg(lane_input, agent, tools_lock, candidate, root, publisher):
+     _require(not (dmg_root / "kit").exists()
+              and not (dmg_root / "tools").exists(),
+              "DMG staging acquired Apple tools")
++    manifest_limit = member_limits("dmg")[MANIFEST_MEMBER]
+     size, digest = publisher.add_file(
+         MANIFEST_MEMBER, staged.manifest,
+         expected=staged.manifest_sha256,
+-        limit=package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
+-        label="DMG stage manifest")
++        limit=manifest_limit, label="DMG stage manifest")
+     raw = intake._read_regular(
+-        publisher.path / MANIFEST_MEMBER,
+-        package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
++        publisher.path / MANIFEST_MEMBER, manifest_limit,
+         "DMG stage manifest")
+     document = intake._json(raw, "DMG stage manifest")
+     _require(type(document) is dict and document.get("format") == "dmg"
+@@ -807,18 +845,21 @@ def _validate_publish(handoff, publish):
+              "package input handoff members differ from the lane allowlist")
+     _require({path.name for path in entries} == expected_members,
+              "package input publish members differ from the lane allowlist")
++    limits = member_limits(lane)
+     for path in entries:
+         info = path.lstat()
+         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                  "package input publish member is not a regular file")
+         size, digest = intake._hash_path(path)
++        _require(size <= limits[path.name],
++                 "package input publish member exceeds its size limit")
+         _require(digest == handoff["members"][path.name],
+                  "package input publish member differs from its pin")
+     for kind, record in handoff["formats"].items():
+         if lane == "dmg":
+             raw = intake._read_regular(
+                 publish / record["manifestMember"],
+-                package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
++                limits[record["manifestMember"]],
+                 "DMG stage manifest")
+             _require(len(raw) == record["manifestBytes"]
+                      and intake._sha(raw) == record["manifestSha256"],
+diff --git a/.github/release-drafts/payload_record_workflow.py b/.github/release-drafts/payload_record_workflow.py
+index 0454349d..116d1526 100644
+--- a/.github/release-drafts/payload_record_workflow.py
++++ b/.github/release-drafts/payload_record_workflow.py
+@@ -15,8 +15,9 @@ receipt and native package-input outer upload artifacts must have distinct exact
+ live IDs, names and digests.  The ``inputs_windows`` and ``inputs_macos`` pins
+ are parsed strictly, checked against their successful jobs, the measured lane
+ and binding, and the committed control tool lock; their outer upload artifacts
+-are then downloaded, measured and matched member-for-member to the pinned
+-member digests before being recorded by digest and upload identity.
++are then downloaded, streamed through the shared per-lane member limits and
++matched member-for-member to the pinned member digests before being recorded
++by digest and upload identity.
+ 
+ The record keeps provenance identity (repository, actor, run, attempt,
+ workflow SHA, binding and admission pins) separate from reusable identity
+@@ -81,7 +82,6 @@ KIND = "intcad-client-payload-record"
+ LANES = ("linux", "msi", "dmg")
+ MAX_RECORD_BYTES = 256 * 1024
+ MAX_BINARY_BYTES = 2 * 1024 * 1024 * 1024
+-MAX_INPUTS_ARTIFACT_BYTES = 1024 * 1024 * 1024
+ 
+ TOKEN_ENV = inputs_workflow.TOKEN_ENV
+ CONTROL_ENV = inputs_workflow.CONTROL_ENV
+@@ -423,29 +423,15 @@ def _lane_record(lane, lane_input):
+     }
+ 
+ 
+-def _input_member_limits(lane):
+-    limits = {}
+-    for name in inputs_workflow.member_set(lane):
+-        if name.startswith("approval-"):
+-            limits[name] = (
+-                inputs_workflow.MSI_APPROVAL_BYTES
+-                if lane == "msi" else intake.MAX_APPROVAL_BYTES)
+-        elif name == inputs_workflow.MANIFEST_MEMBER:
+-            limits[name] = native_assemble.MAX_STAGE_MANIFEST_BYTES
+-        else:
+-            limits[name] = inputs_workflow.EVIDENCE_LIMIT
+-    return limits
+-
+-
+-def _verify_input_upload(reader, context, upload, destination, *, now,
+-                         min_lifetime):
++def _verify_input_upload(reader, context, upload, destination, *, limit,
++                         now, min_lifetime):
+     records = package_inputs._artifact_listing(reader, context["run_id"])
+     record = package_inputs._located_artifact(
+         records, upload["artifactName"], artifact_id=upload["artifactId"],
+         digest=upload["digest"], run_id=context["run_id"],
+         workflow_sha=context["workflow_sha"])
+     _, actual = package_inputs._download_checked(
+-        reader, record, upload["artifactName"], MAX_INPUTS_ARTIFACT_BYTES,
++        reader, record, upload["artifactName"], limit,
+         destination, context, now=now, min_lifetime=min_lifetime)
+     return package_inputs._artifact_pin(actual)
+ 
+@@ -510,14 +496,15 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
+              f"trusted {lane} inputs pins differ from the measured payload "
+              "or receipt")
+     actual = _verify_input_upload(
+-        reader, context, upload, destination, now=now,
++        reader, context, upload, destination,
++        limit=inputs_workflow.upload_limit(lane), now=now,
+         min_lifetime=min_lifetime)
+-    limits = _input_member_limits(lane)
++    limits = inputs_workflow.member_limits(lane)
+     _require(type(document["members"]) is dict
+              and set(document["members"]) == set(limits),
+              f"trusted {lane} inputs members differ from their pins")
+-    members = intake._read_zip_entries(destination, limits)
+-    measured = {name: intake._sha(data) for name, data in members.items()}
++    measured = intake._measure_zip_entries(
++        destination, limits, label=f"trusted {lane} inputs outer archive")
+     _require(measured == document["members"],
+              f"trusted {lane} inputs outer members differ from their pins")
+     return raw, document, actual
+diff --git a/.github/release-drafts/test_payload_record_workflow.py b/.github/release-drafts/test_payload_record_workflow.py
+index 3d9cc2a0..33c82123 100644
+--- a/.github/release-drafts/test_payload_record_workflow.py
++++ b/.github/release-drafts/test_payload_record_workflow.py
+@@ -15,11 +15,13 @@ import io
+ import json
+ import os
+ from pathlib import Path
++import struct
+ import subprocess
+ import sys
+ import unittest
++import warnings
+ from unittest.mock import patch
+-from zipfile import ZIP_DEFLATED, ZipFile
++from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+@@ -34,6 +36,8 @@ import linux_build_payload_github as transport  # noqa: E402
+ import linux_tarball_workflow as intake  # noqa: E402
+ import package_assemble  # noqa: E402
+ import package_assemble_native as native_assemble  # noqa: E402
++import native_package_workflow as native_workflow  # noqa: E402
++import package_assemble_fanout as fanout  # noqa: E402
+ import package_inputs  # noqa: E402
+ import package_inputs_workflow as inputs_workflow  # noqa: E402
+ import payload_record_workflow as module  # noqa: E402
+@@ -183,6 +187,29 @@ class PayloadRecordFixture(PackageInputsWorkflowFixture):
+         pin_env.pop(module.TOKEN_ENV, None)
+         return pin_env
+ 
++    def outer_members(self, lane):
++        artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
++        with ZipFile(io.BytesIO(self.blobs[artifact_name])) as archive:
++            return {name: archive.read(name)
++                    for name in archive.namelist()}
++
++    def make_outer(self, members, *, compression=ZIP_DEFLATED):
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=compression) as archive:
++            for name in sorted(members):
++                archive.writestr(name, members[name])
++        return buffer.getvalue()
++
++    def install_input_pins(self, lane, pins, outer):
++        artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
++        record = self.records[artifact_name]
++        document = copy.deepcopy(pins)
++        document["upload"]["digest"] = sha(outer)
++        text = json.dumps(document, sort_keys=True, separators=(",", ":"))
++        self.replace(artifact_name, record["id"], outer)
++        self._native_input_pins[lane] = (text, document)
++        return document
++
+     def refusal(self):
+         return self.assertRaises(package_inputs.Refused)
+ 
+@@ -805,6 +832,174 @@ class RefusalRecordTests(PayloadRecordFixture):
+                 with self.refusal():
+                     module._validate_record(changed)
+ 
++    def test_large_msi_approval_member_above_16mib_is_accepted(self):
++        artifact_name = inputs_workflow.ARTIFACT_NAMES["msi"]
++        pins_text, pins = self._native_input_pins["msi"]
++        original_record = copy.deepcopy(self.records[artifact_name])
++        original_blob = self.blobs[artifact_name]
++        try:
++            members = self.outer_members("msi")
++            with ZipFile(io.BytesIO(members["approval-msi.zip"])) as archive:
++                approval = {name: archive.read(name)
++                            for name in archive.namelist()}
++            approval["files/mastra-agent/node.exe"] = (
++                b"\0" * (17 * 1024 * 1024))
++            buffer = io.BytesIO()
++            with ZipFile(buffer, "w", compression=ZIP_STORED) as archive:
++                for name in sorted(approval):
++                    archive.writestr(name, approval[name])
++            large = buffer.getvalue()
++            self.assertGreater(len(large), inputs_workflow.MSI_APPROVAL_BYTES)
++            self.assertGreater(len(large), 16 * 1024 * 1024)
++            members["approval-msi.zip"] = large
++            outer = self.make_outer(members)
++            document = copy.deepcopy(pins)
++            document["members"]["approval-msi.zip"] = sha(large)
++            document["formats"]["msi"]["approvalArchiveSha256"] = sha(large)
++            # Persist pins with updated upload digest after building the outer.
++            document["upload"]["digest"] = sha(outer)
++            text = json.dumps(
++                document, sort_keys=True, separators=(",", ":"))
++            self.replace(artifact_name, original_record["id"], outer)
++            self._native_input_pins["msi"] = (text, document)
++            record, env, outputs, _ = self.assemble_record()
++            self.assertEqual(record["packageInputs"]["msi"]["upload"]["digest"],
++                             sha(outer))
++        finally:
++            self.records[artifact_name] = copy.deepcopy(original_record)
++            self.blobs[artifact_name] = original_blob
++            self._native_input_pins["msi"] = (pins_text, pins)
++
++    def test_shared_member_limits_are_single_source_and_bounded_streaming(self):
++        # Shared limits match the producer's archive/evidence/manifest limits.
++        self.assertEqual(
++            inputs_workflow.member_limits("msi")["approval-msi.zip"],
++            native_workflow.ZIP_LIMIT)
++        self.assertGreater(
++            inputs_workflow.member_limits("msi")["approval-msi.zip"],
++            inputs_workflow.MSI_APPROVAL_BYTES)
++        self.assertEqual(
++            inputs_workflow.member_limits("linux")["approval-tar.zip"],
++            intake.MAX_APPROVAL_ARCHIVE_BYTES)
++        self.assertEqual(
++            inputs_workflow.member_limits("linux")["approval-arch.zip"],
++            intake.MAX_APPROVAL_ARCHIVE_BYTES)
++        self.assertEqual(
++            inputs_workflow.member_limits("linux")["auxiliary.zip"],
++            intake.MAX_AUXILIARY_ARCHIVE_BYTES)
++        self.assertEqual(
++            inputs_workflow.member_limits("dmg")["stage-manifest.json"],
++            native_assemble.MAX_STAGE_MANIFEST_BYTES)
++        self.assertEqual(inputs_workflow.MSI_APPROVAL_BYTES,
++                         16 * 1024 * 1024)
++        self.assertEqual(intake.MAX_APPROVAL_BYTES, 16 * 1024 * 1024)
++        self.assertEqual(fanout.MAX_APPROVAL_BYTES, 64 * 1024)
++        self.assertEqual(inputs_workflow.EVIDENCE_LIMIT, 64 * 1024 * 1024)
++        for lane in ("linux", "msi", "dmg"):
++            limits = inputs_workflow.member_limits(lane)
++            self.assertEqual(set(limits), inputs_workflow.member_set(lane))
++            self.assertEqual(
++                inputs_workflow.upload_limit(lane),
++                sum(limits.values()) + 1024 * 1024)
++            self.assertGreaterEqual(
++                inputs_workflow.upload_limit(lane),
++                max(limits.values()))
++        # The producer copies members through the same shared limits.
++        env, _, _ = self.make_env("msi")
++        real = inputs_workflow.member_limits
++
++        def tight(lane):
++            limits = dict(real(lane))
++            if lane == "msi":
++                limits["approval-msi.zip"] = 1
++            return limits
++
++        with patch.object(inputs_workflow, "member_limits", side_effect=tight):
++            with self.refusal():
++                self.assemble("msi", env=env)
++
++    def test_outer_member_over_limit_declared_mismatch_and_duplicates_refused(self):
++        artifact_name = inputs_workflow.ARTIFACT_NAMES["dmg"]
++        pins_text, pins = self._native_input_pins["dmg"]
++        original_record = copy.deepcopy(self.records[artifact_name])
++        original_blob = self.blobs[artifact_name]
++
++        def restore():
++            self.records[artifact_name] = copy.deepcopy(original_record)
++            self.blobs[artifact_name] = original_blob
++            self._native_input_pins["dmg"] = (pins_text, pins)
++
++        def run_refused():
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()), now=NOW)
++            self.assertNotIn("publish", read_outputs(output))
++
++        try:
++            # Member just over the shared DMG manifest limit.
++            too_big = b"\0" * (
++                inputs_workflow.member_limits("dmg")["stage-manifest.json"] + 1)
++            members = self.outer_members("dmg")
++            members["stage-manifest.json"] = too_big
++            outer = self.make_outer(members)
++            doc = copy.deepcopy(pins)
++            doc["members"]["stage-manifest.json"] = sha(too_big)
++            doc["formats"]["dmg"]["manifestSha256"] = sha(too_big)
++            doc["formats"]["dmg"]["manifestBytes"] = len(too_big)
++            doc["upload"]["digest"] = sha(outer)
++            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
++            self.replace(artifact_name, original_record["id"], outer)
++            self._native_input_pins["dmg"] = (text, doc)
++            run_refused()
++            restore()
++
++            # Declared uncompressed size in the ZIP headers differs from the
++            # actual streamed member bytes (one byte smaller).
++            content = b"manifest-bytes"
++            raw_outer = self.make_outer({"stage-manifest.json": content})
++            changed = bytearray(raw_outer)
++            local = changed.find(b"PK\x03\x04")
++            central = changed.find(b"PK\x01\x02")
++            declared = struct.unpack_from("<I", changed, local + 22)[0]
++            self.assertEqual(declared, len(content))
++            struct.pack_into("<I", changed, local + 22, declared - 1)
++            self.assertEqual(
++                struct.unpack_from("<I", changed, central + 24)[0], declared)
++            struct.pack_into("<I", changed, central + 24, declared - 1)
++            bad_declared = bytes(changed)
++            doc = copy.deepcopy(pins)
++            doc["members"]["stage-manifest.json"] = sha(content)
++            doc["formats"]["dmg"]["manifestSha256"] = sha(content)
++            doc["formats"]["dmg"]["manifestBytes"] = len(content)
++            doc["upload"]["digest"] = sha(bad_declared)
++            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
++            self.replace(artifact_name, original_record["id"], bad_declared)
++            self._native_input_pins["dmg"] = (text, doc)
++            run_refused()
++            restore()
++
++            # Duplicate member names in the outer archive.
++            buffer = io.BytesIO()
++            with warnings.catch_warnings():
++                warnings.simplefilter("ignore")
++                with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++                    archive.writestr("stage-manifest.json", content)
++                    archive.writestr("stage-manifest.json", content)
++            duplicate = buffer.getvalue()
++            doc = copy.deepcopy(pins)
++            doc["members"]["stage-manifest.json"] = sha(content)
++            doc["formats"]["dmg"]["manifestSha256"] = sha(content)
++            doc["formats"]["dmg"]["manifestBytes"] = len(content)
++            doc["upload"]["digest"] = sha(duplicate)
++            text = json.dumps(doc, sort_keys=True, separators=(",", ":"))
++            self.replace(artifact_name, original_record["id"], duplicate)
++            self._native_input_pins["dmg"] = (text, doc)
++            run_refused()
++            restore()
++        finally:
++            restore()
++
+     def test_pins_step_requires_exact_member_and_upload_identity(self):
+         record, env, outputs, root = self.assemble_record()
+         path = root / "publish" / module.RECORD_MEMBER

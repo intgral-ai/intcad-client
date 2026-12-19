@@ -1,0 +1,2381 @@
+# Review package: 76ad7a9..f61dc1d
+
+## Commits
+f61dc1d Keep Work Items test repositories owned through teardown (#165)
+
+## Files changed
+ desktop/SOURCES.tsv                                |  2 +-
+ desktop/crates/project/src/project/tickets.rs      |  4 --
+ desktop/crates/project/src/work_items/action.rs    | 17 -----
+ desktop/crates/project/src/work_items/check.rs     |  6 +-
+ desktop/crates/project/src/work_items/git.rs       |  7 --
+ desktop/crates/project/src/work_items/lock.rs      |  7 +-
+ desktop/crates/project/src/work_items/panel.rs     |  5 --
+ .../project/src/work_items/panel_definition.rs     |  4 +-
+ .../crates/project/src/work_items/panel_goal.rs    |  2 -
+ .../project/src/work_items/panel_history_change.rs |  1 -
+ .../src/work_items/panel_history_snapshot.rs       |  3 -
+ .../crates/project/src/work_items/test_support.rs  | 70 ++++++++------------
+ desktop/crates/project/tests/common/mod.rs         | 57 +++++++++++++++++
+ .../crates/project/tests/work_items_commands.rs    | 74 ++++++----------------
+ desktop/crates/project/tests/work_items_git.rs     | 55 ++++------------
+ desktop/crates/project/tests/work_items_goal.rs    | 14 ++--
+ 16 files changed, 125 insertions(+), 203 deletions(-)
+
+## Diff
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 6e553b6..6ee0a37 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1165,21 +1165,21 @@ assets/models/test_boat.bin	d22cb6c68d56eb4e55f15fd8edc23a7f3ef21856ea7d288f069c
+ assets/icons/app/windows/exports/solidcraft-executable.ico	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+ crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	1816ceed439592ff1f994ebf70a21de340f6dbeda34fdb41af1577e24cd22979	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	verbatim	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+-crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	d974657cce015a92c0ca6086539b1b04b91f142483eb39033be79e6fb222907a	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
++crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	de352f422906611d35a0345bb31cbc6489a28c6feb02e925d22f979fae4d3496	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+ crates/dfm-rules/src/flange_rules.rs	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/flange_rules.rs
+ crates/dfm-rules/src/input_gate.rs	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/input_gate.rs
+ crates/dfm-rules/src/intdfm_report.rs	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/intdfm_report.rs
+ crates/dfm-rules/src/lib.rs	a99b9f0b0f759c86e90d16f3ffb957694bdffbe4d6dc15c37d5b24b6ef0f094b	a99b9f0b0f759c86e90d16f3ffb957694bdffbe4d6dc15c37d5b24b6ef0f094b	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/lib.rs
+ crates/dfm-rules/src/profile_data.rs	47953e58c5a0476d67f44f7784ed4d2b752538757d8b52c6c87ec6dcbb8bfecd	47953e58c5a0476d67f44f7784ed4d2b752538757d8b52c6c87ec6dcbb8bfecd	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/profile_data.rs
+ crates/dfm-rules/src/pyfmt.rs	28847875d21046d81aaac8fd45ee7c689c706f4164be6d7946bc75ce221882f9	28847875d21046d81aaac8fd45ee7c689c706f4164be6d7946bc75ce221882f9	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/pyfmt.rs
+ crates/dfm-rules/src/recheck.rs	6d3aecbc75f4a20ae381891d09a9066f666c51af7e250d79d44b0802196b792e	6d3aecbc75f4a20ae381891d09a9066f666c51af7e250d79d44b0802196b792e	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/recheck.rs
+diff --git a/desktop/crates/project/src/project/tickets.rs b/desktop/crates/project/src/project/tickets.rs
+index 628afae..ddcf4e1 100644
+--- a/desktop/crates/project/src/project/tickets.rs
++++ b/desktop/crates/project/src/project/tickets.rs
+@@ -2723,22 +2723,20 @@ mod compound_write_tests {
+         let person = Person { account: "fixture".into(), name: "Pat".into() };
+         let human = Who::of(Actor::Person, Some(&person));
+         let ticket = create(&root, Draft { title: "Bracket".into(), ..Default::default() },
+             &human, &Limit::default()).unwrap();
+         let history = fs::read(folder(&root).join(EVENTS)).unwrap();
+         let error = attach_file(&root, &ticket.id, &source, &human).unwrap_err();
+         assert!(error.to_string().contains("outside the project"), "{error}");
+         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+         assert_eq!(load(&root, &ticket.id).unwrap().revision, ticket.revision);
+         assert_eq!(fs::read(folder(&root).join(EVENTS)).unwrap(), history);
+-        fs::remove_dir_all(root).unwrap();
+-        fs::remove_dir_all(external).unwrap();
+     }
+ 
+     #[test]
+     fn compound_legacy_writes_hold_one_guard_across_attachment_and_record() {
+         let root = scratch_repo();
+         let person = Person { account: "fixture".into(), name: "Pat".into() };
+         let human = Who::of(Actor::Person, Some(&person));
+         let agent = Who::of(Actor::Agent, Some(&person));
+         let ticket = draft(&root, Draft { title: "Bracket".into(), view: true, ..Default::default() },
+             &agent, &Limit::default()).unwrap();
+@@ -2766,14 +2764,12 @@ mod compound_write_tests {
+         assert!(history.iter().any(|event| event.action == "view_attached"));
+         for (path, bytes) in [
+             (&picture.attachments[0], b"comment picture".as_slice()),
+             (closed.rounds[0].design.as_ref().unwrap(), b"fixture design".as_slice()),
+             (pictured.rounds[0].picture.as_ref().unwrap(), b"round picture".as_slice()),
+             (&drafted.attachments[0], b"draft picture".as_slice()),
+             (&attached.attachments[1], b"picked file".as_slice()),
+         ] {
+             assert_eq!(fs::read(root.join(path)).unwrap(), bytes);
+         }
+-        fs::remove_dir_all(root).unwrap();
+-        fs::remove_dir_all(external).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 72c4b96..287d92c 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1327,21 +1327,20 @@ mod tests {
+                     std::fs::write(git.git_dir().join("MERGE_HEAD"), format!("{base}\n")).unwrap();
+                 } else {
+                     git.text(&["update-ref", &task, &base]).unwrap();
+                 }
+                 let before = std::fs::read(&marker).unwrap();
+                 assert!(matches!(&recover(&git).unwrap()[..], [Recovery::Manual { .. }]));
+                 assert_eq!(std::fs::read(&marker).unwrap(), before);
+                 assert_eq!(git.resolve("HEAD").unwrap(), base);
+                 assert_eq!(git.ref_target(&task).unwrap().as_deref(),
+                     (stop == "competing-task").then_some(base.as_str()));
+-                std::fs::remove_dir_all(root).unwrap();
+                 continue;
+             }
+             assert!(migrate::import(&root).is_err(), "explicit recovery is required");
+             if stop == "replaced-base" {
+                 let tree = git.tree_from(Some(&base), &[("untouched.txt".into(), Some(b"replacement\n".to_vec()))]).unwrap();
+                 let replacement = git.commit_object(&tree, &git.parents(&base).unwrap(), "replacement fixture\n").unwrap();
+                 git.text(&["replace", &base, &replacement]).unwrap();
+             }
+             let outcomes = recover(&git).unwrap();
+             assert_eq!(std::fs::read(root.join("untouched.txt")).unwrap(), b"original\n");
+@@ -1366,21 +1365,20 @@ mod tests {
+             let published = git.resolve("HEAD").unwrap();
+             let published_tasks = task_refs();
+             assert_eq!(published_tasks.lines().count(), 2);
+             assert_eq!(git.text(&["ls-tree", "-r", "--name-only", "HEAD", "--", migrate::RECEIPT_DIR])
+                 .unwrap().lines().count(), 1);
+             assert_eq!(git.parents(&published).unwrap(), [base]);
+             assert!(migrate::import(&root).unwrap().rerun);
+             assert_eq!(git.resolve("HEAD").unwrap(), published);
+             assert_eq!(task_refs(), published_tasks);
+             assert!(recover(&git).unwrap().is_empty());
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[test]
+     fn migration_refuses_merge_state_and_checkout_conversion_without_installing() {
+         use super::super::migrate;
+         for case in ["merge", "crlf"] {
+             let root = crate::work_items::test_support::scratch_repo();
+             let git = Git::open(&root).unwrap();
+             let legacy = ".intcad/tickets/aa9994ea-90ae-44e2-ba69-2189ecab382d.json";
+@@ -1398,21 +1396,20 @@ mod tests {
+                 assert!(git.status().unwrap().is_empty());
+             }
+             let error = migrate::import(&root).unwrap_err();
+             let expected = if case == "merge" { "Git operation" } else { "checkout conversion" };
+             assert!(error.to_string().contains(expected), "{case}: {error}");
+             assert_eq!(git.resolve("HEAD").unwrap(), base);
+             assert!(git.status().unwrap().is_empty(), "{case}: import must not install anything");
+             assert!(!root.join(migrate::LEGACY_READ_ONLY).exists());
+             assert!(git.text(&["for-each-ref", "refs/heads/task"]).unwrap().is_empty());
+             assert!(recover(&git).unwrap().is_empty());
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[cfg(unix)]
+     #[test]
+     #[ignore = "launched by interrupted_import_can_retry_without_duplicate_receipts_or_tasks"]
+     fn interrupt_import_child() {
+         let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+         super::super::migrate::import(Path::new(&root)).unwrap();
+     }
+@@ -1460,21 +1457,20 @@ mod tests {
+             if stop == "publication-manifest-prepared" {
+                 let entries: Vec<_> = std::fs::read_dir(active_dir).unwrap().map(Result::unwrap).collect();
+                 assert_eq!(entries.len(), 1);
+                 let pending = entries[0].path();
+                 assert_eq!(pending.extension().unwrap(), "preparing");
+                 let journal: Journal = serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
+                 assert_eq!(journal.base, base);
+                 assert!(recover(&git).unwrap().is_empty());
+                 assert!(!lock.exists());
+                 assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"old\n");
+-                std::fs::remove_dir_all(root).unwrap();
+                 continue;
+             }
+             assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 1);
+             if external {
+                 std::fs::write(root.join("model.txt"), b"external edit\n").unwrap();
+             }
+             let installed = std::fs::read(root.join("model.txt")).unwrap();
+             let retry_revision = if head == base { &incoming } else { &base };
+             let retry = super::super::deliver::restore(&root, "main", retry_revision, &["model.txt".into()], "retry").unwrap_err();
+             assert!(retry.to_string().contains("holds the project lock") || retry.to_string().contains("unfinished action"), "{retry}");
+@@ -1487,21 +1483,20 @@ mod tests {
+                 _ => panic!("{stop}: {outcomes:?}"),
+             };
+             if let Some(directory) = archive {
+                 assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
+                 assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"candidate\n");
+                 assert!(directory.join("action.json").is_file());
+             }
+             assert_eq!(git.resolve("HEAD").unwrap(), head);
+             assert_eq!(git.text(&["write-tree"]).unwrap(), expected_index);
+             assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), installed);
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[test]
+     fn checked_out_publication_keeps_the_journal_when_a_guarded_ref_moves() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         std::fs::write(root.join("model.txt"), b"old\n").unwrap();
+         git.text(&["add", "--", "model.txt"]).unwrap();
+         git.text(&["commit", "-qm", "original model"]).unwrap();
+@@ -1523,21 +1518,20 @@ mod tests {
+         assert_eq!(git.resolve(source).unwrap(), commit);
+         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+         let outcomes = recover(&git).unwrap();
+         let [Recovery::Manual { directory, .. }] = outcomes.as_slice() else { panic!("{outcomes:?}") };
+         assert_eq!(std::fs::read(directory.join("old/model.txt")).unwrap(), b"old\n");
+         assert_eq!(std::fs::read(directory.join("new/model.txt")).unwrap(), b"new\n");
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert_eq!(git.resolve(source).unwrap(), commit);
+         assert_eq!(git.text(&["write-tree"]).unwrap(), tree);
+         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"new\n");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[cfg(unix)]
+     #[test]
+     fn checked_out_publication_verification_does_not_run_a_late_index_hook() {
+         use std::os::unix::fs::PermissionsExt;
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"new\n".to_vec()))]).unwrap();
+@@ -1552,21 +1546,20 @@ mod tests {
+                 let hook = hooks.join("post-index-change");
+                 std::fs::write(&hook, b"#!/bin/sh\nprintf ran > ran-late-index-hook\n").unwrap();
+                 std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+                 git.text(&["config", "core.hooksPath", hooks.to_str().unwrap()])?;
+                 Ok(())
+             },
+         ).unwrap();
+         assert!(!root.join("ran-late-index-hook").exists());
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         drop(lock);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     #[ignore = "launched and joined by checked_out_publication_recovers_without_overwriting_external_edits"]
+     fn interrupt_publication_child() {
+         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+         let revision = std::env::var("INTCAD_TEST_PUBLICATION_REVISION").unwrap();
+         super::super::deliver::restore(&root, "main", &revision, &["model.txt".into()], "restore model").unwrap();
+     }
+ 
+@@ -1580,41 +1573,39 @@ mod tests {
+         let base = git.resolve("HEAD").unwrap();
+         let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"incoming\n".to_vec()))]).unwrap();
+         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
+         std::fs::write(root.join("model.txt"), b"external untracked bytes\n").unwrap();
+ 
+         let refused = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+         assert!(refused.is_err());
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert_eq!(git.text(&["write-tree"]).unwrap(), git.commit_tree(&base).unwrap());
+         assert_eq!(std::fs::read(root.join("model.txt")).unwrap(), b"external untracked bytes\n");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn checked_out_publication_never_invokes_a_smudge_only_filter() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         std::fs::write(root.join(".gitattributes"), b"model.txt filter=publication\n").unwrap();
+         git.text(&["add", "--", ".gitattributes"]).unwrap();
+         git.text(&["commit", "-qm", "configure model attributes"]).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let tree = git.tree_from(Some(&base), &[("model.txt".into(), Some(b"incoming\n".to_vec()))]).unwrap();
+         let incoming = git.commit_object(&tree, &[base.clone()], "incoming model\n").unwrap();
+         git.text(&["config", "filter.publication.smudge", "echo invoked > ran-smudge; cat"]).unwrap();
+ 
+         let result = super::super::deliver::restore(&root, "main", &incoming, &["model.txt".into()], "restore");
+         assert!(!root.join("ran-smudge").exists(), "checkout must not run the filter");
+         assert!(result.is_err());
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert!(!root.join("model.txt").exists());
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn recovery_preserves_actual_interrupted_install_and_publication() {
+         for stop in ["lock-marker-prepared", "before-install", "installed:first.txt", "installed:second.txt", "before-ref", "after-ref"] {
+             let root = crate::work_items::test_support::scratch_repo();
+             let git = Git::open(&root).unwrap();
+             for path in ["first.txt", "second.txt"] {
+                 std::fs::write(root.join(path), b"old\n").unwrap();
+             }
+@@ -1627,21 +1618,20 @@ mod tests {
+                 .spawn().unwrap();
+             let pid = child.id();
+             let exit = child.wait_with_output().unwrap();
+             assert_eq!(exit.status.code(), Some(77), "{stop}");
+             let lock = git.private("lock").unwrap().join("writer.lock");
+             if stop == "lock-marker-prepared" {
+                 assert!(!lock.exists(), "an interrupted preparation cannot leave a partial active marker");
+                 assert_eq!(git.resolve("HEAD").unwrap(), base);
+                 assert!(recover(&git).unwrap().is_empty());
+                 assert!(Writer::begin(&git).is_ok());
+-                std::fs::remove_dir_all(root).unwrap();
+                 continue;
+             }
+             let holder: super::super::lock::Held = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+             assert_eq!(holder.pid, pid);
+             assert!(Writer::begin(&git).is_err(), "ordinary writes cannot bypass explicit recovery");
+             #[cfg(not(unix))]
+             verify_unverifiable_marker_then_remove_fixture(&git, &lock);
+             let tip = git.resolve("HEAD").unwrap();
+             assert_eq!(tip == base, stop != "after-ref");
+             let first = std::fs::read(root.join("first.txt")).unwrap();
+@@ -1700,21 +1690,20 @@ mod tests {
+                 }
+             } else {
+                 assert_eq!(git.parents(&tip).unwrap(), [base]);
+             }
+             assert_eq!(std::fs::read_dir(&active_dir).unwrap().count(), 0);
+             assert_eq!(git.resolve("HEAD").unwrap(), tip);
+             assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+             assert_eq!(std::fs::read(root.join("first.txt")).unwrap(), first);
+             assert_eq!(std::fs::read(root.join("second.txt")).unwrap(), second);
+             assert!(recover(&git).unwrap().is_empty());
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[cfg(not(unix))]
+     fn verify_unverifiable_marker_then_remove_fixture(git: &Git, marker: &Path) {
+         let before = std::fs::read(marker).unwrap();
+         assert!(matches!(recover(git), Err(ActionError::Lock(LockError::Busy { .. }))));
+         assert_eq!(std::fs::read(marker).unwrap(), before);
+         // This is a test-owned marker and the writer process was already joined.
+         std::fs::remove_file(marker).unwrap();
+@@ -1723,21 +1712,20 @@ mod tests {
+     #[test]
+     fn task_ref_writes_refuse_an_active_journal_even_without_a_writer_marker() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         std::fs::write(git.private("journal").unwrap().join("undisposed.json"), b"{}").unwrap();
+         let reference = "refs/heads/task/probe";
+         let result = commit_on_ref(&git, reference, Some(&base), &[("probe.txt".into(), Some(b"probe\n".to_vec()))], "probe", true);
+         assert!(matches!(result, Err(ActionError::Verification(_))));
+         assert!(git.ref_target(reference).unwrap().is_none());
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     #[ignore = "launched and joined by recovery_preserves_actual_interrupted_install_and_publication"]
+     fn interrupt_writer_child() {
+         let path = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+         let git = Git::open(Path::new(&path)).unwrap();
+         Writer::begin(&git).unwrap().commit("interrupted save", &[
+             ("first.txt".into(), Some(b"new\n".to_vec())),
+             ("second.txt".into(), Some(b"new\n".to_vec())),
+@@ -1798,38 +1786,36 @@ mod tests {
+                 let [Recovery::Manual { directory, .. }] = outcome.as_slice() else { panic!("{state}: {outcome:?}") };
+                 assert_eq!(std::fs::read(directory.join("new/new.txt")).unwrap(), b"saved\n");
+                 assert_eq!(std::fs::read(directory.join("old/new.txt")).unwrap(), b"original\n");
+             }
+             assert!(!path.exists());
+             assert_eq!(git.text(&["symbolic-ref", "--quiet", "HEAD"]).is_err(), state == "detached");
+             assert!(!root.join("ran-filter").exists());
+             assert_eq!(git.resolve("HEAD").unwrap(), result.commit);
+             assert_eq!(git.text(&["write-tree"]).unwrap(), index);
+             assert_eq!(std::fs::read(root.join("new.txt")).unwrap(), file);
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[test]
+     fn staged_tree_verification_refuses_an_unselected_index_entry() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let writer = Writer::begin(&git).unwrap();
+         let changes = [("selected.txt".into(), Some(b"selected\n".to_vec()))];
+         let mut staged = changes.to_vec();
+         staged.push(("unrelated.txt".into(), Some(b"external staged change\n".to_vec())));
+         let tree = git.tree_from(Some(writer.base()), &staged).unwrap();
+         let commit = git.commit_object(&tree, &[writer.base().into()], "candidate\n").unwrap();
+ 
+         assert!(matches!(writer.verify(&commit, &changes), Err(ActionError::Verification(_))));
+         drop(writer);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn checked_out_publication_renames_or_deletes_a_design_with_its_editor_artifacts() {
+         for (label, changes) in [
+             ("rename", vec![
+                 ("Box.sc".into(), None),
+                 ("Frame.sc".into(), Some(b"design\n".to_vec())),
+             ]),
+             ("delete", vec![("Box.sc".into(), None)]),
+@@ -1853,21 +1839,20 @@ mod tests {
+             assert_eq!(git.text(&["write-tree"]).unwrap(), tree, "{label}");
+             assert!(!root.join("Box.sc").exists(), "{label}: the old design is gone");
+             assert_eq!(root.join("Frame.sc").is_file(), label == "rename", "{label}: new design state");
+             assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
+             assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");
+             let status = git.status().unwrap();
+             assert_eq!(status.len(), 2, "{label}: {status:?}");
+             assert!(status.iter().all(|entry| entry.code == "??"
+                 && matches!(entry.path.as_str(), ".~Box.sc.lock" | "Box.sc.bak")), "{label}: {status:?}");
+             assert!(recover(&git).unwrap().is_empty());
+-            std::fs::remove_dir_all(root).unwrap();
+         }
+     }
+ 
+     #[test]
+     fn checked_out_publication_recovery_ignores_editor_artifacts_whose_design_was_in_the_base() {
+         for label in ["rename", "delete"] {
+             for stop in ["publication-journal", "publication-ref"] {
+                 let root = crate::work_items::test_support::scratch_repo();
+                 std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
+                 let git = Git::open(&root).unwrap();
+@@ -1901,21 +1886,20 @@ mod tests {
+                 let outcomes = recover(&git).unwrap();
+                 match stop {
+                     "publication-ref" => assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{label}/{stop}: {outcomes:?}"),
+                     _ => assert!(matches!(outcomes.as_slice(), [Recovery::OriginalIntact(_)]), "{label}/{stop}: {outcomes:?}"),
+                 }
+                 assert_eq!(std::fs::read(root.join(".~Box.sc.lock")).unwrap(), b"editor lock");
+                 assert_eq!(std::fs::read(root.join("Box.sc.bak")).unwrap(), b"editor backup");
+                 let remaining = git.status().unwrap();
+                 assert_eq!(remaining.len(), 2, "{label}/{stop}: {remaining:?}");
+                 assert!(remaining.iter().all(|entry| entry.code == "??"), "{label}/{stop}: {remaining:?}");
+-                std::fs::remove_dir_all(root).unwrap();
+             }
+         }
+     }
+ 
+     #[test]
+     #[ignore = "launched by checked_out_publication_recovery_ignores_editor_artifacts_whose_design_was_in_the_base"]
+     fn interrupt_publication_candidate_child() {
+         let root = PathBuf::from(std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap());
+         let git = Git::open(&root).unwrap();
+         let _lock = Lock::acquire(&git).unwrap();
+@@ -1951,13 +1935,12 @@ mod tests {
+             require_publication_base(&git, "refs/heads/main", &head),
+             Err(ActionError::Dirty(_))
+         ), "a tracked design change must still block");
+         git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
+ 
+         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+         assert!(matches!(
+             require_publication_base(&git, "refs/heads/main", &head),
+             Err(ActionError::Dirty(_))
+         ), "a lock without a sibling design must still block");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index 57e1866..10fd315 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -652,21 +652,20 @@ mod tests {
+             .arg(&repo).output().unwrap();
+         assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+         let git = Git::open(&repo).unwrap();
+         git.text(&["-c", "user.name=Check Test", "-c", "user.email=check@example.invalid",
+             "commit", "--allow-empty", "-qm", "sha256 candidate"]).unwrap();
+         let full = git.resolve("HEAD").unwrap();
+         assert_eq!(full.len(), 64);
+         assert_eq!(git.resolve(&full[..40]).unwrap(), full);
+         let error = measure_volume(&repo, &full[..40], "ticket", "requirement").unwrap_err();
+         assert!(error.to_string().contains("exact commit object ID"), "{error}");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     fn pin(path: &str, blob: &str) -> Pin {
+         Pin {
+             path: path.into(),
+             blob: blob.into(),
+         }
+     }
+ 
+     #[test]
+@@ -768,23 +767,21 @@ mod tests {
+             },
+             &["material".into()],
+         );
+         assert!(
+             matches!(outcome, MassOutcome::NotChecked(message) if message.contains("material"))
+         );
+     }
+ 
+     #[test]
+     fn pinned_paths_are_the_blobs_at_the_named_revision() {
+-        let temp = std::env::temp_dir().join(format!("intcad-check-pin-{}", std::process::id()));
+-        let _ = std::fs::remove_dir_all(&temp);
+-        std::fs::create_dir_all(&temp).unwrap();
++        let temp = crate::work_items::test_support::Temp::new("check-pin");
+         let run = |args: &[&str]| {
+             let output = std::process::Command::new("git").current_dir(&temp).args(args).env("LC_ALL", "C").output().unwrap();
+             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+         };
+         run(&["init", "-q", "-b", "main", "."]); run(&["config", "user.name", "T"]); run(&["config", "user.email", "t@e"]);
+         std::fs::write(temp.join("a.sc"), b"v1").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "one"]);
+         let first = super::super::git::Git::open(&temp).unwrap().resolve("HEAD").unwrap();
+         std::fs::write(temp.join("a.sc"), b"v2").unwrap(); run(&["add", "a.sc"]); run(&["commit", "-q", "-m", "two"]);
+         let pins = pin_paths(&temp, &first, &["a.sc".into()]).unwrap();
+         let pins2 = pin_paths(&temp, "HEAD", &["a.sc".into()]).unwrap();
+@@ -792,21 +789,20 @@ mod tests {
+         assert!(pin_paths(&temp, &first, &["missing.sc".into()]).is_err());
+         let git = Git::open(&temp).unwrap();
+         let latest = git.resolve("HEAD").unwrap();
+         git.text(&["update-ref", "refs/heads/check-inputs", &first]).unwrap();
+         let (moved, _) = pin_inputs_after_resolve(&temp, "refs/heads/check-inputs", &["a.sc".into()], &[], || {
+             git.text(&["update-ref", "refs/heads/check-inputs", &latest, &first])?;
+             Ok(())
+         }).unwrap();
+         assert_eq!(moved, pins, "lookup must not resolve the now-moved ref again");
+         assert_eq!(git.resolve("refs/heads/check-inputs").unwrap(), latest);
+-        let _ = std::fs::remove_dir_all(&temp);
+     }
+ 
+     #[test]
+     fn a_measured_miss_stays_a_miss() {
+         assert_eq!(
+             mass_outcome(5.0, &Mass::Measured(7.5)),
+             MassOutcome::Measured {
+                 pass: false,
+                 mass: 7.5
+             }
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index fd43893..b7c280c 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -1223,21 +1223,20 @@ mod tests {
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let tree = git.commit_tree(&base).unwrap();
+         let next = git.commit_object(&tree, std::slice::from_ref(&base), "next\n").unwrap();
+         let source = "refs/heads/source";
+         git.update_ref(&RefUpdate { name: source.into(), new: next.clone(), old: "0".repeat(40) }).unwrap();
+ 
+         let update = RefUpdate { name: "refs/heads/main".into(), new: next, old: base.clone() };
+         assert!(git.update_refs_guarded(&[update], &[(source, &base)]).is_err());
+         assert_eq!(git.resolve("refs/heads/main").unwrap(), base);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn prepared_definition_transaction_holds_the_head_and_base_locks() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let reference = "refs/heads/main";
+         let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
+         git.text(&["branch", "other"]).unwrap();
+@@ -1248,21 +1247,20 @@ mod tests {
+             // Refuse after prepare: closing without commit must discard the update.
+             Err(GitError::Repository("simulated refusal before commit".into()))
+         });
+         assert!(matches!(external_result, Err(DefinitionRefError::BeforeCommit(_))));
+         assert_eq!(git.ref_target(&update.name).unwrap(), None);
+         assert_eq!(git.resolve(reference).unwrap(), base);
+         git.text(&["update-ref", reference, &next, &base]).unwrap();
+         assert!(matches!(git.publish_definition_ref(&update, &base, || panic!("a moved base must not prepare")),
+             Err(DefinitionRefError::BeforeCommit(_))));
+         assert_eq!(git.ref_target(&update.name).unwrap(), None);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn prepared_definition_edit_prevents_a_current_worktree_switch() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let name = "refs/heads/task/edit";
+         git.text(&["branch", "task/edit"]).unwrap();
+         let next = git.commit_object(&git.commit_tree(&base).unwrap(), std::slice::from_ref(&base), "next").unwrap();
+@@ -1273,21 +1271,20 @@ mod tests {
+             Ok(())
+         });
+         let switch = switch.expect("the transaction prepared");
+         assert!(!switch.status.success(), "Git switched to the edit target during prepare");
+         assert!(String::from_utf8_lossy(&switch.stderr).contains("HEAD.lock"),
+             "Git must refuse because of the prepared HEAD lock: {}", String::from_utf8_lossy(&switch.stderr));
+         result.unwrap();
+         assert_eq!(git.text(&["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert_eq!(git.resolve(name).unwrap(), next);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn definition_transaction_lost_ack_is_not_a_pre_commit_refusal() {
+         use std::io::Read;
+         struct DropCommitAck<R> { inner: R, lines: usize }
+         impl<R: BufRead> Read for DropCommitAck<R> {
+             fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> { self.inner.read(dst) }
+         }
+         impl<R: BufRead> BufRead for DropCommitAck<R> {
+@@ -1311,21 +1308,20 @@ mod tests {
+         let script = format!("start\nverify HEAD {base}\ncreate {name} {base}\nprepare\n");
+         let mut child = git_command(&root, None, true).args(["update-ref", "--stdin"])
+             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+         let mut input = child.stdin.take().unwrap();
+         let mut output = DropCommitAck { inner: BufReader::new(child.stdout.take().unwrap()), lines: 0 };
+         let result = run_definition_protocol(&mut input, &mut output, script.as_bytes(), || Ok(()));
+         drop(input);
+         assert!(child.wait().unwrap().success());
+         assert!(matches!(result, Err(DefinitionRefError::PossiblyCommitted(_))));
+         assert_eq!(git.ref_target(name).unwrap(), Some(base));
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn blocking_status_ignores_only_the_editors_own_lock_and_backup_beside_a_design() {
+         let root = crate::work_items::test_support::scratch_repo();
+         std::fs::write(root.join("Bracket.sc"), b"design").unwrap();
+         let git = Git::open(&root).unwrap();
+         git.text(&["add", "Bracket.sc"]).unwrap();
+         git.text(&["commit", "-qm", "design"]).unwrap();
+ 
+@@ -1334,21 +1330,20 @@ mod tests {
+         assert_eq!(git.status().unwrap().len(), 2, "raw status still reports the editor's files");
+         assert!(git.blocking_status().unwrap().is_empty());
+ 
+         for path in [".~other.lock", "missing.sc.bak", "notes.txt"] {
+             std::fs::write(root.join(path), b"blocking").unwrap();
+             assert!(!git.blocking_status().unwrap().is_empty(), "`{path}` must still block");
+             std::fs::remove_file(root.join(path)).unwrap();
+         }
+         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+         assert!(!git.blocking_status().unwrap().is_empty(), "a tracked change must still block");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn blocking_status_blocks_tracked_cache_edits_but_ignores_untracked_ones() {
+         let root = crate::work_items::test_support::scratch_repo();
+         std::fs::create_dir_all(root.join("cache")).unwrap();
+         std::fs::create_dir_all(root.join(".intcad/cache")).unwrap();
+         std::fs::write(root.join("cache/x.json"), b"one").unwrap();
+         std::fs::write(root.join(".intcad/cache/y.json"), b"one").unwrap();
+         let git = Git::open(&root).unwrap();
+@@ -1360,21 +1355,20 @@ mod tests {
+         assert!(git.blocking_status().unwrap().is_empty(), "untracked caches are local-only");
+ 
+         std::fs::write(root.join("cache/x.json"), b"two").unwrap();
+         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "cache/x.json"),
+             "a tracked cache edit is project content");
+         git.text(&["checkout", "--", "cache/x.json"]).unwrap();
+ 
+         std::fs::write(root.join(".intcad/cache/y.json"), b"two").unwrap();
+         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == ".intcad/cache/y.json"),
+             "a tracked cache edit under .intcad is project content");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn blocking_status_ignores_a_crash_left_engine_temp_beside_a_design() {
+         let root = crate::work_items::test_support::scratch_repo();
+         std::fs::write(root.join("Box.sc"), b"design").unwrap();
+         std::fs::write(root.join("Part.json"), b"{}").unwrap();
+         let git = Git::open(&root).unwrap();
+         git.text(&["add", "--", "Box.sc", "Part.json"]).unwrap();
+         git.text(&["commit", "-qm", "designs"]).unwrap();
+@@ -1387,21 +1381,20 @@ mod tests {
+         let orphan = format!(".Missing.sc.new.{}.123456789.tmp", std::process::id());
+         std::fs::write(root.join(&orphan), b"not beside a design").unwrap();
+         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == orphan),
+             "the temp shape alone is not enough");
+         std::fs::remove_file(root.join(&orphan)).unwrap();
+ 
+         std::fs::write(root.join("notes.txt"), b"notes").unwrap();
+         std::fs::write(root.join("notes.txt.bak"), b"not a design").unwrap();
+         assert!(git.blocking_status().unwrap().iter().any(|entry| entry.path == "notes.txt.bak"),
+             "a non-design backup still blocks");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn status_entries_parse_renames_and_spaces() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         std::fs::write(root.join("a file.txt"), b"one").unwrap();
+         git.output(&["add", "a file.txt"]).unwrap();
+         let output = git
+             .output(&[
+diff --git a/desktop/crates/project/src/work_items/lock.rs b/desktop/crates/project/src/work_items/lock.rs
+index a69afa9..be4e97a 100644
+--- a/desktop/crates/project/src/work_items/lock.rs
++++ b/desktop/crates/project/src/work_items/lock.rs
+@@ -336,26 +336,25 @@ mod tests {
+             .status().unwrap();
+         assert_eq!(status.code(), Some(77));
+         let guard = git.private("lock").unwrap().join("writer.guard");
+         assert_eq!(std::fs::metadata(&guard).unwrap().nlink(), 2);
+         let unrelated = guard.with_file_name("other.guard-preparing");
+         std::fs::write(&unrelated, b"unrelated").unwrap();
+         assert!(super::super::action::recover(&git).unwrap().is_empty());
+         assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated");
+         let person = Person { account: "fixture".into(), name: "Pat".into() };
+         std::fs::create_dir_all(root.join(".intcad")).unwrap();
+-        vfs::scoped(Some(PathScope::new([root.clone()])), || {
++        vfs::scoped(Some(PathScope::new([root.to_path_buf()])), || {
+             tickets::create(&root, Draft { title: "After recovery".into(), ..Default::default() },
+                 &Who::of(Actor::Person, Some(&person)), &Limit::default()).unwrap();
+         });
+         assert_eq!(std::fs::metadata(&guard).unwrap().nlink(), 1);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     #[cfg(unix)]
+     #[ignore = "launched by scoped_write_can_resume_after_interrupted_guard_publication"]
+     fn interrupt_guard_child() {
+         let root = std::env::var_os("INTCAD_TEST_ACTION_ROOT").unwrap();
+         Lock::acquire(&Git::open(std::path::Path::new(&root)).unwrap()).unwrap();
+     }
+ 
+@@ -363,57 +362,53 @@ mod tests {
+     fn acquisition_does_not_seed_an_existing_empty_guard() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let file = root.join("unrelated.txt");
+         std::fs::write(&file, b"").unwrap();
+         let dir = git.private("lock").unwrap();
+         std::fs::hard_link(&file, dir.join("writer.guard")).unwrap();
+         assert!(Lock::acquire(&git).is_err());
+         assert!(std::fs::read(&file).unwrap().is_empty());
+         assert!(!dir.join("writer.lock").exists());
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_acquisition_caps_an_existing_guard_before_decoding_its_contents() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let guard = git.private("lock").unwrap().join("writer.guard");
+         let mut bytes = vec![b'a'; 4096];
+         bytes.push(0xff);
+         std::fs::write(&guard, &bytes).unwrap();
+         let result = Lock::acquire(&git);
+         assert!(result.unwrap_err().to_string().contains("size limit"));
+         assert_eq!(std::fs::read(guard).unwrap(), bytes);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn recovery_never_reclaims_a_legacy_lock_without_kernel_ownership_evidence() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let path = git.private("lock").unwrap().join("writer.lock");
+         let bytes = serde_json::to_vec(&Held { pid: u32::MAX, started_unix_nanos: 0 }).unwrap();
+         std::fs::write(&path, &bytes).unwrap();
+         assert!(super::super::action::recover(&git).is_err());
+         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     #[cfg(unix)]
+     fn recovery_refuses_a_marker_from_a_replaced_guard() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let lock = Lock::acquire(&git).unwrap();
+         let marker = lock.path().to_path_buf();
+         let old_record = std::fs::read(&marker).unwrap();
+         let guard = marker.with_file_name("writer.guard");
+         let displaced = guard.with_extension("displaced");
+         std::fs::rename(&guard, &displaced).unwrap();
+         std::fs::copy(displaced, guard).unwrap();
+         assert!(Lock::acquire_for_recovery(&git).is_err());
+         assert_eq!(std::fs::read(&marker).unwrap(), old_record);
+         drop(lock);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 6157678..36a04f4 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1559,21 +1559,20 @@ mod tests {
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+             actor: "actor".into(), operation: DeliveryChange::Undo,
+         };
+         panel.record_delivery_outcome(&request, &DeliveryChangeOutcome::Recorded {
+             target: "refs/heads/main".into(), commit: "c".into(),
+         });
+         assert_eq!(panel.delivery_results.len(), 1);
+         assert!(panel.open(&context, "t01"));
+         assert!(panel.delivery_results.is_empty(), "a successful same-item open must drop retained pins");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_only_accepts_a_recorded_outcome() {
+         let mut panel = Panel::default();
+         let request = delivery_change::Request {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
+             receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
+             actor: "actor".into(), operation: DeliveryChange::Undo,
+@@ -1707,21 +1706,20 @@ mod tests {
+         assert!(panel.begin_goal_confirmation(&host, &context, &shown.id, "goal", &shown.tip, &shown.tree).is_err());
+         let replay = GoalConfirmCompletion { request: still_pending, prepared: Err(GoalPublication::Stale) };
+         assert!(matches!(panel.complete_goal_confirmation_with(&host, replay, |_, _| panic!("must not publish twice")), GoalPublication::Refused { .. }));
+         assert!(panel.refresh(&context));
+         assert!(panel.begin_goal_review(&host, &context, "goal", &receipt.commit).err().unwrap().contains("may have been recorded"));
+         let history = read_goal_history(&root, "goal", &receipt.commit).unwrap();
+         assert_eq!(history.len(), 1);
+         assert_eq!(history[0].actor_provenance, "reported_unverified");
+         assert_eq!(git.resolve(reference).unwrap(), receipt.commit);
+         assert_eq!(git.resolve("HEAD").unwrap(), head);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn definition_refresh_requires_the_exact_commit_after_ack_loss() {
+         use super::panel_definition::{PublicationEvidence, finish_publication};
+         use crate::work_items::{GitError, git::DefinitionRefError};
+         let root = scratch_repo();
+         let design = root.join("Bracket.sc");
+         std::fs::write(&design, b"").unwrap();
+         crate::project::attach(&design).unwrap();
+@@ -1770,41 +1768,39 @@ mod tests {
+         assert!(panel.refresh(&context));
+         assert_eq!(receipt(&panel)["status"], "uncertain", "an alias resolving to the exact OID is not publication evidence");
+         git.text(&["symbolic-ref", "--delete", reference]).unwrap();
+         git.text(&["update-ref", reference, &commit]).unwrap();
+         assert!(panel.refresh(&context));
+         assert_eq!(receipt(&panel)["status"], "recorded");
+         assert_eq!(receipt(&panel)["commit"], commit);
+         panel.submit_create(&host, &context, "original", draft);
+         assert_eq!(receipt(&panel)["status"], "recorded");
+         assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference.into(), commit)]);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn comment_published_before_cleanup_failure_gets_a_recovery_receipt() {
+         let root = scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let path = Item::event_path("t01", "comment-fixture");
+         let bytes = format::event_bytes(&Event::new("comment", "Pat".into(), Some("Saved".into()))).unwrap();
+         let tree = git.tree_from(Some(&base), &[(path.clone(), Some(bytes.clone()))]).unwrap();
+         let commit = git.commit_object(&tree, &[base.clone()], "comment\n").unwrap();
+         let update = RefUpdate { name: "refs/heads/main".into(), old: base, new: commit.clone() };
+         let publication = CommentPublication { update, path: path.clone(), blob: git.hash_blob(&bytes).unwrap() };
+         let receipt = finish_comment_publication(&git, publication, |git, update| {
+             git.update_ref(&update)?;
+             Err(super::super::ActionError::Verification("cleanup interrupted".into()))
+         });
+         assert!(matches!(receipt, CommentResult::Recorded { ref commit, needs_recovery: true } if commit == &git.resolve("HEAD").unwrap()));
+         assert_eq!(git.blob("HEAD", &path).unwrap().unwrap(), bytes);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn refresh_reconciles_an_uncertain_comment_without_another_write() {
+         let root = scratch_repo();
+         let design = root.join("Bracket.sc");
+         std::fs::write(&design, b"").unwrap();
+         crate::project::attach(&design).unwrap();
+         let git = Git::open(&root).unwrap();
+         let baseline = git.resolve("HEAD").unwrap();
+@@ -1836,21 +1832,20 @@ mod tests {
+         panel.snapshot.as_mut().unwrap().comment = Some(pending);
+         assert!(panel.refresh(&context));
+         assert!(matches!(panel.snapshot().unwrap().comment.as_ref().unwrap().result, CommentResult::Uncertain { .. }));
+         git.text(&["update-ref", reference, &commit]).unwrap();
+         assert!(panel.refresh(&context));
+         assert!(matches!(&panel.snapshot().unwrap().comment.as_ref().unwrap().result,
+             CommentResult::Recorded { commit: recorded, needs_recovery: true } if recorded == &commit));
+         assert!(panel.uncertain_items.is_empty());
+         assert!(matches!(&panel.comment_receipts[0].result, CommentResult::Recorded { .. }));
+         assert_eq!(git.resolve(reference).unwrap(), commit);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+ 
+ fn locations(discovery: &Discovery) -> Vec<Location> {
+     discovery.found.iter().map(|found| Location {
+         reference: found.ref_name.clone(), tip: found.tip.clone(), error: found.error.clone(),
+     }).collect()
+ }
+ 
+ impl From<&Discovery> for Row {
+diff --git a/desktop/crates/project/src/work_items/panel_definition.rs b/desktop/crates/project/src/work_items/panel_definition.rs
+index 99740b6..55f2c2a 100644
+--- a/desktop/crates/project/src/work_items/panel_definition.rs
++++ b/desktop/crates/project/src/work_items/panel_definition.rs
+@@ -428,19 +428,19 @@ mod tests {
+     #[test]
+     fn prepared_definition_publication_rechecks_a_linked_owner_after_candidate_creation() {
+         let root = crate::work_items::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let head = git.resolve("HEAD").unwrap();
+         let name = "refs/heads/task/edit";
+         git.text(&["branch", "task/edit"]).unwrap();
+         action::ensure_target_checkout(&git, name).unwrap();
+         let candidate = git.commit_object(&git.commit_tree(&head).unwrap(), std::slice::from_ref(&head), "candidate").unwrap();
+         let update = RefUpdate { name: name.into(), new: candidate, old: head.clone() };
+-        let linked = root.with_extension("late-linked");
++        let owner = crate::work_items::test_support::Temp::new("late-linked");
++        let linked = owner.join("checkout");
+         git.text(&["worktree", "add", linked.to_str().unwrap(), "task/edit"]).unwrap();
+         let result = publish_prepared(&git, &update, &head, None);
+         assert!(matches!(result, Err(DefinitionRefError::BeforeCommit(error)) if error.to_string().contains("checked out in another worktree")));
+         assert_eq!(git.resolve(name).unwrap(), head);
+         git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 2dfea07..c191ce7 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1055,21 +1055,20 @@ mod tests {
+         std::fs::write(root.join("Bracket.sc"), b"modified design").unwrap();
+         assert!(write_admission(&git, goal).is_err(), "a tracked design change must still block");
+         git.text(&["checkout", "--", "Bracket.sc"]).unwrap();
+ 
+         std::fs::write(root.join(".~other.lock"), b"no sibling design").unwrap();
+         assert!(write_admission(&git, goal).is_err(), "a lock without a sibling design must still block");
+         std::fs::remove_file(root.join(".~other.lock")).unwrap();
+ 
+         std::fs::write(root.join("missing.sc.bak"), b"no sibling design").unwrap();
+         assert!(write_admission(&git, goal).is_err(), "a backup without a sibling design must still block");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_goal_closure_recomputes_then_stales() {
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap();
+         let head = git.resolve("HEAD").unwrap();
+         let mut engine = solidcraft_engine::Session::default();
+         engine.execute("solid.box", &json!({"length":2,"width":2,"height":2})).unwrap();
+         let mut requirement = Item::new("volume".into(), "requirement", "Volume limit".into());
+@@ -1116,13 +1115,12 @@ mod tests {
+             if check.result == CheckResult::Pass && check.measured == Some(8.0)));
+         let mut changed = solidcraft_engine::Session::default();
+         changed.execute("solid.box", &json!({"length":4,"width":3,"height":4})).unwrap();
+         let tree = git.tree_from(Some(&tip), &[
+             ("Bracket.sc".into(), Some(solidcraft_io::write_design(&changed.doc))),
+         ]).unwrap();
+         let changed = git.commit_object(&tree, &[tip], "changed model").unwrap();
+         let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
+         assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
+             if reasons.iter().any(|reason| reason.contains("blobs"))));
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index 053c026..84ae8be 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -891,13 +891,12 @@ mod tests {
+             Err(DefinitionRefError::PossiblyCommitted(invalid(
+                 "fixture lost the acknowledgement",
+             )))
+         })
+         .unwrap();
+         assert!(
+             matches!(outcome, DeliveryChangeOutcome::Uncertain { target: reported, commit: candidate, .. }
+             if reported == target && candidate == commit)
+         );
+         assert_eq!(git.resolve(target).unwrap(), commit);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index 78ee718..8d8aa9e 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -912,21 +912,20 @@ mod tests {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
+             parent: child.clone(), commit: child,
+         };
+         let error = match result_inventory(&git.bounded_history(false), &request) {
+             Ok(_) => panic!("a result must have the reviewed tip as its parent"),
+             Err(error) => error,
+         };
+         assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
+             if error.contains("single-parent")));
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_bound_prefers_a_local_check_over_stale_closures() {
+         let mut rows = Vec::new();
+         for index in 0..32 {
+             rows.push((true, DeliveryResultEvidence {
+                 path: format!("closure-{index}"), kind: "goal_closure".into(), actor: "alice".into(),
+                 actor_provenance: "reported_unverified", candidate: None, requirement: None,
+                 applicability: check::VolumeVerification::Stale { reasons: vec!["stale".into()] },
+@@ -999,21 +998,20 @@ mod tests {
+         assert!(matches!(evidence[0].applicability, check::VolumeVerification::LocallyRecomputed { .. }));
+         assert!(overflow);
+         let expired = EvidenceLimits {
+             max_rows: EVIDENCE_WORK_ROWS, until: Instant::now() - Duration::from_secs(1),
+         };
+         let (evidence, overflow) = result_evidence_with_limits(
+             &git.bounded_history(false), &request, &activity, expired,
+         ).unwrap();
+         assert!(evidence.is_empty(), "no row may be verified past the evidence deadline");
+         assert!(overflow);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn panel_delivery_result_edge_row_read_limit_reports_unverified() {
+         use std::time::{Duration, Instant};
+         let root = super::super::test_support::scratch_repo();
+         let git = Git::open(&root).unwrap()
+             .bounded_reads(Instant::now() + Duration::from_secs(1), 0);
+         let check = check::Check {
+             inputs: check::Inputs {
+@@ -1030,13 +1028,12 @@ mod tests {
+         event.extra.insert("check".into(), serde_json::json!(check));
+         let row = DeliverySnapshotActivity { path: Item::event_path("item", "check"), event };
+         let request = DeliveryResultRequest {
+             id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
+             target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
+             parent: "a".repeat(40), commit: "b".repeat(40),
+         };
+         let evidence = measurement_evidence(&git, &request, &row, "check").unwrap();
+         assert!(matches!(evidence.applicability, check::VolumeVerification::ReportedUnverified { reasons }
+             if reasons.iter().any(|reason| reason.contains("row read budget"))));
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+diff --git a/desktop/crates/project/src/work_items/test_support.rs b/desktop/crates/project/src/work_items/test_support.rs
+index 5cffd97..64b0694 100644
+--- a/desktop/crates/project/src/work_items/test_support.rs
++++ b/desktop/crates/project/src/work_items/test_support.rs
+@@ -1,59 +1,23 @@
+ //! Scratch repositories for the Work Items tests. Every call makes a new directory; nothing is
+ //! shared between tests, so they can run in parallel.
+ 
++#[path = "../../tests/common/mod.rs"]
++mod common;
++
++pub use common::Temp;
+ use std::path::PathBuf;
+ use std::process::Command;
+-use std::sync::atomic::{AtomicU32, Ordering};
+-
+-static COUNTER: AtomicU32 = AtomicU32::new(0);
+-
+-/// A directory removed, recursively, when the test ends.
+-pub struct Temp {
+-    path: PathBuf,
+-}
+-
+-impl Temp {
+-    pub fn new(label: &str) -> Self {
+-        let unique = format!(
+-            "intcad-work-items-{label}-{}-{}-{}",
+-            std::process::id(),
+-            std::time::SystemTime::now()
+-                .duration_since(std::time::UNIX_EPOCH)
+-                .map(|d| d.as_nanos())
+-                .unwrap_or(0),
+-            COUNTER.fetch_add(1, Ordering::Relaxed)
+-        );
+-        let path = std::env::temp_dir().join(unique);
+-        std::fs::create_dir_all(&path).expect("a scratch directory can be made");
+-        Self { path }
+-    }
+-    /// Keep the directory for inspection and return its path.
+-    pub fn keep(mut self) -> PathBuf {
+-        let path = std::mem::replace(&mut self.path, PathBuf::new());
+-        std::mem::forget(self);
+-        path
+-    }
+-}
+-
+-impl Drop for Temp {
+-    fn drop(&mut self) {
+-        if !self.path.as_os_str().is_empty() {
+-            let _ = std::fs::remove_dir_all(&self.path);
+-        }
+-    }
+-}
+ 
+ /// A new empty repository with one baseline commit and a fixed test identity.
+-pub fn scratch_repo() -> PathBuf {
+-    let temp = Temp::new("repo");
+-    let path = temp.keep();
++pub fn scratch_repo() -> Temp {
++    let path = Temp::new("repo");
+     let run = |args: &[&str]| {
+         let output = Command::new("git")
+             .current_dir(&path)
+             .args(args)
+             .env("GIT_CONFIG_NOSYSTEM", "1")
+             .env("HOME", &path)
+             .env("LC_ALL", "C")
+             .output()
+             .expect("git runs");
+         assert!(
+@@ -63,10 +27,32 @@ pub fn scratch_repo() -> PathBuf {
+         );
+     };
+     run(&["init", "-q", "-b", "main", "."]);
+     run(&["config", "user.name", "IntCAD Test"]);
+     run(&["config", "user.email", "test@example.invalid"]);
+     std::fs::write(path.join("README.md"), b"# Synthetic project\n").unwrap();
+     run(&["add", "README.md"]);
+     run(&["commit", "-q", "-m", "baseline"]);
+     path
+ }
++
++#[test]
++fn scratch_repo_is_removed_on_scope_exit() {
++    let path = {
++        let repo = scratch_repo();
++        assert!(repo.join(".git").is_dir());
++        repo.to_path_buf()
++    };
++    assert!(!path.exists(), "leaked {}", path.display());
++}
++
++#[test]
++fn scratch_repo_is_removed_on_unwind() {
++    let panic = std::panic::catch_unwind(|| {
++        let repo = scratch_repo();
++        assert!(repo.join(".git").is_dir());
++        std::panic::panic_any(repo.to_path_buf());
++    })
++    .unwrap_err();
++    let path = panic.downcast::<PathBuf>().unwrap();
++    assert!(!path.exists(), "leaked {}", path.display());
++}
+diff --git a/desktop/crates/project/tests/common/mod.rs b/desktop/crates/project/tests/common/mod.rs
+new file mode 100644
+index 0000000..77c2488
+--- /dev/null
++++ b/desktop/crates/project/tests/common/mod.rs
+@@ -0,0 +1,57 @@
++//! Directory ownership shared by the Work Items unit and integration tests.
++
++use std::ffi::OsStr;
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicU32, Ordering};
++
++static COUNTER: AtomicU32 = AtomicU32::new(0);
++
++/// Own only the directory we created. A borrowed path never takes over cleanup.
++pub struct Temp(PathBuf);
++
++impl Temp {
++    pub fn new(label: &str) -> Self {
++        let unique = format!(
++            "intcad-work-items-{label}-{}-{}-{}",
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap_or_default()
++                .as_nanos(),
++            COUNTER.fetch_add(1, Ordering::Relaxed)
++        );
++        let path = std::env::temp_dir().join(unique);
++        std::fs::create_dir(&path).expect("create a fresh scratch directory");
++        Self(path)
++    }
++}
++
++impl std::ops::Deref for Temp {
++    type Target = Path;
++
++    fn deref(&self) -> &Path {
++        &self.0
++    }
++}
++
++impl AsRef<Path> for Temp {
++    fn as_ref(&self) -> &Path {
++        &self.0
++    }
++}
++
++impl AsRef<OsStr> for Temp {
++    fn as_ref(&self) -> &OsStr {
++        self.0.as_os_str()
++    }
++}
++
++impl Drop for Temp {
++    fn drop(&mut self) {
++        if let Err(error) = std::fs::remove_dir_all(&self.0)
++            && !std::thread::panicking()
++        {
++            panic!("failed to remove {}: {error}", self.0.display());
++        }
++    }
++}
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index f09dc1b..1a88bd7 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1,24 +1,24 @@
+ //! The command surface the desktop and CLI call for Work Items.
+ 
++mod common;
++
++use common::Temp;
+ use std::path::PathBuf;
+ use std::process::Command;
+-use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use intcad_project::command;
+ use intcad_project::project;
+ use intcad_project::project::tickets::Host;
+ use serde_json::json;
+ use solidcraft_engine::Session;
+ 
+-static COUNTER: AtomicU32 = AtomicU32::new(0);
+-
+ #[test]
+ #[ignore = "subprocess fixture owned by the editor exit regression"]
+ fn third_editor_child_waits_for_eof() {
+     std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+     if std::env::var_os("INTCAD_TEST_EDITOR_FAILED").is_some() {
+         std::process::exit(2);
+     }
+ }
+ 
+ #[test]
+@@ -43,31 +43,22 @@ fn third_editor_exit_never_admits_a_live_or_stale_process() {
+             std::thread::yield_now();
+         }
+         assert_eq!(editor.status().unwrap(), if failed { ThirdEditorStatus::Failed } else { ThirdEditorStatus::Ready });
+         assert!(editor.require_exit("checkout-a", "compare-a", false).is_ok());
+         assert_eq!(editor.require_exit("checkout-a", "compare-a", true).is_ok(), !failed);
+         assert!(editor.require_exit("checkout-b", "compare-a", false).is_err());
+         assert!(editor.require_exit("checkout-a", "compare-b", true).is_err());
+     }
+ }
+ 
+-fn project() -> (PathBuf, Session) {
+-    let path = std::env::temp_dir().join(format!(
+-        "intcad-wi-cmd-{}-{}-{}",
+-        std::process::id(),
+-        std::time::SystemTime::now()
+-            .duration_since(std::time::UNIX_EPOCH)
+-            .unwrap()
+-            .as_nanos(),
+-        COUNTER.fetch_add(1, Ordering::Relaxed)
+-    ));
+-    std::fs::create_dir_all(&path).unwrap();
++fn project() -> (Temp, Session) {
++    let path = Temp::new("cmd");
+     let git = |args: &[&str]| {
+         let output = Command::new("git")
+             .current_dir(&path)
+             .args(args)
+             .env("LC_ALL", "C")
+             .output()
+             .expect("git runs");
+         assert!(
+             output.status.success(),
+             "git {args:?}: {}",
+@@ -81,21 +72,21 @@ fn project() -> (PathBuf, Session) {
+     let made = project::attach(&path.join("Bracket.sc")).unwrap();
+     git(&["add", "-A"]);
+     git(&["commit", "-q", "-m", "project"]);
+     let mut session = Session::default();
+     session.path = Some(made.design.to_string_lossy().into_owned());
+     (path, session)
+ }
+ 
+ #[test]
+ fn the_command_surface_creates_lists_comments_and_inspects() {
+-    let (path, mut session) = project();
++    let (_path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let created = command::execute(
+         &mut session,
+         &host,
+         "work_item.create",
+         &json!({"kind": "ticket", "title": "Revise the bracket"}),
+     )
+     .unwrap()
+     .unwrap();
+     let id = created["item"]["id"].as_str().unwrap().to_string();
+@@ -152,21 +143,20 @@ fn the_command_surface_creates_lists_comments_and_inspects() {
+         &host,
+         "work_item.create",
+         &json!({"kind": "epic", "title": "Nope"}),
+     )
+     .unwrap()
+     .unwrap_err();
+     assert!(
+         refused.to_string().contains("not a Work Item kind"),
+         "{refused}"
+     );
+-    let _ = std::fs::remove_dir_all(&path);
+ }
+ 
+ #[test]
+ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
+     let (path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let created = command::execute(
+         &mut session, &host, "work_item.create", &json!({"kind":"ticket", "title":"Check the bracket"}),
+     ).unwrap().unwrap();
+     let id = &created["item"]["id"];
+@@ -195,21 +185,20 @@ fn a_reported_pass_with_correct_input_pins_is_not_a_measured_pass() {
+     let bytes = intcad_project::work_items::format::event_bytes(&imported).unwrap();
+     let tree = git.tree_from(Some(&base), &[(event_path, Some(bytes))]).unwrap();
+     let tip = git.commit_object(&tree, &[base], "import foreign measurement\n").unwrap();
+     git.text(&["update-ref", &reference, &tip]).unwrap();
+     let inspected = command::execute(&mut session, &host, "work_item.inspect", &json!({"id":item})).unwrap().unwrap();
+     let imported = inspected["events"].as_array().unwrap().iter()
+         .find(|event| event["type"] == "check_measurement").unwrap();
+     assert_eq!(imported["actor"], "intcad.engine");
+     assert_eq!(imported["check"]["result"], "pass", "preserve the claim");
+     assert_eq!(imported["provenance"], "reported_unverified", "Git-supplied provenance must not be trusted");
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+         account: "fixture".into(), name: "Pat".into(),
+     }), ..Default::default() };
+@@ -335,21 +324,20 @@ fn panel_third_result_reopens_saved_design_and_never_moves_shared_refs() {
+     let storage = panel.third_editor_storage(&context, cmp).unwrap();
+     assert!(storage.is_dir() && !storage.starts_with(stale_file.parent().unwrap()));
+     panel.observe(None);
+     panel.observe(Some(&root));
+     assert_ne!(panel.context(), context);
+     assert!(panel.accept_third_edit(&host, &context, cmp).is_err());
+     assert!(panel.cancel_third_edit(&context, cmp).is_err());
+     assert!(stale_file.is_file());
+     assert_eq!(git.resolve(&source).unwrap(), bad_seed);
+     assert_eq!(git.resolve("HEAD").unwrap(), checkout);
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_geometry_preview_is_bound_to_comparison_commits() {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+         account: "fixture".into(), name: "Pat".into(),
+     }), ..Default::default() };
+@@ -437,21 +425,20 @@ fn panel_geometry_preview_is_bound_to_comparison_commits() {
+     assert!(result.is_err(), "a process with no desktop renderer must not return a substitute image");
+     assert!(panel.complete_preview(&context, comparison, result).is_ok());
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     assert_eq!(view["comparison"]["previewPending"], false);
+     assert!(view["comparison"]["previewError"].as_str().unwrap().contains("no renderer"));
+     let job = panel.begin_preview(&context, comparison, "Bracket.sc", 3).unwrap();
+     assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), live);
+     assert_eq!(git.resolve(&work).unwrap(), moved);
+     panel.cancel_comparison(&context, comparison).unwrap();
+     assert!(panel.complete_preview(&context, comparison, job.render()).is_err());
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
+     use intcad_project::{project::tickets, work_items::{Git, panel::Panel}};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host {
+         enabled: true, account: Some(tickets::Person { account: "fixture".into(), name: "Pat".into() }),
+         ..Default::default()
+@@ -572,36 +559,34 @@ fn panel_comparison_pins_both_tips_and_never_freezes_unresolved_paths() {
+     let attrs_base = git.commit_object(&attrs, &[base], "force text merge\n").unwrap();
+     let text_target: Vec<_> = target_bytes.iter().copied().filter(|byte| *byte != b'\r').collect();
+     let attrs_target = revision(&attrs_base, &text_target);
+     let attrs_source = revision(&attrs_base, source_bytes);
+     git.text(&["update-ref", &target_ref, &attrs_target, &target]).unwrap();
+     git.text(&["update-ref", &source_ref, &attrs_source, &source]).unwrap();
+     assert!(panel.refresh(&context));
+     let refused = panel.start_comparison(&host, &context, &source_ref, &attrs_source).unwrap_err();
+     assert!(refused.contains("whole file"), "{refused}");
+     assert_eq!(git.text(&["worktree", "list", "--porcelain"]).unwrap(), head_worktrees);
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_empty_list_exposes_the_named_create_base() {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, _) = project();
+     let git = Git::open(&root).unwrap();
+     let mut panel = Panel::default();
+     panel.observe(Some(&root));
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     assert_eq!(view["items"], json!([]));
+     assert_eq!(view["createBase"], json!({
+         "reference": "refs/heads/main", "tip": git.resolve("HEAD").unwrap()
+     }));
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ mod panel_definitions {
+     use super::*;
+     use intcad_project::{project::tickets::Person, work_items::{
+         Git, Item, WorkItems, panel::{CreateDefinition, DefinitionKind, DefinitionPin, EditDefinition, Panel},
+     }};
+     use serde_json::Value;
+ 
+     fn host() -> Host {
+@@ -667,21 +652,20 @@ mod panel_definitions {
+         panel.submit_create(&host(), &context, "first-create", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"], receipt);
+         let mut different = draft;
+         different.title = "Another draft".into();
+         panel.submit_create(&host(), &context, "first-create", different);
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         assert_eq!(git.refs(&["refs/heads/task"]).unwrap(), [(reference, commit)]);
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+         assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
+         assert_eq!(std::fs::read(root.join("Bracket.sc")).unwrap(), b"unsaved worktree bytes");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn create_rejects_another_named_head_at_the_same_commit_and_a_moved_base() {
+         let (root, _) = project();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let mut panel = Panel::default();
+         panel.observe(Some(&root));
+         let context = panel.context();
+@@ -691,21 +675,20 @@ mod panel_definitions {
+         panel.submit_create(&host(), &context, "old-name", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
+         git.text(&["switch", "main"]).unwrap();
+         git.text(&["commit", "--allow-empty", "-m", "new base"]).unwrap();
+         panel.submit_create(&host(), &context, "old-tip", draft);
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "stale");
+         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+         git.text(&["switch", "--detach"]).unwrap();
+         assert!(panel.refresh(&context));
+         assert!(view(&panel)["createBase"].is_null());
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn create_has_no_success_receipt_if_git_cannot_lock_the_base() {
+         let (root, _) = project();
+         let git = Git::open(&root).unwrap();
+         let mut panel = Panel::default();
+         panel.observe(Some(&root));
+         let context = panel.context();
+         let draft = create(&panel);
+@@ -714,21 +697,20 @@ mod panel_definitions {
+         panel.submit_create(&host(), &context, "blocked", draft.clone());
+         let receipt = view(&panel)["definitionReceipt"].clone();
+         assert_eq!(receipt["status"], "refused", "{receipt}");
+         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+         std::fs::remove_file(lock).unwrap();
+         panel.submit_create(&host(), &context, "blocked", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"], receipt);
+         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+         panel.submit_create(&host(), &context, "explicit-retry", draft);
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "recorded");
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn edit_preserves_the_pinned_definition_fields_and_rejects_stale_and_noop() {
+         let (root, _) = project();
+         let git = Git::open(&root).unwrap();
+         let base = git.resolve("HEAD").unwrap();
+         let id = "req-1";
+         let path = Item::path(id);
+         let reference = "refs/heads/task/req-1";
+@@ -770,21 +752,20 @@ mod panel_definitions {
+         assert!(edited.contains("1234567890123456789012345678901234567890"), "{edited}");
+         let mut edited: Value = serde_json::from_str(&edited).unwrap();
+         edited.as_object_mut().unwrap().remove("largeExtension").unwrap();
+         assert_eq!(edited, original);
+         assert_eq!(git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", &commit]).unwrap(), path);
+         let same = edit(&panel, id);
+         panel.submit_edit(&host(), &context, "noop", same);
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         assert_eq!(git.resolve(reference).unwrap(), commit);
+         assert_eq!(git.resolve("HEAD").unwrap(), base);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn definitions_refuse_unauthorized_invalid_or_unsafe_contexts() {
+         let (root, _) = project();
+         let git = Git::open(&root).unwrap();
+         let mut panel = Panel::default();
+         panel.observe(Some(&root));
+         let context = panel.context();
+         let draft = create(&panel);
+@@ -817,38 +798,38 @@ mod panel_definitions {
+         git.text(&["config", "--unset", "remote.test.promisor"]).unwrap();
+         std::fs::write(git.git_dir().join("MERGE_HEAD"), git.resolve("HEAD").unwrap()).unwrap();
+         panel.submit_create(&host(), &context, "merge-in-progress", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         std::fs::remove_file(git.git_dir().join("MERGE_HEAD")).unwrap();
+         panel.observe(None);
+         panel.observe(Some(&root));
+         panel.submit_create(&host(), &context, "former-panel", draft);
+         assert!(view(&panel)["definitionReceipt"].is_null());
+         assert!(git.refs(&["refs/heads/task"]).unwrap().is_empty());
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn edit_refuses_checked_out_symbolic_divergent_and_fetched_only_targets() {
+         let (root, _) = project();
+         let git = Git::open(&root).unwrap();
+         let mut panel = Panel::default();
+         panel.observe(Some(&root));
+         let context = panel.context();
+         panel.submit_create(&host(), &context, "create", create(&panel));
+         let receipt = view(&panel)["definitionReceipt"].clone();
+         assert_eq!(receipt["status"], "recorded");
+         let id = receipt["item"].as_str().unwrap();
+         let reference = receipt["reference"].as_str().unwrap();
+         let tip = receipt["commit"].as_str().unwrap();
+         let draft = edit(&panel, id);
+-        let linked = root.with_extension("definition-owner");
++        let owner = Temp::new("definition-owner");
++        let linked = owner.join("checkout");
+         git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), reference.trim_start_matches("refs/heads/")]).unwrap();
+         panel.submit_edit(&host(), &context, "linked", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         assert_eq!(git.resolve(reference).unwrap(), tip);
+         git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+         git.text(&["switch", reference.trim_start_matches("refs/heads/")]).unwrap();
+         panel.submit_edit(&host(), &context, "current", draft.clone());
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         assert_eq!(git.resolve(reference).unwrap(), tip);
+         git.text(&["switch", "main"]).unwrap();
+@@ -868,21 +849,20 @@ mod panel_definitions {
+         panel.submit_edit(&host(), &context, "alias", draft);
+         assert_eq!(view(&panel)["definitionReceipt"]["status"], "refused");
+         assert!(panel.refresh(&context));
+         assert!(view(&panel)["detail"]["editTarget"].is_null());
+         assert_eq!(git.text(&["symbolic-ref", reference]).unwrap(), fetched);
+         git.text(&["symbolic-ref", "--delete", reference]).unwrap();
+         assert!(panel.refresh(&context));
+         assert!(view(&panel)["detail"]["editTarget"].is_null());
+         assert!(view(&panel)["detail"]["definition"].is_object());
+         assert_eq!(git.resolve(&fetched).unwrap(), tip);
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ }
+ 
+ #[test]
+ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writing() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host {
+         enabled: true, account: Some(tickets::Person { account: "native-account".into(), name: "Pat".into() }),
+@@ -938,27 +918,27 @@ fn panel_comment_queued_behind_comparison_gets_a_correlated_refusal_without_writ
+     let refusal = view(&panel)["comment"].clone();
+     assert_eq!(refusal["status"], "refused");
+     panel.prepare_comparison(&host, &context, &review).unwrap();
+     let candidate = view(&panel)["comparison"]["candidate"]["commit"].as_str().unwrap().to_owned();
+     panel.publish_comparison(&host, &context, &review, &candidate).unwrap();
+     panel.cancel_comparison(&context, &review).unwrap();
+     assert_eq!(view(&panel)["comment"], refusal, "rereading after publishing the comparison must preserve the refusal");
+     assert_eq!(git.resolve(&task).unwrap(), candidate);
+     assert_eq!(WorkItems::open(&root).unwrap().events(item).unwrap().len(), 1);
+     assert!(git.status().unwrap().is_empty());
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     use intcad_project::{project::tickets, work_items::{Git, WorkItems, panel::Panel}};
+     let (root, mut session) = project();
++    let owner = Temp::new("comment-owner");
+     let git = Git::open(&root).unwrap();
+     let mut host = Host { enabled: true, ..Default::default() };
+     let created = command::execute(&mut session, &host, "work_item.create",
+         &json!({"kind":"ticket","title":"Bracket"})).unwrap().unwrap();
+     let id = created["item"]["id"].as_str().unwrap();
+     let reference = format!("refs/heads/task/{id}");
+     let initial = git.resolve(&reference).unwrap();
+     let head = git.resolve("HEAD").unwrap();
+     let index = std::fs::read(git.git_dir().join("index")).unwrap();
+     let mut panel = Panel::default();
+@@ -992,43 +972,45 @@ fn panel_comment_requires_native_actor_and_the_seen_local_tip() {
+     assert!(panel.refresh(&context));
+     panel.submit_comment(&host, &context, id, &other, "request-3", "Draft comment");
+     assert_eq!(result(&panel)["commit"], commit, "local refresh cannot forget a published request");
+     panel.observe(None);
+     panel.observe(Some(&root));
+     panel.submit_comment(&host, &context, id, &commit, "late", "Must not be recorded");
+     assert_eq!(git.resolve(&reference).unwrap(), commit);
+     assert_eq!(git.resolve("HEAD").unwrap(), head);
+     assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
+     assert!(git.status().unwrap().is_empty());
+-    let linked = root.with_extension("comment-owner");
++    let linked = owner.join("checkout");
+     git.text(&["worktree", "add", "-q", linked.to_str().unwrap(), &format!("task/{id}")]).unwrap();
+     let current = panel.context();
+     assert!(panel.open(&current, id));
+     panel.submit_comment(&host, &current, id, &commit, "request-4", "Refuse from another checkout");
+     assert_eq!(result(&panel)["status"], "refused");
+     assert_eq!(git.resolve(&reference).unwrap(), commit);
+     panel.observe(Some(&linked));
+     let context = panel.context();
+     assert!(panel.open(&context, id));
+     panel.submit_comment(&host, &context, id, &commit, "request-5", "From owning checkout");
+     assert_eq!(result(&panel)["status"], "recorded");
+     let checkout = Git::open(&linked).unwrap();
+     assert_eq!(checkout.resolve("HEAD").unwrap(), result(&panel)["commit"].as_str().unwrap());
+     assert!(checkout.status().unwrap().is_empty());
++    drop(checkout);
++    drop(panel);
+     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     use intcad_project::work_items::{Git, Item, format, panel::Panel};
+     let (root, mut session) = project();
++    let owner = Temp::new("linked");
+     let host = Host { enabled: true, ..Default::default() };
+     let created = command::execute(&mut session, &host, "work_item.create",
+         &json!({"kind":"ticket","title":"Revise the bracket"})).unwrap().unwrap();
+     let id = created["item"]["id"].as_str().unwrap();
+     let reference = format!("refs/heads/task/{id}");
+     let git = Git::open(&root).unwrap();
+     command::execute(&mut session, &host, "work_item.comment",
+         &json!({"id":id,"actor":"Alice","text":"On this exact tip"})).unwrap().unwrap();
+     let tip = git.resolve(&reference).unwrap();
+     let fetched = format!("refs/remotes/origin/task/{id}");
+@@ -1059,21 +1041,21 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     assert_eq!(pinned["detail"]["definition"]["title"], "Revise the bracket");
+     assert!(pinned["detail"]["definition"].get("links").is_none());
+     assert_eq!(pinned["detail"]["locations"][1]["tip"], tip);
+     assert!(panel.refresh(context));
+     let divergent = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     assert_eq!(divergent["items"][0]["divergent"], true);
+     assert!(divergent["detail"]["definition"].is_null());
+     assert_eq!(divergent["detail"]["locations"].as_array().unwrap().len(), 2);
+     assert_eq!(divergent["detail"]["events"], json!([]));
+ 
+-    let linked = root.with_extension("linked");
++    let linked = owner.join("checkout");
+     git.text(&["worktree", "add", "-q", "--detach", linked.to_str().unwrap(), "HEAD"]).unwrap();
+     panel.observe(Some(&linked));
+     assert!(!panel.open(context, id));
+     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
+     panel.observe(Some(&root));
+     assert!(!panel.open(context, id), "switching back must not revive the first context");
+     assert!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["detail"].is_null());
+     let current = panel.context();
+     let broken = git.commit_object(&git.commit_tree("HEAD").unwrap(), &[tip.clone()], "missing definition\n").unwrap();
+     git.text(&["update-ref", &fetched, &broken, &fork]).unwrap();
+@@ -1084,35 +1066,33 @@ fn panel_reads_stable_ids_and_rejects_a_former_worktree_context() {
+     assert!(invalid["detail"]["locations"].as_array().unwrap().iter().any(|location| location["error"].is_string()));
+     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
+     assert!(panel.refresh(&current));
+     let partial = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     assert!(partial["error"].as_str().unwrap().contains("partial clone"));
+     assert!(partial["detail"].is_null());
+     git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
+     panel.observe(None);
+     assert!(panel.snapshot().is_none());
+     git.text(&["worktree", "remove", linked.to_str().unwrap()]).unwrap();
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_preserves_the_legacy_view_in_a_legacy_only_partial_clone() {
+     use intcad_project::{project::tickets, work_items::{Git, panel::Panel}};
+     let (root, _) = project();
+     let git = Git::open(&root).unwrap();
+     let by = tickets::Who::of(tickets::Actor::Person, Some(&tickets::Person { account: "test".into(), name: "Pat".into() }));
+     tickets::create(&root, tickets::Draft { title: "Legacy only".into(), ..Default::default() }, &by, &tickets::Limit::default()).unwrap();
+     git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
+     let mut panel = Panel::default();
+     panel.observe(Some(&root));
+     assert!(panel.snapshot().is_none(), "a legacy-only project should retain its Tickets view");
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
+     use intcad_project::project::tickets;
+     let (path, mut session) = project();
+     let host = Host {
+         enabled: true,
+         account: Some(tickets::Person { account: "synthetic".into(), name: "Pat".into() }),
+         ..Default::default()
+@@ -1191,21 +1171,20 @@ fn migration_preview_is_read_only_and_cutover_blocks_legacy_writes() {
+     assert_eq!(new_comment["recorded"], true);
+     git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
+     assert!(tickets::comment(&path, &legacy.id, &host.person(), "No task checkout exception", &[], false)
+         .unwrap_err().to_string().contains("read-only"));
+     git.text(&["checkout", "-q", &original_branch]).unwrap();
+     git.text(&["revert", "--no-edit", result["receiptCommit"].as_str().unwrap()]).unwrap();
+     assert!(!path.join(".intcad/work-items/legacy-read-only").exists());
+     assert!(tickets::comment(&path, &legacy.id, &host.person(), "Reverting the receipt must not reopen legacy writes", &[], false)
+         .unwrap_err().to_string().contains("read-only"));
+     assert_eq!(std::fs::read(&log_path).unwrap(), old_log);
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
+     use intcad_project::{project::tickets, work_items::{Git, migrate}};
+     let (path, _) = project();
+     let git = Git::open(&path).unwrap();
+     let person = tickets::Person { account: "synthetic".into(), name: "Pat".into() };
+     let by = tickets::Who::of(tickets::Actor::Person, Some(&person));
+     let legacy = tickets::create(&path, tickets::Draft { title: "Old import".into(), ..Default::default() },
+@@ -1231,21 +1210,20 @@ fn earlier_receipt_keeps_unmarked_imported_tasks_read_only() {
+     git.text(&["checkout", "-q", &branch]).unwrap();
+     assert!(migrate::import(&path).unwrap().rerun);
+     git.text(&["checkout", "-q", &format!("task/{}", legacy.uid)]).unwrap();
+     assert!(!path.join(marker).exists());
+     assert!(!path.join(&imported.receipt).exists());
+     assert_eq!(tickets::load(&path, &legacy.id).unwrap().title, "Old import");
+     let error = tickets::comment(&path, &legacy.id, &by, "old task must be read-only", &[], false).unwrap_err();
+     assert!(error.to_string().contains("read-only"), "{error}");
+     assert_eq!(git.resolve("HEAD").unwrap(), old_task);
+     assert!(git.status().unwrap().is_empty());
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
+     use intcad_project::work_items::{Check, CheckResult, Git, Item, check, format};
+     let (path, mut caller) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let git = Git::open(&path).unwrap();
+     let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let mut rule = Item::new(requirement.into(), "requirement", "Volume limit".into());
+@@ -1390,21 +1368,20 @@ fn volume_check_recomputes_an_exact_candidate_and_invalidates_changed_inputs() {
+     assert!(absent.get("check").is_none());
+     assert!(absent["reasons"][0].as_str().unwrap().contains("Bracket.sc"));
+     git.text(&["config", "remote.fixture.promisor", "false"]).unwrap();
+     assert_eq!(verify(&mut caller, candidate, evidence)["status"], "locally_recomputed");
+     git.text(&["config", "remote.fixture.promisor", "true"]).unwrap();
+     let unavailable = call(&mut caller, "work_item.verify_volume", json!({
+         "item":item,"current":candidate,"evidence":evidence,"event":event_id,"requirement":requirement
+     })).unwrap_err();
+     assert!(unavailable.to_string().contains("partial clone"), "{unavailable}");
+     assert_eq!(git.resolve(&task).unwrap(), tip);
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+     let (path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let item = command::execute(&mut session, &host, "work_item.create", &json!({"kind":"ticket","title":"Bracket"}))
+         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_string();
+     let requirement = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+@@ -1442,21 +1419,20 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+     let latest = git.resolve("HEAD").unwrap();
+     let replacement_requirement = git.resolve(&format!("{latest}:{requirements_path}")).unwrap();
+     git.text(&["replace", &revision, &latest]).unwrap();
+     git.text(&["replace", &requirement_blob, &replacement_requirement]).unwrap();
+     let report = command::execute(&mut session, &host, "work_item.check", &request).unwrap().unwrap();
+     assert_eq!(report["status"], "reported_unverified");
+     let stored = command::execute(&mut session, &host, "work_item.inspect", &json!({"id":item})).unwrap().unwrap();
+     assert_eq!(stored["events"].as_array().unwrap().len(), 1);
+     assert_eq!(stored["events"][0]["check"]["inputs"]["paths"], json!([{"path":"Bracket.sc","blob":model_blob}]));
+     assert_eq!(stored["events"][0]["check"]["inputs"]["requirements"], json!([{"id":requirement,"blob":requirement_blob}]));
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
+     use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
+     let (root, git, mut panel, item) = history_panel();
+     let context = panel.context();
+     let target = "refs/heads/main";
+     let source_ref = format!("refs/heads/task/{item}");
+     let source = git.resolve(&source_ref).unwrap();
+@@ -1514,21 +1490,21 @@ fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
+     assert!(panel.refresh(&context));
+     load_history_targets(&mut panel, &context, &item);
+     let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
+     assert!(panel.complete_history(job.run()));
+     let restored = &history_state(&panel)["receipts"][0];
+     assert_eq!(restored["commit"], delivery.commit);
+     assert_eq!(restored["present"], true);
+     assert_eq!(restored["undone"], true);
+ }
+ 
+-fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
++fn history_panel() -> (Temp, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+     let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
+         "work_item.create", &json!({"kind":"ticket","title":"Read delivery history"}))
+         .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
+     let git = Git::open(&root).unwrap();
+     let mut panel = Panel::default();
+     panel.observe(Some(&root));
+     assert!(panel.open(&panel.context(), &item));
+     let context = panel.context();
+@@ -1544,29 +1520,30 @@ fn load_history_targets(panel: &mut intcad_project::work_items::panel::Panel, co
+ 
+ fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json::Value {
+     serde_json::to_value(panel.snapshot().unwrap()).unwrap()["history"].clone()
+ }
+ 
+ const CHANGE_TARGET: &str = "refs/heads/main";
+ const CHANGE_FILE: &str = "design[1].txt";
+ const CHECK_REQUIREMENT: &str = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+ 
+ struct DeliveryChangeFixture {
+-    root: PathBuf,
+     git: intcad_project::work_items::Git,
+     panel: intcad_project::work_items::panel::Panel,
+     host: Host,
+     item: String,
+     parent: String,
+     commit: String,
+     receipt: String,
+     tip: String,
++    // Fields drop in declaration order; keep the checkout alive through panel teardown.
++    root: Temp,
+ }
+ 
+ impl DeliveryChangeFixture {
+     fn new(later: &[(&str, Option<&[u8]>)]) -> Self {
+         Self::with_model(later, b"old\n", b"delivered\n", true)
+     }
+ 
+     fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
+         Self::with_delivered_files(later, old, delivered, executable_baseline, Vec::new())
+     }
+@@ -1695,24 +1672,20 @@ impl DeliveryChangeFixture {
+         self.panel.complete_delivery_change_preview(&self.host, job.run())
+     }
+ 
+     fn confirm(&mut self, id: &str, mainline: Option<u32>, exclusive: bool)
+         -> Result<intcad_project::work_items::panel::DeliveryChangeConfirmJob, intcad_project::work_items::panel::DeliveryChangeOutcome>
+     {
+         self.panel.begin_delivery_change_confirmation(&self.host, &self.panel.context(), id, mainline, exclusive)
+     }
+ }
+ 
+-impl Drop for DeliveryChangeFixture {
+-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+-}
+-
+ fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
+     let mut design = Session::new(Default::default());
+     design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
+     if packed { solidcraft_io::write_design_container(&design.doc).unwrap() }
+     else { solidcraft_io::write_design(&design.doc) }
+ }
+ 
+ fn begin_delivery_snapshot(f: &mut DeliveryChangeFixture) -> intcad_project::work_items::panel::DeliverySnapshotJob {
+     let history = history_state(&f.panel);
+     f.panel.begin_delivery_snapshot(&f.panel.context(), history["generation"].as_str().unwrap(), &f.commit, &f.receipt).unwrap()
+@@ -2818,31 +2791,30 @@ fn panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo() {
+     let later = format!("delivered\n{padding}later\n");
+     let merged = format!("old\n{padding}later\n");
+     // Both historical sides are regular non-executable files so history must
+     // verify a text merge, not an exact inverse or mode-only change.
+     let mut f = DeliveryChangeFixture::with_model(&[(CHANGE_FILE, Some(later.as_bytes()))], old.as_bytes(), delivered.as_bytes(), false);
+     let tree = f.git.tree_from(Some(&f.tip), &[
+         (CHANGE_FILE.into(), Some(merged.into_bytes())), (f.receipt.clone(), None), (Item::path(&f.item), None),
+     ]).unwrap();
+     f.tip = f.git.commit_object(&tree, &[f.tip.clone()], &format!("text revert\n\nWork-Items-Reverts: {}\n", f.commit)).unwrap();
+     f.git.text(&["update-ref", CHANGE_TARGET, &f.tip]).unwrap();
+-    let scratch = f.root.with_extension("preview-scratch");
++    let owner = Temp::new("preview");
++    let scratch = owner.join("scratch");
+     std::fs::create_dir(&scratch).unwrap();
+     let result = Command::new(std::env::current_exe().unwrap())
+         .args(["--ignored", "--exact", "panel_delivery_text_undo_scratch_child", "--nocapture"])
+         .env("INTCAD_TEST_DELIVERY_ROOT", &f.root).env("INTCAD_TEST_DELIVERY_ITEM", &f.item)
+         .env("INTCAD_TEST_DELIVERY_TIP", &f.tip).env("INTCAD_TEST_DELIVERY_COMMIT", &f.commit)
+         .env("INTCAD_TEST_DELIVERY_RECEIPT", &f.receipt).env("INTCAD_TEST_DELIVERY_SCRATCH", &scratch)
+         .env("TMPDIR", &scratch).env("TMP", &scratch).env("TEMP", &scratch)
+         .output().unwrap();
+-    if scratch.is_file() { std::fs::remove_file(&scratch).unwrap(); }
+-    else { let _ = std::fs::remove_dir(&scratch); }
+     assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+ }
+ 
+ #[test]
+ #[ignore = "child for panel_delivery_preview_needs_no_scratch_after_loading_a_text_merged_undo"]
+ fn panel_delivery_text_undo_scratch_child() {
+     use intcad_project::work_items::panel::{DeliveryChange, DeliveryVersion, Panel};
+     let env = |key| std::env::var(format!("INTCAD_TEST_DELIVERY_{key}")).unwrap();
+     let root = PathBuf::from(env("ROOT"));
+     let mut panel = Panel::default();
+@@ -3414,21 +3386,20 @@ fn panel_delivery_requires_the_reviewed_target_and_human() {
+     ]).unwrap();
+     let malformed_json_tip = git.commit_object(&malformed_json_tree, &[source], "invalid declared native JSON\n").unwrap();
+     git.text(&["update-ref", &task, &malformed_json_tip, &broken_tip]).unwrap();
+     git.text(&["update-ref", bad_json, &malformed_json_tip]).unwrap();
+     assert!(panel.refresh(&context));
+     panel.start_delivery(&host, &context, bad_json, &malformed_json_tip).unwrap();
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     let cmp = view["comparison"]["id"].as_str().unwrap();
+     assert!(panel.prepare_comparison(&host, &context, cmp).unwrap_err().contains("Malformed.json"));
+     assert!(deliver::history(&root, item, bad_json, &malformed_json_tip).unwrap().receipts.is_empty());
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+     use intcad_project::work_items::{Git, panel::Panel};
+     let (root, mut session) = project();
+     let git = Git::open(&root).unwrap();
+     let host = Host { enabled: true, account: Some(intcad_project::project::tickets::Person {
+         account: "fixture".into(), name: "Pat".into(),
+     }), ..Default::default() };
+@@ -3510,21 +3481,20 @@ fn panel_publication_moves_only_the_exact_unchecked_out_task() {
+     assert_eq!(git.resolve("HEAD").unwrap(), old_head);
+     assert_eq!(git.status().unwrap(), old_status);
+     assert_eq!(git.commit_tree(candidate).unwrap(), reviewed_tree, "no delivery receipt or extra files");
+     assert_eq!(serde_json::to_value(panel.snapshot().unwrap()).unwrap()["comparison"]["published"], true);
+     panel.cancel_comparison(&context, comparison).unwrap();
+     let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
+     assert_eq!(view["detail"]["id"], item);
+     let task_location = view["detail"]["locations"].as_array().unwrap().iter()
+         .find(|location| location["reference"] == task).unwrap();
+     assert_eq!(task_location["tip"], candidate, "closing a successful comparison refreshes the selected task");
+-    std::fs::remove_dir_all(root).unwrap();
+ }
+ 
+ #[test]
+ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contribution() {
+     let (path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let call = |session: &mut Session, command, params| command::execute(session, &host, command, &params).unwrap();
+     let created = call(&mut session, "work_item.create", json!({"kind":"ticket","title":"Bracket"})).unwrap();
+     let item = created["item"]["id"].as_str().unwrap();
+@@ -3655,21 +3625,20 @@ fn task_publication_rejects_stale_refs_and_publishes_only_the_frozen_contributio
+     assert!(error.to_string().contains("unfinished action"), "{error}");
+     assert_eq!(git.resolve("HEAD").unwrap(), candidate);
+     assert!(!path.join("next.txt").exists());
+     std::fs::remove_file(journal).unwrap();
+     let next_published = publish(&mut session, next_request).unwrap();
+     assert_eq!(next_published["commit"], next["commit"]);
+     assert_eq!(git.resolve("HEAD").unwrap(), next["commit"].as_str().unwrap());
+     assert_eq!(git.text(&["write-tree"]).unwrap(), next["candidate"].as_str().unwrap());
+     assert_eq!(std::fs::read(path.join("next.txt")).unwrap(), b"second contribution\n");
+     assert_eq!(git.text(&["status", "--porcelain=v1"]).unwrap(), "");
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn integration_command_resumes_only_the_named_checkpoint() {
+     let (path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
+     let item = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let definition = intcad_project::work_items::Item::new(item.into(), "ticket", "Bracket".into());
+     let item_path = intcad_project::work_items::Item::path(item);
+@@ -3699,21 +3668,20 @@ fn integration_command_resumes_only_the_named_checkpoint() {
+         .env("GIT_COMMON_DIR", foreign.git_dir())
+         .output().unwrap();
+     let output = String::from_utf8(child.stdout).unwrap();
+     assert!(child.status.success(), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
+     let isolated: serde_json::Value = serde_json::from_str(output.lines()
+         .find_map(|line| line.strip_prefix("RESUMED: ")).unwrap()).unwrap();
+     assert_eq!(isolated["conflicts"].as_array().unwrap().len(), 2);
+     let cancel = json!({"integrationId":isolated["integrationId"]});
+     command::execute(&mut session, &host, "work_item.integrate_cancel", &cancel).unwrap().unwrap();
+     assert_eq!(foreign.text(&["worktree", "list", "--porcelain"]).unwrap(), foreign_before);
+-    std::fs::remove_dir_all(foreign_path).unwrap();
+     let started = command::execute(&mut session, &host, "work_item.integrate", &begin).unwrap().unwrap();
+     assert_eq!(started["conflicts"].as_array().unwrap().len(), 2);
+     let id = started["integrationId"].as_str().expect("pending conflicts need a session ID");
+     let mut reopened = Session::default();
+     reopened.path = session.path.clone();
+     let run = |session: &mut Session, p| command::execute(session, &host, "work_item.integrate", &p).unwrap();
+     assert!(run(&mut reopened, json!({"integrationId":id, "source":"incoming", "target":"main"})).is_err());
+     assert!(run(&mut reopened, json!({"integrationId":id, "item":"substituted"})).is_err());
+     let child = Command::new(std::env::current_exe().unwrap())
+         .args(["--ignored", "--exact", "resume_checkpoint_in_child", "--nocapture"])
+@@ -3738,51 +3706,49 @@ fn integration_command_resumes_only_the_named_checkpoint() {
+     assert_eq!(git.parents(commit).unwrap(), [target.clone(), source.clone()]);
+     assert_eq!(git.blob(commit, "first.txt").unwrap().unwrap(), b"incoming\n");
+     assert_eq!(git.resolve("refs/heads/main").unwrap(), target);
+     assert_eq!(git.resolve("refs/heads/incoming").unwrap(), source);
+ 
+     let stopped = run(&mut reopened, begin).unwrap();
+     let stop_id = &stopped["integrationId"];
+     let result = command::execute(&mut reopened, &host, "work_item.integrate_cancel", &json!({"integrationId":stop_id})).unwrap().unwrap();
+     assert_eq!(result["cancelled"], true);
+     assert!(run(&mut reopened, json!({"integrationId":stop_id})).is_err());
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ #[ignore = "run in a fresh process by integration_command_resumes_only_the_named_checkpoint"]
+ fn resume_checkpoint_in_child() {
+     let path = PathBuf::from(std::env::var_os("INTCAD_TEST_RESUME_ROOT").unwrap());
+     let mut session = Session::default();
+     session.path = Some(path.join("Bracket.sc").to_string_lossy().into_owned());
+     let host = Host { enabled: true, ..Default::default() };
+     let request = match std::env::var("INTCAD_TEST_RESUME_ID") {
+         Ok(id) => json!({"integrationId":id, "resolutions":[{"path":"first.txt","choice":"incoming"}]}),
+         Err(_) => json!({"source":"incoming", "target":"main"}),
+     };
+     let reply = command::execute(&mut session, &host, "work_item.integrate", &request).unwrap().unwrap();
+     println!("RESUMED: {reply}");
+ }
+ 
+ #[test]
+ fn initialization_command_requires_the_confirmation_from_its_preview() {
+-    let (path, mut session) = project();
++    let (_path, mut session) = project();
+     let host = Host { enabled: true, ..Default::default() };
+     let refused = command::execute(&mut session, &host, "work_item.init", &json!({})).unwrap();
+     assert!(refused.is_err());
+ 
+     let preview = command::execute(&mut session, &host, "work_item.init_preview", &json!({})).unwrap().unwrap();
+     let confirmation = preview["confirmation"].as_str().unwrap();
+     let result = command::execute(
+         &mut session, &host, "work_item.init", &json!({"confirmation": confirmation}),
+     ).unwrap().unwrap();
+     assert!(result["commit"].is_string());
+-    std::fs::remove_dir_all(path).unwrap();
+ }
+ 
+ #[test]
+ fn work_items_stay_behind_the_part_tickets_switch() {
+     let (_path, mut session) = project();
+     let host = Host::default();
+     let refused = command::execute(&mut session, &host, "work_item.list", &json!({})).unwrap().unwrap_err();
+     assert!(refused.to_string().contains("switched off"), "{refused}");
+ }
+diff --git a/desktop/crates/project/tests/work_items_git.rs b/desktop/crates/project/tests/work_items_git.rs
+index 209deb4..b711583 100644
+--- a/desktop/crates/project/tests/work_items_git.rs
++++ b/desktop/crates/project/tests/work_items_git.rs
+@@ -1,42 +1,31 @@
+ //! Git-backed Work Items: creation, discovery, recording, migration, integration and delivery.
+ 
+-use std::path::PathBuf;
++mod common;
++
++use common::Temp;
+ use std::process::Command;
+-use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ use intcad_project::project;
+ use intcad_project::work_items::{
+     self, Confirm, CreateDraft, Git, Item, WorkItems, action, deliver, format, integrate, migrate,
+     store,
+ };
+ use serde_json::json;
+ 
+-static COUNTER: AtomicU32 = AtomicU32::new(0);
+-
+ struct Repo {
+-    path: PathBuf,
++    path: Temp,
+ }
+ 
+ impl Repo {
+     fn new(label: &str) -> Self {
+-        let path = std::env::temp_dir().join(format!(
+-            "intcad-wi-{label}-{}-{}-{}",
+-            std::process::id(),
+-            std::time::SystemTime::now()
+-                .duration_since(std::time::UNIX_EPOCH)
+-                .unwrap()
+-                .as_nanos(),
+-            COUNTER.fetch_add(1, Ordering::Relaxed)
+-        ));
+-        std::fs::create_dir_all(&path).unwrap();
+-        let repo = Self { path };
++        let repo = Self { path: Temp::new(label) };
+         repo.run(&["init", "-q", "-b", "main", "."]);
+         repo.run(&["config", "user.name", "IntCAD Test"]);
+         repo.run(&["config", "user.email", "test@example.invalid"]);
+         std::fs::write(repo.path.join("README.md"), b"# Synthetic project\n").unwrap();
+         repo.run(&["add", "README.md"]);
+         repo.run(&["commit", "-q", "-m", "baseline"]);
+         repo
+     }
+ 
+     fn run(&self, args: &[&str]) -> String {
+@@ -75,26 +64,20 @@ impl Repo {
+         std::fs::read(self.path.join(path)).unwrap()
+     }
+ 
+     fn commit_all(&self, message: &str) -> String {
+         self.run(&["add", "-A"]);
+         self.run(&["commit", "-q", "-m", message]);
+         self.run(&["rev-parse", "HEAD"])
+     }
+ }
+ 
+-impl Drop for Repo {
+-    fn drop(&mut self) {
+-        let _ = std::fs::remove_dir_all(&self.path);
+-    }
+-}
+-
+ fn project(label: &str) -> (Repo, Git) {
+     let repo = Repo::new(label);
+     let made = project::attach(&repo.path.join("README.md"))
+         .expect("a project can be attached beside the design");
+     let _ = made;
+     repo.commit_all("project files");
+     let git = Git::open(&repo.path).expect("the repository opens");
+     (repo, git)
+ }
+ 
+@@ -519,27 +502,26 @@ fn a_comment_is_one_event_file_and_a_duplicate_action_adds_nothing() {
+     assert!(first.recorded);
+     let second = store
+         .comment(&id, "alice", "The hole clears.", Some(&action))
+         .unwrap();
+     assert!(!second.recorded);
+     assert_eq!(second.commit, first.commit);
+     let events = store.events(&id).unwrap();
+     assert_eq!(events.len(), 1);
+     assert_eq!(events[0].kind, "comment");
+     assert_eq!(events[0].actor, "alice");
+-    let changed = store.load(&id).unwrap().item.unwrap();
++    store.load(&id).unwrap().item.unwrap();
+     let tree = git.commit_tree(&first.commit).unwrap();
+     assert_eq!(
+         git.blob(&tree, &Item::path(&id)).unwrap().unwrap(),
+         format::item_bytes(&created.item).unwrap()
+     );
+-    let _ = (changed, _repo);
+ }
+ 
+ #[test]
+ fn legacy_import_preserves_uid_links_written_in_schema_three() {
+     let (repo, _) = project("import-uid-links");
+     let child = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+     let parent = "bb9994ea-90ae-44e2-ba69-2189ecab382d";
+     let goal = "cc9994ea-90ae-44e2-ba69-2189ecab382d";
+     for (uid, record) in [
+         (child, json!({"schemaVersion":3,"uid":child,"id":"T-2","title":"Child","parent":parent,"goal":goal,"waits":[parent]})),
+@@ -813,25 +795,24 @@ fn integration_resume_refuses_external_changes() {
+                 assert!(output.status.success(), "{:?}", output);
+             }
+             "files" => std::fs::write(scratch.join("first.txt"), b"external\n").unwrap(),
+             "manifest" => std::fs::write(scratch.with_file_name(format!("{id}.json")), b"{").unwrap(),
+             "registration" => std::fs::write(scratch.join(".git"), format!("gitdir: {}\n", git.git_dir().display())).unwrap(),
+             "common-dir" | "merge-head" | "merge-mode" | "autostash" => {
+                 let pointer = std::fs::read_to_string(scratch.join(".git")).unwrap();
+                 let admin = scratch.join(pointer.trim().strip_prefix("gitdir: ").unwrap());
+                 match case {
+                     "common-dir" => {
+-                        let (other, other_git) = project("foreign-common-dir");
++                        let (_other, other_git) = project("foreign-common-dir");
+                         std::fs::write(admin.join("commondir"), format!("{}\n", other_git.git_dir().display())).unwrap();
+                         assert!(integrate::Integration::resume(&repo.path, &id).is_err(), "{case}");
+                         assert!(scratch.join("first.txt").is_file());
+-                        drop(other);
+                         continue;
+                     }
+                     "merge-head" => std::fs::write(admin.join("MERGE_HEAD"), format!("{target}\n")).unwrap(),
+                     "autostash" => std::fs::write(admin.join("MERGE_AUTOSTASH"), format!("{target}\n")).unwrap(),
+                     _ => std::fs::remove_file(admin.join("MERGE_MODE")).unwrap(),
+                 }
+             }
+             _ => unreachable!(),
+         }
+         let before = std::fs::read(scratch.join("first.txt")).unwrap();
+@@ -1161,28 +1142,25 @@ fn delivery_adds_a_receipt_that_can_be_removed_to_prove_the_candidate() {
+         review: candidate.review,
+         item: item.into(),
+         source: stale.source,
+         target_ref: "refs/heads/main".into(),
+         target: restored.commit.clone(),
+         candidate: candidate.tree,
+     };
+     let error = deliver::deliver(&repo.path, &repeated, "alice", "approved").unwrap_err();
+     assert!(error.to_string().contains("delivered before"), "{error}");
+     assert_eq!(git.resolve("HEAD").unwrap(), restored.commit);
+-    let _ = (repo, json!({}));
+ }
+ 
+ #[test]
+ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
+-    let temp = std::env::temp_dir().join(format!("intcad-wi-init-{}", std::process::id()));
+-    let _ = std::fs::remove_dir_all(&temp);
+-    std::fs::create_dir_all(&temp).unwrap();
++    let temp = Temp::new("init");
+     let made = project::create(&temp, "Bracket", "Bracket").unwrap();
+     let root = made.project.root().to_path_buf();
+     let plan = WorkItems::plan_init(&root).unwrap();
+     assert!(plan.create_repository);
+     assert!(plan.create_baseline);
+     assert!(plan.pending.is_empty());
+     assert!(!root.join(".git").exists(), "the plan writes nothing");
+     // The repository is made and the person's Git identity is configured before the baseline.
+     let git_init = std::process::Command::new("git")
+         .current_dir(&root)
+@@ -1202,21 +1180,20 @@ fn initialization_creates_a_repository_and_baseline_only_after_the_plan() {
+                 .unwrap()
+                 .success()
+         );
+     }
+     let store = WorkItems::apply_init(&WorkItems::plan_init(&root).unwrap()).unwrap();
+     let git = store.git();
+     assert!(git.has_head().unwrap());
+     assert_eq!(git.text(&["status", "--porcelain"]).unwrap(), "");
+     let created = store.create(item_draft("goal", "First round")).unwrap();
+     assert!(git.ref_target(&created.branch).unwrap().is_some());
+-    let _ = std::fs::remove_dir_all(&root);
+ }
+ 
+ #[test]
+ fn initialization_does_not_commit_an_unselected_neighbour_file() {
+     let repo = unborn_project("init-neighbour");
+     repo.write("unrelated.txt", b"private notes\n");
+     let plan = WorkItems::plan_init(&repo.path).unwrap();
+ 
+     let store = WorkItems::apply_init(&plan).unwrap();
+ 
+@@ -1352,26 +1329,22 @@ fn a_check_records_its_inputs_and_stales_only_when_an_input_changes() {
+     };
+     assert!(!work_items::check::applies(&check.inputs, &changed));
+ }
+ 
+ #[test]
+ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
+     let (repo, git) = project("transport");
+     let store = open_store(&git);
+     let created = store.create(item_draft("ticket", "Portable")).unwrap();
+     let id = created.item.id.clone();
+-    let remote = std::env::temp_dir().join(format!(
+-        "intcad-wi-remote-{}-{}",
+-        std::process::id(),
+-        format::new_id()
+-    ));
+-    let _ = std::fs::remove_dir_all(&remote);
++    let transport = Temp::new("transport");
++    let remote = transport.join("remote");
+     let bare = std::process::Command::new("git")
+         .args([
+             "init",
+             "--bare",
+             "-q",
+             "-b",
+             "main",
+             remote.to_str().unwrap(),
+         ])
+         .output()
+@@ -1380,26 +1353,21 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
+     let spec = work_items::Publish {
+         remote: remote.display().to_string(),
+         refspecs: vec![
+             format!("refs/heads/task/{id}:refs/heads/task/{id}"),
+             "refs/heads/main:refs/heads/main".into(),
+         ],
+         dry_run: false,
+     };
+     let report = work_items::transport::publish(&repo.path, &spec).unwrap();
+     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+-    let clone = std::env::temp_dir().join(format!(
+-        "intcad-wi-clone-{}-{}",
+-        std::process::id(),
+-        format::new_id()
+-    ));
+-    let _ = std::fs::remove_dir_all(&clone);
++    let clone = transport.join("clone");
+     let cloned = std::process::Command::new("git")
+         .args([
+             "clone",
+             "-q",
+             remote.to_str().unwrap(),
+             clone.to_str().unwrap(),
+         ])
+         .output()
+         .unwrap();
+     assert!(cloned.status.success());
+@@ -1457,21 +1425,20 @@ fn named_branches_round_trip_over_a_standard_remote_without_forcing() {
+     assert!(
+         !raced.rejected.is_empty(),
+         "a non-fast-forward push is rejected"
+     );
+     assert!(raced.local_commits_remain);
+     assert_eq!(
+         git.resolve("HEAD").unwrap(),
+         local,
+         "a rejection does not rewrite local commits"
+     );
+-    let _ = (repo, clone);
+ }
+ 
+ #[test]
+ fn an_action_stages_a_deletion_and_keeps_exact_paths() {
+     let (repo, git) = project("delete");
+     repo.write("scratch/note.txt", b"delete me\n");
+     repo.commit_all("add note");
+     let mut writer = action::Writer::begin(&git).unwrap();
+     let result = writer.commit("remove note", &[
+         ("scratch/note.txt".into(), None),
+diff --git a/desktop/crates/project/tests/work_items_goal.rs b/desktop/crates/project/tests/work_items_goal.rs
+index 897f2da..0d7419b 100644
+--- a/desktop/crates/project/tests/work_items_goal.rs
++++ b/desktop/crates/project/tests/work_items_goal.rs
+@@ -1,37 +1,32 @@
+-use std::path::PathBuf;
++mod common;
+ 
++use common::Temp;
+ use intcad_project::{
+     project::tickets::{Host, Person},
+     work_items::{
+         CheckResult, Git, Item, Link, format,
+         panel::{GoalPublication, GoalReviewView, Panel, read_goal_history},
+     },
+ };
+ use serde_json::json;
+ use solidcraft_engine::Session;
+ 
+ const GOAL: &str = "goal";
+ const REQUIREMENT: &str = "volume";
+ const REFERENCE: &str = "refs/heads/task/goal";
+ 
+ struct Project {
+-    root: PathBuf,
+     git: Git,
+     head: String,
+     tip: String,
+-}
+-
+-impl Drop for Project {
+-    fn drop(&mut self) {
+-        let _ = std::fs::remove_dir_all(&self.root);
+-    }
++    root: Temp,
+ }
+ 
+ fn requirement(limit: f64) -> Item {
+     let mut rule = Item::new(REQUIREMENT.into(), "requirement", "Volume limit".into());
+     rule.extra
+         .insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":limit}));
+     rule
+ }
+ 
+ fn goal() -> Item {
+@@ -56,22 +51,21 @@ fn design(width: u32, additional_feature: bool) -> Vec<u8> {
+     if additional_feature {
+         engine
+             .execute("solid.box", &json!({"length":1,"width":1,"height":1}))
+             .unwrap();
+     }
+     solidcraft_io::write_design(&engine.doc)
+ }
+ 
+ impl Project {
+     fn new(limit: f64) -> Self {
+-        let root = std::env::temp_dir().join(format!("intcad-goal-{}", format::new_id()));
+-        std::fs::create_dir_all(&root).unwrap();
++        let root = Temp::new("goal");
+         let init = std::process::Command::new("git")
+             .current_dir(&root)
+             .args(["init", "-qb", "main"])
+             .output()
+             .unwrap();
+         assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+         let git = Git::open(&root).unwrap();
+         git.text(&["config", "user.name", "Goal Test"]).unwrap();
+         git.text(&["config", "user.email", "goal@example.invalid"]).unwrap();
+         let live = root.join("Bracket.sc");

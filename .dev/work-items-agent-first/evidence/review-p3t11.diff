@@ -1,0 +1,692 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index baa141da..6eacbb8f 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -366,12 +366,12 @@ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d
+ crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	aa438b9d1b7371dfe63c1de31a70995e2e3a236aaca569307d862781b170b0f7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	096a5975288aa6762d630b44981d0e904b5a25036a17d759c26a42296b2c3b15	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/acp.rs	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	9dd7a107ecf412c9b3733cbea39b839967b18af7d769159b65c4d17f3dbc8e81	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	89bf3b4afd8d088aa69051a86a637d0f99da0c0904d95a8f056e8b73131db39a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/agents.rs	5f54cd3438515aa97e4391016ff78ce7339dfe6160ed63b49a39149900def584	33bca39087051883c08e16b742ae3f5e0923ecb757c83b12516f68d4906d876f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/api_client.rs	c44c732380e9566bdea598eff52367156e4da491213e7690310b3c2917ee34ca	f47dd9df73cf167605315a45e04aa63399dcce814d5cc7730294f100ad0aa8f9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/ask_here.rs	9905666274850694385ce45392df14e1264bc0314343b807996974d3ad2ae2e1	8d111e29b1b78d4087bcad3b12a3f09518083a72dcee4440e0d4835e535a3ca2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/attach.rs	8db57008300beb3195ae1bc01471dbd82ce7ab753be78a268960f440b5f9c4f7	f624c18bd711b19f31959ae499ae4b7b4b29c5ea2242e5c2f9698653e18fc02d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/backend.rs	eb4a27f836ea806058eddf569e671ad14a2094fa74db67076e88e547e7b4d9ce	7dbdb73e1d3fefa8dcf05ee5ee6a96e2686188b6d50e6515a32295a81680d5c4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/backend.rs	eb4a27f836ea806058eddf569e671ad14a2094fa74db67076e88e547e7b4d9ce	99857fb9f1590eb6db61390953f9765a060bdb621143f38c31812475831eb59b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/connections.rs	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/context.rs	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/dfm_runtime.rs	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -389,14 +389,14 @@ crates/ui-egui/src/agent_chat/host_ai/provider.rs	679f62b75f70e10f4509bb9eac3c21
+ crates/ui-egui/src/agent_chat/host_ai/stream.rs	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	59ba714e05f552b148bcaf071caf80ceee62ed5e12ea6545b10ee32fe5c18327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/task.rs	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	17faebe0b1bf9b66d2f3af6a2ef9aa7d00e934f607c91ce5676cd0d02cb6880b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/host_ai/types.rs	1a5f562bcd6518e44261d22bfd28a0572568aab985bf75194c5a51693473e33b	913ec94ac26a8eb09728dd9450e6ec24c840cd5cb1d842c6d4b8c715a54f9059	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	a5509d5a557e1e5c1e666728b249e329e39b327ccf5e975e4f2628faffe3dba6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	97add379294d9a5542352aedacbaa3f38e502dd33392bfc88d187a01d1b0433e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/agent_chat/markdown.rs	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/markdown_view.rs	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9b62239d0a1a68edc6e6d9b74e0af2bdf	6673d29726a87d4bb710ce1e46bef3a1dc19e62bcae1ec49fb4edf57a5a98284	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9b62239d0a1a68edc6e6d9b74e0af2bdf	e138e70b1bc6903b79534b57776a3a78878e6a2708b18db6b425cb7cda453ef7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	6264222513c99121026de8af45f63b75486223e09d2a94f6c7621c98ddc8111d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	5ca27e0f38c7bb5d96d05af40e09551fdf2ba4c57e2bbd727a813218044208fc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	c034f3b8d0003f18c2ab28c7faee62123f42b06e4871f67c8ee4e00bbd2d4bdf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -516,7 +516,7 @@ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	ce5456f2512b71760a8a6d6a789867b9d4dd8c302430f27eb531b648ead9b20c	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	97dc66ca5204eb7c209895b3e43cb1c0cf5755a8865699a343ef9f23953a1c9e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -636,8 +636,8 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	68fe5cff29553824b91e68080b3e7260be4ca3ea61e248e42289c567b3218a9c	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+-crates/ui-egui/src/tickets/goal.rs	-	b0039da494022febeacb7086bed51b443e83eac95c4af9a59ad7d6540f494e56	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	92c780e1f476b0474a6cce9595f04928aa3c834a9923fd822c475b2f68ce2fdc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets/goal.rs	-	1b49bb2c34ac0f8b1d24764a9827b67aec33d5be5a2accb516e52a9a70a9fc43	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -706,7 +706,7 @@ crates/ui-egui/src/view_confirm.rs	ee3806ef83155472adf3c3c249cb1ca3c5254a188ef9f
+ crates/ui-egui/src/view_gizmo.rs	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	3144e8550ef0b2b9933854a1b63345b0dd2e3e7da0b9e803e3231e77ad97e7a6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/view_pick.rs	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	51e5c124a68648d01395489dde00d14a47f2acd9513562c8ce7287cc0a9df116	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport.rs	613ca316c1f4dbd61093ca8ce0627013eb61ec76c7fba433aa2401ebea93625a	6a8a732ad01cfb44e4e26f85ecdd1704f7d37b1acf0311c3b0d434529841bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/work_items_session/dispatch.rs	-	ecbdbb5303acebc23dea96f199f3328bea35cb15ecb3716fccfd715be8e973b8	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
++crates/ui-egui/src/work_items_session/dispatch.rs	-	29a20614e273b5d42efb9ef4f6185cc2287ebc9864194efec0627787da1a3f0f	locally-authored	Client #154 first-party window-bound Work Items command dispatch; no donor imports
+ crates/ui-egui/src/viewport_details.rs	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	e9955a70e5fb72c4e72e6fa4c0ddb55371fd05db4ba18fab3d220bceb9cfe9a5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_layout.rs	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	b592ee9b8e29f0326901fab5b57e8e514233620bddbaf8e3b841a6eea257773f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/viewport_status.rs	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	40f283f33af79f510bc28a474ddf6bdc8d9207ef05331bdd5278fe47dd88233e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 13a982e2..5bc9c88c 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -138,6 +138,35 @@ fn panel_accept_delivery_reconciles_interruption() {
+     assert!(fixture.send(accept).is_err(), "a disconnected approval cannot be replayed");
+ }
+ 
++#[test]
++fn panel_accept_delivery_reconciles_a_lost_acknowledgement_after_the_write() {
++    let mut fixture = acceptance_goal();
++    let main = fixture.git.resolve("main").unwrap();
++    let request = fixture.request("accept_review", "acceptance");
++    fixture.send(request).unwrap();
++    fixture.settle();
++    let reply = fixture.state()["workItemsGoal"].clone();
++    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
++    let mut accept = fixture.request("accept_deliver", "deliver");
++    accept["type"] = json!("ticket_work_items_accept_deliver");
++    accept["review"] = reply["review"]["id"].clone();
++    accept["checked"] = json!([]);
++    ui::tickets::test_lose_next_publication_completion(&fixture.root);
++    fixture.send(accept).unwrap();
++    fixture.settle_publication();
++    // The accepted delivery wrote its receipt; only the answer was lost.
++    let after = fixture.git.resolve("main").unwrap();
++    assert_ne!(after, main, "the accepted delivery wrote its receipt");
++    let receipts = intcad_project::work_items::deliver::history(&fixture.root, "goal", "refs/heads/main", &after)
++        .unwrap().receipts;
++    assert_eq!(receipts.len(), 1);
++    assert!(receipts[0].present && !receipts[0].undone, "the exact delivery receipt is present");
++    let reply = fixture.state()["workItemsGoal"].clone();
++    let status = reply["result"]["status"].as_str().unwrap_or("");
++    assert!(status == "recorded" || status == "uncertain",
++        "a lost acknowledgement after the write reads as recorded or uncertain, never a refusal: {reply}");
++}
++
+ #[test]
+ fn panel_accept_delivery_records_only_the_action_the_person_chose() {
+     for action in ["deliver", "later", "decline"] {
+@@ -1762,26 +1791,79 @@ fn window_work_end_to_end_signed_out() {
+ 
+ #[test]
+ fn panel_readiness_requires_real_human_controls() {
+-    // The Plan 2 "ready" stub is not a human entry. With no Tickets page loaded and activated
+-    // for this window, a Work Items write must be refused and nothing may move, even though
+-    // the test helper marks the dispatch ready.
+-    let mut fixture = Goal::new();
+-    let before = fixture.git.text(&["show-ref"]).unwrap();
+-    let refused = ui::agent_chat::test_run_work_command(&mut fixture.app, &fixture.ctx,
++    // A real, signed-in, opted-in window whose Tickets page is loaded and activated is ready:
++    // the page state carries the live readiness the Assistant admission reads.
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    usable.frame(vec![], false, |_| {});
++    assert_eq!(usable.state()["workItemsReady"], true, "a usable human entry is ready");
++
++    // A window that never showed the page is not ready, and it admits nothing.
++    let mut closed = Goal::new();
++    let before = closed.git.text(&["show-ref"]).unwrap();
++    assert_ne!(closed.state()["workItemsReady"], true, "a window with no page is not ready");
++    let refused = ui::agent_chat::test_run_work_command(&mut closed.app, &closed.ctx,
+         "work_item.create", json!({"kind":"ticket","title":"Not admitted without a page"}));
+     assert_eq!(refused["ok"], false, "{refused}");
+-    assert!(refused["errorDetails"]["code"].as_str().is_some_and(|code| code.starts_with("WORK_") || code == "AUTH_REQUIRED"), "{refused}");
+-    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
+-    assert_eq!(fixture.git.text(&["status", "--porcelain"]).unwrap(), "", "the refused write changed no file");
++    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
++
++    // The Tickets entry being off is not readiness.
++    let mut disabled = Goal::new();
++    disabled.app.preferences.part_tickets = false;
++    assert_ne!(disabled.state()["workItemsReady"], true, "an opted-out window is not ready");
+ 
+-    // The Tickets entry being off is also not readiness.
++    // Signed out is not readiness.
++    let mut signed_out = Goal::bare_signed_out();
++    assert_ne!(signed_out.state()["workItemsReady"], true, "a signed-out window is not ready");
++}
++
++#[test]
++fn panel_readiness_admits_only_through_the_live_in_app_bridge() {
++    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
++    let create = || json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work_item.create",
++        "arguments":{"kind":"ticket","title":"Through the human entry"}}});
++
++    // A usable window admits a goal write through the in-app bridge, still behind approval,
++    // and records it.
++    let mut usable = Goal::new();
++    bind_window_goal(&mut usable);
++    usable.frame(vec![], false, |_| {});
++    let (_, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
++    let before = usable.git.text(&["show-ref"]).unwrap();
++    let request = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope.clone(), create());
++    let admitted = settle_bridge_tool(&mut usable.app, &usable.ctx, request, Some(true));
++    assert_ne!(admitted["result"]["isError"], true, "{admitted}");
++    assert_ne!(usable.git.text(&["show-ref"]).unwrap(), before, "the admitted write recorded");
++
++    // No human page: the live bridge offers no Work Items tool and nothing moves.
+     let mut closed = Goal::new();
+-    closed.app.preferences.part_tickets = false;
++    let (_, closed_scope) = SaveBridgeAccount::install_in(&mut closed.app, &closed.root, "alice");
+     let before = closed.git.text(&["show-ref"]).unwrap();
+-    let refused = ui::agent_chat::test_run_work_command(&mut closed.app, &closed.ctx,
+-        "work_item.create", json!({"kind":"ticket","title":"Not admitted with the entry off"}));
+-    assert_eq!(refused["ok"], false, "{refused}");
+-    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before);
++    let request = ui::agent_chat::test_in_app_tool_request_live(&mut closed.app, closed_scope, create());
++    let refused = settle_bridge_tool(&mut closed.app, &closed.ctx, request, None);
++    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
++    assert_eq!(closed.git.text(&["show-ref"]).unwrap(), before, "the refused write changed no ref");
++
++    // The Tickets entry off is not readiness either.
++    let mut disabled = Goal::new();
++    bind_window_goal(&mut disabled);
++    disabled.frame(vec![], false, |_| {});
++    disabled.app.preferences.part_tickets = false;
++    let (_, disabled_scope) = SaveBridgeAccount::install_in(&mut disabled.app, &disabled.root, "alice");
++    let before = disabled.git.text(&["show-ref"]).unwrap();
++    let request = ui::agent_chat::test_in_app_tool_request_live(&mut disabled.app, disabled_scope, create());
++    let refused = settle_bridge_tool(&mut disabled.app, &disabled.ctx, request, None);
++    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
++    assert_eq!(disabled.git.text(&["show-ref"]).unwrap(), before);
++
++    // The generic execute route stays held even in a ready window.
++    let generic = ui::agent_chat::test_in_app_tool_request_live(&mut usable.app, scope, json!({
++        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"execute",
++            "arguments":{"command":"work_item.create","params":{"kind":"ticket","title":"Generic"}}}}));
++    let before = usable.git.text(&["show-ref"]).unwrap();
++    let refused = settle_bridge_tool(&mut usable.app, &usable.ctx, generic, None);
++    assert!(refused["error"].is_object() || refused["result"]["isError"] == true, "{refused}");
++    assert_eq!(usable.git.text(&["show-ref"]).unwrap(), before, "the generic route wrote nothing");
+ }
+ 
+ #[test]
+diff --git a/desktop/crates/ui-egui/src/agent_chat/acp_client.rs b/desktop/crates/ui-egui/src/agent_chat/acp_client.rs
+index c27b47db..7913598d 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/acp_client.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/acp_client.rs
+@@ -116,6 +116,8 @@ struct CadTurn {
+     active: Arc<AtomicBool>,
+     replies_seen: HashSet<String>,
+     check: Option<Arc<std::sync::Mutex<BridgeScopeCheck>>>,
++    /// The live Work Items readiness when the turn started.
++    ready: Option<Arc<AtomicBool>>,
+     /// A dispatched call may have changed the design or left its outcome unknown.
+     effect: bool,
+ }
+@@ -173,6 +175,8 @@ struct PackagedCad {
+     document: Option<DocumentStamp>,
+     next_active: Option<Arc<AtomicBool>>,
+     next_check: Option<BridgeScopeCheck>,
++    /// The app's live Work Items readiness, read before each bridged Work Items call.
++    next_ready: Option<Arc<AtomicBool>>,
+     turn: Option<CadTurn>,
+     reply: Option<CadReply>,
+     /// Calls that wait for the one running, in the order they came.
+@@ -199,6 +203,7 @@ impl PackagedCad {
+         self.stale.extend(self.waiting.drain(..).map(|call| (call.rpc, ENDED_BEFORE)));
+         self.next_active = None;
+         self.next_check = None;
++        self.next_ready = None;
+     }
+ 
+     /// Why the agent's call cannot be taken, or `None` once it is taken (its id recorded).
+@@ -345,6 +350,7 @@ impl AcpBackend {
+             document: None,
+             next_active: None,
+             next_check: None,
++            next_ready: None,
+             turn: None,
+             reply: None,
+             waiting: Default::default(),
+@@ -627,10 +633,12 @@ impl AcpBackend {
+         let (tx, result) = std::sync::mpsc::sync_channel(1);
+         // This check remains reusable within one active turn and is run only off the window.
+         let check = turn.check.clone().map(|source| Box::new(move || source.lock().ok().and_then(|check| check())) as BridgeScopeCheck);
++        let ready = turn.ready.clone();
+         if std::thread::Builder::new()
+             .name("acp-cad".into())
+             .spawn(move || {
+-                let reply = super::host_bridge::serve_acp_cad(tools, check, active, document, working_dir, name, arguments);
++                let ready = ready.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
++                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, active, document, working_dir, name, arguments);
+                 let _ = tx.send(reply);
+                 wake();
+             })
+@@ -994,6 +1002,7 @@ impl ChatBackend for AcpBackend {
+             if let Some(cad) = &mut self.cad {
+                 let active = cad.next_active.take();
+                 let check = cad.next_check.take();
++                let ready = cad.next_ready.take();
+                 cad.retire();
+                 // Any effect of the turn that just ended was read by the panel already.
+                 cad.last_effect = false;
+@@ -1005,6 +1014,7 @@ impl ChatBackend for AcpBackend {
+                         active,
+                         replies_seen: HashSet::new(),
+                         check: check.map(|check| Arc::new(std::sync::Mutex::new(check))),
++                        ready,
+                         effect: false,
+                     });
+                 }
+@@ -1110,6 +1120,12 @@ impl ChatBackend for AcpBackend {
+         }
+     }
+ 
++    fn set_work_ready(&mut self, ready: Option<Arc<AtomicBool>>) {
++        if let Some(cad) = &mut self.cad {
++            cad.next_ready = ready;
++        }
++    }
++
+     fn turn_had_bridge_effect(&self) -> bool {
+         self.cad.as_ref().is_some_and(|cad| cad.last_effect)
+     }
+@@ -1491,6 +1507,7 @@ mod tests {
+             document: None,
+             next_active: None,
+             next_check: None,
++            next_ready: None,
+             turn: None,
+             reply: None,
+             waiting: Default::default(),
+diff --git a/desktop/crates/ui-egui/src/agent_chat/backend.rs b/desktop/crates/ui-egui/src/agent_chat/backend.rs
+index f79c5f55..f65a8175 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/backend.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/backend.rs
+@@ -241,6 +241,8 @@ pub trait ChatBackend {
+     fn set_turn_control(&mut self, _active: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+     /// A fresh desktop-owned check for the private bridge of the next prompt.
+     fn set_bridge_scope_check(&mut self, _check: Option<intcad_entitlement::BridgeScopeCheck>) {}
++    /// The app's live Work Items readiness, so a bridged call never outlives a usable panel.
++    fn set_work_ready(&mut self, _ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {}
+     /// Whether the turn that just ended gave the desktop a tool call that may have changed the
+     /// design. Such a turn is not sent again by itself after a sign-in.
+     fn turn_had_bridge_effect(&self) -> bool {
+diff --git a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+index e782771a..d651da25 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/host_bridge.rs
+@@ -195,7 +195,7 @@ struct ChatBackend {
+     helper: Option<String>,
+     /// The ACP worker binds each request to the stamp captured by the owning window.
+     acp_document: Option<DocumentStamp>,
+-    work_ready: bool,
++    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+ }
+ 
+ impl ChatBackend {
+@@ -369,7 +369,7 @@ impl Backend for ChatBackend {
+     }
+ 
+     fn host_tools(&self) -> Vec<Value> {
+-        if self.work_ready && self.provenance.is_some() {
++        if self.work_ready.load(std::sync::atomic::Ordering::Acquire) && self.provenance.is_some() {
+             crate::work_items_session::dispatch::tool_catalog().collect()
+         } else {
+             Vec::new()
+@@ -377,7 +377,7 @@ impl Backend for ChatBackend {
+     }
+ 
+     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
+-        if !self.work_ready {
++        if !self.work_ready.load(std::sync::atomic::Ordering::Acquire) {
+             return None;
+         }
+         let label = crate::work_items_session::dispatch::tool_label(name)?;
+@@ -395,7 +395,7 @@ impl Backend for ChatBackend {
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_in_app_server(
+     tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
+-    work_ready: bool,
++    work_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+ ) -> Server {
+     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
+     state.begin(active);
+@@ -414,6 +414,7 @@ pub(super) fn test_in_app_server(
+ pub(crate) fn serve_acp_cad(
+     tools: Sender<ControlRequest>,
+     check: Option<BridgeScopeCheck>,
++    ready: Arc<AtomicBool>,
+     active: Arc<AtomicBool>,
+     document: DocumentStamp,
+     working_dir: std::path::PathBuf,
+@@ -433,7 +434,7 @@ pub(crate) fn serve_acp_cad(
+         forwarded: None,
+         helper: None,
+         acp_document: Some(document),
+-        work_ready: false,
++        work_ready: ready,
+     };
+     let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
+         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
+@@ -468,7 +469,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
+         forwarded: None,
+         helper: None,
+         acp_document: Some(stamp),
+-        work_ready: false,
++        work_ready: Arc::new(AtomicBool::new(false)),
+     })
+ }
+ 
+@@ -526,19 +527,20 @@ impl HostBridge {
+         if let Some(provenance) = provenance {
+             let _ = slot.set(provenance);
+         }
+-        Self::open_lane(tools, slot, None)
++        Self::open_lane(tools, slot, None, Arc::new(AtomicBool::new(false)))
+     }
+ 
+     /// Run the host's live credential check on the MCP worker immediately before choosing the
+     /// server's authority. A missing or failed check preserves the default closed server.
+-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
+-        Self::open_lane(tools, Arc::new(OnceLock::new()), check)
++    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>, ready: Arc<AtomicBool>) -> Result<Self, String> {
++        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready)
+     }
+ 
+-    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
++    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
++        ready: Arc<AtomicBool>) -> Result<Self, String> {
+         #[cfg(not(unix))]
+         {
+-            let _ = (tools, provenance, check);
++            let _ = (tools, provenance, check, ready);
+             return Err("the Mastra bridge lane is unavailable on this platform".into());
+         }
+         #[cfg(unix)]
+@@ -565,7 +567,7 @@ impl HostBridge {
+                 helper: None,
+                 acp_document: None,
+                 // Plan 3 supplies the native readiness check and human controls.
+-                work_ready: false,
++                work_ready: ready,
+             };
+             let reported = Arc::clone(&error);
+             let close_state = Arc::clone(&state);
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mastra_backend.rs b/desktop/crates/ui-egui/src/agent_chat/mastra_backend.rs
+index 3bb9f838..c12f1abf 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mastra_backend.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mastra_backend.rs
+@@ -693,6 +693,8 @@ pub struct MastraConfig {
+     /// calls. Without a verified desktop scope, charged bridge tools stay fail-closed.
+     /// It never comes from the runtime or a request body.
+     pub bridge_scope_check: Option<intcad_entitlement::BridgeScopeCheck>,
++    /// The live Work Items readiness, shared with the app that updates it each frame.
++    pub work_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+     /// Chat instructions copied into every new session.
+     pub instructions: String,
+     /// Set on the host worker when a `connection.describe` call answers; polled by the panel as
+@@ -846,7 +848,9 @@ impl MastraBackend {
+         let mut bridge_fallback: Option<String> = None;
+         if config.bridge.is_some() {
+             let tools = config.tools.clone().ok_or_else(|| Phrase::id("ui.mastra_bridge_unavailable"))?;
+-            match HostBridge::open_checked(tools, config.bridge_scope_check.take()) {
++            let work_ready = config.work_ready.clone()
++                .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
++            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready) {
+                 Ok(bridge) => {
+                     let fd = bridge.child_fd();
+                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index 7369eeaa..1aa95051 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -1633,6 +1633,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
+                 // Only the installed, provable desktop authority can bind charged bridge tools.
+                 // Without it the bridge retains its closed MCP authority.
+                 bridge_scope_check,
++                work_ready: Some(app.work_items_ready.clone()),
+                 instructions,
+                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
+                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
+@@ -2669,6 +2670,7 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
+         b.set_document(&stamp.document_id, stamp.revision);
+         #[cfg(not(target_arch = "wasm32"))]
+         b.set_bridge_scope_check(bridge_scope_check);
++        b.set_work_ready(Some(app.work_items_ready.clone()));
+         if let Some(active) = active {
+             b.set_turn_control(active);
+         }
+@@ -3165,6 +3167,27 @@ pub fn test_in_app_tool_request(
+     let (tools, queue) = std::sync::mpsc::channel();
+     app.agent_chat.tools_rx = Some(queue);
+     let (send, reply) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(ready));
++        let answer = host_bridge::test_in_app_server(tools, active, scope, flag).handle(request);
++        let _ = send.send(answer.expect("the fixture sends a request with an id"));
++    });
++    reply
++}
++
++/// The same in-app bridge request, but its Work Items tools follow the live native readiness
++/// of the window instead of a caller-supplied flag.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++#[doc(hidden)]
++pub fn test_in_app_tool_request_live(
++    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
++) -> std::sync::mpsc::Receiver<Value> {
++    let active = test_work_turn(app);
++    let live = crate::work_items_session::dispatch::live_ready(app);
++    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(live));
++    let (tools, queue) = std::sync::mpsc::channel();
++    app.agent_chat.tools_rx = Some(queue);
++    let (send, reply) = std::sync::mpsc::channel();
+     std::thread::spawn(move || {
+         let answer = host_bridge::test_in_app_server(tools, active, scope, ready).handle(request);
+         let _ = send.send(answer.expect("the fixture sends a request with an id"));
+@@ -3425,11 +3448,15 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+         backend.set_document(&stamp.document_id, stamp.revision);
+         #[cfg(not(target_arch = "wasm32"))]
+         match bridge_scope_check {
+-            Some(check) => backend.set_bridge_scope_check(Some(check)),
++            Some(check) => {
++                backend.set_bridge_scope_check(Some(check));
++                backend.set_work_ready(Some(app.work_items_ready.clone()));
++            }
+             // The account or its durable journal is no longer usable: a call already in the turn
+             // must not keep the authority it was started with.
+             None => {
+                 backend.set_bridge_scope_check(None);
++                backend.set_work_ready(None);
+                 if bridge_was_authorized {
+                     backend.retire_bridge_authority();
+                 }
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index a8735e99..b9834126 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -568,6 +568,9 @@ pub fn app_modal_open(app: &SolveApp) -> bool {
+ }
+ 
+ pub struct SolveApp {
++    /// The live Work Items readiness of this window, refreshed each frame and read by the
++    /// in-app Assistant's bridge on its worker.
++    pub(crate) work_items_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+     /// Common panel foundation, internal opt-in; stays on the app across document tabs.
+     pub(crate) panel_runtime: Option<panel_runtime::AppPanelRuntime>,
+     pub blur: blur::State,
+@@ -912,6 +915,7 @@ impl Drop for SolveApp {
+ 
+ impl SolveApp {
+     pub fn new(mut session: Session, services: Services) -> Self {
++        let work_items_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+         #[cfg(test)]
+         let image_host = Some(solidcraft_engine::render::job::CpuHost::cooperative());
+         #[cfg(not(test))]
+@@ -925,6 +929,7 @@ impl SolveApp {
+         solidcraft_engine::slicer_files::clean_old();
+         let tree = browser::TreeState::for_session(session.uid);
+         let mut app = SolveApp {
++            work_items_ready,
+             work_item_editor: None,
+             panel_runtime: None,
+             viewport_status: Default::default(),
+@@ -3313,6 +3318,8 @@ impl SolveApp {
+         // Shortcuts run here, before `ui` installs the language scope: a tool started by its
+         // key must build its translated hint in the user's language, not in English.
+         let _language = crate::i18n::scope(&self.preferences.language);
++        #[cfg(not(target_arch = "wasm32"))]
++        self.work_items_ready.store(crate::tickets::work_items_ready(self), std::sync::atomic::Ordering::Release);
+         self.frame_clock.record(ctx.input(|i| f64::from(i.unstable_dt)));
+         panel_runtime::tick_app(self);
+         crate::file_tree::drain_documents(self, ctx);
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index b4a0de16..aabad3b6 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -167,6 +167,9 @@ pub struct State {
+     page_activation: PageActivation,
+     #[cfg(not(target_arch = "wasm32"))]
+     assistant_page_activation: PageActivation,
++    /// The Tickets page was placed in this window on the last frame it was drawn.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) page_shown: bool,
+     #[cfg(not(target_arch = "wasm32"))]
+     write_refusals: Vec<serde_json::Value>,
+     #[cfg(not(target_arch = "wasm32"))]
+@@ -324,6 +327,14 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
+ /// the rest), and only a menu, a popup or a dialog of the app hides it.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
++    let shown = placement_rect(app, ctx);
++    // The page is "shown" only while the rail is actually placing it this frame; closing the
++    // rail or hiding the page withdraws the human entry.
++    app.tickets.page_shown = shown.is_some();
++    shown
++}
++
++fn placement_rect(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
+     let (rect, layer) = app.tickets.web_place.take()?;
+     if crate::app_modal_open(app) || crate::dialogs_save_mesh::popup_open(ctx)
+         || crate::ui_kit::web_view_hidden(ctx, rect)
+@@ -427,6 +438,20 @@ pub fn test_page_activation(app: &mut SolveApp) -> String {
+     page_activation(app).to_string()
+ }
+ 
++/// The live readiness of this window's human entry: signed in, the Tickets entry enabled, the
++/// page loaded and activated in this generation, and its human controls able to respond.
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn work_items_ready(app: &SolveApp) -> bool {
++    let signed_in = app.tickets.host.enabled
++        && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
++    let entry = app.preferences.part_tickets;
++    let shown = app.tickets.page_shown;
++    let page = app.tickets.work_items.snapshot().is_some();
++    let handlers = app.tickets.work_items_inbox.human_controls_ready();
++    let activated = app.tickets.page_activation.0 != 0;
++    signed_in && entry && shown && page && handlers && activated
++}
++
+ /// Before a write, prove the captured checkout still exists even between identity probes.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn verify_page_activation(app: &mut SolveApp, activation: u64) -> bool {
+@@ -1206,6 +1231,10 @@ pub fn test_delivery_change_held(app: &SolveApp, root: &std::path::Path, target:
+ 
+ /// Make the next admitted publication worker stop without a result, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_lose_next_publication_completion(root: &std::path::Path) {
++    goal::test_lose_next_publication_completion(&root.to_path_buf());
++}
++
+ pub fn test_panic_next_publication_worker(root: &std::path::Path) {
+     let root = root.to_owned();
+     goal::test_panic_next_publication(&root);
+@@ -2873,6 +2902,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "ticketActivation": app.tickets.page_activation.0.to_string(),
+             "ticketWriteRefusals": app.tickets.write_refusals,
+             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
++            "workItemsReady": work_items_ready(app),
+             "workItemsSelfActor": app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| serde_json::json!({
+                 "human": person.account,
+                 "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {}", person.account)),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 1924c5c1..eb62208c 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -37,6 +37,21 @@ fn take_test_panic_publication(root: &PathBuf) -> bool {
+     TEST_PANIC_NEXT_PUBLICATION.lock().expect("test panic publication roots").remove(root)
+ }
+ 
++/// Host tests: let the next admitted publication write, then lose its answer.
++#[cfg(feature = "test-support")]
++static TEST_LOSE_PUBLICATION_COMPLETION: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
++    std::sync::Mutex::new(std::collections::BTreeSet::new());
++
++#[cfg(feature = "test-support")]
++pub(super) fn test_lose_next_publication_completion(root: &PathBuf) {
++    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").insert(root.clone());
++}
++
++#[cfg(feature = "test-support")]
++fn take_test_lose_publication_completion(root: &PathBuf) -> bool {
++    TEST_LOSE_PUBLICATION_COMPLETION.lock().expect("test lost publication completions").remove(root)
++}
++
+ #[cfg(feature = "test-support")]
+ static TEST_FAIL_PUBLICATION_SPAWN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+     std::sync::Mutex::new(std::collections::BTreeSet::new());
+@@ -1004,6 +1019,12 @@ fn spawn_publication(
+                 if let Some(after_writer_check) = after_writer_check { after_writer_check(); }
+             }, run)
+         };
++        #[cfg(feature = "test-support")]
++        if take_test_lose_publication_completion(&panic_root) {
++            // The write happened; only its acknowledgement is lost. The owner reconciles.
++            repaint.request_repaint();
++            return;
++        }
+         let _ = send.send(completion);
+         repaint.request_repaint();
+     });
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index 3aa03a4f..9eb8bbae 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -260,6 +260,11 @@ pub(super) struct State {
+ }
+ 
+ impl State {
++    /// Whether this window's human controls can answer a request right now.
++    pub(super) fn human_controls_ready(&self) -> bool {
++        self.scope.as_ref().is_some_and(|scope| scope.live.copy().is_some())
++    }
++
+     pub(super) fn decision_open(&self) -> bool {
+         self.decision.as_ref().is_some_and(|review| review.visible)
+     }
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index 9eb87bf1..087ebef2 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -367,15 +367,28 @@ fn after_window_write() {
+     }
+ }
+ 
++/// The live readiness the admission reads: a real, usable human panel for this window.
++pub(crate) fn live_ready(app: &SolveApp) -> bool {
++    #[cfg(not(target_arch = "wasm32"))]
++    {
++        crate::tickets::work_items_ready(app)
++    }
++    #[cfg(target_arch = "wasm32")]
++    {
++        let _ = app;
++        false
++    }
++}
++
+ pub(crate) fn ready(app: &SolveApp) -> bool {
+     #[cfg(feature = "test-support")]
+     {
+-        app.work_items_session.dispatch.ready
++        // Fixtures may stage a ready window explicitly; production always reads the live state.
++        app.work_items_session.dispatch.ready || live_ready(app)
+     }
+     #[cfg(not(feature = "test-support"))]
+     {
+-        let _ = app;
+-        false
++        live_ready(app)
+     }
+ }
+ 

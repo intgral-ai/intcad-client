@@ -1,0 +1,432 @@
+4fc7ce2 Refresh the Work Items Wiki publication hash
+6e008b6 Distinguish command evidence from window acceptance and track unresolved checks
+4f87e62 Regenerate publication hashes for the two Work Items pages
+af487df Sync main into the Work Items documentation branch before regenerating the manifest
+3245f3b Update Wiki publication manifest
+0cc5907 Restore panel wording and states and correct Windows coverage
+52924d0 Update Wiki publication manifest
+72c6215 Describe the approved assistant workflow and goal panel, with separate desktop evidence
+d23370b Update Wiki publication manifest
+2e8d084 Record the Tickets-wired Work Items candidate and its real-window results
+9bd3578 Update Wiki publication manifest
+909aa64 Link candidate claims to revision-bound Client evidence
+fb8f768 Update Wiki publication manifest
+a93de1f Refresh candidate Work Items verification evidence
+69f1a75 Update Wiki publication manifest
+0c45231 Update candidate evidence for reviewed baselines and delivery
+ef28a03 Update Wiki publication manifest
+1f348cb Track the Work Items source intake and candidate review gaps
+4ce2e3f Update Wiki publication manifest
+61282c7 Point the Work Items status at the CLI-capable candidate
+fe8370c Update Wiki publication manifest
+7f939c7 Link the BOM producer gap by meaning rather than bare IDs
+2aac1b2 Update Wiki publication manifest
+d0cf3fb Record the Work Items candidate status against Client PR #101
+ candidate/publication-manifest.json |   4 +-
+ docs/future/work-items.md           | 195 ++++++++++++++++++++++++++++++++++--
+ docs/system/work-items-current.md   |   2 +
+ 3 files changed, 190 insertions(+), 11 deletions(-)
+diff --git a/candidate/publication-manifest.json b/candidate/publication-manifest.json
+index 8e6a65e..015a5e3 100644
+--- a/candidate/publication-manifest.json
++++ b/candidate/publication-manifest.json
+@@ -1,25 +1,25 @@
+ {
+   "future/assembly-mates.md": "68e3e911daac3bd9945f1185f9e03364cd9520bf062b4cc0f885e6f28baa1879",
+   "future/assistant-context.md": "f56851e370877f4bd0da54c1ad5ccf8278307a861b14ee16c84c5e6013775fa1",
+   "future/bom-materials.md": "936b1fadf9803070391a047bef72c6fde79924c60e8cea4a226076208798eee1",
+   "future/identity-renewal.md": "6478b7e689cfad1a37e500b1f8bd2dd5d2fc0ada99d84212cfc4faebb2cb3d16",
+-  "future/work-items.md": "541f77afd43678059dbd0aca580624a5777003a79b39b324fbb80e6cdc397f9d",
++  "future/work-items.md": "3a9f2cbf163d4c36b319ca788a2cbe7cf5d7758b09bd7da5100e1e79b84f5673",
+   "index.md": "c64ce61e430544cfa49b842068bbca2d5d21f51bdc4f06321fcb0f5e88cf159d",
+   "releases/v0.1.3-distribution.md": "292de686e2fa86d89948a2a0415a59982ce72afc92c153e76e9784c3e50a3a95",
+   "system/agent-runtime.md": "83dd27a72d8b06ccd7cbb9da41931fdc6cdd70af9d47db6ba7895d8ba907e75a",
+   "system/architecture.md": "87f08ace9960d5cae08bda2231e61ef089a42f4e4c5681bcc391264cf9bd0b43",
+   "system/design-files.md": "00d654383550b54d2ff4fdb546c5df2512a0141b8f84329f14979c87587820a5",
+   "system/desktop-contributor-setup.md": "03017db11905c84acd71e28d068fd17ef763ce998f7abdbfd57ea9de414888de",
+   "system/desktop-sign-in.md": "846e1adc44f86c8ef981ce00f7e6407c3bdc2d455ec2efc0c91a15b3ac3905a6",
+   "system/engineering-templates.md": "3f2f8f776c3c2eef5101489e63279986ced46acc9a884ad94280df4b2356394e",
+   "system/parametric-modeling.md": "181962ee32c93fbcfac3b06f72ab3626f6706be560bfb03f33752b8386433db9",
+   "system/platform-development.md": "fd449400ba361a5b843517919894b03e95586cabc5a12c30375edc6bf357a4e3",
+   "system/render-inputs-and-sampling.md": "773d3e7ab0736b846e89dad468a6ec62ed1e09d398a1f046dbd1cc38e7136e5e",
+   "system/render-workspace.md": "696ef1d20779acb60905dc1d7e73ae79127d53f61653e51a86a1dbfe3511630d",
+   "system/repository-workflow.md": "7ad8ddc95abb31dc606ade99b53f516bda940fdeca29552f7bf1dcb501bcf779",
+   "system/server-development.md": "92b1e4bf90a82ad4762dce38e0edf25ad9a51ddf53f448f8df98068e1f9dad54",
+   "system/sheet-metal-and-plastic.md": "22934c1bfad6fbcb6fb566a540f195db380fe28733c824f16ba6b4c27a2d22a9",
+   "system/testing-and-validation.md": "7cbc48bb92cf8a07215f3e64544dd927a256c51aa65974da2b9b412fdabf2e75",
+   "system/wiki-operations.md": "beb89054e7ce6ef61828125535569f8a7523f7a142555939d27dd08bcc4238c1",
+-  "system/work-items-current.md": "91e38747155fe9ea329704f906a8fed2342b93ba40462944df19dabcd5b91a8a"
++  "system/work-items-current.md": "1a4244da0e3b488cab19ad5a8d3f153c005a6039a57b77b3c663c50d2f90e7ad"
+ }
+diff --git a/docs/future/work-items.md b/docs/future/work-items.md
+index 9cce75f..a2d2a6e 100644
+--- a/docs/future/work-items.md
++++ b/docs/future/work-items.md
+@@ -39,42 +39,113 @@ T01 has one integration branch. Contributors use their own branches and editing
+                 \                              /
+  task/T01        T─────────────I──────────────J
+                   \           /              /
+  work/T01/alice    +──A──────'              /
+                     \                      /
+  work/T01/bob        B────────────────────'
+ ```
+ 
+ After **each** action that might change persistent data, the app finishes saving all affected files, checks additions, edits and deletions, and commits actual changes locally. A hole change and its explanation from one action travel together. A comment alone also counts. A selection with no file change makes no ordinary commit. A merge may record two histories even with unchanged content. Neither an AI significance filter, a passing check, nor an extra Save Version click controls this boundary. Commit does not mean push. On failure keep the work, show that no complete version was recorded, and offer retry.
+ 
+-Merge from a common ancestor. For each conflicting CAD file show the actual branches, contributors and revisions. Take the current file, take the incoming file, or edit a third result in CAD. Resolve work records separately; save one readable combined tree with both parents. Choosing Alice's file does not discard Bob's branch or automatically retain his rib. An AI edit is a candidate, not proof. Integrating a contribution is not delivery to the target branch, and delivery is not human closure of a goal.
++Merge from a common ancestor. For each conflicting CAD file show the copies, contributors and versions. Take the current file, take the incoming file, or edit a third result in CAD. Resolve work records separately; save one readable combined tree with both parents. Choosing Alice's file does not discard Bob's branch or automatically retain his rib. An AI edit is a candidate, not proof. Integrating a contribution is not delivery to the target branch, and delivery alone does not prove goal closure.
+ 
+ ### Decide what the evidence supports
+ 
+ Keep the source for each requirement. The app measures what it can; a person checks what it cannot measure and resolves conflicting requirements. Distinguish an assistant's report from a measurement. A missing material, missing named face or unchecked purchased-part mass cannot silently pass. Record inputs, observed values, uncovered conditions and human conclusions.
+ 
+-A ticket can finish its work with a measured miss displayed; finishing does not turn the miss into a pass. Where a condition cannot be measured, record the required human check. A person, not an assistant, closes a goal against its requirements and applicable results; do not silently waive a failed limit. Record any changed requirement or human decision explicitly. A check supports only the conditions it covered.
++A ticket can finish with a measured miss. Finishing does not turn the miss into a pass. Only a person can waive a condition. The assistant can close and deliver a goal only under the [evidence rules](#when-the-assistant-can-deliver). Show a waiver as a human exception, never as a successful measurement.
+ 
+ Check the **candidate** being delivered, not just Alice's branch. Changed model or requirement inputs need applicable evidence again; a comment need not invalidate a measurement. Approval covers what the reviewer actually viewed. Rebuild and review the candidate if its source or target moves during confirmation.
+ 
+ Show pending work, waiting for a decision, cancellation, ticket completion, delivery and goal closure from Git and explicit project records. Delivery identifies the task, source, target and confirmation. Forking from main, updating from main or merging Bob's contribution proves none of these business outcomes. Later comments do not erase earlier deliveries. Show separately whether today's model meets the requirements.
+ 
++### Hand a goal to the assistant
++
++**Approved design, not released behavior.** A designer describes the outcome in the IntCAD window. The assistant works through the goal during the conversation. It continues independent work when one task needs a decision. When nothing else can proceed, it lists the outstanding questions and stops. After the designer responds, the same or a new session can continue from the project records. There is no unattended queue.
++
++The app chooses the starting revision for each item. The assistant cannot supply one.
++
++| Item | What the project records | Who can change it |
++| --- | --- | --- |
++| Goal | Outcome, optional design path for previews, delivery target, `requires` links and child tickets. Start from the target. Older goals without a path remain readable. | Either party can create a goal. Default to the project's main design. A phase inherits its enclosing goal's destination. Only a person can change the target or remove a confirmed requirement. |
++| Ticket | A `parent` goal and a piece of work. Start from the goal branch. | The assistant works in its own copy. Integrate the contribution into the ticket, then the ticket into the goal, never directly into the delivery target. |
++| Requirement | Manual source or document path and location, quotation, constraint type, comparison, values, units, design path and confirmation status. Start from the delivery target. | A person's requirement takes effect immediately. The assistant can link requirements and propose extracts from project documents. Extracts stay pending until a person confirms them. Only a person can revise or remove a confirmed constraint. The assistant must request a Decision instead. |
++| Decision | A `resolves` link, alternatives with candidate branches and evidence, the person's choice and optional reason. Start from the delivery target. | Either party can open it. Only a person can choose and give the reason. Freeze the entire record, including alternatives, after a choice. Open a new Decision to reconsider. |
++
++Record confirmation on the requirement's task branch. Automatically carry that exact definition into each linked goal and expose the change to the assistant. After a person edits a confirmed requirement, carry the new revision without asking for another confirmation. A stale copy cannot stand in for the current confirmed definition.
++
++#### When the assistant can deliver
++
++1. Require every child ticket tip to be an ancestor of the goal tip. Resolve all open Decisions affecting the goal or its tickets. A Decision blocks only the work it concerns.
++2. Combine the goal with its recorded target and freeze the resolved tree. Evaluate the confirmed requirements on that tree. Pending extracts do not count. With no confirmed requirements, stop for human acceptance.
++3. The app measures volume against an upper limit in mm³ and the three axis-aligned bounding box dimensions against individual limits in mm. Start with single primitives. Mark unsupported designs and conditions **Not checked**. An assistant's report is not a measurement.
++4. For a miss, uncovered condition or conflict, ask the person to decide. Accepting an alternative waives only the listed conditions for that exact tree. Record who granted the exception. A different tree needs new evidence or another decision.
++5. At closure and again at delivery, the app checks the frozen result itself. Every confirmed requirement needs a passing measurement or an applicable human waiver. A moved target invalidates the review. Deliver the goal as a whole, identifying any waivers used. Never report delivery before the project records it.
++
++#### Window-bound writes
++
++The built-in Assistant and external MCP clients use the same tools through one signed-in window, with one active agent session per window. The window supplies the account, project, editing copy and goal. Tool arguments cannot redirect them or select a delivery target. Starting the assistant's own contribution rebinds that session to the new copy and updates the window heading. Signed-out and windowless agent sessions are read-only.
++
++Keep the write hold until the window route has been verified. Enable only explicitly reviewed operations: create and edit within the rules above, comment, start a contribution, change and save the model, run checks, integrate, request decisions and perform evidence-gated closure and delivery. Keep human confirmation, choices, undo, recovery-copy handling and forced recovery outside that list.
++
++Use the same writer lock, journal, recovery and save worker as a person's **Save**. Attribute each assistant commit to the assistant by name and the signed-in person it represents. Distinguish both actors in the window. A file saved without a recorded version must say so. App file tools must refuse writes under `.intcad/`. If project records changed outside the app, preserve the work and stop for a person to resolve it. This is not an operating-system sandbox.
++
++### Work from the goal panel
++
++**Approved 12 December 2026.** The primary user is a CAD designer who does not know Git. Group the sidebar by goal, put requests for the designer first and collapse completed goals. Each card shows the name, progress, state, what needs attention and one next action. Chat cards in the existing Assistant use the same outstanding request and action. Resolving it in either place updates both.
++
++**New goal** asks for the outcome, design and optional requirements, not an item type. Offer to find requirements in project documents. **Hand to assistant** records the goal and manual requirements, opens chat and starts a goal-bound conversation with the request. With no goals, offer **New goal**. Outside a project, explain why and offer **Create a project for this design**.
++
++Derive status from the records and live session, not a second stored status. The window route supplies the active ticket, session activity, outstanding requests and a way to open each item from chat.
++
++| Card state | What to show | Main action |
++| --- | --- | --- |
++| Needs confirmation | Number of proposed requirements | Review requirements |
++| Assistant working | Current task and how many requirements pass | View progress |
++| Needs a decision | Miss or gap and number of alternatives | Decide |
++| Needs acceptance | Work is ready and no requirement can be checked automatically | Review result |
++| Delivered | Who, when and check results | View result |
++| Problem | Cause and whether work was retained | Retry or resolve, as appropriate |
++| Stopped | No active session or outstanding request, including after restart | Ask assistant to continue |
++| Delivery undone | The designer reversed this delivery | Ask assistant to continue |
++| Cancelled | Record the person's cancellation under completed goals | None |
++
++There is no separate pause state. Goal details run from requirements to tasks, checks and delivery to the main design. Collapse completed steps, expand the current step and explain upcoming steps briefly. Show comments, checks, decisions and deliveries in time order with a place to leave a message. Outside the main design, keep the editing copy and **Return to main design** visible, mark the corresponding goal and record saves on that copy.
++
++**Confirm requirements.** Show the original source and whether the app can check each condition. Let the designer confirm a subset. Editing the text, type, value, unit or design preserves the quotation, marks the proposal as edited and leaves it pending until confirmed.
++
++**Review in the main area.** Explain the question and why it matters. Compare alternatives side by side with fixed-angle pictures and results for each requirement. Open a model read-only in the 3D view for rotation. Keep the primary action visible at bottom right even at 1024 × 720. Offer rejection or deferral and return to the originating goal on completion or dismissal. Apply this layout to decisions, comparisons, third-result editing, delivery, undo, file restore and multi-step recovery.
++
++**Accept and deliver** is one explicit action. Show the model on the left. On the right, separate app results from human checks. Require every manual checkbox and explain beside the button that the main design will change to this version. Record the reviewer and checked items, close the goal and deliver. Do not convert a failed measurement into a pass. Alternatively, record a reason and send the work back to the assistant. Keep acceptance without immediate delivery in the overflow menu.
++
++**Result and manual controls.** Show who delivered what, when and on what evidence, with **View delivered model** and **Undo this delivery** beside the result. Keep **New goal** and **Do it myself** at the bottom of the sidebar. Secondary actions include editing the description, adding requirements, working in a personal copy, incorporating changes, changing the destination, viewing deliveries, restoring one file and cancelling the goal.
++
++#### Panel language and failures
++
++Write English and Chinese together. Show each measured value with the user's preferred unit, such as mm, g or cm³. Use version, copy, a person's changes, incorporate, main design, deliver, undo this delivery, check result, requirement and alternative. Name copies by owner and versions by who, when and what changed. Use names or short task numbers.
++
++Keep UUIDs, hashes, internal paths, file modes, raw errors and the following technical terms (including literal Chinese translations) out of the interface except in collapsed, copyable **Technical details**: `branch`, `commit`, `merge`, `checkout`, `worktree`, `repository`, `ref`, `HEAD`, `tree`, `blob`, `tip`, `parent`, `mainline`, `pin`, `frozen`, `candidate` and `receipt`.
++
++Put goal errors on the card and project problems above the list. The app, not the page, distinguishes project in use, outside changes, missing or outdated Git, saved but not recorded, stale content, unavailable project, missing identity, slow history and interrupted work. State what happened, what was retained and one action to take.
++
++For an unclassified failure with no changes, use “Something went wrong. This action did not finish. Nothing changed.” Offer technical details. An uncertain write is a different outcome: explain that the result could not be verified rather than claiming that nothing changed.
++
+ ### Follow T01 in the desktop
+ 
+ The local release includes the Work Items interface, not just project commands. Start at the existing ticket entry beside the CAD editor. A designer should not have to open a Git client or interpret “ours” and “theirs” to complete the following tasks:
+ 
+ | At this point | What the designer can see and do |
+ | --- | --- |
+ | Plan next month's work | Create T01, find it again before delivery, open its requirements and discussion, and add a comment without changing the bracket. Distinguish “Recording…”, “Recorded locally” and “Not recorded”. On failure keep the comment or edit visible and offer recovery. |
+ | Work on the bracket | See the project, item and active editing copy beside the model. Alice can tell she is editing her contribution rather than T01's shared result. Handing work to an assistant identifies that same copy; opening history does not redirect the assistant. |
+ | Compare contributions | See which file conflicts, who changed each version, and which branch receives the result. Inspect the hole and rib, select either file or edit a third bracket, then reopen the combined candidate. Cancelling comparison leaves both contributions intact. |
+-| Review and deliver | See the selected bracket, requirement, source of each result, uncovered checks and actual target together. If the candidate or target changes after inspection, explain what changed and require review again. Label **Integrate contribution**, **Deliver to target**, and **Close goal** as different actions. None silently performs the others. |
++| Review and deliver | Show the bracket, requirement, result sources, missing checks and destination together. Explain any change and require review again. Incorporating changes does not deliver them. **Accept and deliver** explicitly combines goal closure and delivery. |
+ | Inspect history | Open the original delivery and its evidence even after another comment. Before undoing, show whether the action reverses a complete merge or restores selected files. Keep viewing an old model visibly read-only. |
+ 
+ **Design acceptance is part of the local deliverable.** Review the T01 interaction design before wiring the screens. Then use a real desktop candidate to demonstrate the same journey, including a failed save and a changed candidate. The reviewer must be able to identify the active copy, predict which geometry a file choice keeps, and explain what evidence supports delivery without coaching. A mockup can establish that the design is understandable; it cannot establish that an edit was saved or that the delivered model matches it. See the [desktop acceptance procedure](#accept-the-desktop-interaction). Remote publication controls belong to the team release.
+ 
+ ### View or undo a version
+ 
+ | User action | Visible result |
+ | --- | --- |
+ | View an old version | Open that version's model and work records together, without changing the shared branch. |
+ | Undo a commit or merge | Add a revert commit. Show which parent is the mainline and which files the change reverses. Later overlapping edits can conflict; this is not a reset to an old snapshot. |
+@@ -86,21 +157,21 @@ The original delivery stays in history. Merging the same old branch again need n
+ 
+ The [original PRD](https://linear.app/intgral/document/2ccb49e6b81f) and [product task](https://linear.app/intgral/issue/INT-1545) remain historical sources. The original allowed project files under `.intcad/` in Git and already bound evidence to requirement and design versions. The change is **how the team versions, isolates and exchanges work**, not a move away from a mandatory cloud database. D56–D64 described planned copy, integration and sequencing work, not shipped behavior.
+ 
+ | Original workflow | Work Items direction |
+ | --- | --- |
+ | Goal, ticket, child ticket | Keep kinds and parent links in files; each work item has a task branch. |
+ | Extract, confirm or revise a requirement | Preserve source, constraint and confirmation in branch history. |
+ | Conflicting requirements or alternatives | Open a Decision, compare candidate branches, record the person's choice. |
+ | Multiple assistants | Isolate directories and editing sessions. Resolve differences on integration. |
+ | App measurement or human inspection | Run a Check against identified inputs; commit coverage and evidence. |
+-| Assistant proposes, human closes goal | Tie proposal and human conclusion to the reviewed version. |
++| Assistant proposes, human closes goal | Allow assistant closure only under the [evidence rules](#when-the-assistant-can-deliver). |
+ | Goal rounds, reports, exports | Keep round membership and source version. A report is a view of evidence, not another design archive. |
+ | Design copies and archives | Use worktrees, branches and commits; tag a named version when useful. |
+ | Custom integration, withdrawal and replay | Use merge, revert and explicit file choices. No required command replay. |
+ | Part occupancy and contributor leases | Isolate contributions; keep only the local coordination needed to prevent simultaneous writers. |
+ | Team sync service | Use a standard remote; hosted IntCAD services are optional. |
+ 
+ ### Delivery boundaries
+ 
+ 1. **Local first.** Deliver project files, task branches, per-action commits, isolated CAD directories and sessions, file-level merge and undo, checks and history. Exercise two contributors on one machine.
+ 2. **Team next.** Fetch and push named task, contribution and target branches. Fetch and compare divergent same-named branches, integrate, then retry; never force away another person's work. Offline work still commits. Adapt identities, authorization, hosting limits and team delivery UI to the chosen host. GitHub Issues and PR comments are outside the file tree, not automatically synchronized.
+@@ -151,76 +222,76 @@ Use UTF-8 JSON, one definition per item, one file per independent event. Version
+ ```json
+ {
+   "v": 1,
+   "id": "38317e48-1620-41f3-9488-5ae9efe4722a",
+   "type": "comment",
+   "actor": "alice",
+   "text": "The revised hole clears the mounting screw."
+ }
+ ```
+ 
+-The directory identifies the event's item. `links` contains `{rel,id}` edges such as `parent`, `requires` or `resolves`, not titles. A `goal` groups work by round. A `requirement` adds source locator and quoted constraint, units and comparison where measurable; revisions and confirmation are saved changes. A `decision` links the conflicting requirements and records alternatives and the human choice. A missing linked definition is unresolved, not deleted: fetch its task branch. Integrate needed requirement definitions at explicit revisions before checking or delivering; never silently follow their latest tips. Preserve unknown fields on round-trip; open newer unsupported formats read-only.
++The directory identifies the event's item. `links` contains `{rel,id}` edges such as `parent`, `requires` or `resolves`, not titles. Use the [item fields and ownership rules](#hand-a-goal-to-the-assistant), including pending and confirmed requirement states and evidence for each Decision alternative. A missing linked definition is unresolved, not deleted: fetch its task branch. Carry explicit revisions and check them against their source before delivery. Preserve unknown fields on round-trip; open newer unsupported formats read-only.
+ 
+ Create `refs/heads/task/<id>` from the selected base, with the defining commit already prepared on a detached worktree; create the ref only if absent. Return the task only after success. Contribute on `work/<id>/<contribution-uuid>` with a display label such as Alice. This avoids both ref prefix collisions and two sessions claiming the same contributor name. Retain task branches after delivery. Do not turn contributor branches, arbitrary branches or each inherited definition into tasks.
+ 
+ Enumerate local `refs/heads/task/*` and fetched `refs/remotes/<remote>/task/*`; read only the matching ID's definition from each tip, without checkout. Group by ID and show differing tips and locations rather than choosing one silently. Key a disposable list cache by full ref and object ID; rescan on focus, fetch and after mutations. Editing the display title never renames the branch; duplicate titles show key and short ID. A missing/malformed definition, duplicate ID with unrelated roots or externally renamed task ref is a repair item: show ref, available object IDs and error. Offer inspection of other refs and explicit restoration of the canonical ref from a chosen commit. Do not “fix” the repository on open.
+ 
+ ### Connect the desktop views to project operations
+ 
+ Extend the existing Part Tickets entry rather than building a second task list or a general Git client. At the Client pin above, [`page_state`, `receive` and `act`](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs) connect project data and button actions; `start`, `attach_comment_views` and `show_parts` provide handoff, view attachment and part selection. Reuse these interactions and their seen-revision check. They do **not** establish a Git-aware UI or a verified assistant write path.
+ 
+ | Surface | Inputs and commands to connect | Result visible to the user |
+ | --- | --- | --- |
+ | Task list and detail (slices 1–2) | List the discovered refs; open by stable ID, not title. Send create, edit or comment with the expected revision through the project writer. | Show an empty-list create action, distinguish conflicting tips from duplicates, and display a new item as recorded only after its defining commit. Keep unsaved input and show a retry or recovery action when the writer fails. |
+ | CAD editing context (slice 3) | Bind editor and assistant commands to project root, worktree, item and session. History selection opens a read-only view. | Name the active copy and contributor at the point of editing. A held assistant write shows its refusal and leaves the task unchanged; the UI must not claim that dispatch applied an edit. |
+-| Contribution comparison (slice 3) | Read pinned parent versions and conflict paths. Label each file choice with contributor, branch and version. Launch the scratch editor for a third result. | Show the common ancestor on request, selected result per file and unresolved files. Do not enable integration with unresolved conflicts. Cancel returns to T01 without advancing a shared branch. |
++| Contribution comparison (slice 3) | Read pinned parent versions and conflict paths. Label each file choice with contributor, copy and version. Launch the scratch editor for a third result. | Show the shared starting version on request, selected result per file and unresolved files. Do not enable integration with unresolved conflicts. Cancel returns to T01 without advancing a shared branch. |
+ | Candidate review and history (slice 4) | Display the frozen candidate, target tip, requirement inputs and Check records. Send the confirmation tuple defined below, not the current selection. Read receipts and reverts from target history. | Separate measured pass/miss, human check, assistant report, stale and uncovered. On a ref race disable the old confirmation and offer **Review updated candidate**. Preview affected paths and mainline before undo; identify a partial restore as such. |
+ 
+ Refresh the view from the operation result and the selected ref; ignore a late response for a different project, worktree or candidate. A spinner, button click or timer is not a save receipt. Keep selection, expanded sections and focus local. Use text as well as color for failures and stale evidence; keep actions keyboard reachable, with visible focus and a predictable return to the initiating control after a comparison closes.
+ 
+ ### Record one finished action
+ 
+ Use the installed Git CLI initially: it shares normal refs, worktrees, conflict stages and credentials with external tools. Check availability/version at project open, invoke with argument arrays, explicit working directory and machine-readable output. A missing executable disables versioned writes with installation guidance. Do not execute project-supplied hooks, custom merge drivers or filters implicitly; restrict unsupported repository configurations to inspection until explicitly trusted. Do not bypass a host's protected branch or identity policy. Keep credentials in the host credential helper.
+ 
+ 1. Route editor commands, Work Items writes, assistant tool mutations, imports and explicit save through the same action boundary. Take a per-worktree writer lock **before** mutation, capture HEAD and check the index/worktree. Stop on preexisting dirty, staged or conflicted files; let the user inspect, adopt explicitly or recover them first. Ignore non-project runtime files. Do not commit an unrelated developer's staged changes.
+ 2. Keep the action ID until the command, dependent record changes and serialization finish. Serialize the complete write set to a private sibling staging area on the same filesystem; include deletions. Flush, reopen and parse the model and records. Keep old bytes and a local recovery journal with base, operation ID, paths and old/new digests before replacing destinations. Rename files and sync directories as supported. A rename is atomic for **one** file, not the whole project. Exclude temporary files from Git and block app readers while installing the set.
+ 3. Check the project-owned paths against the base, including new and deleted files. Stage that set (`git add -A -- <paths>` with literal path handling); verify the staged tree against the saved bytes and the starting index. Never stage a whole home directory, arbitrary untracked files or secrets. Compare trees; equal means no ordinary commit. Otherwise create one commit with the captured parent and update the branch only if it still points to that parent. Keep the index consistent with the installed tree. Report the resulting SHA, not just “save requested.”
+ 4. Release the lock and admit the next action only after recording this result. Collapse duplicate callbacks for the same action ID, never two completed actions. Do not debounce distinct actions into one commit. Display “local only” until an explicit push succeeds.
+ 
+ On disk-full, partial install, identity error, ref race or process death, keep pending bytes and backups outside tracked paths. Show “not recorded”; suspend later writes. On reopen compare journal, HEAD, index and actual file hashes. If already committed, verify the tree and finish cleanup without a second commit. If still at the base, finish or restore the complete write set, let the user inspect, and retry the same action. If neither matches, preserve both versions for manual recovery in a separate directory. Do not overwrite changes made by external Git. External writers do not obey the app lock; compare expected files/refs again before publication and require exclusive edit access to a writable directory.
+ 
+ ### Integrate a contribution or deliver to a target
+ 
+ Allocate one linked worktree and one writer **process** per editing session initially. Bind its document instance, undo stack, project root, assistant context, autosave and writable cache namespace to that worktree. Share only immutable content-addressed assets. This costs memory but does not rely on engine globals supporting two active projects. Open ancestor and both parent versions read-only in separate sessions. Never let switching a history view retarget a live assistant.
+ 
+-Start from clean, saved tips. Pin source `S` and target `P` and show branch names, author identities and abbreviated commit IDs, with full IDs available. Build in an isolated integration worktree at `P`. Use Git three-way merge with `--no-ff --no-commit` for a new integration. Keep the native merge state for conflicts. Choose current or incoming **per path**, including modify/delete; resolve records independently. Line merge ordinary text; parse and validate record IDs, links and constraints even after clean textual merges. Treat native CAD, archives and interdependent model payloads as whole units (disable textual merging via project attributes, including for JSON model serializations). Never use the whole-tree `ours` strategy. For a third result open a writable copy in the normal editor, save, reopen and check it before staging. Validate the combined project and its dependencies, not just the selected file.
++Start from clean, saved tips. Pin source `S` and target `P`. Show the author, time and change. Reserve branch names and commit IDs for technical details. Build in an isolated integration worktree at `P`. Use Git three-way merge with `--no-ff --no-commit` for a new integration. Keep the native merge state for conflicts. Choose current or incoming **per path**, including modify/delete; resolve records independently. Line merge ordinary text; parse and validate record IDs, links and constraints even after clean textual merges. Treat native CAD, archives and interdependent model payloads as whole units (disable textual merging via project attributes, including for JSON model serializations). Never use the whole-tree `ours` strategy. For a third result open a writable copy in the normal editor, save, reopen and check it before staging. Validate the combined project and its dependencies, not just the selected file.
+ 
+ Persist the pending directory, parent IDs and selections across restart. Resume only if parents and staged files still match; otherwise preserve the candidate, abort the temporary merge and rebuild. Do not reset either contributor. If an input already belongs to the target history, do not synthesize an extra parent; a later explicit delivery can record that fact without pretending a new merge happened.
+ 
+-**Contribution integration** updates the task with both histories and needs no new business approval. **Formal delivery** adds a receipt on the target. Freeze the proposed resolved project tree *before* adding the receipt; use its Git tree object ID `C`. Display this exact candidate read-only. A person confirms `(item, S, target ref, P, C)`; identify the actor through the app's human entry point, not an assistant-provided name. An approval records inspection, not a passing measurement. Store the receipt as an event in the delivery commit, with that tuple, actor and confirmation decision. The containing commit locates the resulting version; do not embed its own future hash. To verify `C`, remove just the newly added receipt from the delivery tree and reconstruct the tree ID. Reject receipt path collisions. Keep checks needed for review in `C`. No arbitrary edits between confirmation and publication.
++**Contribution integration** updates the task with both histories and needs no new business approval. **Formal delivery** adds a receipt on the target. Freeze the proposed resolved project tree *before* adding the receipt; use its Git tree object ID `C`. Display this exact candidate read-only. Bind confirmation to `(item, S, target ref, P, C)`. Identify a person through the human entry point or an assistant through the [window-bound route](#window-bound-writes) after the app rechecks the [delivery conditions](#when-the-assistant-can-deliver). An approval records inspection, not a passing measurement. Store the receipt as an event in the delivery commit, with that tuple, actor and confirmation decision. The containing commit locates the resulting version; do not embed its own future hash. To verify `C`, remove just the newly added receipt from the delivery tree and reconstruct the tree ID. Reject receipt path collisions. Keep checks needed for review in `C`. No arbitrary edits between confirmation and publication.
+ 
+ Recheck both refs under coordination and update the target with expected-old `P`; serialize local source and target ref checks in one Git ref transaction. For a target checked out by the app, quiesce the writer and synchronize index, files and session using the recovery boundary above; refuse a target checked out elsewhere unless its owner completes the operation. On stale input keep the old candidate for comparison, fetch if remote, rebuild, rerun affected checks and seek confirmation again. A rejected push is not a remote delivery. Never default to squash.
+ 
+ ### Read results without a state database
+ 
+ Three boundaries matter when implementing the integration flow:
+ 
+ - Edit a third model in a **separate clean scratch worktree**, not the conflicted index. Its normal saves create local candidate commits on detached HEAD. Import only the reviewed model and its dependency set into the pending merge. Closing or cancelling that scratch session never advances the task or target. Test both refs before and after editing and cancelling.
+ - If `S` is already reachable, distinguish an intentional first delivery of the current reviewed design from an undone delivery. After delivery → revert → attempt to redeliver the same `S`, show the original receipt and the revert; do not append a receipt claiming restored content. Require a revert of the revert or an actual new change and review.
+ - A receipt from another checkout is a portable **record of a claim**, not proof of the actor's identity. Preserve and show the recorded decision and candidate; label externally asserted identity unverified unless host policy verifies it. For a new decision requiring a trusted person, request a local human review or use the team's verified identity policy. Reconstructing `C` checks content, not identity.
+ 
+ | Question | Evidence and interpretation |
+ | --- | --- |
+ | Can this client verify who closed the goal? | Apply the same identity rule to externally authored goal closures, decisions and manual checks as to receipts: display the recorded claim, never “verified human closure” without verified identity. |
+ | Can an imported automatic Check count toward a limit? | Matching inputs establish applicability, not provenance. Recompute locally or verify the result came from an executor trusted by the team. Otherwise show “reported, unverified” and exclude it from pass and closure decisions. Test an imported fabricated value with correct input IDs. |
+ | Is work open, waiting or cancelled? | Definition opens work. Versioned decision request, resolution, cancellation or explicit resumption changes the business conclusion. Show competing unresolved conclusions for human reconciliation; no last-writer-wins clock. |
+-| Did the ticket finish? Did the goal close? | Read the ticket finish record and required human checks. Show measured misses separately. Goal closure requires a human record, applicable checks and all measured limits met. A merge is neither record. |
++| Did the ticket finish? Did the goal close? | Read the ticket finish and goal closure records separately. Show the actor, measurements and any human waivers for the exact result. A merge is neither record. |
+ | Was T01 delivered? | Find a receipt on the named target, with source and confirmation. Keep historical delivery visible even after comments or a revert; distinguish receipt in current tree from a prior, undone delivery. Ancestry alone is never completion. |
+ | Does this design meet a limit now? | Compare the current check inputs to recorded inputs. Show pass, miss, uncovered, manual or stale with a reason. No evidence means unknown, not pass. |
+ 
+ For a Check, identify each model, assembly, material and resource path and its Git blob ID, the requirement definition blob(s), units, selected face/instance/configuration and check method/version. Sort the path/blob list. Conservative default: hash the entire model dependency set; do not include comments or output evidence in it. Call the app against that pinned snapshot. Write one event containing those inputs, requirement IDs, measured values and units, uncovered conditions and reasons. Missing material, stale face names or unsupported geometry produce no passing number. Record purchased-part declared mass and manual confirmation against its exact inputs. Human review records link the specific check ID and inputs. The assistant may propose a conclusion, never impersonate the app or reviewer. New inputs require a new check; identical input tuples allow reuse even across a comment commit. Never bind an evidence file to the hash of a commit that must contain that file.
+ 
+ View old versions detached and read-only. For full undo preview the selected change relative to its parent; for a merge show numbered parents and require explicit mainline (normally the delivery target parent). Use `git revert`, resolve overlaps, reopen and inspect the resulting combined tree. For partial restore select revision **and paths**; commit only their actual changes against today's tree. Leave unrelated decisions alone and recompute evidence applicability. To restore reverted work, revert the revert or contribute new changes, not a blind re-merge.
+ 
+ ### Move a project between machines
+ 
+ **Import without inventing history.** Preview schema, counts, broken links and required space. Save an unchanged import baseline including `.intcad/tickets/<uid>.json`, event log, attachments, rounds, design copies and project documents. Use safe legacy UIDs as canonical IDs; keep `T-n`/`G-n` as display keys. Preserve parent/goal UIDs, assignments, parts, requirements, waits, state, revisions, round membership and timestamps. Retain raw bytes for unknown fields. Map activity lines by original UID and line position; keep actor, note, paths and revision, not fabricated Git authors/dates. Round results with only `check`, `measured` and `pass` are historical reports, not verified checks. Expose missing attachments, ambiguous source or absent design inputs as unknown.
+@@ -240,20 +311,126 @@ Work Items owns T14 from the [BOM and materials acceptance catalogue](bom-materi
+ 1. Check a known, calculated mass against the limit. Then remove a required material. With either `unknown` or the legacy `assumed` density result, show **Not checked: material or mass missing**. Do not record a pass or miss, even if the assumed number falls below the limit.
+ 2. Supply a sourced unit mass for a bought part. Show the comparison labeled **Includes declared mass**. Whoever entered the declaration, the check cannot count as measured until a human confirms it. Record the declarations used; change one and verify that the old confirmation no longer counts.
+ 3. Leave one input missing and another declared. The missing-input result takes precedence: confirming the declaration cannot make the incomplete assembly pass.
+ 
+ #### Accept the desktop interaction
+ 
+ 1. **Design walkthrough, before UI implementation.** The Client owner supplies annotated screens or a clickable prototype for the T01 journey in the [PRD](#follow-t01-in-the-desktop). Include the narrow docked panel, enlarged comparison, save failure, stale evidence and invalidated confirmation. Ask the reviewer to find T01, identify the editable copy, predict whether selecting Alice's file retains Bob's rib, and identify the target and missing check. Record misunderstood labels or actions, revise, and repeat the affected step. Do not count walkthrough results as product tests.
+ 2. **Real-window engineering acceptance, after slices 1–4.** On one machine use separate Alice and Bob worktrees. Create and reopen the backlog item (case 1); post a comment, edit model plus record and recover a failed save (2–5); integrate the conflicting bracket with each resolution option (6–7); check the merged model, move the target during review and attempt the old confirmation (8–9); deliver, comment, inspect, revert and separately restore one file (10–11). For each action pair what the window shows with the ref, commit, file content or absence of a commit that proves it. Verify that the reviewer can complete the choices by keyboard and distinguish outcomes without color. Exercise the signed-in Windows panel in [Client #71](https://github.com/intgral-ai/intcad-client/issues/71); preserve the existing Linux and Windows product acceptance scope. Do not require remote UI for these local cases.
+ 3. **UX decision.** The Client implementation owner supplies the candidate build, revision, platform, window size, steps and engineering results; the [designated UX reviewer](https://linear.app/intgral/issue/INT-1549) performs final acceptance on that candidate. Record expected versus observed behavior, screenshots or recording references, `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case, and outstanding fixes in the owning Client issue. Keep raw evidence outside the Wiki. Treat an ambiguous target, false save/approval indication or hidden stale evidence as a failure even if the Git assertions pass. Rerun affected steps on the corrected candidate. Neither this spec nor a passing command test records UX approval.
+ 
++#### Accept the assistant workflow
++
++Run each case in real Linux and Windows windows. These are requirements, not results.
++
++1. Hand over a goal with volume and envelope limits. Verify ticket creation, model edit, save, integration, app measurements, closure and delivery against project history and assistant attribution.
++2. Exceed an envelope limit. Verify refusal to close or deliver, a Decision, and continuation only after a person chooses. Change the tree and verify that the waiver no longer applies.
++3. Give an unsupported condition. Expect an uncovered result and a Decision.
++4. Extract a requirement. Verify that it stays pending and does not count until a person confirms it.
++5. Refuse assistant attempts to change or delete a confirmed requirement, confirm an extract, choose for the person or write project records with file tools. Explain each refusal and verify the project is unchanged.
++6. Save through the assistant. Verify the recorded version appears immediately on success and a recording failure remains visible.
++7. Sign out. Verify that assistant writes are refused.
++
++#### Accept the new panel
++
++On **each** platform, a person who did not develop the feature uses a real window without instructions. The [designated auditor](https://linear.app/intgral/issue/INT-1549) decides UX acceptance on the new panel, not the foundation. Record expected and observed behavior, screenshots and a verdict per step. Log misunderstood terms and actions the participant could not find.
++
++1. Give the assistant a goal with two requirements.
++2. Confirm only some of the assistant's proposed requirements.
++3. Find a decision in the sidebar or chat, choose an alternative and see work resume.
++4. Explain the evidence for delivery and undo it.
++5. Cause a save failure, explain what happened and whether the file was lost, then resolve it in the window.
++6. Check every term and Chinese equivalent in the [panel language rules](#panel-language-and-failures), internal identifiers and raw errors. None may appear outside expanded technical details. Check the wording and preferred units on every result.
++7. Find one primary action per actionable card and the review action at bottom right without searching.
++8. Complete the flow with wheel scrolling and keyboard navigation (Tab and Enter). Distinguish outcomes by text without relying on color.
++
++#### Implementation status
++
++As of 12 December 2026, [Client PR #145](https://github.com/intgral-ai/intcad-client/pull/145) is an **unmerged foundation** at [`298e46a`](https://github.com/intgral-ai/intcad-client/commit/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1). The [Tickets preference](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/ui-egui/src/prefs.rs#L1336) defaults to off. The [assistant write hold](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/mcp/src/document_guard.rs#L102) remains. The [existing panel audit](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7643374928) did not approve that interaction. These are engineering results, not acceptance of the new panel.
++
++| Real window and revision | Observed result |
++| --- | --- |
++| [Linux binaries, `b591a09` and `eaeaf11`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7638839686) | Cases 1–9 on `b591a09`: `PASS` except adding and deleting files in case 4 (`FAIL`). Cases 10–11 on `eaeaf11`: delivery, undo and one-file restore `PASS`. |
++| [Linux binary, `f28d7f8`](https://github.com/intgral-ai/intcad-client/issues/168#issuecomment-7646298007) | Local build, not pushed at test time: wheel scrolling and 3D zoom `PASS`. Keyboard activation unconfirmed. Touch and pen `NOT_RUN`. |
++| [Windows 11 MSI, `f27bdbc`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7640669372) | Recovery, separate copies, pointer integration and stale-target refusal `PASS`. Goal review and delivery `BLOCKED`. Undo and one-file restore `BLOCKED` because there was no delivery to undo. |
++| [Windows 11 MSI, `298e46a`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7648828170) | Discarding the unfinished Box delivery `PASS`. Case 8 `FAIL` on repeat. Case 10 delivery `PASS`, but [unsaved edits #169](https://github.com/intgral-ai/intcad-client/issues/169) need a retest: opening review immediately cleared the unsaved marker; waiting preserved the edit. Case 11 `FAIL`: undo recorded but the window could not verify it. One-file restore `BLOCKED`. |
++
++The [corrected browser results](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7641530719) are separate from desktop evidence. Before merging the foundation, resolve misleading errors, scrolling and Windows blockers, clear high-priority findings and repeat the affected cases in real windows.
++
++**Assistant feature branch, separate from PR #145.** The project layer and its [decision and closure commands at `73bfb0b`](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/src/command/work_items.rs#L46-L72) passed task review. In the project test run at that revision, [window_contract_waiver_round_trip](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/tests/work_items_commands.rs#L4798-L4968) passed. The gate reported a measured miss. After a simulated human choice granted a waiver for the exact reviewed design, the agent commands closed and delivered the goal. This test exercises commands, not a desktop conversation. The [headless CLI](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/apps/solidcraft-cli/src/main.rs#L96) has no signed-in account and cannot write items.
++
++**Remaining work by dependency:**
++
++1. Connect the [assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154) to the signed-in window. Keep [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and decisions consistent with the project rules.
++2. [Record assistant saves #158](https://github.com/intgral-ai/intcad-client/issues/158) under the bound identity. Do not enable a general write path.
++3. Build the goal panel and shared chat cards. Address [project entry #161](https://github.com/intgral-ai/intcad-client/issues/161), [plain-language errors and reviews #162](https://github.com/intgral-ai/intcad-client/issues/162), [Windows focus and menus #167](https://github.com/intgral-ai/intcad-client/issues/167) and [Linux scrolling #168](https://github.com/intgral-ai/intcad-client/issues/168).
++4. Run the [assistant cases](#accept-the-assistant-workflow) and [independent UX review](#accept-the-new-panel) on both platforms. Neither has passed on the new panel.
++
++Track the [Windows Git prerequisite #163](https://github.com/intgral-ai/intcad-client/issues/163), [sign-in restoration #164](https://github.com/intgral-ai/intcad-client/issues/164), [temporary directories #165](https://github.com/intgral-ai/intcad-client/issues/165), [recovery and overlay follow-ups #166](https://github.com/intgral-ai/intcad-client/issues/166) and [native project setup errors #170](https://github.com/intgral-ai/intcad-client/issues/170) separately. [Undo and restore with LFS-managed files #171](https://github.com/intgral-ai/intcad-client/issues/171) remain unverified. Installing Git LFS does not prove that a restored design opens with its full contents.
++
++Deferred: [additional measurements #156](https://github.com/intgral-ai/intcad-client/issues/156), [unattended agents #157](https://github.com/intgral-ai/intcad-client/issues/157), [Files panel additions and deletions #159](https://github.com/intgral-ai/intcad-client/issues/159) and [designs beyond single primitives #160](https://github.com/intgral-ai/intcad-client/issues/160). Do not assume the app can measure assembly clearance, draft, fillets, mass or arbitrary dimensions. Unsupported conditions still need a person.
++
++#### Implementation status (candidate, 10 December 2026)
++
++Historical evidence only. See the [newer desktop results](#implementation-status) for the foundation.
++
++[Draft Client PR #101](https://github.com/intgral-ai/intcad-client/pull/101) at [`f7b3568`](https://github.com/intgral-ai/intcad-client/commit/f7b35688ed9ec9549b18d047d909643eee9734d8) connects the existing Tickets panel to the Git-backed backend. It is not merged. This section records candidate evidence, not current `develop` behavior, a release or UX approval.
++
++In the candidate, a signed-in user can create and edit item definitions, comment, compare a contribution and choose a file for each conflict, publish the result to the local task, review a goal and record a bounded goal closure, deliver locally, read delivery history, undo a delivery or restore one file, and open a delivered or resulting version read-only. Reading and history views work without an account. The Assistant and MCP write holds are unchanged.
++
++**Tests run.** On Linux at `f7b3568`: 229 project tests passed and 8 were ignored, 35 Tickets host tests passed, the three MCP write-hold tests passed, and the browser fixture passed three consecutive runs ([test record](https://github.com/intgral-ai/intcad-client/issues/98#issuecomment-7584582433)). The full desktop binary suite was last run at `3c8f545`: 317 passed and 3 failed, the same three failures as the earlier baseline; it was not rerun at `f7b3568`.
++
++**Real-window engineering acceptance, Linux.** A signed-in staging build of `fb5b95c` ran on Ubuntu 24.04 at 1440×900. Each window observation was compared with refs, commits and blobs ([setup and cases 1–2](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7570956782), [cases 6–7](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7572325084), [cases 7–10](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7575016630)). Results:
++
++| Case | Result |
++| --- | --- |
++| 1 Create and reopen an item | `PASS` |
++| 2 Comment | `PASS` |
++| 2 Edit the model and record a version | `FAIL`: saving writes the file; no version is recorded |
++| 3–5 Failed save and recovery | `BLOCKED` by the model-record gap |
++| 6 Isolated Alice and Bob copies | `PASS` for files and refs; `FAIL` for telling which copy is open |
++| 7 Integrate: no conflict, Keep current file, Take incoming file | `PASS` |
++| 7 Edit third result, preview geometry | `FAIL` on a sketch-based part: only primitive designs are supported |
++| 8 Check a goal, 9 target moves during review | `PASS` |
++| 8 Record goal closure | Failed on `fb5b95c`; fixed in `f7b3568`, not yet rerun |
++| 10 Deliver | Blocked on `fb5b95c`; fixed in `f7b3568`, not yet rerun |
++| 11 Undo and restore, 14 migration | `NOT_RUN` |
++| Windows | `NOT_RUN`; the staging build installs and starts sign-in |
++
++Project creation, starting a contribution and adding a requirement needed the headless CLI or Git during the run. The window shows several legacy Tickets and account strings as raw keys ([Client #115](https://github.com/intgral-ai/intcad-client/issues/115)). The designated UX review has not started.
++
++**Where to start reading the code** (at `f7b3568`):
++
++- Definitions: [`panel_definition::record`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel_definition.rs#L133).
++- Comparison and conflict choices: [`Comparison::start`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel_compare.rs#L96).
++- Goal closure readback: [`read_closure`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel_goal.rs#L865).
++- Undo and restore outcomes: [`DeliveryChangeOutcome`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel_history_change.rs#L92).
++- Read-only versions: [`begin_delivery_snapshot`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel.rs#L327) and [`begin_delivery_result`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/panel.rs#L408).
++- Clean-checkout rule that ignores the editor's own lock and backup files: [`Git::blocking_status`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/src/work_items/git.rs#L390).
++- Assistant hold: [`held_ticket_write`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/mcp/src/document_guard.rs#L102).
++
++Representative tests from the run above:
++
++- [`tickets_result_host_inspects_recorded_result_before_refresh_and_refuses_after`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs#L813).
++- [`tickets_goal_host_records_closure_with_the_desktop_editor_lock_and_backup_beside_the_design`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs#L1163).
++- [`panel_delivery_result_evidence_stales_after_undo_and_survives_an_unrelated_restore`](https://github.com/intgral-ai/intcad-client/blob/f7b35688ed9ec9549b18d047d909643eee9734d8/desktop/crates/project/tests/work_items_commands.rs#L2188).
++
++**Follow-ups identified on 10 December.** See the [newer candidate results](#implementation-status) before using these gaps to plan a retest.
++
++- [Client #98](https://github.com/intgral-ai/intcad-client/issues/98#issuecomment-7581795189) tracks a follow-up PR that removes the remaining Git CLI steps. It covers creating a project with its repository and baseline ([#116](https://github.com/intgral-ai/intcad-client/issues/116)), recording a saved model as a version ([#93](https://github.com/intgral-ai/intcad-client/issues/93)), showing which copy is open, starting a contribution with a person label ([#95](https://github.com/intgral-ai/intcad-client/issues/95)), adding a volume requirement to a goal ([#96](https://github.com/intgral-ai/intcad-client/issues/96)), and a Preferences switch for Tickets.
++- Before #101 leaves draft: a delivery that renames or deletes the open design must not leave a half-switched checkout, and tracked files under `cache/` must still block a write.
++- Geometry preview, snapshot images and volume evidence support only primitive designs.
++- T14 mass waits for the BM-5 producer pin.
++- After these, rerun the Linux cases and run the Windows cases ([Client #99](https://github.com/intgral-ai/intcad-client/issues/99)); then the UX decision.
++
++[Client PR #106](https://github.com/intgral-ai/intcad-client/pull/106), which restores the existing Tickets page source, is still open. [Client #90](https://github.com/intgral-ai/intcad-client/issues/90) tracks the remaining work.
++
+ #### Implement by slice
+ 
+ Include each import commit ID in the migration receipt. A second run checks unchanged original inputs and reachability of that ID from the corresponding current task tip, **not** tip equality. Test migrate → comment → rerun: no rewritten refs or duplicate comments. Missing or replaced history enters repair.
+ 
+ Reuse [Client #75](https://github.com/intgral-ai/intcad-client/issues/75) for the human closure integration and [Client #71](https://github.com/intgral-ai/intcad-client/issues/71) for signed-in Windows acceptance; neither proves the Git workflow. Track missing split tests in [Client #64](https://github.com/intgral-ai/intcad-client/issues/64). Keep installer acceptance in [Client #72](https://github.com/intgral-ai/intcad-client/issues/72). After spec review, assign independent slices below in Client, checking for existing Issues first; do not create engineering tickets for individual persistence callbacks.
+ 
+ These are proposed tests, **not results**. Each numbered case pairs the user observation with a technical check. Start with a synthetic bracket in a disposable repo. Compare commit parents, paths, blobs and app output rather than screenshots alone.
+ 
+ | Slice | User acceptance → technical evidence |
+ | --- | --- |
+diff --git a/docs/system/work-items-current.md b/docs/system/work-items-current.md
+index 52dd2cf..fecfb75 100644
+--- a/docs/system/work-items-current.md
++++ b/docs/system/work-items-current.md
+@@ -1,12 +1,14 @@
+ # Work Items: current source behavior
+ 
++The Git-backed Work Items candidates in [Client PR #101](https://github.com/intgral-ai/intcad-client/pull/101) and [Client PR #145](https://github.com/intgral-ai/intcad-client/pull/145) are not merged. See the [earlier #101 tests](../future/work-items.md#implementation-status-candidate-10-december-2026) and [#145 desktop results](../future/work-items.md#implementation-status). The proposed assistant workflow and goal panel are not current behavior, a release or UX acceptance.
++
+ At Client `003e2d6`, the ticket panel has host code to [list tickets and show their details](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs#L1000-L1009), [hand a ticket to a connected assistant](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs#L450-L496), and [attach a requested 3D view](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs#L984-L994). These interactions were not tested end to end in a desktop window.
+ 
+ Starting a ticket checks that an assistant is connected and no other ticket is in progress. The host records the start **before** it sends the message. If sending fails, the error is not evidence that the ticket stayed in its previous state.
+ 
+ The project owns the ticket records and the Engine saves
+ the design. Neither write creates a Git commit. For the proposed versioned workflow, see [Work Items design](../future/work-items.md).
+ 
+ ## Where a ticket change goes
+ 
+ The [project ticket store](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/project/src/project/tickets.rs#L1-L17)

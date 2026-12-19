@@ -1,0 +1,49 @@
+FROZEN 2026-12-15 after PR #280 (46064b26). Ledger continues in /home/hyjing/Code/intgral/.worktrees/client-204-t8-consumers/.superpowers/sdd/design-release-run/progress.md.
+# SDD ledger — plan: /home/hyjing/Code/intgral/.dev/release-builtin-agent/design-release-run.md
+Owner direction after reboot: future independent reviews use Opus 5.5 xhigh or Astra 6.3 medium only. Check usage and model registry at dispatch; do not resume an older reviewer on another model. Keep implementation and review separate. CommandCode Opus 5.5 returned MODEL_NOT_IN_PLAN, no paid fallback.
+T6 merged 22fb1e012336515cb0d6c566fbb7476ce08c4f5a. Clean base, 66 package_inputs tests OK.
+
+|Preflight|Interface and ruling|
+|---|---|
+|7a|Old load_release waits for approval and all lanes. Ruling: separate same-run per-lane intake — no cross-lane wait — partial objects cannot masquerade as full releases.|
+|7a→7 staging|Use verified payload, then independently verify agent and smoke by digest. T6 already covers ZIP transport.|
+|7 staging→7 jobs|Ruling: defer Apple kit measurement to DMG runner — Linux cannot provide Apple tools — final evidence must bind actual kit.|
+|7.4 Flatpak|At e8d5e716 `check_flatpak_runtime` only runs Node and add-ons. `test_flatpak_git.py` is not production evidence. The isolated candidate job must additionally exercise the pinned Git tree inside the runtime, bind the result to its digest and runtime commit, and report the version. `inputs_flatpak` must independently measure the Git tree and source archive, without running staged code.|
+|7.4c preflight|At 6612998c `package_tools.fetch_tool` downloaded `git-source/archive` from kernel.org, 8,494,608 bytes, SHA-256 `f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f`, unpacked COPYING present. Exact name/size/digest match the pending `cf9cb2a2d6dc` supplemental contract (`7d8eba61…`, not active). Both Ubuntu snapshot DEBs verified by the lock, then extracted offline with Jammy dpkg-deb: flatpak 1.12.7-1ubuntu0.1 executable `0fdbc3de…`, ostree 2022.2-3 `49a12920…` match. No host install or runtime launch.|
+|7.3 macOS|Local audited ARM64 agent: 13,430 paths incl. directories, no NFD/casefold duplicates or non-NFD names, longest relative path 146 bytes. Not a substitute for macOS stage reconstruction or DMG readback.|
+|7→8|Keep disabled until policy, dynamic pins and tested same-run lanes replace manual pins.|
+|7→11,13|Record IDs, digest, source, environment and toolchain; reuse requires fresh admission; no cache.|
+|7.4 retention|At 65e11b46 `desktop-build.yml` still keeps Linux payload and receipt (416,493) and shared native receipt/payload (591,601) for seven days. Preserve ordinary direct-build retention but keep release payloads, required supporting evidence and inputs for 90 days per §6, not only the record. Add an ID on `&native-receipt` for both native jobs, and validate new locator keys in intake. Keep cache handoffs at one day.|
+|8 size limits|R4 real sizes: Linux shared auxiliary.zip 90,396,097 B, deb approval.zip 7,087,653 B, tar 531,697 B; MSI approval.zip 86,400,050 B (whole agent tree). Producer reads only inner approval.json at 16 MiB, correct. T8 consumers must take archive limits from the shared per-lane member limits of 7.4d round 2 (outer Linux artifact > 100 MB), stream member digests, never apply the approval.json limit to a ZIP.|
+|7.4b→8 archive contract|`upload-artifact` wraps a supplied `approval.zip` or `auxiliary.zip` in another ZIP. Current `linux_tarball_workflow.py:1068–1087` reads direct members. Keep outer upload ID/digest, inner archive digest and approval JSON digest distinct. T8 must unwrap the exact single expected member after the outer pin check, then feed the verified original ZIP to existing readers; don't re-compress or infer POSIX modes from upload-artifact. Test actual nested transport and preserve the old direct reader during the transition.|
+|8→9|AppImage read-back bytes only.|
+|7,8,9→10|Signed inventory includes Git source and zsync; no universal alias.|
+|10→11,13|18 assets including signature; refresh all aliases and both checksum lists.|
+|11→12,13|Shared publish code, separate draft-only binding, no automatic real publish from rehearsal.|
+|12|Single-platform rehearsals only; no three-platform authorization.|
+|13|Packaging-only correction; changed binaries require patch release.|
+
+- [x] 7a same-run intake
+- [x] 7.2 T6 handoff and native smoke (Spec/Quality PASS at e8d5e716; P2/P3 scoped re-review PASS at 65e11b46; 22 focused, 814 suite with 14 skipped on Jammy; no Windows runner)
+- [x] 7.3 staging and native records (c0e78301 Spec / Quality FAIL; round 1 272727fd PASS on both: mandatory Flatpak runtime record, DMG full readback before manifest and kit; simulated Apple kit only). Jammy 3.10.12 offline 827/14 skipped and hash-locked SDK 562/4 skipped, jammy-272727fd.log.
+- [x] 7.4a producer receipts and retention. c023de59 Spec/Quality PASS. Jammy 832/14 skipped and SDK 564/4 skipped. Repository caller lint PASS including 34 tests and ShellCheck; plain actionlint 1.7.12 rejects only the existing `queue: max` on main and both revisions. Retention expression tests simulate, not hosted evidence; prefer shared expression fixture over constant eval in a future test cleanup.
+- [x] 7.4b control-only lane CLI and workflow jobs. First review 6612998c FAIL (CLI leak, unbound pins, zstd note). Fix round 1/5 52338da7: Astra 6.3 medium scoped re-review Spec/Quality PASS. Jammy 856/14 skipped, SDK 568/4 skipped; controller re-ran 24 CLI + 4 job tests and caller lint. Branch pushed 52338da7 (backup only, no PR).
+- [x] 7.4c Flatpak runtime check, inputs and Git source. 15c5e25c + 3f7fb7ee: Astra 6.3 medium Spec/Quality FAIL (P2 candidate record integer fields compared with ==; P3 argparse echoes raw args, also present in package_inputs_workflow.py). Fix round 1/5 f7bc349e: scoped re-review PASS, 0 open. Controller Jammy 872/14 skipped, SDK 573/4 skipped (jammy-f7bc349e.log), caller lint PASS; both CLIs refuse bogus args and -h with fixed text, exit 1. Real Flatpak/SDK, APT provisioning and nested ZIP transport NOT_RUN (T12).
+- [x] 7.4d payload_record (brief task-7.4d-brief.md; started at f7bc349e). 75328578 + e31eda21: Astra 6.3 medium Spec/Quality FAIL — P1 native inputs upload ID/digest not measured; P2 pins `kind` overwritten unchecked; P2 digest uniqueness missing. Job gate, per-lane load_inputs, reusable vs provenance identity, Git-derived release_env, bounded record PASS. Controller Jammy 884/14 skipped, SDK 578/4 skipped (jammy-e31eda21.log), caller lint PASS. Fix round 1/5 2c075de3: three items addressed; Jammy 887/14, SDK 578/4 (jammy-2c075de3.log). Re-review found new P1: approval-msi.zip member capped at 16 MiB (approval.json limit) and outer 1 GiB < producer 2 GiB; R4 real approval.zip 86,400,050 bytes (node.exe 87 MB) would fail. Fix round 2/5 46064b26: shared member_limits/upload_limit, streamed `_measure_zip_entries`; Astra scoped re-review Spec/Quality PASS, 0 open. Jammy 890/14, SDK 578/4 (jammy-46064b26.log), caller lint PASS. R4 approval.zip sha256 4881f6d5…5e0fd4 matches. Test gap (non-blocking, for final review): encryption, symlink, CRC, descriptor and ZIP64 refusal branches not individually exercised; ZIP64 refused by design; hosted upload-artifact NOT_RUN. Verify all three payloads independently of installer success; reusable identity from committed toolchain and Git-derived release_env; record exact artifact and receipt pins for T11/T13; keep fresh binding separate.
+- [x] 7 branch final broad review 22fb1e01..46064b26 (19 commits, 29 files, +14,939/−252), Astra 6.3 medium: READY, 0 PR blockers. Carried to T8: P2 flatpak_inputs_workflow.py:104,290–299,410–420 own 1 GiB outer limit and whole-member reads (use member_limits/upload_limit("linux") + streaming); P2 enabling before T8 runs old and new consumers in parallel (desktop-build.yml:1225–1246,2137–2184,3101–3120,3255–3270; package_inputs.py:766–771 requires in_progress) — do not enable before 8d; P3 loose int equality package_inputs.py:2031–2036, flatpak_inputs_workflow.py:582–588,955–956; P3 duplicate pins parsing flatpak_inputs_workflow.py:323–363 vs payload_record_workflow.py:439–479 → shared parser in 8a.
+- [ ] 8 policy and pins
+- [ ] 9 AppImage
+- [ ] 10 release stage
+- [ ] 11 preflight, reuse and publication
+- [ ] 12 single-platform and draft rehearsals
+- [ ] 13 repackaging
+- [ ] License reconciliation and owner exceptions
+- [ ] Work Items acceptance handoff, #204, Wiki
+- [ ] Independent task and branch reviews
+
+Task 7a: fix round 1/5 (3 addressed, 2 open — ELF/Mach-O entry and load structure, truncated universal header error contract; commits 55a83b38..404b548c). R4 Linux/Windows real binary checks passed on this revision; no macOS native launch evidence.
+Task 7a: fix round 2/5 (3 addressed, 2 open — Mach-O virtual entry mapping and 8-byte cmdsize; commits 404b548c..468404d2). Real Linux/Windows R4 and Apple ARM64 Node structural checks OK. Jammy 3.10 strict pinned SDK scripts: 562 OK, 4 skipped.
+Task 7a: fix round 3/5 (2 addressed, 0 open; commits 468404d2..582c7639).
+Task 7a: complete (commits 22fb1e01..582c7639, review clean). Jammy offline 3.10.12 draft tests 792 OK / 14 skipped; scripts with hash-locked SDK 562 OK / 4 skipped. See jammy-582c7639.log.
+
+Task 7a: first review 55a83b38 FAIL. Ruling: require Linux build.receipt_artifact_id now; native producer already has exact binary pins before emitting the receipt, so include these in packaging receipts and check them in new intake now. No workflow changes; reserve the raw ZIP digest and receipt upload IDs for T7 jobs (only known after upload). Cache absence is a veto, not proof. Exact epoch comes only from protected admission job; the binary proves only the UTC day. Risk: missing workflow wiring must block rather than allow fallback.

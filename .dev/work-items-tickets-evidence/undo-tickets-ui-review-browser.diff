@@ -1,0 +1,180 @@
+--- a/browser/check-panel.mjs
++++ b/browser/check-panel.mjs
+@@ -633,8 +633,13 @@
+       const before = (await confirms()).length;
+       await answer({ ...preview, request: 'retired-request' }, 'delivery_preview', 'delivery_ready', { review });
+       assert.equal(await button('Confirm delivery undo').count(), 0, 'late preview is not actionable');
++      const region = page.getByRole('region', { name: 'Review delivery undo', exact: true });
++      const undoStatus = await region.getByRole('status').elementHandle();
+       await answer(preview, 'delivery_preview', 'delivery_ready', { review });
+-      const region = page.getByRole('region', { name: 'Review delivery undo', exact: true });
++      await verify('undo readiness updates the mounted live status and focuses it', async () => {
++        await region.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        assert.equal(await undoStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
++      });
+       for (const text of [pin.reference, pin.tip, receipt.commit, receipt.path, receipt.target, receipt.source]) {
+         await region.getByText(text, { exact: true }).waitFor();
+       }
+@@ -663,6 +668,8 @@
+       const source = page.getByRole('combobox', { name: 'Exact restore version' });
+       const file = page.getByRole('textbox', { name: 'Literal regular-file path' });
+       const readRestore = button('Preview one-file restore');
++      const restoreRegion = page.getByRole('region', { name: 'Review one-file restore', exact: true });
++      const restoreStatus = await restoreRegion.getByRole('status').elementHandle({ timeout: 100 }).catch(() => null);
+       assert.equal(await source.inputValue(), '');
+       await file.fill('folder/design[1].txt');
+       assert.equal(await readRestore.isDisabled(), true);
+@@ -670,25 +677,51 @@
+       await readRestore.press('Enter');
+       const restoreRequest = (await sent('ticket_work_items_delivery_change_preview')).at(-1);
+       assert.deepEqual(restoreRequest.change, { operation: 'restore', version: 'target_parent', path: 'folder/design[1].txt' });
++      await verify('submitting the restore form leaves keyboard focus on the pending status', async () => {
++        const pending = restoreRegion.getByRole('status');
++        await pending.getByText('Reading a preview. Nothing is being recorded…').waitFor();
++        await focus(pending);
++      });
+       await answer(restoreRequest, 'delivery_preview', 'delivery_ready', { review: { ...review, id: 'native-restore',
+         operation: 'restore', version: 'target_parent', path: 'folder/design[1].txt', sourceCommit: receipt.target,
+         paths: [{ path: 'folder/design[1].txt', before: null, after: { mode: '100644', object: '4'.repeat(40) } }] } });
+-      const restoreRegion = page.getByRole('region', { name: 'Review one-file restore', exact: true });
+       await restoreRegion.getByText('Restore does not undo the delivery.', { exact: true }).waitFor();
+       await restoreRegion.getByText('folder/design[1].txt', { exact: true }).waitFor();
+       await restoreRegion.getByText(`100644 ${'4'.repeat(40)}`, { exact: true }).waitFor();
+       assert.equal(await mainline.count(), 0);
+-      await exclusive.check();
+-      await button('Confirm one-file restore').click();
++      await verify('keyboard restore survives removal of the form and reaches confirmation from the live status', async () => {
++        assert.ok(restoreStatus, 'the live status exists before the form submits');
++        await restoreRegion.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        assert.equal(await restoreStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
++        await page.keyboard.press('Tab');
++        await focus(exclusive);
++        await page.keyboard.press('Space');
++        await page.keyboard.press('Tab');
++        await focus(button('Confirm one-file restore'));
++      });
++      if (!await exclusive.isChecked()) await exclusive.check();
++      await button('Confirm one-file restore').press('Enter');
+       const restoration = (await confirms()).at(-1);
+       assert.equal(restoration.mainline, undefined);
+       await answer(restoration, 'delivery_confirm', 'delivery_result', { result: { status: 'uncertain',
+         target: pin.reference, commit: updated.tip, error: 'native diagnostic' } });
+       await restoreRegion.getByRole('status').getByText('The change may have been recorded. Inspect the local branch. Do not retry.').waitFor();
++      await verify('uncertain restore names the affected delivery change commit, not a closure', async () => {
++        await restoreRegion.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
++        assert.equal(await restoreRegion.getByText('Closure commit', { exact: true }).count(), 0);
++      });
+       await button('Close delivery review').click();
+-      await push({ ...select, workItemsDeliveryHold: { target: pin.reference, commit: updated.tip, error: 'native diagnostic' },
+-        strings: { ...strings, ...chinese } });
++      const hold = { ...select, workItemsDeliveryHold: { target: pin.reference, commit: updated.tip, error: 'native diagnostic' } };
++      await verify('persistent uncertainty names the delivery change commit in resolved English', async () => {
++        await push(hold);
++        await page.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
++      });
++      await push({ ...hold, strings: { ...strings, ...chinese } });
+       await page.getByRole('status').getByText('此更改可能已记录。请检查本地分支，不要重试。').waitFor();
++      await verify('persistent Chinese uncertainty never labels the delivery commit as a closure', async () => {
++        await page.getByRole('status').getByText('交付更改提交', { exact: true }).waitFor();
++        assert.equal(await page.getByRole('status').getByText(chinese.workItemsGoalCommit, { exact: true }).count(), 0);
++      });
+       assert.equal(await button('审查撤销交付').isDisabled(), true);
+       await button('关闭历史').click();
+     });
+@@ -896,6 +929,89 @@
+       assert.equal((await sent('ticket_work_items_delivery_change_confirm')).length, before);
+       await historyClose.click();
+     });
++    const deliveryHistoryFixture = async (context, pageToken) => {
++      const receipt = { ...activity, undone: false };
++      state = { context, items: [], detail: idle, history: null, error: null };
++      await push({ workItemsGoalPage: pageToken });
++      await historyOpen.click();
++      state.detail = { ...idle, historyTargets: { status: 'ready', branches: [pin] } };
++      await push({ workItemsGoalPage: pageToken, answered: [{ ask: (await lastAction('targets')).ask, ok: true }] });
++      await branch.selectOption(pin.reference);
++      await loadHistory.click();
++      const exact = { ...scan, context, generation: pageToken };
++      state.history = { ...exact, status: 'receipts', receipts: [receipt] };
++      const shown = { workItemsGoalPage: pageToken, answered: [{ ask: (await lastAction('read')).ask, ok: true }] };
++      await push(shown);
++      return { receipt, exact, shown };
++    };
++    await verify('pasted multibyte restore path over 1,024 bytes stays editable, is explained, and sends no preview; exact bound is sent literally', async () => {
++      const { shown } = await deliveryHistoryFixture('15', '30');
++      await button('Review one-file restore').press('Enter');
++      const version = page.getByRole('combobox', { name: 'Exact restore version' });
++      const file = page.getByRole('textbox', { name: 'Literal regular-file path' });
++      const preview = button('Preview one-file restore');
++      await version.selectOption('delivery');
++      const bound = [...Array(4).fill('界'.repeat(80)), `${'界'.repeat(19)}.sc`].join('/');
++      const over = `${bound}x`;
++      assert.equal(Buffer.byteLength(bound), 1024);
++      assert.equal(Buffer.byteLength(over), 1025);
++      const before = (await sent('ticket_work_items_delivery_change_preview')).length;
++      // Insert the entire clipboard payload as one browser edit. The headless
++      // shell does not deliver the system clipboard's Ctrl+V accelerator.
++      await file.focus();
++      await page.keyboard.insertText(over);
++      assert.equal(await file.inputValue(), over);
++      await file.press('Enter');
++      assert.equal((await sent('ticket_work_items_delivery_change_preview')).length, before);
++      assert.equal(await file.getAttribute('aria-invalid'), 'true');
++      const description = 'The path must be at most 1,024 bytes in UTF-8.';
++      const describedBy = field => field.evaluate(el => document.getElementById(el.getAttribute('aria-describedby'))?.textContent);
++      assert.equal(await describedBy(file), description);
++      assert.equal(await preview.isDisabled(), true);
++      await push({ ...shown, strings: { ...strings, ...chinese } });
++      const chineseFile = page.getByRole('textbox', { name: '普通文件的字面路径' });
++      await chineseFile.waitFor();
++      assert.equal(await describedBy(chineseFile), '路径采用 UTF-8 编码时不得超过 1,024 字节。');
++      await push(shown);
++      assert.equal(await version.inputValue(), 'delivery');
++      assert.equal(await file.inputValue(), over);
++      await file.press('End');
++      await file.press('Backspace');
++      assert.equal(await file.inputValue(), bound);
++      assert.equal(await file.getAttribute('aria-invalid'), null);
++      assert.equal(await preview.isEnabled(), true);
++      await file.press('Enter');
++      const requests = await sent('ticket_work_items_delivery_change_preview');
++      assert.equal(requests.length, before + 1);
++      assert.deepEqual(requests.at(-1).change, { operation: 'restore', version: 'delivery', path: bound });
++      await historyClose.click();
++    });
++    await verify('a native Recorded response labels the delivery change commit in resolved English and Chinese', async () => {
++      const { receipt, exact, shown } = await deliveryHistoryFixture('16', '31');
++      await button('Review delivery undo').click();
++      const latest = async suffix => (await sent(`ticket_work_items_delivery_change_${suffix}`)).at(-1);
++      const review = { ...exact, id: 'native-undo-recorded', actor: 'reviewer', commit: receipt.commit, receiptPath: receipt.path,
++        operation: 'undo', parents: [{ number: 1, commit: receipt.target }], sourceCommit: null,
++        checkoutRef: 'refs/heads/current', checkoutTip: updated.tip, paths: [] };
++      const answer = (action, operation, status, fields, extra = {}) => push({ ...shown, ...extra, workItemsDeliveryChange: {
++        context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
++      } });
++      await answer(await latest('preview'), 'delivery_preview', 'delivery_ready', { review });
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await button('Confirm delivery undo').press('Enter');
++      const confirm = await latest('confirm');
++      const result = { status: 'recorded', target: pin.reference, commit: updated.tip };
++      await answer(confirm, 'delivery_confirm', 'delivery_result', { result });
++      await verify('English Recorded does not reuse the closure commit label', async () => {
++        await page.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
++        assert.equal(await page.getByRole('status').getByText('Closure commit', { exact: true }).count(), 0);
++      });
++      await answer(confirm, 'delivery_confirm', 'delivery_result', { result }, { strings: { ...strings, ...chinese } });
++      await verify('Chinese Recorded uses the delivery change commit label', async () => {
++        await page.getByRole('status').getByText('交付更改提交', { exact: true }).waitFor();
++        assert.equal(await page.getByRole('status').getByText(chinese.workItemsGoalCommit, { exact: true }).count(), 0);
++      });
++    });
+     assert.deepEqual(errors, []);
+     assert.deepEqual(reviewFailures, [], 'form review regressions');
+     console.log('PASS: empty create, account capability, keyboard focus, exclusive-access warning, exact IPC pins, correlated stale refresh and explicit reuse, uncertain reconciliation, no-op edit, refused retry, different item and stale context rejection, admission error');
+@@ -907,5 +1023,6 @@
+     console.log('PASS: WebView restart duplicates cannot acknowledge Refresh, picker, scan or comparison; immediate terminal snapshots and resolved EN/ZH Candidate tree labels');
+     console.log('PASS: goal review exact pins and keyboard focus; miss/uncovered, removed/stale pin retention, single-flight cancellation and late replies; uncertainty without replay; signed-out pinned historical closure in Chinese; account/reload isolation, preserved drafts, and native Recorded');
+     console.log('PASS: separate delivery undo and one-file restore, full pins and numbered parents, explicit mainline/version/exclusive access, literal path, stale request ignored, conflict/no replay, resolved Chinese uncertainty hold, keyboard focus');
++    console.log('PASS: persistent delivery review status and restore keyboard hand-off, EN/ZH recorded and uncertain change commit labels, 1,025-byte paste rejected without IPC, exact 1,024-byte path sent unchanged');
+   } finally { await browser.close(); }
+ } finally { server.close(); }

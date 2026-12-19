@@ -1,0 +1,245 @@
+8d912557 Date the ui-egui inventory counts and name the enforcing test
+90064b81 Recompute the project module working hash for the test-only guard
+61e2a563 Own the name-test and path-within scratch folders
+abd5b4b4 Check every provenance row in the product attribution tests
+06a3e8cc Record the current ui-egui inventory counts in SOURCES.md
+ desktop/SOURCES.md                        | 13 ++++++++++---
+ desktop/SOURCES.tsv                       |  2 +-
+ desktop/crates/project/src/path.rs        |  8 ++------
+ desktop/crates/project/src/project/mod.rs | 13 +++----------
+ tests/test_product_attribution.py         | 22 ++++++++++++++++++++++
+ 5 files changed, 38 insertions(+), 20 deletions(-)
+diff --git a/desktop/SOURCES.md b/desktop/SOURCES.md
+index d36a6350..2266113c 100644
+--- a/desktop/SOURCES.md
++++ b/desktop/SOURCES.md
+@@ -243,21 +243,21 @@ distribution gates remain outstanding. This intake creates no artifacts.
+ inventory, not by a directory copy. `SOURCES.tsv` records every path with the frozen
+ SHA-256, the working SHA-256, the disposition and the rights basis.
+ 
+ | Class | Count |
+ | --- | ---: |
+ | Imported files | 350 |
+ | Production `.rs` | 347 (346 under `src/`, plus `build.rs`) |
+ | Other imported files | 3 (`Cargo.toml`, `src/blur.wgsl`, `src/update/trusted-release-key.pub`) |
+-| Byte-faithful to `70e6855` | 331 |
+-| Deliberate derived changes | 19 |
++| Byte-faithful to `70e6855` (as of 2026-12-13) | 291 |
++| Derived changes (as of 2026-12-13) | 59 |
+ | Excluded frozen files | 326 (174 `tests/`, 3 `examples/`, 147 test-only `src` modules, 2 `src/test_data` files) |
+ 
+-The 19 derived files are:
++The 19 import-time derived files are:
+ 
+ 1. **Entitlement carrier routing** — 15 files (14 direct plus the grouped import in
+    `agent_chat/acp_client.rs`) spell `intcad_entitlement` instead of the removed
+    `solidcraft_engine::entitlement`; 100 references in total. The names and signatures
+    are unchanged, so this is the same accepted private carrier the app already uses.
+ 2. **Optional render-provider inheritance** — `src/documents.rs` adds
+    `inherit_render_provider(&Session, Session)` and `fresh_session(&Session)`. The
+    fresh-session helper is used for new design, new tab and prepare-open; the carrier
+@@ -270,16 +270,23 @@ The 19 derived files are:
+    session's design, path, saved state or undo. Close-last uses `replace_design`, and
+    tab switching swaps the whole `Session`, so the on/off state survives both.
+ 3. **Crate manifest** — `Cargo.toml` adds `publish = false`, the accepted
+    `intcad-entitlement` dependency, and omits only test-only dev-dependencies. The
+    imported `solidcraft-agent-task` and `solidcraft-agent-task-engine` edges are declared;
+    the approved `solidcraft-mcp` crate is declared under the native target.
+    No default feature or replacement production dependency was invented.
+ 
++As of 2026-12-13 the inventory records 291 of the 350 frozen `crates/ui-egui` paths as
++`verbatim` and 59 as `derived`. The files beyond the original 19 were changed after import
++by Work Items and account work. The per-file truth is the `disposition` column of
++`SOURCES.tsv`; the list above remains the history of what the import itself adapted.
++`tests/test_product_attribution.py`'s
++`test_every_row_matches_its_file_and_disposition` checks every row's hash and disposition.
++
+ Rights basis for these rows is the original INT-1501 migration scope: first-party Client
+ production source under the repository's MIT OR Apache-2.0 declaration. This records the
+ existing scope; it is not a new legal sign-off or a third-party clearance.
+ 
+ ## Frozen agent-task crates
+ 
+ `crates/agent-task` and `crates/agent-task-engine` are imported from `70e6855` by the
+ same explicit per-file inventory. They are the frozen first-party contract/controller
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 9fb707f9..c6ffe701 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1165,17 +1165,17 @@ assets/models/test_boat.bin	d22cb6c68d56eb4e55f15fd8edc23a7f3ef21856ea7d288f069c
+ assets/icons/app/windows/exports/solidcraft-executable.ico	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	2812426098dcea2b79ff2340b8c854ff6c76c0a7ff3f961f46e98a968541d25f	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	e4a422e6c77dcc6f8f699ed9b487395c5541aa0c70414c9ec5898c1986175841	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/IBMPlexSans-Variable.ttf	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-sans/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ assets/fonts/ibm-plex-mono/OFL.txt	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da	verbatim	Frozen per-path private desktop attribution; see UI-INPUT-ATTRIBUTION.md
+ crates/agent-setup/Cargo.toml	-	16508cb01ba202a9a18d792e9aa070d1749c4526dc945d86ae328ef183c91708	locally-authored	Private native configuration crate manifest
+ crates/agent-setup/src/lib.rs	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	3ff1fa660275ad8bd2a71c4e19f47264f5eaf002ee340b655a6b4d6d7b87159f	verbatim	Frozen first-party configuration logic from crates/engine/src/agent_setup.rs
+-crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	39910ebdda576b08033f9338c44d4e0e9951a6e9aa57cc9a2f282b169727d824	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
++crates/project/src/project/mod.rs	d00cd41b819aaa664bdf0df88e38e9e10a71898bbd6580055e536fec61f36374	e62b5d4d4c7c7caf1ad5c984fd4f15d67b515c1015dfa600f31b5ccfa98678de	derived	Private source-only project closure; frozen crates/engine/src/project/mod.rs
+ crates/project/src/project/freeze.rs	aed9934b86931eca535e3d47eab3c8ae9bc63389020f0d4d73fe5f169a97d4b7	8c2f206b276fb75b8d396b5dd9f6626fbb498de4d2238fc4a356e5a46bcf5fdc	derived	Private source-only project closure; frozen crates/engine/src/project/freeze.rs
+ crates/project/src/project/tickets.rs	f437f15d490696d236978c4a3b6528b1eac3f4aa697419c2d19793416f5b3efd	40b9c19b92934c9a6c423dbc21d5f25c7a2cf88a3aeef642664b7b96b8c1c39a	derived	Private source-only project closure; frozen crates/engine/src/project/tickets.rs
+ crates/project/src/factory_data.rs	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	a5495e86eb443668acf1108fac965d035139999af35dcc8d6da22786243b7e84	verbatim	Private source-only project closure; frozen crates/engine/src/factory_data/mod.rs
+ crates/dfm-rules/Cargo.toml	123db0a386de2eae4fc079981f380ef72db7bc66fc76ea737085b850abfbf5e7	8c5172dd96e2f1424074c61863dfaf9645457c09d3cb438090405b93a6d9b06e	derived	Private source-only project closure; frozen crates/dfm-rules/Cargo.toml
+ crates/dfm-rules/src/bend_rules.rs	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	92c834968ea1e5ee467e611d7fcc4ce9d36d849755a7854d34687dba027ebdb0	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/bend_rules.rs
+ crates/dfm-rules/src/flange_rules.rs	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	6be54f532e36a841e27488833fe0334fcf3c78ff4f96852e0052fc45bedab203	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/flange_rules.rs
+ crates/dfm-rules/src/input_gate.rs	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	29d2a708a30c86b92ef9c46d035047610224d1a6563f9c4581e0adcfd37ecb9d	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/input_gate.rs
+ crates/dfm-rules/src/intdfm_report.rs	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	bc6d72e2ee04b8e5567066db1c3aca87415f43d1d52f02cdedb5b6ef8a6a24a8	verbatim	Private source-only project closure; frozen crates/dfm-rules/src/intdfm_report.rs
+diff --git a/desktop/crates/project/src/path.rs b/desktop/crates/project/src/path.rs
+index d50b68ab..d2a977e4 100644
+--- a/desktop/crates/project/src/path.rs
++++ b/desktop/crates/project/src/path.rs
+@@ -359,16 +359,17 @@ pub(crate) fn windows_relative_text(candidate: &str, root: &str) -> Option<Strin
+         return None;
+     }
+     Some(candidate[root.len()..].join("/"))
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::work_items::test_support::Temp;
+ 
+     fn plain(text: &str) -> Result<String, UnsupportedFolderPath> {
+         plain_path_text(text)
+     }
+ 
+     #[test]
+     fn a_drive_path_loses_only_the_verbatim_prefix() {
+         assert_eq!(plain(r"\\?\C:\Users\intcad\wi99\Bracket").unwrap(), r"C:\Users\intcad\wi99\Bracket");
+@@ -399,21 +400,17 @@ mod tests {
+         assert_eq!(plain(r"\\?\UNC/server/share").unwrap(), r"\\server\share");
+         assert_eq!(plain(r"\\?\UNC\server/share").unwrap(), r"\\server\share");
+         assert_eq!(plain(r"//?/UNC/server/share").unwrap(), r"\\server\share");
+     }
+ 
+     #[cfg(unix)]
+     #[test]
+     fn relative_within_resolves_symlinks_and_relative_spellings() {
+-        let root = std::env::temp_dir().join(format!(
+-            "intcad-path-within-{}-{}",
+-            std::process::id(),
+-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+-        ));
++        let root = Temp::new("path-within");
+         std::fs::create_dir_all(root.join("real")).unwrap();
+         std::fs::write(root.join("real").join("Box.sc"), b"x").unwrap();
+         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+         assert!(
+             relative_within(&root.join("link").join("Box.sc"), &root).is_some(),
+             "a symlinked spelling stays inside the root"
+         );
+         std::os::unix::fs::symlink(root.join("real"), root.join("root-link")).unwrap();
+@@ -422,17 +419,16 @@ mod tests {
+             Some(PathBuf::from("Box.sc")),
+             "a symlinked root and a real candidate are the same checkout"
+         );
+         assert_eq!(
+             relative_within(Path::new("Box.sc"), &root),
+             Some(PathBuf::from("Box.sc")),
+             "a relative spelling is taken below the root"
+         );
+-        std::fs::remove_dir_all(root).unwrap();
+     }
+ 
+     #[test]
+     fn ordinary_and_non_windows_paths_are_unchanged() {
+         assert_eq!(plain(r"C:\Users\intcad\Bracket").unwrap(), r"C:\Users\intcad\Bracket");
+         assert_eq!(plain(r"\\server\share\folder").unwrap(), r"\\server\share\folder");
+         assert_eq!(plain("/tmp/intcad/project").unwrap(), "/tmp/intcad/project");
+         assert_eq!(plain(r"relative\folder").unwrap(), r"relative\folder");
+diff --git a/desktop/crates/project/src/project/mod.rs b/desktop/crates/project/src/project/mod.rs
+index 1a751b31..eef47eb3 100644
+--- a/desktop/crates/project/src/project/mod.rs
++++ b/desktop/crates/project/src/project/mod.rs
+@@ -1073,44 +1073,37 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
+     })?;
+     let mut file = fs::File::create(path).map_err(|error| ProjectError::io(path, &error))?;
+     file.write_all(&bytes).map_err(|error| ProjectError::io(path, &error))
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::work_items::test_support::Temp;
+ 
+-    fn name_test_parent(label: &str) -> PathBuf {
+-        let parent = std::env::temp_dir().join(format!(
+-            "intcad-project-name-{label}-{}-{}",
+-            std::process::id(),
+-            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+-        ));
+-        fs::create_dir_all(&parent).unwrap();
+-        parent
++    fn name_test_parent(label: &str) -> Temp {
++        Temp::new(&format!("project-name-{label}"))
+     }
+ 
+     #[test]
+     #[cfg(not(windows))]
+     fn create_accepts_a_folder_name_that_is_only_a_windows_problem() {
+         // The New Project dialog sends one name for both the folder and the design, so this
+         // Linux-only folder case needs a separate design name to be observable. With the
+         // dialog's single name, `trailing.` and `CON` are still refused by the committed
+         // design-file rule: repository file names must be portable.
+         let parent = name_test_parent("folder");
+         let created = create(&parent, "trailing.", "Box").unwrap();
+         assert_eq!(created.project.root(), parent.join("trailing."));
+         assert!(parent.join("trailing.").is_dir());
+-        fs::remove_dir_all(parent).unwrap();
+     }
+ 
+     #[test]
+     fn create_refuses_a_design_name_windows_cannot_commit() {
+         let parent = name_test_parent("design");
+         for name in ["CON", "com1.txt", "trailing.", "trailing ", "name:stream"] {
+             let error = create(&parent, "project", name).unwrap_err().to_string();
+             assert!(error.contains("Windows cannot use"), "{name}: {error}");
+             assert!(!parent.join("project").exists(), "{name} must write nothing");
+         }
+-        fs::remove_dir_all(parent).unwrap();
+     }
+ }
+diff --git a/tests/test_product_attribution.py b/tests/test_product_attribution.py
+index 73e51497..efc11e5e 100644
+--- a/tests/test_product_attribution.py
++++ b/tests/test_product_attribution.py
+@@ -337,16 +337,38 @@ class LocaleOverlayTests(unittest.TestCase):
+         text = words(read(ATTRIBUTION))
+         self.assertIn("The embedded Assistant frontend and the platform WebView have separate notices", text)
+         self.assertIn("Help → About → Assistant page notices", text)
+         self.assertIn("Help → About → Web view notices", text)
+         self.assertNotIn("Help → About → Third party", text)
+ 
+ 
+ class ProvenanceTests(unittest.TestCase):
++    def test_every_row_matches_its_file_and_disposition(self) -> None:
++        lines = read(SOURCES_TSV).splitlines()
++        self.assertTrue(lines, "empty provenance ledger")
++        self.assertEqual(
++            ["path", "source_sha256_70e6855", "desktop_sha256", "disposition", "rights_basis"],
++            lines[0].split("\t"),
++        )
++        notices = {"LICENSE-APACHE", "LICENSE-MIT", "NOTICE"}
++        seen = set()
++        for line in lines[1:]:
++            self.assertTrue(line.strip(), f"blank provenance row after {len(seen)} rows")
++            path, source, working, disposition = line.split("\t")[:4]
++            with self.subTest(path=path):
++                self.assertNotIn(path, seen, f"duplicate provenance row: {path}")
++                seen.add(path)
++                real = (DESKTOP / "assets/render/notices" / path) if path in notices else (DESKTOP / path)
++                self.assertTrue(real.is_file(), f"missing provenance file: {path}")
++                self.assertEqual(sha256(real), working, f"working hash differs: {path}")
++                if disposition == "verbatim" and source not in ("-", ""):
++                    self.assertEqual(source, working, f"verbatim row changed from its source: {path}")
++        self.assertTrue(seen, "provenance ledger has no rows")
++
+     def test_changed_paths_record_their_exact_current_digest(self) -> None:
+         rows = provenance_rows()
+         changed = {
+             "PRODUCT-ATTRIBUTION.txt": "locally-authored",
+             "ATTRIBUTION.md": "locally-authored",
+             "assets/locales/pending/int1501-about-notice-headings.json": "locally-authored",
+             "crates/ui-egui/src/help.rs": "derived",
+             "apps/solidcraft-cli/src/main.rs": "derived",

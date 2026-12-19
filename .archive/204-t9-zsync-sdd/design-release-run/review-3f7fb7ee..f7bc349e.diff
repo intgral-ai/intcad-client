@@ -1,0 +1,566 @@
+# Review package: 3f7fb7ee..f7bc349e
+
+## Commits
+f7bc349e Harden Flatpak runtime record types and CLI refusals
+
+## Files changed
+ .github/release-drafts/flatpak_inputs_workflow.py  | 113 ++++++++++++-----
+ .github/release-drafts/package_inputs_workflow.py  |  26 +++-
+ .../release-drafts/test_flatpak_inputs_workflow.py | 138 +++++++++++++++++++++
+ .../release-drafts/test_package_inputs_workflow.py |  32 +++++
+ 4 files changed, 272 insertions(+), 37 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/flatpak_inputs_workflow.py b/.github/release-drafts/flatpak_inputs_workflow.py
+index 96c71cdb..a1124442 100644
+--- a/.github/release-drafts/flatpak_inputs_workflow.py
++++ b/.github/release-drafts/flatpak_inputs_workflow.py
+@@ -799,76 +799,121 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
+     canonical = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+                  + "\n").encode("utf-8")
+     _require(raw == canonical, "Flatpak runtime record is not canonical")
+     _require(type(document) is dict
+              and set(document) == {
+                  "schemaVersion", "kind", "run", "bindingSha256", "version",
+                  "stage", "runtime", "sdk", "git", "nodeVersion",
+                  "nativeAddons", "flatpakSha256", "subject", "bundleSha256",
+                  "checks"},
+              "invalid Flatpak runtime record fields")
+-    _require(document["schemaVersion"] == 1
+-             and document["kind"] == "intcad-client-flatpak-runtime-check"
+-             and document["subject"] == "staged-tree"
+-             and document["bundleSha256"] is None,
+-             "invalid Flatpak runtime record identity")
+-    _require(document["run"] == {
+-        "id": context["run_id"], "attempt": context["attempt"],
+-        "workflowSha": context["workflow_sha"]},
+-        "Flatpak runtime record names another run")
+-    _require(document["bindingSha256"] == lane_input.shared.binding_sha256
++    _require(type(document["schemaVersion"]) is int
++             and document["schemaVersion"] == 1,
++             "invalid Flatpak runtime record schemaVersion")
++    _require(type(document["kind"]) is str
++             and document["kind"] == "intcad-client-flatpak-runtime-check",
++             "invalid Flatpak runtime record kind")
++    _require(type(document["subject"]) is str
++             and document["subject"] == "staged-tree",
++             "invalid Flatpak runtime record subject")
++    _require(document["bundleSha256"] is None,
++             "invalid Flatpak runtime record bundle digest")
++    run = document["run"]
++    _require(type(run) is dict
++             and set(run) == {"id", "attempt", "workflowSha"},
++             "invalid Flatpak runtime record run structure")
++    _require(type(run["id"]) is int and run["id"] == context["run_id"],
++             "Flatpak runtime record names another run ID")
++    _require(type(run["attempt"]) is int
++             and run["attempt"] == context["attempt"],
++             "Flatpak runtime record names another attempt")
++    _require(type(run["workflowSha"]) is str
++             and run["workflowSha"] == context["workflow_sha"],
++             "Flatpak runtime record names another workflow SHA")
++    _require(type(document["bindingSha256"]) is str
++             and intake._matches(intake.SHA, document["bindingSha256"])
++             and document["bindingSha256"] == lane_input.shared.binding_sha256,
++             "Flatpak runtime record names another binding")
++    _require(type(document["version"]) is str
+              and document["version"] == lane_input.shared.version,
+-             "Flatpak runtime record names another binding or version")
+-    _require(document["stage"] == {"identity": staged.identity},
++             "Flatpak runtime record names another version")
++    stage = document["stage"]
++    _require(type(stage) is dict and set(stage) == {"identity"}
++             and type(stage["identity"]) is str
++             and intake._matches(intake.SHA, stage["identity"])
++             and stage["identity"] == staged.identity,
+              "Flatpak runtime record is for another staged tree")
+-    _require(document["runtime"] == {
+-        "ref": fanout.FLATPAK_RUNTIME,
+-        "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
+-        "Flatpak runtime record names another runtime commit")
+-    _require(document["sdk"] == {
+-        "ref": fanout.FLATPAK_SDK,
+-        "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
+-        "Flatpak runtime record names another Sdk commit")
+-    _require(document["git"] == {
+-        "version": flatpak_git.GIT_VERSION,
+-        "archiveSha256": git_tree.archive_sha256,
+-        "bytes": git_tree.archive_bytes},
+-        "Flatpak runtime record Git result differs from the verified tree")
++    runtime = document["runtime"]
++    _require(type(runtime) is dict
++             and set(runtime) == {"ref", "commit"}
++             and type(runtime["ref"]) is str
++             and runtime["ref"] == fanout.FLATPAK_RUNTIME
++             and type(runtime["commit"]) is str
++             and runtime["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["runtime"],
++             "Flatpak runtime record names another runtime commit")
++    sdk = document["sdk"]
++    _require(type(sdk) is dict and set(sdk) == {"ref", "commit"}
++             and type(sdk["ref"]) is str
++             and sdk["ref"] == fanout.FLATPAK_SDK
++             and type(sdk["commit"]) is str
++             and sdk["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["sdk"],
++             "Flatpak runtime record names another Sdk commit")
++    git = document["git"]
++    _require(type(git) is dict
++             and set(git) == {"version", "archiveSha256", "bytes"}
++             and type(git["version"]) is str
++             and git["version"] == flatpak_git.GIT_VERSION
++             and type(git["archiveSha256"]) is str
++             and intake._matches(intake.SHA, git["archiveSha256"])
++             and git["archiveSha256"] == git_tree.archive_sha256
++             and type(git["bytes"]) is int
++             and git["bytes"] == git_tree.archive_bytes,
++             "Flatpak runtime record Git result differs from the verified tree")
+     agent = staged.stage / assemble.AGENT.rstrip("/")
+     try:
+         with producer._regular(agent / "agent.json") as stream:
+             raw_agent = stream.read(1024 * 1024)
+         manifest = json.loads(raw_agent)
+     except (OSError, ValueError, producer.Refused):
+         raise Refused("runtime record cannot read the staged agent manifest") from None
+     _require(intake._sha(raw_agent)
+              == staged.files[assemble.AGENT + "agent.json"]["sha256"]
+              and type(manifest) is dict
+              and type(manifest.get("node")) is str and bool(manifest["node"]),
+              "staged agent manifest differs from its inventory")
+     addons = sum(
+         1 for name in staged.files
+         if name.startswith(assemble.AGENT + "node_modules/")
+         and name.endswith(".node"))
+-    _require(addons > 0 and document["nativeAddons"] == addons
+-             and document["nodeVersion"] == "v" + manifest["node"],
++    _require(type(document["nodeVersion"]) is str
++             and document["nodeVersion"] == "v" + manifest["node"]
++             and type(document["nativeAddons"]) is int
++             and addons > 0 and document["nativeAddons"] == addons,
+              "Flatpak runtime record Node or add-on result differs from the staged tree")
+     locked = tools_lock.tool("flatpak").executable_sha256
+-    _require(intake._matches(intake.SHA, document["flatpakSha256"])
++    _require(type(document["flatpakSha256"]) is str
++             and intake._matches(intake.SHA, document["flatpakSha256"])
+              and document["flatpakSha256"] == locked,
+              "Flatpak runtime record does not name the locked flatpak program")
+-    _require(document["checks"] == {
++    checks = document["checks"]
++    expected_checks = {
+         "nodeRunsInRuntime": "PASS",
+         "nativeAddonsLoadInRuntime": "PASS",
+         "gitRunsInRuntime": "PASS",
+-        "agentSmokeInRuntime": "NOT_RUN"},
+-        "Flatpak runtime record does not report the expected check results")
++        "agentSmokeInRuntime": "NOT_RUN",
++    }
++    _require(type(checks) is dict
++             and set(checks) == set(expected_checks)
++             and all(type(key) is str and type(value) is str
++                     and checks[key] == expected_checks[key]
++                     for key, value in checks.items()),
++             "Flatpak runtime record does not report the expected check results")
+     return fanout.RuntimeCheck(
+         subject="staged-tree", staged_identity=staged.identity,
+         runtime_commit=document["runtime"]["commit"],
+         node_version=document["nodeVersion"],
+         native_addons=document["nativeAddons"],
+         flatpak_sha256=document["flatpakSha256"], bundle_sha256=None,
+         sdk_commit=document["sdk"]["commit"],
+         git_version=document["git"]["version"],
+         git_archive_sha256=document["git"]["archiveSha256"])
+ 
+@@ -1304,47 +1349,47 @@ def emit_pins_from_environment(environ=None):
+         },
+     }
+     text = json.dumps(pins, sort_keys=True, separators=(",", ":"))
+     _require(not any(char in text for char in "\r\n\x00"),
+              "invalid pins output")
+     inputs_workflow._write_outputs(env, {"pins": text})
+     return text
+ 
+ 
+ def main(argv=None, environ=None):
+-    parser = argparse.ArgumentParser(description=__doc__)
++    parser = inputs_workflow._RefusingArgumentParser(description=__doc__)
+     parser.add_argument("phase", choices=(
+         "provision", "prepare", "runtime", "assemble", "pins"))
+-    arguments = parser.parse_args(argv)
+     source = os.environ if environ is None else environ
+     env = dict(source)
+     token = env.pop(TOKEN_ENV, None)
+     # Remove the token before any child program can inherit the environment.
+     os.environ.pop(TOKEN_ENV, None)
+     try:
++        arguments = parser.parse_args(argv)
+         if arguments.phase == "provision":
+             if token is not None:
+                 raise Refused("credential-free step received a read token")
+             provision_from_environment(env)
+         elif arguments.phase == "prepare":
+             prepare_from_environment(env, token=token)
+         elif arguments.phase == "runtime":
+             if token is not None:
+                 raise Refused("credential-free step received a read token")
+             runtime_from_environment(env)
+         elif arguments.phase == "assemble":
+             assemble_from_environment(env, token=token)
+         else:
+             if token is not None:
+                 raise Refused("credential-free step received a read token")
+             emit_pins_from_environment(env)
+-    except Refused:
++    except (Refused, SystemExit):
+         print(REFUSED_MESSAGE, file=sys.stderr)
+         return 1
+     except Exception:
+         print(FAILED_MESSAGE, file=sys.stderr)
+         return 1
+     messages = {
+         "provision": "PASS: Flatpak runtime host prerequisites measured.",
+         "prepare": "PASS: Flatpak runtime inputs prepared and matched.",
+         "runtime": "PASS: Flatpak runtime check record published.",
+         "assemble": "PASS: Flatpak inputs assembled, measured and published.",
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index c747657c..375a5941 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -71,20 +71,40 @@ import package_assemble
+ import package_assemble_fanout
+ import package_assemble_native
+ import package_inputs
+ import package_tools
+ import native_package_workflow as native_workflow
+ import build_info_record
+ 
+ 
+ Refused = intake.Refused
+ 
++
++class _RefusingArgumentParser(argparse.ArgumentParser):
++    """Argument errors become fixed refusals without usage or argv output.
++
++    Help is deliberately converged with other argument errors: ``-h`` and
++    ``--help`` are not registered, so they also produce the fixed refusal
++    category and return 1 instead of printing usage or raising SystemExit.
++    """
++
++    def __init__(self, *args, **kwargs):
++        kwargs["add_help"] = False
++        super().__init__(*args, **kwargs)
++
++    def error(self, message):
++        raise Refused("invalid command line")
++
++    def exit(self, status=0, message=None):
++        raise Refused("invalid command line")
++
++
+ CALLER_WORKFLOW_REF = (
+     f"{payload.REPOSITORY}/.github/workflows/"
+     "desktop-release.yml@refs/heads/main")
+ LANES = ("linux", "msi", "dmg")
+ LINUX_FORMATS = ("tar", "deb", "rpm", "appimage", "arch")
+ ARTIFACT_NAMES = MappingProxyType({
+     "linux": "intcad-package-inputs-linux",
+     "msi": "intcad-package-inputs-msi",
+     "dmg": "intcad-package-inputs-dmg",
+ })
+@@ -1011,34 +1031,34 @@ def emit_pins_from_environment(environ=None):
+     if lane == "linux":
+         pins["stage"] = handoff["stage"]
+     text = json.dumps(pins, sort_keys=True, separators=(",", ":"))
+     _require(not any(char in text for char in "\r\n\x00"),
+              "invalid pins output")
+     _write_outputs(env, {"pins": text})
+     return text
+ 
+ 
+ def main(argv=None, environ=None):
+-    parser = argparse.ArgumentParser(description=__doc__)
++    parser = _RefusingArgumentParser(description=__doc__)
+     parser.add_argument("phase", choices=("assemble", "pins"))
+-    arguments = parser.parse_args(argv)
+     source = os.environ if environ is None else environ
+     env = dict(source)
+     token = env.pop(TOKEN_ENV, None)
+     # Remove the token before any child program can inherit the environment.
+     os.environ.pop(TOKEN_ENV, None)
+     try:
++        arguments = parser.parse_args(argv)
+         if arguments.phase == "assemble":
+             assemble_from_environment(env, token=token)
+         else:
+             emit_pins_from_environment(env)
+-    except Refused:
++    except (Refused, SystemExit):
+         print(REFUSED_MESSAGE, file=sys.stderr)
+         return 1
+     except Exception:
+         print(FAILED_MESSAGE, file=sys.stderr)
+         return 1
+     if arguments.phase == "assemble":
+         print("PASS: same-run package inputs assembled and measured.")
+     else:
+         print("PASS: package input upload identity validated; pins emitted.")
+     return 0
+diff --git a/.github/release-drafts/test_flatpak_inputs_workflow.py b/.github/release-drafts/test_flatpak_inputs_workflow.py
+index 835789f8..8b7f901a 100644
+--- a/.github/release-drafts/test_flatpak_inputs_workflow.py
++++ b/.github/release-drafts/test_flatpak_inputs_workflow.py
+@@ -5,20 +5,21 @@ by ``test_package_inputs_workflow`` (its Linux positive case needs the
+ measured Jammy tar and gzip).  The runtime itself is *simulated*: a stand-in
+ runner answers the pinned flatpak commands, and ``build_git_tree`` is replaced
+ by a fixture Git tree; no host Flatpak is installed, launched, downloaded or
+ measured here.  All other verification -- outer upload unwrapping, exact
+ member hashes, stage/tar reconstruction, Git tree re-measurement, strict
+ RuntimeCheck validation, assembly, Git source upload bytes and pins -- runs
+ through the production code.
+ """
+ 
+ from contextlib import redirect_stderr, redirect_stdout
++import dataclasses
+ import io
+ import json
+ from pathlib import Path
+ import sys
+ import unittest
+ from unittest.mock import patch
+ from zipfile import ZIP_DEFLATED, ZipFile
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+@@ -546,20 +547,128 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
+                     tampered, self.directory / "tampered-tree")
+         with self.subTest("altered record JSON"):
+             bad = base | {"git": {**base["git"], "version": "2.56.1"}}
+             bad["extra"] = True
+             with self.refusal():
+                 module._validate_runtime_record(
+                     (json.dumps(bad, sort_keys=True, indent=1) + "\n").encode(),
+                     context=context, lane_input=lane, staged=staged,
+                     git_tree=git_tree, tools_lock=self.tools_lock)
+ 
++    def test_runtime_record_types_are_strict_for_every_candidate_field(self):
++        lane, agent = self.inputs("linux")
++        staged = self.stage(lane, agent, "strict-type-stage")
++        git_tree = dataclasses.replace(
++            self.fixture_git_tree("strict-type-git"), archive_bytes=1)
++        context = {"run_id": 1, "attempt": 1,
++                   "workflow_sha": self.head_sha}
++        base = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-flatpak-runtime-check",
++            "run": {"id": 1, "attempt": 1,
++                    "workflowSha": self.head_sha},
++            "bindingSha256": lane.shared.binding_sha256,
++            "version": lane.shared.version,
++            "stage": {"identity": staged.identity},
++            "runtime": {"ref": fanout.FLATPAK_RUNTIME,
++                        "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
++            "sdk": {"ref": fanout.FLATPAK_SDK,
++                    "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
++            "git": {"version": "2.56.1",
++                    "archiveSha256": git_tree.archive_sha256,
++                    "bytes": 1},
++            "nodeVersion": "v22.23.4",
++            "nativeAddons": 1,
++            "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256,
++            "subject": "staged-tree",
++            "bundleSha256": None,
++            "checks": {
++                "nodeRunsInRuntime": "PASS",
++                "nativeAddonsLoadInRuntime": "PASS",
++                "gitRunsInRuntime": "PASS",
++                "agentSmokeInRuntime": "NOT_RUN"},
++        }
++        raw = (json.dumps(base, sort_keys=True, separators=(",", ":")) + "\n").encode()
++        record = module._validate_runtime_record(
++            raw, context=context, lane_input=lane, staged=staged,
++            git_tree=git_tree, tools_lock=self.tools_lock)
++        self.assertEqual((record.node_version, record.native_addons,
++                          record.git_archive_sha256),
++                         ("v22.23.4", 1, git_tree.archive_sha256))
++        true_cases = {
++            "schemaVersion": lambda d: d.__setitem__("schemaVersion", True),
++            "run.id": lambda d: d["run"].__setitem__("id", True),
++            "run.attempt": lambda d: d["run"].__setitem__("attempt", True),
++            "git.bytes": lambda d: d["git"].__setitem__("bytes", True),
++            "nativeAddons": lambda d: d.__setitem__("nativeAddons", True),
++        }
++        float_cases = {
++            "schemaVersion": lambda d: d.__setitem__("schemaVersion", 1.0),
++            "run.id": lambda d: d["run"].__setitem__("id", 1.0),
++            "run.attempt": lambda d: d["run"].__setitem__("attempt", 1.0),
++            "git.bytes": lambda d: d["git"].__setitem__("bytes", 1.0),
++            "nativeAddons": lambda d: d.__setitem__("nativeAddons", 1.0),
++        }
++        string_cases = {
++            "schemaVersion": lambda d: d.__setitem__("schemaVersion", "1"),
++            "run.id": lambda d: d["run"].__setitem__("id", "1"),
++            "run.attempt": lambda d: d["run"].__setitem__("attempt", "1"),
++            "git.bytes": lambda d: d["git"].__setitem__("bytes", "1"),
++            "nativeAddons": lambda d: d.__setitem__("nativeAddons", "1"),
++        }
++        other_cases = {
++            "kind": lambda d: d.__setitem__("kind", 1),
++            "run missing id": lambda d: d["run"].pop("id"),
++            "run extra field": lambda d: d["run"].__setitem__("extra", 1),
++            "run.workflowSha": lambda d: d["run"].__setitem__("workflowSha", 1),
++            "bindingSha256": lambda d: d.__setitem__("bindingSha256", 1),
++            "version": lambda d: d.__setitem__("version", 1),
++            "stage": lambda d: d.__setitem__("stage", 1),
++            "stage extra field": lambda d: d["stage"].__setitem__("extra", 1),
++            "stage.identity": lambda d: d["stage"].__setitem__("identity", 1),
++            "runtime": lambda d: d.__setitem__("runtime", 1),
++            "runtime.ref": lambda d: d["runtime"].__setitem__("ref", 1),
++            "runtime.commit": lambda d: d["runtime"].__setitem__("commit", 1),
++            "sdk": lambda d: d.__setitem__("sdk", 1),
++            "sdk.ref": lambda d: d["sdk"].__setitem__("ref", 1),
++            "sdk.commit": lambda d: d["sdk"].__setitem__("commit", 1),
++            "git": lambda d: d.__setitem__("git", 1),
++            "git.version": lambda d: d["git"].__setitem__("version", 1),
++            "git.archiveSha256": lambda d: d["git"].__setitem__("archiveSha256", 1),
++            "nodeVersion": lambda d: d.__setitem__("nodeVersion", 1),
++            "flatpakSha256": lambda d: d.__setitem__("flatpakSha256", 1),
++            "subject": lambda d: d.__setitem__("subject", 1),
++            "bundleSha256": lambda d: d.__setitem__("bundleSha256", "none"),
++            "checks": lambda d: d.__setitem__("checks", "PASS"),
++            "checks missing key": lambda d: d["checks"].pop(
++                "agentSmokeInRuntime"),
++            "checks extra key": lambda d: d["checks"].__setitem__("extra", "PASS"),
++            "checks value type": lambda d: d["checks"].__setitem__(
++                "nodeRunsInRuntime", 1),
++            "checks value wrong": lambda d: d["checks"].__setitem__(
++                "nodeRunsInRuntime", "NOT_RUN"),
++        }
++        for label, collection in (("true", true_cases), ("float", float_cases),
++                                  ("string", string_cases), ("other", other_cases)):
++            for field, mutate in collection.items():
++                with self.subTest(case=label, field=field):
++                    doc = json.loads(json.dumps(base))
++                    mutate(doc)
++                    payload = (
++                        json.dumps(doc, sort_keys=True, separators=(",", ":"))
++                        + "\n").encode()
++                    with self.refusal():
++                        module._validate_runtime_record(
++                            payload, context=context, lane_input=lane,
++                            staged=staged, git_tree=git_tree,
++                            tools_lock=self.tools_lock)
++
+     def test_prepare_runtime_requires_matching_linux_pins_and_unaltered_tree(self):
+         if not JAMMY_READY:
+             real_tools.missing("requires the measured Jammy tar and gzip")
+         self.make_linux_inputs()
+         # Wrong Linux pin source/member/stage is refused before staging.
+         for label, mutate in (
+                 ("source", lambda pins: pins["source"].__setitem__(
+                     "tree", "0" * 40)),
+                 ("member", lambda pins: pins["members"].__setitem__(
+                     "approval-tar.zip", sha(b"other"))),
+@@ -638,20 +747,49 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
+             self.assertEqual(code, 1)
+             output = stdout.getvalue() + stderr.getvalue()
+             self.assertNotIn(SENTINEL, output)
+             self.assertNotIn(str(self.directory), output)
+             expected = (module.REFUSED_MESSAGE
+                         if isinstance(error, package_inputs.Refused)
+                         else module.FAILED_MESSAGE)
+             self.assertEqual(stdout.getvalue(), "")
+             self.assertEqual(stderr.getvalue().strip(), expected)
+ 
++    def test_cli_argument_errors_print_only_fixed_category(self):
++        env = self.make_env("msi")[0]
++        env = dict(env)
++        env[module.TOKEN_ENV] = "fixture-read-token"
++        cases = (
++            ["invalid-" + SENTINEL],
++            ["invalid-" + SENTINEL, "assemble"],
++            ["assemble", "extra-" + SENTINEL],
++            ["assemble", "pins", "--" + SENTINEL],
++            ["--" + SENTINEL],
++            ["-h"],
++            ["--help"],
++            [],
++        )
++        for argv in cases:
++            with self.subTest(argv=argv):
++                stdout, stderr = io.StringIO(), io.StringIO()
++                with redirect_stdout(stdout), redirect_stderr(stderr):
++                    code = module.main(argv, environ=env)
++                self.assertEqual(code, 1)
++                self.assertEqual(stdout.getvalue(), "")
++                self.assertEqual(stderr.getvalue().strip(),
++                                 module.REFUSED_MESSAGE)
++                output = stdout.getvalue() + stderr.getvalue()
++                self.assertNotIn(SENTINEL, output)
++                self.assertNotIn("usage", output.lower())
++                self.assertNotIn("fixture-read-token", output)
++                self.assertNotIn(str(self.directory), output)
++
+     def test_runtime_from_environment_refuses_a_token(self):
+         env = self.make_env("msi")[0]
+         env[module.TOKEN_ENV] = "fixture-read-token"
+         with self.refusal():
+             module.runtime_from_environment(env)
+ 
+ 
+ class HostProvisionTests(FlatpakWorkflowFixture):
+     def healthy_state(self):
+         lock = self.tools_lock
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 3455b82b..eb7cac43 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -1059,20 +1059,52 @@ class CliRefusalTests(PackageInputsWorkflowFixture):
+             self.assertNotIn(SENTINEL, output)
+             self.assertNotIn(str(self.directory), output)
+             self.assertNotIn("candidate/desktop", output)
+             expected = (module.REFUSED_MESSAGE
+                         if isinstance(error, package_inputs.Refused)
+                         else module.FAILED_MESSAGE)
+             self.assertEqual(stdout.getvalue(), "")
+             self.assertEqual(stderr.getvalue().strip(), expected)
+ 
+ 
++class CliArgumentTests(PackageInputsWorkflowFixture):
++    def test_argument_errors_print_only_fixed_category_without_echo(self):
++        env, _, _ = self.make_env("msi")
++        env = dict(env)
++        env[module.TOKEN_ENV] = "fixture-read-token"
++        cases = (
++            ["invalid-" + SENTINEL],
++            ["invalid-" + SENTINEL, "pins"],
++            ["assemble", "extra-" + SENTINEL],
++            ["pins", "extra-" + SENTINEL],
++            ["assemble", "--" + SENTINEL],
++            ["--" + SENTINEL],
++            ["-h"],
++            ["--help"],
++            [],
++        )
++        for argv in cases:
++            with self.subTest(argv=argv):
++                stdout, stderr = io.StringIO(), io.StringIO()
++                with redirect_stdout(stdout), redirect_stderr(stderr):
++                    code = module.main(argv, environ=env)
++                self.assertEqual(code, 1)
++                self.assertEqual(stdout.getvalue(), "")
++                self.assertEqual(stderr.getvalue().strip(),
++                                 module.REFUSED_MESSAGE)
++                output = stdout.getvalue() + stderr.getvalue()
++                self.assertNotIn(SENTINEL, output)
++                self.assertNotIn("usage", output.lower())
++                self.assertNotIn("fixture-read-token", output)
++                self.assertNotIn(str(self.directory), output)
++
++
+ class EmitContextTests(PackageInputsWorkflowFixture):
+     def test_main_passes_the_token_separately_from_child_environment(self):
+         env, _, _ = self.make_env("msi")
+         env["INTCAD_PACKAGE_INPUTS_TOKEN"] = "fixture-read-token"
+         seen = {}
+ 
+         def fake(environ, token=None):
+             seen["environ"] = environ
+             seen["token"] = token
+ 

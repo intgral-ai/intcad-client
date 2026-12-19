@@ -1,0 +1,719 @@
+diff --git a/desktop/crates/project/src/work_items/check.rs b/desktop/crates/project/src/work_items/check.rs
+index 2556808..57e1866 100644
+--- a/desktop/crates/project/src/work_items/check.rs
++++ b/desktop/crates/project/src/work_items/check.rs
+@@ -408,9 +408,16 @@ pub fn verify_volume(
+ 
+ /// The shared read-only verification behind `verify_volume`, for a caller that
+ /// already holds an exact-local, bounded Git handle. It never writes.
++///
++/// `item`, `event_id` and `requirement` must already be safe path IDs. The
++/// public `verify_volume` validates them; the result reader validates the
++/// activity path and the recorded requirement before calling this helper.
+ pub(super) fn verify_volume_at(
+     git: &Git, current: &str, evidence: &str, item: &str, event_id: &str, requirement: &str,
+ ) -> Result<VolumeVerification, CheckError> {
++    debug_assert!(format::safe_id(item).is_ok());
++    debug_assert!(format::safe_id(event_id).is_ok());
++    debug_assert!(format::safe_id(requirement).is_ok());
+     let current = exact_commit(git, current)?;
+     let evidence = exact_commit(git, evidence)?;
+     let path = format::Item::event_path(item, event_id);
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index fb816a1..78805d7 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -1219,6 +1219,7 @@ impl Panel {
+         let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context && view.comparison.is_none()) else {
+             return false;
+         };
++        self.delivery_results.clear();
+         let (Some(store), Some(item)) = (&self.store, self.discovered.iter().find(|item| item.id == id)) else {
+             return false;
+         };
+@@ -1291,6 +1292,7 @@ impl Panel {
+         self.delivery_snapshot.clear();
+         self.delivery_result.clear();
+         self.clear_delivery_change();
++        self.delivery_results.clear();
+         true
+     }
+ 
+@@ -1298,6 +1300,7 @@ impl Panel {
+         self.delivery_snapshot.clear();
+         self.delivery_result.clear();
+         self.clear_delivery_change();
++        self.delivery_results.clear();
+         self.store = None;
+         self.discovered.clear();
+         let Some(root) = self.root.as_deref().filter(|root| root.join(".git").exists()) else {
+@@ -1482,6 +1485,38 @@ mod tests {
+         assert_eq!(panel.delivery_results[0].commit, "c");
+     }
+ 
++    #[test]
++    fn panel_delivery_result_fix_clears_pins_on_read_and_close() {
++        let mut panel = Panel::default();
++        let request = delivery_change::Request {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), tip: "tip".into(), commit: "receipt".into(),
++            receipt_path: "path".into(), receipt_parent: "parent".into(), receipt_undone: false,
++            actor: "actor".into(), operation: DeliveryChange::Undo,
++        };
++        let recorded = DeliveryChangeOutcome::Recorded {
++            target: "refs/heads/main".into(), commit: "c".into(),
++        };
++        panel.record_delivery_outcome(&request, &recorded);
++        assert_eq!(panel.delivery_results.len(), 1);
++        panel.read(None);
++        assert!(panel.delivery_results.is_empty(), "read/refresh must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        panel.snapshot = Some(Snapshot {
++            context: "1".into(), items: Vec::new(), detail: None, error: None, create_base: None,
++            definition_admission_error: None, definition_receipt: None, comment: None,
++            comparison: None, comparison_error: None, history: None,
++        });
++        assert!(panel.close("1"));
++        assert!(panel.delivery_results.is_empty(), "close must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        assert!(!panel.open("1", "missing"), "the fixture has no store for a successful open");
++        assert!(panel.delivery_results.is_empty(), "open must drop retained pins");
++        panel.record_delivery_outcome(&request, &recorded);
++        assert!(panel.refresh("1"));
++        assert!(panel.delivery_results.is_empty(), "refresh must drop retained pins");
++    }
++
+     #[test]
+     fn panel_delivery_result_retention_is_bounded_and_keeps_the_last_per_key() {
+         let mut panel = Panel::default();
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 9fb5467..d007694 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -939,39 +939,92 @@ fn read_closure(
+     }))
+ }
+ 
++/// Resolve the exact addition commit that proves a recorded goal closure and
++/// whose bytes are still present at `result`. A closure can be deleted and
++/// re-added by a revert of the undo, so inspect the bounded set of addition
++/// commits newest first. Only a commit whose tree carries the result's exact
++/// closure and check bytes and whose single parent lacks the closure path is
++/// eligible; the closure must then verify at its recorded candidate.
++pub(super) fn verified_closure_commit(
++    git: &Git, result: &str, item: &str, path: &str, event: &Event,
++) -> Result<Option<String>, CheckError> {
++    let Some(result_entry) = git.tree_entry(result, path)? else { return Ok(None) };
++    let output = git.output(&[
++        "log", "--full-history", "--topo-order", "--diff-filter=A", "--max-count=8",
++        "--format=%H", result, "--", path,
++    ])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(invalid("could not read the exact goal closure history").into());
++    }
++    let text = std::str::from_utf8(&output.stdout)
++        .map_err(|_| CheckError::Format("invalid goal closure history output".into()))?;
++    let check_path = event.extra.get("review").cloned()
++        .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
++        .filter(|review| format::safe_id(&review.check).is_ok())
++        .map(|review| Item::event_path(item, &review.check));
++    for commit in text.lines() {
++        if commit.len() != result.len() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
++            continue;
++        }
++        if git.tree_entry(commit, path)? != Some(result_entry.clone()) {
++            continue;
++        }
++        let parents = git.parents(commit)?;
++        let [parent] = parents.as_slice() else { continue };
++        if git.tree_entry(parent, path)?.is_some() {
++            continue;
++        }
++        if let Some(check_path) = &check_path
++            && git.tree_entry(commit, check_path)? != git.tree_entry(result, check_path)?
++        {
++            continue;
++        }
++        match read_closure(git, result, item, commit, path, event.clone()) {
++            Ok(Some(_)) => return Ok(Some(commit.to_owned())),
++            Ok(None) => continue,
++            Err(CheckError::Format(_) | CheckError::Missing(_)) => continue,
++            Err(error) => return Err(error),
++        }
++    }
++    Ok(None)
++}
++
+ /// Recompute a recorded goal closure against another exact local tree. The
+-/// closure first has to prove itself at its recorded candidate; applicability
+-/// at the inspected commit then follows the same rule as `verify_volume`.
+-pub(super) fn verify_closure_at(
++/// bool says whether the closure proved itself at its recorded candidate; it is
++/// true even when the result no longer satisfies the recorded inputs. Only a
++/// verified closure may own its measurement event in the result evidence list.
++pub(super) fn verify_closure_claim_at(
+     git: &Git, current: &str, item: &str, commit: &str, path: &str, event: Event,
+-) -> Result<check::VolumeVerification, CheckError> {
++) -> Result<(bool, check::VolumeVerification), CheckError> {
+     let Some(closure) = read_closure(git, current, item, commit, path, event)? else {
+-        return Ok(check::VolumeVerification::ReportedUnverified {
++        return Ok((false, check::VolumeVerification::ReportedUnverified {
+             reasons: vec!["the goal closure does not match its recorded candidate and measurement".into()],
+-        });
++        }));
+     };
+     let (fresh, _) = match measure(git, current, item) {
+         Ok(fresh) => fresh,
+         Err(CheckError::Format(reason) | CheckError::Missing(reason)) => {
+-            return Ok(check::VolumeVerification::Stale { reasons: vec![reason] });
++            return Ok((true, check::VolumeVerification::Stale { reasons: vec![reason] }));
+         }
+         Err(error) => return Err(error),
+     };
+     let reasons = check::stale_reasons(&closure.check.inputs, &fresh.inputs);
+     if !reasons.is_empty() {
+-        return Ok(check::VolumeVerification::Stale { reasons });
++        return Ok((true, check::VolumeVerification::Stale { reasons }));
+     }
+     if closure.check.result != fresh.result
+         || closure.check.measured != fresh.measured
+         || closure.check.uncovered != fresh.uncovered
+     {
+-        return Ok(check::VolumeVerification::ReportedUnverified {
++        return Ok((true, check::VolumeVerification::ReportedUnverified {
+             reasons: vec!["the recorded closure result does not match the local Engine recomputation".into()],
+-        });
++        }));
+     }
+-    Ok(check::VolumeVerification::LocallyRecomputed { check: fresh })
++    Ok((true, check::VolumeVerification::LocallyRecomputed { check: fresh }))
+ }
+ 
++
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1023,7 +1076,7 @@ mod tests {
+         let closure = git.commit_object(&tree, &[tip.clone()], "closure").unwrap();
+         assert!(read_closure(&git, &closure, "goal", &closure, &closure_path, decision.clone())
+             .unwrap().is_some());
+-        let current = verify_closure_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap();
++        let current = verify_closure_claim_at(&git, &tip, "goal", &closure, &closure_path, decision.clone()).unwrap().1;
+         assert!(matches!(current, check::VolumeVerification::LocallyRecomputed { check }
+             if check.result == CheckResult::Pass && check.measured == Some(8.0)));
+         let mut changed = solidcraft_engine::Session::default();
+@@ -1032,7 +1085,7 @@ mod tests {
+             ("Bracket.sc".into(), Some(solidcraft_io::write_design(&changed.doc))),
+         ]).unwrap();
+         let changed = git.commit_object(&tree, &[tip], "changed model").unwrap();
+-        let stale = verify_closure_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap();
++        let stale = verify_closure_claim_at(&git, &changed, "goal", &closure, &closure_path, decision).unwrap().1;
+         assert!(matches!(stale, check::VolumeVerification::Stale { reasons }
+             if reasons.iter().any(|reason| reason.contains("blobs"))));
+         std::fs::remove_dir_all(root).unwrap();
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index d031ef9..eb78261 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -1,6 +1,6 @@
+ //! Immutable delivery snapshots. Jobs have no live document or publication authority.
+ 
+-use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}};
++use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::{Arc, Weak}, time::{Duration, Instant}};
+ 
+ use serde::Serialize;
+ use solidcraft_engine::render::{Camera, Scene};
+@@ -13,6 +13,11 @@ const MAX_MODELS: usize = 64;
+ const MAX_NOTICES: usize = 64;
+ const MAX_ACTIVITY: usize = 128;
+ const MAX_RESULT_EVIDENCE: usize = 32;
++// Each evidence row gets its own fresh read budget so the declared evidence
++// bound is reachable. Exhausting that row budget is reported for that row, not
++// for the whole result view.
++const EVIDENCE_ROW_COMMANDS: usize = 256;
++const EVIDENCE_ROW_SECONDS: u64 = 5;
+ const MAX_RECORD_BYTES: u64 = 128 * 1024;
+ const MAX_RECORD_TOTAL: usize = 1024 * 1024;
+ // The existing bounded exact-object reader has a 1 MiB per-command output cap.
+@@ -537,30 +542,69 @@ fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
+     check::VolumeVerification::ReportedUnverified { reasons: vec![reason.into()] }
+ }
+ 
++/// Each evidence row gets a fresh bounded read budget. A row that exhausts it
++/// becomes reported_unverified for that row; the inventory and header keep
++/// their strict whole-view limits.
++fn evidence_row_git(git: &Git) -> Git {
++    git.bounded_reads(
++        Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS),
++        EVIDENCE_ROW_COMMANDS,
++    )
++}
++
++fn evidence_row(
++    row: &DeliverySnapshotActivity, candidate: Option<String>, requirement: Option<String>,
++    applicability: check::VolumeVerification,
++) -> DeliveryResultEvidence {
++    DeliveryResultEvidence {
++        path: row.path.clone(), kind: row.event.kind.clone(), actor: row.event.actor.clone(),
++        actor_provenance: "reported_unverified",
++        candidate, requirement, applicability,
++    }
++}
++
++fn claimed_check(event: &Event) -> Option<String> {
++    let review: check::Review = serde_json::from_value(event.extra.get("review")?.clone()).ok()?;
++    format::safe_id(&review.check).ok()?;
++    Some(review.check)
++}
++
+ /// Interpret only recorded portable volume checks and goal closures. Other
+ /// activity is displayed by the shared inventory and never scored here.
+ fn result_evidence(
+     git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
+ ) -> Result<Vec<DeliveryResultEvidence>> {
+-    let claimed: BTreeSet<String> = activity.iter()
+-        .filter(|row| row.event.kind == "goal_closure")
+-        .filter_map(|row| {
+-            row.event.extra.get("review")?.get("check")?.as_str().map(str::to_owned)
+-        })
+-        .collect();
+-    let rows: Vec<_> = activity.iter().filter(|row| {
+-        row.event.kind == "goal_closure" || row.event.kind == "check_measurement"
++    let closures: Vec<_> = activity.iter().filter(|row| row.event.kind == "goal_closure").collect();
++    if closures.len() > MAX_RESULT_EVIDENCE {
++        return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
++    }
++    let mut closure_rows = BTreeMap::new();
++    let mut claimed = BTreeSet::new();
++    for row in closures {
++        let row_git = evidence_row_git(git);
++        let (evidence, verified) = goal_evidence(&row_git, request, row)?;
++        if verified && let Some(check_id) = claimed_check(&row.event) {
++            claimed.insert(check_id);
++        }
++        closure_rows.insert(row.path.clone(), evidence);
++    }
++    let checks = activity.iter().filter(|row| {
++        row.event.kind == "check_measurement"
+             && format::event_id(&row.path, &request.item).is_some_and(|id| !claimed.contains(&id))
+-    }).collect();
+-    if rows.len() > MAX_RESULT_EVIDENCE {
++    }).count();
++    if closure_rows.len() + checks > MAX_RESULT_EVIDENCE {
+         return Err(DeliverySnapshotError::limited("too many recorded evidence claims in the result tree"));
+     }
+-    let mut evidence = Vec::with_capacity(rows.len());
+-    for row in rows {
++    let mut evidence = Vec::with_capacity(closure_rows.len() + checks);
++    for row in activity {
+         if row.event.kind == "goal_closure" {
+-            evidence.push(goal_evidence(git, request, row)?);
+-        } else if let Some(event_id) = format::event_id(&row.path, &request.item) {
+-            evidence.push(measurement_evidence(git, request, row, &event_id)?);
++            evidence.push(closure_rows.remove(&row.path).expect("precomputed goal closure"));
++        } else if row.event.kind == "check_measurement"
++            && let Some(event_id) = format::event_id(&row.path, &request.item)
++            && !claimed.contains(&event_id)
++        {
++            let row_git = evidence_row_git(git);
++            evidence.push(measurement_evidence(&row_git, request, row, &event_id)?);
+         }
+     }
+     Ok(evidence)
+@@ -574,40 +618,60 @@ fn measurement_evidence(
+         .and_then(|value| serde_json::from_value::<check::Check>(value).ok());
+     let requirement = check.as_ref().and_then(|check| {
+         let [pin] = check.inputs.requirements.as_slice() else { return None };
+-        Some(pin.id.clone())
++        format::safe_id(&pin.id).ok().map(|_| pin.id.clone())
+     });
+-    let applicability = match requirement.clone() {
+-        None => unverified("the recorded measurement does not identify exactly one volume requirement"),
+-        Some(requirement) => match git.ref_target(&format!("refs/intcad/checks/{event_id}"))? {
+-            None => unverified("no local evidence commit is retained for this measurement"),
+-            Some(evidence) => {
+-                let result_blob = git.tree_entry(&request.commit, &row.path)?;
+-                let evidence_blob = git.tree_entry(&evidence, &row.path)?;
+-                if result_blob.is_none() || result_blob != evidence_blob {
+-                    unverified("the activity record differs from its local measurement evidence")
+-                } else {
+-                    match check::verify_volume_at(git, &request.commit, &evidence, &request.item, event_id, &requirement) {
+-                        Ok(verification) => verification,
+-                        Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => unverified(reason),
+-                        Err(check::CheckError::Git(GitError::ReadLimited)) => {
+-                            unverified("the recorded measurement exceeds the local read budget")
+-                        }
+-                        Err(error) => return Err(result_check_error(error)),
+-                    }
+-                }
++    let Some(requirement) = requirement else {
++        return Ok(evidence_row(
++            row, candidate, None,
++            unverified("the recorded measurement does not identify exactly one volume requirement"),
++        ));
++    };
++    let evidence = match git.ref_target(&format!("refs/intcad/checks/{event_id}")) {
++        Ok(Some(evidence)) => evidence,
++        Ok(None) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("no local evidence commit is retained for this measurement"),
++        )),
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let result_blob = match git.tree_entry(&request.commit, &row.path) {
++        Ok(blob) => blob,
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let evidence_blob = match git.tree_entry(&evidence, &row.path) {
++        Ok(blob) => blob,
++        Err(GitError::ReadLimited) => return Ok(evidence_row(
++            row, candidate, Some(requirement),
++            unverified("this measurement exceeded its row read budget"),
++        )),
++        Err(error) => return Err(error.into()),
++    };
++    let applicability = if result_blob.is_none() || result_blob != evidence_blob {
++        unverified("the activity record differs from its local measurement evidence")
++    } else {
++        match check::verify_volume_at(git, &request.commit, &evidence, &request.item, event_id, &requirement) {
++            Ok(verification) => verification,
++            Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => unverified(reason),
++            Err(check::CheckError::Git(GitError::ReadLimited)) => {
++                unverified("this measurement exceeded its row read budget")
+             }
+-        },
++            Err(error) => return Err(result_check_error(error)),
++        }
+     };
+-    Ok(DeliveryResultEvidence {
+-        path: row.path.clone(), kind: row.event.kind.clone(), actor: row.event.actor.clone(),
+-        actor_provenance: "reported_unverified",
+-        candidate, requirement, applicability,
+-    })
++    Ok(evidence_row(row, candidate, Some(requirement), applicability))
+ }
+ 
+ fn goal_evidence(
+     git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity,
+-) -> Result<DeliveryResultEvidence> {
++) -> Result<(DeliveryResultEvidence, bool)> {
+     let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
+     let requirement = row.event.extra.get("review").cloned()
+         .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
+@@ -616,42 +680,38 @@ fn goal_evidence(
+             let [pin] = inputs.requirements.as_slice() else { return None };
+             Some(pin.id.clone())
+         });
+-    let applicability = match closure_commit(git, &request.commit, &row.path)? {
+-        None => unverified("the goal closure does not have one exact local evidence commit"),
+-        Some(commit) => match panel_goal::verify_closure_at(
+-            git, &request.commit, &request.item, &commit, &row.path, row.event.clone(),
+-        ) {
+-            Ok(verification) => verification,
+-            Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => unverified(reason),
+-            Err(check::CheckError::Git(GitError::ReadLimited)) => {
+-                unverified("the recorded goal closure exceeds the local read budget")
+-            }
+-            Err(error) => return Err(result_check_error(error)),
+-        },
++    let commit = match panel_goal::verified_closure_commit(
++        git, &request.commit, &request.item, &row.path, &row.event,
++    ) {
++        Ok(commit) => commit,
++        Err(check::CheckError::Git(GitError::ReadLimited)) => {
++            return Ok((evidence_row(
++                row, candidate, requirement,
++                unverified("this goal closure exceeded its row read budget"),
++            ), false));
++        }
++        Err(error) => return Err(result_check_error(error)),
+     };
+-    Ok(DeliveryResultEvidence {
+-        path: row.path.clone(), kind: row.event.kind.clone(), actor: row.event.actor.clone(),
+-        actor_provenance: "reported_unverified",
+-        candidate, requirement, applicability,
+-    })
+-}
+-
+-fn closure_commit(git: &Git, result: &str, path: &str) -> Result<Option<String>> {
+-    let output = git.output(&[
+-        "log", "--full-history", "--topo-order", "--diff-filter=A", "--max-count=2",
+-        "--format=%H", result, "--", path,
+-    ])?;
+-    if !output.status.success() || !output.stderr.is_empty() {
+-        return Err(DeliverySnapshotError::incomplete("could not read the exact goal closure history"));
+-    }
+-    let text = std::str::from_utf8(&output.stdout)
+-        .map_err(|_| DeliverySnapshotError::incomplete("invalid goal closure history output"))?;
+-    let rows: Vec<_> = text.lines().collect();
+-    match rows.as_slice() {
+-        [commit] if commit.len() == result.len() && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+-            Ok(Some((*commit).to_owned()))
++    let Some(commit) = commit else {
++        return Ok((evidence_row(
++            row, candidate, requirement,
++            unverified("the goal closure does not have an exact verified addition commit"),
++        ), false));
++    };
++    match panel_goal::verify_closure_claim_at(
++        git, &request.commit, &request.item, &commit, &row.path, row.event.clone(),
++    ) {
++        Ok((verified, applicability)) => {
++            Ok((evidence_row(row, candidate, requirement, applicability), verified))
+         }
+-        _ => Ok(None),
++        Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => {
++            Ok((evidence_row(row, candidate, requirement, unverified(reason)), false))
++        }
++        Err(check::CheckError::Git(GitError::ReadLimited)) => Ok((evidence_row(
++            row, candidate, requirement,
++            unverified("this goal closure exceeded its row read budget"),
++        ), false)),
++        Err(error) => Err(result_check_error(error)),
+     }
+ }
+ 
+@@ -727,3 +787,29 @@ fn model_geometry_at(
+         panel_preview::PreviewError::Unsupported(error) => DeliverySnapshotError::unsupported(error),
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn panel_delivery_result_fix_requires_the_reviewed_parent() {
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let parent = git.resolve("HEAD").unwrap();
++        let tree = git.tree_from(Some(&parent), &[("x".into(), Some(b"x".to_vec()))]).unwrap();
++        let child = git.commit_object(&tree, &[parent], "child").unwrap();
++        let request = DeliveryResultRequest {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
++            parent: child.clone(), commit: child,
++        };
++        let error = match result_inventory(&git.bounded_history(false), &request) {
++            Ok(_) => panic!("a result must have the reviewed tip as its parent"),
++            Err(error) => error,
++        };
++        assert!(matches!(error, DeliverySnapshotError::Incomplete { error }
++            if error.contains("single-parent")));
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 24ca85f..886a668 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -2421,6 +2421,200 @@ fn panel_delivery_result_requires_a_recorded_outcome_and_stays_bounded() {
+         Err(intcad_project::work_items::panel::DeliverySnapshotError::Limited { .. })));
+ }
+ 
++#[test]
++fn panel_delivery_result_fix_reads_the_declared_evidence_bound() {
++    use intcad_project::work_items::{CheckResult, check,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_check(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n",
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let mut records = Vec::new();
++    for _ in 0..32 {
++        let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
++        let bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
++        records.push((run.event_path, Some(bytes)));
++    }
++    let tree = f.git.tree_from(Some(&f.tip), &records).unwrap();
++    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "32 recorded checks").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++    f.tip = tip;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert_eq!(result.evidence.len(), 32);
++    assert_eq!(result.evidence.iter().filter(|row| row.kind == "check_measurement").count(), 32);
++    for row in &result.evidence {
++        assert!(matches!(&row.applicability, check::VolumeVerification::LocallyRecomputed { check }
++            if check.result == CheckResult::Miss && check.measured == Some(27.0)), "{}", row.path);
++    }
++}
++
++#[test]
++fn panel_delivery_result_fix_forged_closure_does_not_hide_a_valid_check() {
++    use intcad_project::work_items::{Event, Item, check, format,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_check(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n",
++        vec![("Bracket.sc".into(), Some(delivered_box(3, false)))],
++    );
++    let run = check::measure_volume(&f.root, &f.tip, &f.item, CHECK_REQUIREMENT).unwrap();
++    let event_bytes = f.git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
++    let event_id = format::event_id(&run.event_path, &f.item).unwrap();
++    let inputs = run.check.inputs.clone();
++    let mut forged = Event::new("goal_closure", "mallory".into(), None);
++    forged.extra.insert("actor_provenance".into(), json!("reported_unverified"));
++    forged.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
++    forged.extra.insert("candidate".into(), json!(f.commit));
++    forged.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&f.commit).unwrap()));
++    forged.extra.insert("review".into(), json!(check::Review {
++        check: event_id,
++        decision: "closed".into(),
++        inputs: json!(inputs),
++    }));
++    let closure_path = Item::event_path(&f.item, "forged-closure");
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (run.event_path.clone(), Some(event_bytes)),
++        (closure_path, Some(format::event_bytes(&forged).unwrap())),
++    ]).unwrap();
++    let tip = f.git.commit_object(&tree, &[f.tip.clone()], "forged closure").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &tip]).unwrap();
++    f.tip = tip;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    let shown = serde_json::to_value(&result).unwrap();
++    let rows = shown["evidence"].as_array().unwrap();
++    assert_eq!(rows.len(), 2, "{shown}");
++    let check_row = rows.iter().find(|row| row["path"] == run.event_path).unwrap();
++    assert_eq!(check_row["kind"], "check_measurement");
++    assert_eq!(check_row["applicability"]["status"], "locally_recomputed");
++    let closure_row = rows.iter().find(|row| row["kind"] == "goal_closure").unwrap();
++    assert_eq!(closure_row["applicability"]["status"], "reported_unverified");
++}
++
++#[test]
++fn panel_delivery_result_fix_readded_goal_closure_stays_verifiable() {
++    use intcad_project::work_items::{Event, Item, Link, check, format,
++        panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion}};
++    let mut f = DeliveryChangeFixture::with_change(
++        CHANGE_FILE, &[], b"old\n", b"delivered\n", false, Vec::new(),
++    );
++    let mut goal = Item::new(f.item.clone(), "goal", "Read delivery history".into());
++    goal.links.push(Link {
++        rel: "requires".into(), id: CHECK_REQUIREMENT.into(), extra: Default::default(),
++    });
++    let mut rule = Item::new(CHECK_REQUIREMENT.into(), "requirement", "Volume limit".into());
++    rule.extra.insert("volume_limit".into(), json!({"path":"Bracket.sc","max_mm3":20.0}));
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (Item::path(&f.item), Some(format::item_bytes(&goal).unwrap())),
++        (Item::path(CHECK_REQUIREMENT), Some(format::item_bytes(&rule).unwrap())),
++        ("Bracket.sc".into(), Some(delivered_box(2, false))),
++    ]).unwrap();
++    let candidate = f.git.commit_object(&tree, &[f.tip.clone()], "goal candidate").unwrap();
++    let check = check::measure_volume(&f.root, &candidate, &f.item, CHECK_REQUIREMENT).unwrap().check;
++    let check_id = format::new_id();
++    let check_path = Item::event_path(&f.item, &check_id);
++    let closure_path = Item::event_path(&f.item, &format::new_id());
++    let inputs = check.inputs.clone();
++    let mut measurement = Event::new("check_measurement", "intcad.engine".into(), None);
++    measurement.extra.insert("candidate".into(), json!(candidate));
++    measurement.extra.insert("max_mm3".into(), json!(20.0));
++    measurement.extra.insert("check".into(), json!(check));
++    let mut decision = Event::new("goal_closure", "alice".into(), None);
++    decision.extra.insert("actor_provenance".into(), json!("reported_unverified"));
++    decision.extra.insert("goal_ref".into(), json!(format!("refs/heads/task/{}", f.item)));
++    decision.extra.insert("candidate".into(), json!(candidate));
++    decision.extra.insert("candidate_tree".into(), json!(f.git.commit_tree(&candidate).unwrap()));
++    decision.extra.insert("review".into(), json!(check::Review {
++        check: check_id,
++        decision: "closed".into(),
++        inputs: json!(inputs),
++    }));
++    let measurement_bytes = format::event_bytes(&measurement).unwrap();
++    let decision_bytes = format::event_bytes(&decision).unwrap();
++    let tree = f.git.tree_from(Some(&candidate), &[
++        (check_path.clone(), Some(measurement_bytes.clone())),
++        (closure_path.clone(), Some(decision_bytes.clone())),
++    ]).unwrap();
++    let closure = f.git.commit_object(&tree, &[candidate], "closure").unwrap();
++    let tree = f.git.tree_from(Some(&closure), &[
++        (check_path.clone(), None), (closure_path.clone(), None),
++    ]).unwrap();
++    let undone = f.git.commit_object(&tree, &[closure], "undo closure").unwrap();
++    let tree = f.git.tree_from(Some(&undone), &[
++        (check_path, Some(measurement_bytes)), (closure_path.clone(), Some(decision_bytes)),
++    ]).unwrap();
++    let readded = f.git.commit_object(&tree, &[undone], "restore closure").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &readded]).unwrap();
++    f.tip = readded;
++    f.reload();
++    let operation = DeliveryChange::Restore { version: DeliveryVersion::TargetParent, path: CHANGE_FILE.into() };
++    let view = f.preview(operation).unwrap();
++    let completion = f.confirm(&view.id, None, true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded restore") };
++    let result = completed_delivery_result(&mut f, &commit).unwrap();
++    assert_eq!(result.evidence.len(), 1,
++        "{}", result.evidence.iter().map(|row| row.path.as_str()).collect::<Vec<_>>().join(","));
++    let row = &result.evidence[0];
++    assert_eq!(row.path, closure_path);
++    assert_eq!(row.kind, "goal_closure");
++    let shown = serde_json::to_value(row).unwrap();
++    assert_eq!(shown["applicability"]["status"], "locally_recomputed", "{shown}");
++    assert_eq!(shown["applicability"]["check"]["result"], "pass");
++}
++
++#[test]
++fn panel_delivery_result_fix_opening_a_comparison_drops_a_pending_completion() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let task = format!("refs/heads/task/{}", f.item);
++    let task_tip = f.git.resolve(&task).unwrap();
++    let tree = f.git.tree_from(Some(&task_tip), &[
++        ("Contribution.txt".into(), Some(b"contribution\n".to_vec())),
++    ]).unwrap();
++    let source_tip = f.git.commit_object(&tree, &[task_tip], "contribution").unwrap();
++    let source = format!("refs/heads/work/{}/fixture", f.item);
++    f.git.text(&["update-ref", &source, &source_tip]).unwrap();
++    f.reload();
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    let context = f.panel.context();
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    let job = f.panel.begin_delivery_result(&context, &generation, &commit).unwrap();
++    f.panel.start_comparison(&f.host, &context, &source, &source_tip).unwrap();
++    assert!(f.panel.has_open_comparison());
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Stale)));
++}
++
++#[test]
++fn panel_delivery_result_fix_refuses_a_partial_clone() {
++    use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliverySnapshotError as Error};
++    let mut f = DeliveryChangeFixture::with_records(
++        "Delivered.sc", &[], &delivered_box(2, false), &delivered_box(3, false), Vec::new(),
++    );
++    let view = f.preview(DeliveryChange::Undo).unwrap();
++    let completion = f.confirm(&view.id, Some(1), true).unwrap().run();
++    let Outcome::Recorded { commit, .. } = f.panel.complete_delivery_change_confirmation(&f.host, completion)
++    else { panic!("expected a recorded undo") };
++    f.git.text(&["config", "remote.fixture.promisor", "true"]).unwrap();
++    let job = begin_delivery_result(&mut f, &commit);
++    assert!(matches!(f.panel.complete_delivery_result(job.run()), Err(Error::Incomplete { .. })));
++}
++
+ #[test]
+ fn panel_delivery_change_rejects_unverified_receipts_and_unsafe_restore_paths() {
+     use intcad_project::work_items::panel::{DeliveryChange, DeliveryChangeOutcome as Outcome, DeliveryVersion};

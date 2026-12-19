@@ -1,0 +1,5 @@
+### Task E1: Documentation and integration
+
+- [ ] Prepare `release-notes.md` and `distribution-record.md` beside this plan. Check for unsupported public claims and missing evidence. Update `docs/future/work-items.md` on a follow-up to Docs #69, including Git versions and the current versus intended default. Commit Markdown, then `candidate/publication-manifest.json` separately. Follow the README clean build; inspect generated pages and search records.
+- [ ] Build a local snapshot with the reviewed A–D changes and the three Work Items inputs. Check the source inventory, notice verification, attribution, Python contracts, `cargo test --locked -p solidcraft-ui-egui --test locale_ids`, and affected regressions. Do not reuse #106. Keep the `develop` to `main` simulation local.
+- [ ] Apply the design's joint acceptance matrix. Record current heads, evidence, failures, missing owner inputs, and any change since each test. Verify protected pins and expiry without dispatch. Obtain final independent review and scoped re-review of corrections. Retain private evidence and only remove safe, unused task resources.

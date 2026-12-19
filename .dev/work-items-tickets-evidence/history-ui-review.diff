@@ -1,0 +1,695 @@
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index f3afc59..e7a6180 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -32,6 +32,29 @@ struct WorkItemsPicture {
+     result: std::sync::mpsc::Receiver<Result<intcad_project::work_items::panel::ComparisonPicture, String>>,
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++enum HistoryCompletion {
++    Targets(intcad_project::work_items::panel::HistoryTargetsCompletion),
++    Scan(intcad_project::work_items::panel::HistoryCompletion),
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++impl HistoryCompletion {
++    fn apply(self, panel: &mut intcad_project::work_items::panel::Panel) {
++        match self {
++            Self::Targets(result) => { panel.complete_history_targets(result); }
++            Self::Scan(result) => { panel.complete_history(result); }
++        }
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++struct WorkItemsHistory {
++    thread: std::thread::JoinHandle<()>,
++    result: std::sync::mpsc::Receiver<HistoryCompletion>,
++    unavailable: HistoryCompletion,
++}
++
+ /// What the host keeps between frames for a Tickets view.
+ #[derive(Default)]
+ pub struct State {
+@@ -40,6 +63,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_picture: Option<WorkItemsPicture>,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_history: Option<WorkItemsHistory>,
++    #[cfg(not(target_arch = "wasm32"))]
+     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+     #[cfg(not(target_arch = "wasm32"))]
+     third_retained: Option<String>,
+@@ -206,6 +231,12 @@ pub fn root(app: &mut SolveApp) -> Option<PathBuf> {
+ fn observe_work_items(app: &mut SolveApp) {
+     let root = root(app);
+     app.tickets.work_items.observe(root.as_deref());
++    // A closed selection discards its completion, but not the occupied slot.
++    if app.tickets.work_items_history.as_ref().is_some_and(|worker| worker.thread.is_finished())
++        && let Some(worker) = app.tickets.work_items_history.take()
++    {
++        worker.result.try_recv().unwrap_or(worker.unavailable).apply(&mut app.tickets.work_items);
++    }
+     // The job owns only immutable Git pins. The current native context is
+     // checked after observing the live checkout and before displaying anything.
+     if let Some(picture) = &app.tickets.work_items_picture {
+@@ -220,15 +251,18 @@ fn observe_work_items(app: &mut SolveApp) {
+     }
+ }
+ 
+-/// Reap closed scratch editors even when Tickets is hidden. Switching the
+-/// checkout never imports or removes the old result.
++/// Reap Tickets workers and scratch editors even when Tickets is hidden.
++/// Switching the checkout never imports or removes an old editor result.
+ #[cfg(not(target_arch = "wasm32"))]
+-pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
++pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
+     use intcad_project::work_items::panel::ThirdEditorStatus;
+-    if app.tickets.third_editor.is_none() {
++    if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none() {
+         return;
+     }
+     observe_work_items(app);
++    if app.tickets.work_items_history.is_some() {
++        ctx.request_repaint_after(std::time::Duration::from_millis(100));
++    }
+     if let Some(editor) = &mut app.tickets.third_editor {
+         let current = app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison()));
+         if !current {
+@@ -242,6 +276,32 @@ pub fn poll_third_editor(app: &mut SolveApp, ctx: &egui::Context) {
+     }
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++fn start_work_items_history(state: &mut State, context: &str, item: &str, pin: Option<(&str, &str)>) -> Result<(), String> {
++    if state.work_items_history.is_some() || state.work_items.has_open_comparison() {
++        return Err("another Tickets inspection is already running".into());
++    }
++    let (send, result) = std::sync::mpsc::channel();
++    let builder = std::thread::Builder::new().name("work-item-history".into());
++    let (thread, unavailable) = match pin {
++        Some((target, tip)) => {
++            let job = state.work_items.begin_history(context, item, target, tip)?;
++            let unavailable = HistoryCompletion::Scan(job.request().clone().unavailable());
++            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Scan(job.run())); }), unavailable)
++        }
++        None => {
++            let job = state.work_items.begin_history_targets(context, item)?;
++            let unavailable = HistoryCompletion::Targets(job.request().clone().unavailable());
++            (builder.spawn(move || { let _ = send.send(HistoryCompletion::Targets(job.run())); }), unavailable)
++        }
++    };
++    match thread {
++        Ok(thread) => state.work_items_history = Some(WorkItemsHistory { thread, result, unavailable }),
++        Err(_) => unavailable.apply(&mut state.work_items),
++    }
++    Ok(())
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn begin_third_editor(app: &mut SolveApp, ctx: &egui::Context, context: &str, id: &str, path: &str, stage: u8) -> Result<(), String> {
+     use intcad_project::work_items::panel::ThirdEditorProcess;
+@@ -1169,6 +1229,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
++            "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1452,6 +1513,17 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     app.tickets.error = None;
+     app.tickets.refusal = None;
+     let done = match kind {
++        "ticket_work_items_history_targets" | "ticket_work_items_history_read" | "ticket_work_items_history_close" => {
++            let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
++            let context = field("context");
++            if kind == "ticket_work_items_history_close" {
++                app.tickets.work_items.close_history(context);
++                Ok(())
++            } else {
++                let pin = (kind == "ticket_work_items_history_read").then(|| (field("target"), field("tip")));
++                start_work_items_history(&mut app.tickets, context, field("item"), pin)
++            }
++        }
+         "ticket_work_items_delivery_open" | "ticket_work_items_delivery_confirm" => {
+             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+             let context = field("context");
+@@ -2094,6 +2166,33 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsDeliveryNoChanges", "ui.work_items_delivery_no_changes"),
+         ("workItemsDeliveryModels", "ui.work_items_delivery_models"),
+         ("workItemsDeliveryValidated", "ui.work_items_delivery_validated"),
++        ("workItemsHistoryOpen", "ui.work_items_history_open"),
++        ("workItemsHistoryClose", "ui.work_items_history_close"),
++        ("workItemsHistoryScope", "ui.work_items_history_scope"),
++        ("workItemsHistoryBranch", "ui.work_items_history_branch"),
++        ("workItemsHistoryChoose", "ui.work_items_history_choose"),
++        ("workItemsHistoryReload", "ui.work_items_history_reload"),
++        ("workItemsHistoryInspect", "ui.work_items_history_inspect"),
++        ("workItemsHistoryTargetsPending", "ui.work_items_history_targets_pending"),
++        ("workItemsHistoryTargetsLimited", "ui.work_items_history_targets_limited"),
++        ("workItemsHistoryTargetsUnavailable", "ui.work_items_history_targets_unavailable"),
++        ("workItemsHistoryTargetsEmpty", "ui.work_items_history_targets_empty"),
++        ("workItemsHistoryPending", "ui.work_items_history_pending"),
++        ("workItemsHistoryStale", "ui.work_items_history_stale"),
++        ("workItemsHistoryLimited", "ui.work_items_history_limited"),
++        ("workItemsHistoryIncomplete", "ui.work_items_history_incomplete"),
++        ("workItemsHistoryEmpty", "ui.work_items_history_empty"),
++        ("workItemsHistoryCommit", "ui.work_items_history_commit"),
++        ("workItemsHistoryPath", "ui.work_items_history_path"),
++        ("workItemsHistoryActor", "ui.work_items_history_actor"),
++        ("workItemsHistoryTarget", "ui.work_items_history_target"),
++        ("workItemsHistorySource", "ui.work_items_history_source"),
++        ("workItemsHistoryCandidate", "ui.work_items_history_candidate"),
++        ("workItemsHistoryDecision", "ui.work_items_history_decision"),
++        ("workItemsHistoryPresent", "ui.work_items_history_present"),
++        ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
++        ("workItemsHistoryUndone", "ui.work_items_history_undone"),
++        ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
+         ("workItemsNoConflicts", "ui.work_items_no_conflicts"),
+         ("workItemsPreviewGeometry", "ui.work_items_preview_geometry"),
+         ("workItemsPreviewUnavailable", "ui.work_items_preview_unavailable"),
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index d24e155..31fc21f 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -507,6 +507,13 @@ export type TicketStringKey =
+   | 'workItemsDeliveryFrozen' | 'workItemsDeliveryScope' | 'workItemsDeliveryConfirm' | 'workItemsDeliveryRecorded'
+   | 'workItemsDeliveryBlocked' | 'workItemsDeliveryNoChanges'
+   | 'workItemsDeliveryModels' | 'workItemsDeliveryValidated'
++  | 'workItemsHistoryOpen' | 'workItemsHistoryClose' | 'workItemsHistoryScope'
++  | 'workItemsHistoryBranch' | 'workItemsHistoryChoose' | 'workItemsHistoryReload' | 'workItemsHistoryInspect'
++  | 'workItemsHistoryTargetsPending' | 'workItemsHistoryTargetsLimited' | 'workItemsHistoryTargetsUnavailable' | 'workItemsHistoryTargetsEmpty'
++  | 'workItemsHistoryPending' | 'workItemsHistoryStale' | 'workItemsHistoryLimited' | 'workItemsHistoryIncomplete' | 'workItemsHistoryEmpty'
++  | 'workItemsHistoryCommit' | 'workItemsHistoryPath' | 'workItemsHistoryActor' | 'workItemsHistoryTarget'
++  | 'workItemsHistorySource' | 'workItemsHistoryCandidate' | 'workItemsHistoryDecision'
++  | 'workItemsHistoryPresent' | 'workItemsHistoryAbsent' | 'workItemsHistoryUndone' | 'workItemsHistoryNotUndone'
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice';
+@@ -516,6 +523,27 @@ export type WorkItemsThirdEditor = 'running' | 'ready' | 'failed';
+ interface WorkItemLocation { reference: string; tip: string; error: string | null }
+ 
+ export interface WorkItemDefinitionPin { reference: string; tip: string }
++type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
++export type WorkItemsHistoryTargets =
++  | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
++  | ({ status: 'pending' } & WorkItemsHistoryRequest)
++  | { status: 'ready'; branches: WorkItemDefinitionPin[] };
++export interface WorkItemsHistoryReceipt {
++  commit: string;
++  path: string;
++  actor: string;
++  actorProvenance: 'reported_unverified';
++  target: string;
++  source: string;
++  candidate: string;
++  decision: string | null;
++  present: boolean;
++  undone: boolean;
++}
++export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: string } & (
++  | { status: 'pending' | 'stale' | 'limited' | 'incomplete' | 'empty' }
++  | { status: 'receipts'; receipts: WorkItemsHistoryReceipt[] }
++);
+ export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
+ interface WorkItemDefinitionText { title: string; description: string }
+ interface WorkItemPublication { item: string; reference: string; commit: string }
+@@ -537,6 +565,7 @@ export interface WorkItemsSnapshot {
+     locations: WorkItemLocation[];
+     contributions?: { reference: string; tip: string }[];
+     deliveryTargets?: { reference: string; tip: string }[];
++    historyTargets?: WorkItemsHistoryTargets;
+     error: string | null;
+   } | null;
+   error: string | null;
+@@ -545,6 +574,7 @@ export interface WorkItemsSnapshot {
+   definitionReceipt?: WorkItemDefinitionReceipt | null;
+   comparison?: WorkItemsComparison | null;
+   comparisonError?: string | null;
++  history?: WorkItemsHistory | null;
+   comment?: ({ request: string; item?: string } & (
+     | { status: 'recorded'; commit: string; needs_recovery: boolean }
+     | { status: 'stale' }
+@@ -576,21 +606,30 @@ export interface WorkItemsComparison {
+ 
+ interface WorkItemsReviewFile { path: string; mode: string; object: string | null; canPreview: boolean }
+ 
+-type WorkItemsPanelAction =
++type WorkItemsHistoryAsk =
++  | { type: 'ticket_work_items_history_targets'; context: string; item: string }
++  | { type: 'ticket_work_items_history_read'; context: string; item: string; target: string; tip: string };
++
++export type WorkItemsComparisonOpen =
++  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
++  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
++
++type WorkItemsPanelAction = (
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen
++  | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+-  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string; ask?: number }
++  | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+   | { type: 'ticket_work_items_create'; context: string; request: string; draft: WorkItemDefinitionText & { base: WorkItemDefinitionPin; kind: WorkItemDefinitionKind } }
+   | { type: 'ticket_work_items_edit'; context: string; request: string; draft: WorkItemDefinitionText & { item: string; target: WorkItemDefinitionPin } }
+   | { type: 'ticket_work_items_comment'; context: string; id: string; tip: string; request: string; text: string }
+-  | { type: 'ticket_work_items_compare'; context: string; source: string; tip: string }
+   | { type: 'ticket_work_items_compare_choose'; context: string; comparison: string; path: string; choice: 'current' | 'incoming' }
+   | { type: 'ticket_work_items_compare_preview'; context: string; comparison: string; path: string; stage: number }
+   | { type: 'ticket_work_items_compare_publish'; context: string; comparison: string; candidate: string }
+-  | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string }
+   | { type: 'ticket_work_items_delivery_confirm'; context: string; comparison: string; targetTip: string; tree: string }
+   | { type: 'ticket_work_items_third_open'; context: string; comparison: string; path: string; stage: number }
+   | { type: 'ticket_work_items_third_import' | 'ticket_work_items_third_cancel'; context: string; comparison: string }
+-  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string };
++  | { type: 'ticket_work_items_compare_prepare' | 'ticket_work_items_compare_cancel'; context: string; comparison: string }
++) & { ask?: number };
+ 
+ export interface TicketsState {
+   view: 'tickets';
+@@ -603,6 +642,7 @@ export interface TicketsState {
+   workItems?: WorkItemsSnapshot;
+   workItemsContext?: string;
+   workItemsCanComment?: boolean;
++  workItemsHistoryBusy?: boolean;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+@@ -708,7 +748,8 @@ let latest: TicketsState | null = null;
+ const ANSWER_WAIT_MS = 10_000;
+ 
+ /** Send a tickets view request with a number of its own; `then` hears once whether the host took it. */
+-export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
++export function ask(action: TicketAction | WorkItemsHistoryAsk | WorkItemsComparisonOpen
++  | Extract<WorkItemsPanelAction, { type: 'ticket_work_items_refresh' | 'ticket_work_items_close' }>, then?: (ok: boolean) => void) {
+   asked += 1;
+   const number = asked;
+   if (then) {
+@@ -718,6 +759,7 @@ export function ask(action: TicketAction | Extract<WorkItemsPanelAction, { type:
+     }, ANSWER_WAIT_MS);
+   }
+   post({ ...action, ask: number });
++  return number;
+ }
+ 
+ /** The tickets view's state as the host last pushed it. */
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index 99d7b2d..a79b500 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -114,6 +114,7 @@ export function Tickets({ state }: { state: TicketsState }) {
+   // Each state the host pushes answers the requests it was pushed for.
+   useEffect(() => hear(state), [state]);
+   if (state.workItems) return <WorkItemsView key={state.workItems.context} view={state.workItems} words={state.strings} canComment={state.workItemsCanComment === true}
++    historyBusy={state.workItemsHistoryBusy === true} answers={state.answered}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index 4386af1..f1170a4 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -1,18 +1,21 @@
+ import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+ import { useCallback, useEffect, useRef, useState } from 'react';
+-import { post } from '../host';
+-import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
++import { ask, post } from '../host';
++import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsSnapshot, WorkItemsThirdEditor } from '../host';
+ import { Badge } from '@/ds/components/Badge';
+ import { Button } from '@/ds/components/Button';
+ import { Notice } from '@/ds/components/Notice';
+ import { Textarea } from '@/ds/components/Textarea';
+ import { WorkItemsComparisonView } from './WorkItemsComparisonView';
++import { WorkItemsHistoryView } from './WorkItemsHistoryView';
+ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+-export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy, thirdRetained }: {
++export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
++  historyBusy: boolean;
++  answers: TicketsState['answered'];
+   thirdEditor?: WorkItemsThirdEditor | null; thirdBusy?: boolean; thirdRetained?: string | null;
+ }) {
+   const { context, detail, items } = view;
+@@ -33,6 +36,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   const [deliveryRef, setDeliveryRef] = useState('');
+   const deliveryTarget = detail?.deliveryTargets?.find(branch => branch.reference === deliveryRef);
+   const detailId = detail?.id ?? null;
++  const [historyItem, setHistoryItem] = useState<string | null>(null);
++  const historyButton = useRef<HTMLElement>(null);
++  const returnFromHistory = useRef(false);
++  const [comparisonPending, setComparisonPending] = useState(false);
++  const openComparison = (action: WorkItemsComparisonOpen) => {
++    if (comparisonPending) return;
++    setComparisonPending(true);
++    ask(action, () => setComparisonPending(false));
++  };
+   const [drafts, setDrafts] = useState<Map<string, string>>(() => new Map());
+   const [submitted, setSubmitted] = useState<{ id: string; request: string; text: string } | null>(null);
+   const [refreshing, setRefreshing] = useState(false);
+@@ -50,7 +62,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   }, [editor]);
+   const reply = submitted?.request === view.comment?.request ? view.comment : null;
+   const waiting = submitted !== null && !reply;
+-  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain';
++  const commentBlocksDefinition = waiting || refreshing || reply?.status === 'uncertain' || comparisonPending;
+   const openDefinition = (next: DefinitionEditor) => {
+     if (commentBlocksDefinition) return;
+     // The editor can reread the snapshot and retire a terminal comment reply.
+@@ -87,7 +99,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+     post({ type: 'ticket_work_items_refresh', context });
+   };
+   const submit = () => {
+-    if (!canComment || !detailId || !tip || waiting || refreshing
++    if (!canComment || !detailId || !tip || waiting || refreshing || comparisonPending
+       || reply?.status === 'stale' || reply?.status === 'uncertain' || !draft.trim()) return;
+     const request = `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+     setSubmitted({ id: detailId, request, text: draft });
+@@ -98,6 +110,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+     else if (previous.current) rows.current.get(previous.current)?.focus();
+     previous.current = detailId;
+   }, [detailId]);
++  const inHistory = historyItem !== null && detailId === historyItem && !view.comparison && !editor && !commentBlocksDefinition;
++  useEffect(() => {
++    if (!inHistory && historyItem !== null) setHistoryItem(null);
++    if (!inHistory && returnFromHistory.current) {
++      const trigger = historyButton.current;
++      (trigger && !trigger.matches(':disabled') ? trigger : heading.current)?.focus();
++      returnFromHistory.current = false;
++    }
++  }, [historyItem, inHistory]);
+   useEffect(() => {
+     if (view.comparison?.formalDelivery) returnToDelivery.current = true;
+     else if (view.comparison) returnToComparison.current = view.comparison.sourceRef;
+@@ -112,17 +133,23 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+   }, [view.comparison?.id]);
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
++  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++    onClose={() => {
++      returnFromHistory.current = true;
++      setHistoryItem(null);
++      post({ type: 'ticket_work_items_history_close', context });
++    }} />;
+   const error = view.error ?? detail?.error;
+   const links = detail?.definition?.links ?? [];
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+         {detail && !editor ? (
+-          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
++          <Button size="sm" variant="ghost" icon={<ChevronLeft />} disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); post({ type: 'ticket_work_items_close', context }); }}>
+             {words.workItemsTitle}
+           </Button>
+         ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
+-        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting} onClick={refresh}>
++        {!editor && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending} onClick={refresh}>
+           {words.workItemsRefresh}
+         </Button>}
+       </header>
+@@ -193,6 +220,8 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+             </h1>
+             <p className="break-all font-mono text-xs text-muted-foreground">{detail.definition?.key ? `${detail.definition.key} · ` : ''}{detail.id}</p>
+             {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
++            <Button ref={historyButton} size="sm" variant="ghost" disabled={historyBusy || commentBlocksDefinition}
++              onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
+             {canWrite && detail.editTarget && detail.definition && (
+               <Button ref={editDefinition} size="sm" variant="ghost" disabled={commentBlocksDefinition} onClick={() => {
+                 if (!detail.editTarget || !detail.definition) return;
+@@ -211,9 +240,9 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+                   ))}
+                 </select>
+                 {deliveryTarget && <p className="break-all font-mono text-xs text-muted-foreground">{deliveryTarget.tip}</p>}
+-                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || waiting || reply?.status === 'uncertain'}
++                <button ref={deliveryButton} type="button" disabled={!deliveryTarget || commentBlocksDefinition}
+                   className="rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus disabled:opacity-60"
+-                  onClick={() => deliveryTarget && post({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
++                  onClick={() => deliveryTarget && openComparison({ type: 'ticket_work_items_delivery_open', context, target: deliveryTarget.reference, targetTip: deliveryTarget.tip })}>
+                   {words.workItemsDeliveryOpen}
+                 </button>
+               </div>
+@@ -223,15 +252,15 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+                 <code className="min-w-0 flex-1 break-all text-xs">{branch.reference.replace(/^refs\/heads\//, '')}</code>
+                 <button type="button" className="shrink-0 rounded border border-border px-2 py-1 text-sm hover:bg-fill-subtle focus-visible:outline-2 focus-visible:outline-border-focus"
+                   ref={node => { if (node) compareButtons.current.set(branch.reference, node); else compareButtons.current.delete(branch.reference); }}
+-                  disabled={waiting || reply?.status === 'uncertain'}
+-                  onClick={() => post({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
++                  disabled={commentBlocksDefinition}
++                  onClick={() => openComparison({ type: 'ticket_work_items_compare', context, source: branch.reference, tip: branch.tip })}>
+                   {words.workItemsCompare}
+                 </button>
+               </div>
+             ))}
+             {links.length ? <ul className="space-y-1 text-sm">
+               {links.map((link, i) => <li key={`${link.rel}/${link.id}/${i}`} className="break-words">
+-                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain'} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
++                {link.rel}: {byId.has(link.id) ? <button type="button" className="underline" disabled={waiting || reply?.status === 'uncertain' || comparisonPending} onClick={() => { setSubmitted(null); open(link.id); }}>{byId.get(link.id)?.key ?? link.id}</button> : <code>{link.id}</code>}
+               </li>)}
+             </ul> : null}
+             <section className="space-y-2">
+@@ -261,7 +290,7 @@ export function WorkItemsView({ view, words, canComment, thirdEditor, thirdBusy,
+               {waiting && <p role="status" className="text-sm">{words.workItemsCommentRecording}</p>}
+               {reply?.status === 'stale' && <p role="alert" className="text-sm">{words.workItemsCommentStale}</p>}
+               {reply?.status === 'refused' && <Notice variant="destructive"><Notice.Message>{reply.error}</Notice.Message></Notice>}
+-              <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
++               <Button type="submit" size="sm" variant="primary" disabled={!canComment || !tip || waiting || refreshing || comparisonPending || !draft.trim() || reply?.status === 'stale' || reply?.status === 'uncertain'}>
+                 {words.workItemsSubmitComment}
+               </Button>
+             </form>}
+diff --git a/desktop/assets/locales/pending/work-items-history.json b/desktop/assets/locales/pending/work-items-history.json
+new file mode 100644
+index 0000000..2bcb713
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-history.json
+@@ -0,0 +1,60 @@
++{
++  "en": {
++    "ui.work_items_history_open": "Delivery history",
++    "ui.work_items_history_close": "Close history",
++    "ui.work_items_history_scope": "Read-only receipts for this Work Item at a chosen local branch tip. This does not switch branches or close any goals.",
++    "ui.work_items_history_branch": "Local branch",
++    "ui.work_items_history_choose": "Choose a local branch",
++    "ui.work_items_history_reload": "Reload local branches",
++    "ui.work_items_history_inspect": "Inspect pinned history",
++    "ui.work_items_history_targets_pending": "Reading local branches…",
++    "ui.work_items_history_targets_limited": "The branch read reached its limit. A complete list is unavailable.",
++    "ui.work_items_history_targets_unavailable": "Could not read local branches.",
++    "ui.work_items_history_targets_empty": "No local branches are available to inspect.",
++    "ui.work_items_history_pending": "Checking delivery receipts…",
++    "ui.work_items_history_stale": "The selected branch moved or disappeared. Reload local branches and choose a pin again.",
++    "ui.work_items_history_limited": "The history check reached its read limit. Results are not complete.",
++    "ui.work_items_history_incomplete": "The history check could not be completed.",
++    "ui.work_items_history_empty": "No verified delivery receipts at this branch tip.",
++    "ui.work_items_history_commit": "Receipt commit",
++    "ui.work_items_history_path": "Receipt path",
++    "ui.work_items_history_actor": "Recorded actor (unverified)",
++    "ui.work_items_history_target": "Previous target commit",
++    "ui.work_items_history_source": "Source commit",
++    "ui.work_items_history_candidate": "Candidate commit",
++    "ui.work_items_history_decision": "Decision",
++    "ui.work_items_history_present": "Original receipt bytes match at this tip",
++    "ui.work_items_history_absent": "Original receipt bytes are missing or changed at this tip",
++    "ui.work_items_history_undone": "Verified undo active",
++    "ui.work_items_history_not_undone": "No active verified undo"
++  },
++  "zh": {
++    "ui.work_items_history_open": "交付历史",
++    "ui.work_items_history_close": "关闭历史",
++    "ui.work_items_history_scope": "只读检查此工作项在所选本地分支顶端提交处的交付回执。此操作不会切换分支或关闭目标。",
++    "ui.work_items_history_branch": "本地分支",
++    "ui.work_items_history_choose": "选择本地分支",
++    "ui.work_items_history_reload": "重新读取本地分支",
++    "ui.work_items_history_inspect": "检查指定提交的交付历史",
++    "ui.work_items_history_targets_pending": "正在读取本地分支…",
++    "ui.work_items_history_targets_limited": "分支读取已达到限制，无法列出完整的分支。",
++    "ui.work_items_history_targets_unavailable": "无法读取本地分支。",
++    "ui.work_items_history_targets_empty": "没有可供检查的本地分支。",
++    "ui.work_items_history_pending": "正在检查交付回执…",
++    "ui.work_items_history_stale": "所选分支已更新或不存在。请重新读取本地分支并选择要检查的提交。",
++    "ui.work_items_history_limited": "历史检查已达到读取限制，结果不完整。",
++    "ui.work_items_history_incomplete": "无法完成历史检查。",
++    "ui.work_items_history_empty": "此分支的顶端提交处没有已验证的交付回执。",
++    "ui.work_items_history_commit": "回执提交",
++    "ui.work_items_history_path": "回执路径",
++    "ui.work_items_history_actor": "记录中的操作者（身份未验证）",
++    "ui.work_items_history_target": "交付前的目标提交",
++    "ui.work_items_history_source": "来源提交",
++    "ui.work_items_history_candidate": "候选提交",
++    "ui.work_items_history_decision": "决策",
++    "ui.work_items_history_present": "此顶端提交中的回执内容与原始回执相同",
++    "ui.work_items_history_absent": "此顶端提交中的原始回执缺失或内容已改变",
++    "ui.work_items_history_undone": "已验证的撤销当前有效",
++    "ui.work_items_history_not_undone": "当前没有有效的已验证撤销"
++  }
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+new file mode 100644
+index 0000000..17323eb
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -0,0 +1,148 @@
++import { ChevronLeft, RefreshCw } from 'lucide-react';
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { ask } from '../host';
++import type { TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
++
++type Words = TicketsState['strings'];
++type Picker = { status: 'starting'; request: number | null } | { status: 'accepted' | 'unavailable' };
++type Scan = { status: 'starting'; request: number; previous?: string }
++  | { status: 'accepted'; generation: string }
++  | { status: 'unavailable' };
++
++export function WorkItemsHistoryView({ view, item, busy, words, answers, onClose }: {
++  view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
++}) {
++  const { context } = view;
++  const heading = useRef<HTMLHeadingElement>(null);
++  const started = useRef(false);
++  const [picker, setPicker] = useState<Picker>({ status: 'starting', request: null });
++  const [selected, setSelected] = useState<WorkItemDefinitionPin | null>(null);
++  const [scan, setScan] = useState<Scan | null>(null);
++  const loadTargets = useCallback(() => {
++    setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
++    setSelected(null);
++    setScan(null);
++  }, [context, item]);
++  useEffect(() => {
++    heading.current?.focus();
++    if (!started.current) {
++      started.current = true;
++      loadTargets();
++    }
++  }, [loadTargets]);
++
++  const pickerSnapshot = view.detail?.id === item ? view.detail.historyTargets : null;
++  const result = view.history;
++  // Do not time out and unlock on missing IPC. The native worker owns its
++  // lifetime. A closed view can drop these request numbers without retrying.
++  useEffect(() => {
++    if (picker.status === 'starting' && picker.request !== null) {
++      const answer = answers?.find(answer => answer.ask === picker.request);
++      if (answer) setPicker({ status: answer.ok && pickerSnapshot && pickerSnapshot.status !== 'idle' ? 'accepted' : 'unavailable' });
++    } else if (picker.status === 'accepted' && pickerSnapshot?.status === 'idle') {
++      setPicker({ status: 'unavailable' });
++      setSelected(null);
++      setScan(null);
++    }
++  }, [answers, picker, pickerSnapshot]);
++  useEffect(() => {
++    if (scan?.status !== 'starting') return;
++    const answer = answers?.find(answer => answer.ask === scan.request);
++    if (!answer) return;
++    // Acknowledgement may already carry a terminal result. Bind to the
++    // generation in that snapshot, not just a ref/tip we may have read before.
++    setScan(answer.ok && result?.context === context && result.item === item && result.generation !== scan.previous
++      && result.target === selected?.reference && result.tip === selected.tip
++      ? { status: 'accepted', generation: result.generation } : { status: 'unavailable' });
++  }, [answers, context, item, result, scan, selected]);
++
++  const targets = picker.status === 'accepted' ? pickerSnapshot : null;
++  const branches = targets?.status === 'ready' ? targets.branches : null;
++  const pin = branches?.find(branch => branch.reference === selected?.reference && branch.tip === selected.tip);
++  const history = pin && scan?.status === 'accepted' && result?.generation === scan.generation
++    && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
++  const start = () => {
++    if (!pin || busy || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    setScan({ status: 'starting', previous: result?.generation,
++      request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
++  };
++  const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
++  const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
++  const locked = busy || pendingTargets || pendingScan;
++  const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
++    : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
++    : targets.status === 'limited' ? words.workItemsHistoryTargetsLimited
++    : targets.status === 'empty' ? words.workItemsHistoryTargetsEmpty : null;
++  const historyMessage = pendingScan ? words.workItemsHistoryPending
++    : scan?.status === 'unavailable' || history?.status === 'incomplete' ? words.workItemsHistoryIncomplete
++    : history?.status === 'stale' ? words.workItemsHistoryStale
++    : history?.status === 'limited' ? words.workItemsHistoryLimited
++    : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
++  return (
++    <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
++      <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
++        <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
++      </header>
++      <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-item-history">
++        <h1 id="work-item-history" ref={heading} tabIndex={-1} className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
++          {words.workItemsHistoryOpen}
++        </h1>
++        <p className="break-all font-mono text-xs text-muted-foreground">{item}</p>
++        <p className="text-sm text-muted-foreground">{words.workItemsHistoryScope}</p>
++        <div className="space-y-2 rounded-md border border-border p-3">
++          {branches && <>
++            <label htmlFor="work-item-history-branch" className="block text-xs font-medium">{words.workItemsHistoryBranch}</label>
++            <select id="work-item-history-branch" value={pin?.reference ?? ''} disabled={locked || history?.status === 'stale'}
++              className="w-full rounded border border-border bg-background px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-border-focus"
++              onChange={event => {
++                setSelected(branches.find(branch => branch.reference === event.target.value) ?? null);
++                setScan(null);
++              }}>
++              <option value="">{words.workItemsHistoryChoose}</option>
++              {branches.map(branch => <option value={branch.reference} key={branch.reference}>{branch.reference}</option>)}
++            </select>
++            {pin && <div className="break-all font-mono text-xs text-muted-foreground"><p>{pin.reference}</p><p>{pin.tip}</p></div>}
++          </>}
++          <div className="flex flex-wrap gap-2">
++            <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={locked} onClick={loadTargets}>{words.workItemsHistoryReload}</Button>
++            {branches && <Button size="sm" variant="ghost" disabled={!pin || locked || history?.status === 'stale'} onClick={start}>
++              {words.workItemsHistoryInspect}
++            </Button>}
++          </div>
++        </div>
++        <div role="status" className="text-sm">
++          {pickerMessage && <p>{pickerMessage}</p>}
++          {historyMessage && <p>{historyMessage}</p>}
++        </div>
++        {history?.status === 'receipts' && <ul className="space-y-2">
++          {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words} />)}
++        </ul>}
++      </section>
++    </div>
++  );
++}
++
++function Receipt({ receipt, words }: { receipt: WorkItemsHistoryReceipt; words: Words }) {
++  const fields = [
++    [words.workItemsHistoryCommit, receipt.commit],
++    [words.workItemsHistoryPath, receipt.path],
++    [words.workItemsHistoryActor, receipt.actor],
++    [words.workItemsHistoryTarget, receipt.target],
++    [words.workItemsHistorySource, receipt.source],
++    [words.workItemsHistoryCandidate, receipt.candidate],
++    ...(receipt.decision !== null ? [[words.workItemsHistoryDecision, receipt.decision]] : []),
++  ];
++  return (
++    <li className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs">
++      <dl className="space-y-2">
++        {fields.map(([label, value]) => <div key={label}>
++          <dt className="font-medium">{label}</dt>
++          <dd className="break-all font-mono text-muted-foreground">{value}</dd>
++        </div>)}
++      </dl>
++      <p>{receipt.present ? words.workItemsHistoryPresent : words.workItemsHistoryAbsent}</p>
++      <p>{receipt.undone ? words.workItemsHistoryUndone : words.workItemsHistoryNotUndone}</p>
++    </li>
++  );
++}
+diff --git a/desktop/apps/solidcraft/src/main.rs b/desktop/apps/solidcraft/src/main.rs
+index 1c1dae6..6a93a4d 100644
+--- a/desktop/apps/solidcraft/src/main.rs
++++ b/desktop/apps/solidcraft/src/main.rs
+@@ -221,7 +221,7 @@ fn changes_settings(event: &egui::Event) -> bool {
+ 
+ impl eframe::App for App {
+     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+-        solidcraft_ui_egui::tickets::poll_third_editor(&mut self.solve, ctx);
++        solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
+         // Explicit account actions run before any paint, network or controlled dispatch this
+         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
+         // old session's commit authority before the control queue is read below.

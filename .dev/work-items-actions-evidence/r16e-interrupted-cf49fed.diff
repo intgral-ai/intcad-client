@@ -1,0 +1,752 @@
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index e613406..fc04845 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -25,7 +25,8 @@
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+-    "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design."
++    "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
++    "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file."
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+@@ -53,6 +54,7 @@
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+-    "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。"
++    "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
++    "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。"
+   }
+ }
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 8e52e25..546dc5f 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1707,7 +1707,7 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
+     }
+     let entries = git.blocking_status()?;
+     let head = git.resolve("HEAD")?;
+-    let manifest_json = head_manifest_json_designs(git, &head);
++    let manifest_json = head_manifest_json_designs(git, &head)?;
+     let limit = solidcraft_io::limits::Kind::Design.limit();
+     let mut paths = std::collections::BTreeSet::new();
+     for entry in entries {
+@@ -1745,38 +1745,36 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
+ 
+ /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
+ /// never read here: what Record now offers is what the committed project declared.
+-fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
+-    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+-    // Check the object size before loading it. The manifest only decides which tracked JSON
+-    // designs Record now may list; an oversized one lists nothing.
+-    let spec = format!("{head}:.intcad/project.toml");
+-    let size = git.output(&["cat-file", "-s", &spec]).ok().filter(|output| output.status.success())
+-        .and_then(|output| String::from_utf8_lossy(&output.stdout).trim().parse::<u64>().ok());
+-    let Some(size) = size else {
+-        return std::collections::BTreeSet::new();
++fn head_manifest_json_designs(git: &Git, head: &str) -> Result<std::collections::BTreeSet<String>, GitError> {
++    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
++    const MANIFEST: &str = ".intcad/project.toml";
++    // `tree_entry` distinguishes an absent manifest (no JSON designs by declaration) from a
++    // failed read, which must stay a typed error rather than look like “none”.
++    let Some((_mode, _blob)) = git.tree_entry(head, MANIFEST)? else {
++        return Ok(std::collections::BTreeSet::new());
+     };
+-    if size > MAX_MANIFEST_BYTES {
++    let Some(bytes) = git.blob(head, MANIFEST)? else {
++        return Err(GitError::Repository(
++            "the committed project manifest could not be read".into(),
++        ));
++    };
++    if bytes.len() > MAX_MANIFEST_BYTES {
+         eprintln!(
+-            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {size} bytes is over the 1 MiB manifest limit"
++            "intcad-work-items: ignoring .intcad/project.toml at HEAD: {} bytes is over the 1 MiB manifest limit",
++            bytes.len()
+         );
+-        return std::collections::BTreeSet::new();
+-    }
+-    let Ok(Some(bytes)) = git.blob(head, ".intcad/project.toml") else {
+-        return std::collections::BTreeSet::new();
+-    };
+-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+-        return std::collections::BTreeSet::new();
++        return Ok(std::collections::BTreeSet::new());
+     }
+     let Ok(text) = std::str::from_utf8(&bytes) else {
+-        return std::collections::BTreeSet::new();
++        return Ok(std::collections::BTreeSet::new());
+     };
+     let Ok(value) = toml::from_str::<toml::Value>(text) else {
+-        return std::collections::BTreeSet::new();
++        return Ok(std::collections::BTreeSet::new());
+     };
+     let Some(designs) = value.get("designs").and_then(toml::Value::as_array) else {
+-        return std::collections::BTreeSet::new();
++        return Ok(std::collections::BTreeSet::new());
+     };
+-    designs
++    Ok(designs
+         .iter()
+         .filter_map(toml::Value::as_str)
+         .filter(|path| safe_path(path).is_ok())
+@@ -1785,7 +1783,7 @@ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeS
+                 .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
+         })
+         .map(str::to_string)
+-        .collect()
++        .collect())
+ }
+ 
+ /// Adopt the current bytes of exactly these paths through the same path as [`record_saved`].
+@@ -7194,7 +7192,7 @@ pub(super) mod tests {
+         git.text(&["commit", "-qm", "oversized manifest"]).unwrap();
+         let head = git.resolve("HEAD").unwrap();
+         assert!(
+-            head_manifest_json_designs(&git, &head).is_empty(),
++            head_manifest_json_designs(&git, &head).unwrap().is_empty(),
+             "an oversized manifest is refused before its blob is loaded"
+         );
+         std::fs::remove_dir_all(parent).unwrap();
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 93a246c..b50ca6e 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ 
+-use super::git_history_process::{bounded_ref_transaction, capture_history_output};
++use super::git_history_process::{bounded_ref_transaction, capture_history_output, capture_history_output_stdin};
+ 
+ /// A Git command that did not succeed, or Git that is not installed.
+ #[derive(Debug)]
+@@ -185,6 +185,53 @@ struct HistoryBudget {
+ const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
+ const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
+ 
++fn new_history_budget(until: Instant, commands: usize, command_time: Duration) -> Arc<Mutex<HistoryBudget>> {
++    Arc::new(Mutex::new(HistoryBudget {
++        until,
++        commands,
++        bytes: 16 * HISTORY_COMMAND_BYTES,
++        command_time,
++        #[cfg(any(test, feature = "test-support"))]
++        simulated: Duration::ZERO,
++    }))
++}
++
++/// One command charged to an already-created allowance, shared by startup probes and later reads.
++fn budget_output<S: AsRef<OsStr>>(
++    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
++) -> Result<Output, GitError> {
++    let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
++    budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
++    #[cfg(any(test, feature = "test-support"))]
++    {
++        let cost = test_spawn_cost();
++        if !cost.is_zero() {
++            budget.simulated += cost;
++            if Instant::now() + budget.simulated >= budget.until {
++                return Err(GitError::ReadLimited);
++            }
++        }
++    }
++    let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
++    let until = budget.until.min(Instant::now() + budget.command_time);
++    note_budgeted_spawn();
++    let output = bounded_history_output(directory, args, cap, until)?;
++    budget.bytes -= output.stdout.len() + output.stderr.len();
++    Ok(output)
++}
++
++/// A bounded startup path probe, trimmed and canonicalized.
++fn bounded_text_path<S: AsRef<OsStr>>(
++    budget: &Arc<Mutex<HistoryBudget>>, directory: &Path, args: &[S],
++) -> Result<PathBuf, GitError> {
++    let output = budget_output(budget, directory, args)?;
++    if !output.status.success() {
++        return Err(git_failed(display_command(args), &output));
++    }
++    canonical(Path::new(String::from_utf8_lossy(&output.stdout).trim()))
++}
++
++
+ // Tests count every Git spawn and can charge a simulated spawn cost, matching the measured
+ // 95–207 ms of a Windows `git.exe` start. Thread-local so parallel tests do not see each
+ // other's fake clock.
+@@ -330,8 +377,52 @@ impl Git {
+     /// Open a project with one bounded allowance covering version discovery and both root
+     /// probes, so a hung startup cannot outlive the background read budget.
+     pub fn open_bounded(root: &Path, until: Instant, commands: usize) -> Result<Self, GitError> {
+-        let _ = (until, commands);
+-        Self::open(root)
++        let root = canonical(root)?;
++        let budget = new_history_budget(until, commands, until.saturating_duration_since(Instant::now()));
++        let version_output = budget_output(&budget, &root, &["version"])?;
++        let version = require_version(version_from_output(&version_output)?)?;
++        let toplevel = bounded_text_path(&budget, &root, &["rev-parse", "--show-toplevel"])?;
++        if toplevel != root {
++            return Err(GitError::Repository(format!(
++                "`{}` is not the root of its Git repository (`{}` is); create the project at the repository root or use a separate repository",
++                root.display(),
++                toplevel.display()
++            )));
++        }
++        let git_dir = bounded_text_path(&budget, &root, &["rev-parse", "--absolute-git-dir"])?;
++        Ok(Self {
++            root,
++            toplevel,
++            git_dir,
++            version,
++            index: None,
++            exact_local_objects: true,
++            history_budget: Some(budget),
++            facts: RepoFacts::default(),
++        })
++    }
++
++    /// A root-pinned handle for one final probe. It never discovers a parent repository and
++    /// runs no version or root command: the caller supplies the exact checkout to check.
++    pub fn pinned_probe(root: &Path) -> Result<Self, GitError> {
++        let root = canonical(root)?;
++        let metadata = std::fs::symlink_metadata(root.join(".git")).map_err(|_| {
++            GitError::Repository(format!("no Git directory at `{}`", root.display()))
++        })?;
++        if !metadata.is_dir() && !metadata.is_file() {
++            return Err(GitError::Repository(format!("`{}` has no usable Git directory", root.display())));
++        }
++        let git_dir = root.join(".git");
++        Ok(Self {
++            root: root.clone(),
++            toplevel: root,
++            git_dir,
++            version: WORK_ITEMS_GIT,
++            index: None,
++            exact_local_objects: true,
++            history_budget: None,
++            facts: RepoFacts::default(),
++        })
+     }
+ 
+     /// The root Work Items treats as the project.
+@@ -461,6 +552,29 @@ impl Git {
+         args: &[S],
+         input: &[u8],
+     ) -> Result<Output, GitError> {
++        if let Some(budget) = &self.history_budget {
++            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
++            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
++            #[cfg(any(test, feature = "test-support"))]
++            {
++                let cost = test_spawn_cost();
++                if !cost.is_zero() {
++                    budget.simulated += cost;
++                    if Instant::now() + budget.simulated >= budget.until {
++                        return Err(GitError::ReadLimited);
++                    }
++                }
++            }
++            if input.len() > budget.bytes {
++                return Err(GitError::ReadLimited);
++            }
++            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
++            let until = budget.until.min(Instant::now() + budget.command_time);
++            note_budgeted_spawn();
++            let output = bounded_history_output_stdin(&self.toplevel, args, input, cap, until)?;
++            budget.bytes = budget.bytes.saturating_sub(input.len() + output.stdout.len() + output.stderr.len());
++            return Ok(output);
++        }
+         run_git_with(&self.toplevel, args, Some(input), self.index.as_deref(), self.exact_local_objects)
+     }
+ 
+@@ -521,14 +635,7 @@ impl Git {
+ 
+     fn bounded_reads_with_command_time(&self, until: Instant, commands: usize, command_time: Duration) -> Self {
+         let mut git = self.operation().exact_local_objects();
+-        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
+-            until,
+-            commands,
+-            bytes: 16 * HISTORY_COMMAND_BYTES,
+-            command_time,
+-            #[cfg(any(test, feature = "test-support"))]
+-            simulated: Duration::ZERO,
+-        })));
++        git.history_budget = Some(new_history_budget(until, commands, command_time));
+         git
+     }
+ 
+@@ -1549,6 +1656,10 @@ pub fn version() -> Result<Version, GitError> {
+         .env("LC_ALL", "C")
+         .output()
+         .map_err(|error| GitError::Unavailable(format!("could not run `git`: {error}")))?;
++    version_from_output(&output)
++}
++
++fn version_from_output(output: &Output) -> Result<Version, GitError> {
+     if !output.status.success() {
+         return Err(GitError::Unavailable("`git version` failed".into()));
+     }
+@@ -1629,6 +1740,18 @@ fn run_git_with<S: AsRef<OsStr>>(
+ fn bounded_history_output<S: AsRef<OsStr>>(
+     directory: &Path, args: &[S], cap: usize, until: Instant,
+ ) -> Result<Output, GitError> {
++    let mut command = bounded_history_command(directory, args)?;
++    capture_history_output(&mut command, cap, until)
++}
++
++fn bounded_history_output_stdin<S: AsRef<OsStr>>(
++    directory: &Path, args: &[S], input: &[u8], cap: usize, until: Instant,
++) -> Result<Output, GitError> {
++    let mut command = bounded_history_command(directory, args)?;
++    capture_history_output_stdin(&mut command, input, cap, until)
++}
++
++fn bounded_history_command<S: AsRef<OsStr>>(directory: &Path, args: &[S]) -> Result<Command, GitError> {
+     let mut command = git_command(directory, None, true)?;
+     command
+         // Do not invoke signature verification, transport helpers (even on old Git),
+@@ -1648,7 +1771,7 @@ fn bounded_history_output<S: AsRef<OsStr>>(
+         }
+         _ => { command.args(args); }
+     }
+-    capture_history_output(&mut command, cap, until)
++    Ok(command)
+ }
+ 
+ /// A private temporary index path in the ordinary spelling. `GIT_INDEX_FILE` with a `\\?\`
+diff --git a/desktop/crates/project/src/work_items/git_history_process.rs b/desktop/crates/project/src/work_items/git_history_process.rs
+index f493ac7..ca6e431 100644
+--- a/desktop/crates/project/src/work_items/git_history_process.rs
++++ b/desktop/crates/project/src/work_items/git_history_process.rs
+@@ -200,14 +200,35 @@ impl<Out: Read, Err: Read> RefOutput<'_, Out, Err> {
+ 
+ #[cfg(any(unix, windows))]
+ pub(super) fn capture_history_output(command: &mut Command, cap: usize, until: Instant) -> Result<Output, GitError> {
++    capture_history_io(command, None, cap, until)
++}
++
++#[cfg(any(unix, windows))]
++pub(super) fn capture_history_output_stdin(
++    command: &mut Command, input: &[u8], cap: usize, until: Instant,
++) -> Result<Output, GitError> {
++    capture_history_io(command, Some(input), cap, until)
++}
++
++#[cfg(any(unix, windows))]
++fn capture_history_io(
++    command: &mut Command, input: Option<&[u8]>, cap: usize, until: Instant,
++) -> Result<Output, GitError> {
+     let io_error = |error| GitError::Repository(format!("could not read local Git history: {error}"));
+     if Instant::now() >= until || REAPING.load(Ordering::Acquire) != 0 {
+         return Err(GitError::ReadLimited);
+     }
+     let containment = platform::Containment::prepare(command).map_err(io_error)?;
+-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
++    command
++        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped());
+     let mut child = containment.spawn(command).map_err(io_error)?;
+     let result = (|| {
++        if let Some(input) = input {
++            let stdin = child.stdin.take().expect("history stdin was piped");
++            drop(write_request(stdin, input, until)?);
++        }
+         let mut out_pipe = platform::prepare_pipe(child.stdout.take().expect("history stdout was piped")).map_err(io_error)?;
+         let mut err_pipe = platform::prepare_pipe(child.stderr.take().expect("history stderr was piped")).map_err(io_error)?;
+         containment.start(&child, until).map_err(|error| match error.kind() {
+@@ -361,6 +382,13 @@ pub(super) fn capture_history_output(_: &mut Command, _: usize, _: Instant) -> R
+     Err(GitError::Repository("bounded Git history is not available on this platform".into()))
+ }
+ 
++#[cfg(not(any(unix, windows)))]
++pub(super) fn capture_history_output_stdin(
++    _: &mut Command, _: &[u8], _: usize, _: Instant,
++) -> Result<Output, GitError> {
++    Err(GitError::Repository("bounded Git history is not available on this platform".into()))
++}
++
+ #[cfg(all(test, unix))]
+ mod tests {
+     use super::*;
+diff --git a/desktop/crates/project/src/work_items/panel_history_change.rs b/desktop/crates/project/src/work_items/panel_history_change.rs
+index fc66465..4f4fd9e 100644
+--- a/desktop/crates/project/src/work_items/panel_history_change.rs
++++ b/desktop/crates/project/src/work_items/panel_history_change.rs
+@@ -1078,12 +1078,12 @@ mod tests {
+     fn a_left_publication_journal_recovers_on_a_bounded_handle() {
+         let root = super::super::test_support::scratch_repo();
+         let (_base, _incoming, path) = publication_child_revision(&root);
+-        let store = crate::work_items::WorkItems::open_bounded(
++        let git = crate::work_items::Git::open_bounded(
+             &root,
+             std::time::Instant::now() + std::time::Duration::from_secs(60),
+             2048,
+         ).unwrap();
+-        let outcomes = crate::work_items::recover(store.git()).unwrap();
++        let outcomes = crate::work_items::recover(&git).unwrap();
+         let installed = outcomes.iter().find_map(|outcome| match outcome {
+             crate::work_items::Recovery::PublicationCompleted { paths, .. } => Some(paths.clone()),
+             _ => None,
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 6aa7214..4c95575 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -250,8 +250,9 @@ impl WorkItems {
+     /// Open a project and give every later read one bounded Git handle. Background readers use
+     /// this so a hung command ends with a typed error instead of holding the owner slot forever.
+     pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
+-        let store = Self::open(root)?;
+-        let git = store.git.bounded_reads(until, commands);
++        let project = crate::project::Project::open(root)
++            .map_err(|error| StoreError::NotAProject(error.to_string()))?;
++        let git = Git::open_bounded(project.root(), until, commands)?;
+         Ok(Self { git })
+     }
+ 
+diff --git a/desktop/crates/ui-egui/src/file_tree.rs b/desktop/crates/ui-egui/src/file_tree.rs
+index 76aeb42..ce41780 100644
+--- a/desktop/crates/ui-egui/src/file_tree.rs
++++ b/desktop/crates/ui-egui/src/file_tree.rs
+@@ -323,6 +323,8 @@ pub(crate) struct FileTree {
+     pub(crate) reloads: VecDeque<ReloadRequest>,
+     /// Designs whose person chose to keep their edits when asked about a reload.
+     pub(crate) reload_kept: BTreeSet<String>,
++    /// Designs the person explicitly closed, so absence is not mistaken for a failed reload.
++    pub(crate) reload_closed: BTreeSet<String>,
+     pub(crate) report: Option<Report>,
+     /// A line under the tree: what just happened, or why something could not be done.
+     pub(crate) notice: Option<(String, bool)>,
+@@ -511,6 +513,7 @@ impl FileTree {
+             modal: None,
+             reloads: VecDeque::new(),
+             reload_kept: BTreeSet::new(),
++            reload_closed: BTreeSet::new(),
+             report: None,
+             notice: None,
+             notice_reveal: None,
+@@ -1670,6 +1673,8 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context, now: f64) {
+ /// other file with the system's default program.
+ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
+     let text = path.to_string_lossy();
++    // Reopening a design is the person's own reconciliation after a failed reload.
++    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, &text));
+     if solidcraft_engine::io::is_design_path(&text) {
+         match crate::documents::reuse_path(app, &text) {
+             Ok(true) => {}
+@@ -1734,11 +1739,14 @@ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize
+         copies.push((path, folder, name.to_owned()));
+     }
+     for (from, folder, name) in &copies {
+-        let Some(session) = crate::documents::session_at_mut(app, from) else { continue };
+         // The name is looked up now, after the copies before it were written: two tabs with the
+         // same file name under one deleted subtree otherwise chose one free name before the
+         // first save, so the second save replaced the first.
+         let to = files::unique_path(folder, name);
++        if crate::tickets::work_items_save_blocked(app, "file.save_as", &serde_json::json!({"path": to.to_string_lossy()})) {
++            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
++        }
++        let Some(session) = crate::documents::session_at_mut(app, from) else { continue };
+         session
+             .execute("file.save_as", &serde_json::json!({"path": to.to_string_lossy(), "cache": false}))
+             .map_err(|e| format!("{}: {e}", to.display()))?;
+@@ -1788,6 +1796,28 @@ fn mark_reload_kept(app: &mut SolveApp, path: &str) {
+     }
+ }
+ 
++/// A new install supersedes an earlier Keep, prompt or in-flight load for the same checkout.
++pub(crate) fn admit_reload_install(app: &mut SolveApp, root: &std::path::Path) {
++    let within = |path: &str| {
++        intcad_project::path::relative_within(std::path::Path::new(path), root).is_some()
++    };
++    app.file_tree.reload_kept.retain(|path| !within(path));
++    let removed_modal = matches!(app.file_tree.modal, Some(Modal::DiscardReload))
++        && app.file_tree.reloads.front().is_some_and(|request| within(&request.path));
++    app.file_tree.reloads.retain(|request| !within(&request.path));
++    if removed_modal {
++        app.file_tree.modal = None;
++        show_next_reload(app);
++    }
++    // A load begun before this install can only produce the previous file. Cancel it only when
++    // every active read is in this checkout; an unrelated read keeps running.
++    let busy: Vec<String> = app.file_load.busy_paths().map(str::to_string).collect();
++    let all_in_root = !busy.is_empty() && busy.iter().all(|path| within(path));
++    if all_in_root {
++        app.file_load.cancel();
++    }
++}
++
+ fn show_next_reload(app: &mut SolveApp) {
+     if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
+         app.file_tree.modal = Some(Modal::DiscardReload);
+@@ -1816,11 +1846,17 @@ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
+ pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
+     app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
+     app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
++    app.file_tree.reload_closed.insert(path.to_string());
+     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
+         app.file_tree.modal = None;
+     }
+ }
+ 
++/// Whether the person explicitly closed this design rather than losing it to a failed reload.
++pub(crate) fn reload_was_closed(app: &SolveApp, path: &str) -> bool {
++    app.file_tree.reload_closed.iter().any(|closed| crate::documents::same_path(closed, path))
++}
++
+ /// The designs waiting for the reload question, for host tests.
+ #[cfg(feature = "test-support")]
+ pub(crate) fn reload_queue(app: &SolveApp) -> Vec<ReloadRequest> {
+@@ -1832,6 +1868,8 @@ pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
+     if let Some(index) = crate::documents::index_at(app, path) {
+         crate::documents::close(app, index, true);
+     }
++    // Closing our own stale tab is not the person's explicit close.
++    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
+     app.file_tree.dismiss_path(path);
+     app.file_tree.external.retain(|e| e.path != path);
+     if Path::new(path).exists() {
+diff --git a/desktop/crates/ui-egui/src/file_tree_panel.rs b/desktop/crates/ui-egui/src/file_tree_panel.rs
+index 71d44cb..a91f932 100644
+--- a/desktop/crates/ui-egui/src/file_tree_panel.rs
++++ b/desktop/crates/ui-egui/src/file_tree_panel.rs
+@@ -312,8 +312,11 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, height: f32) {
+         match editing_row(ui, draft, depth) {
+             Edited::Commit => {
+                 edit_finished = true;
++                let target = draft.parent.join(&draft.name);
++                let blocked = draft.kind != crate::file_tree::EditKind::Folder
++                    && crate::tickets::work_items_edit_blocked_path(app, &target);
+                 app.file_tree.editing = edit.take();
+-                if crate::tickets::work_items_edit_blocked(app) {
++                if blocked {
+                     // A publication or recovery owns this checkout; creating or renaming a design
+                     // file would race its installed bytes. The draft stays for another try.
+                     let mut draft = app.file_tree.editing.take().expect("committed edit draft");
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 5cb92c2..9661d3a 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -520,14 +520,18 @@ fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
+ /// A checkout's installed files and the session identities that must reload before a save may
+ /// trust those designs again.
+ #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
++#[derive(Clone)]
+ pub(crate) struct PendingReload {
+     pub(crate) paths: Vec<String>,
+     /// Path to the open session's uid when the write was admitted.
+     pub(crate) sessions: BTreeMap<String, u64>,
++    /// Designs whose automatic reopen already failed; they stay guarded until the person acts.
++    pub(crate) attempted: std::collections::BTreeSet<String>,
+ }
+ 
+ impl State {
+-    /// Queue a checkout's installed files for a reload, coalescing with an earlier delivery.
++    /// Queue a checkout's installed files for a reload, replacing the sessions that predate
++    /// this install and clearing an earlier Keep for the same checkout.
+     #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) fn queue_reload_paths(
+         &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
+@@ -535,9 +539,12 @@ impl State {
+         let root = canonical_root(root);
+         let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
+             paths: Vec::new(),
+-            sessions,
++            sessions: BTreeMap::new(),
++            attempted: std::collections::BTreeSet::new(),
+         });
++        entry.sessions = sessions;
+         for path in paths {
++            entry.attempted.remove(&path);
+             if !entry.paths.contains(&path) {
+                 entry.paths.push(path);
+             }
+@@ -552,6 +559,7 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
+     if paths.is_empty() {
+         return;
+     }
++    crate::file_tree::admit_reload_install(app, root);
+     let sessions = crate::documents::open_sessions(app).into_iter().filter_map(|session| {
+         let path = session.path.clone()?;
+         intcad_project::path::relative_within(std::path::Path::new(&path), root)
+@@ -610,8 +618,12 @@ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+ /// Whether an edit or file write at this exact destination is under an owner or pending reload.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+-    let Some(root) = work_items_running_owner(app) else { return false };
+-    intcad_project::path::relative_within(path, &root).is_some()
++    if let Some(root) = work_items_running_owner(app)
++        && intcad_project::path::relative_within(path, &root).is_some()
++    {
++        return true;
++    }
++    pending_reload_owns(app, Some(path))
+ }
+ 
+ #[cfg(target_arch = "wasm32")]
+@@ -1779,7 +1791,7 @@ pub(crate) fn session_update_blocker_error(
+     target: &str,
+ ) -> Option<intcad_project::work_items::PageError> {
+     use intcad_project::work_items::{PageError, RefusalReason};
+-    let git = match intcad_project::work_items::Git::open(root) {
++    let git = match intcad_project::work_items::Git::pinned_probe(root) {
+         Ok(git) => git,
+         // A probe that could not run is not evidence that the target is unrelated.
+         Err(error) => return Some(PageError::of_git_read(&error)),
+@@ -1830,30 +1842,39 @@ pub(crate) fn session_update_blocker_error(
+     None
+ }
+ 
+-/// Reload open designs whose files a checked-out delivery installed, for the checkout that
+-/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
+ #[cfg(not(target_arch = "wasm32"))]
+-fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _paths: &[String]) {
++fn reload_after_delivery_entry(app: &mut SolveApp, root: &std::path::Path, entry: &mut PendingReload) {
+     let edit_pending = edit_in_flight(app);
+     let editing = app.session.path.clone();
+-    let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
++    let open: Vec<(String, bool, u64)> = crate::documents::open_sessions(app)
+         .into_iter()
+         .filter_map(|session| session.path.clone().map(|path| {
+             let pending_edit = edit_pending && editing.as_deref()
+                 .is_some_and(|editing| crate::documents::same_path(editing, &path));
+-            (path, session.is_dirty() || pending_edit)
++            (path, session.is_dirty() || pending_edit, session.uid)
+         }))
+         .collect();
+-    for (path, dirty) in open {
++    let mut still_open = std::collections::BTreeSet::new();
++    for (path, dirty, uid) in open {
+         if intcad_project::path::relative_within(std::path::Path::new(&path), root).is_none() {
+             continue;
+         }
++        still_open.insert(path.clone());
+         if crate::file_tree::reload_kept(app, &path)
+             || crate::file_tree::reload_queued(app, &path)
+             || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
+         {
+             continue;
+         }
++        // Only the session admitted with this install needs a reload. A clean sibling that
++        // already got its new uid must not be closed and reopened on every tick.
++        if entry.sessions.get(&path).is_some_and(|admitted| *admitted != uid) {
++            continue;
++        }
++        if entry.sessions.get(&path).is_none() {
++            // Opened after the install: it already read the installed bytes.
++            continue;
++        }
+         if std::path::Path::new(&path).is_file() {
+             crate::file_tree::reload(app, &path, dirty);
+         } else if dirty {
+@@ -1862,6 +1883,38 @@ fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _p
+             crate::documents::close_paths(app, std::slice::from_ref(&path));
+         }
+     }
++    // A tab the reload closed disappeared. If the person did not close it, try once to reopen
++    // the installed file; a second failure keeps the guard and asks for an explicit reopen.
++    for path in entry.paths.clone() {
++        if !entry.sessions.contains_key(&path)
++            || still_open.contains(&path)
++            || crate::file_tree::reload_kept(app, &path)
++            || crate::file_tree::reload_was_closed(app, &path)
++            || crate::file_tree::reload_queued(app, &path)
++            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
++            || !std::path::Path::new(&path).is_file()
++        {
++            continue;
++        }
++        if entry.attempted.contains(&path) {
++            continue;
++        }
++        entry.attempted.insert(path.clone());
++        app.set_status(crate::i18n::format("ui.work_items_reload_failed", &[]), true);
++        crate::file_load::begin(app, &path, false);
++    }
++}
++
++/// Reload open designs whose files a checked-out delivery installed, for the checkout that
++/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
++#[cfg(not(target_arch = "wasm32"))]
++fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, paths: &[String]) {
++    let mut entry = PendingReload {
++        paths: paths.to_vec(),
++        sessions: BTreeMap::new(),
++        attempted: std::collections::BTreeSet::new(),
++    };
++    reload_after_delivery_entry(app, root, &mut entry);
+ }
+ 
+ /// Whether every open design in `root` already reflects the installed bytes, or its person
+@@ -1873,26 +1926,26 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
+     }) {
+         return false;
+     }
+-    crate::documents::open_sessions(app).into_iter().all(|session| {
+-        let Some(path) = session.path.as_deref() else { return true };
+-        if intcad_project::path::relative_within(std::path::Path::new(path), root).is_none() {
+-            return true;
+-        }
+-        if crate::file_tree::reload_kept(app, path) {
+-            return true;
++    let open: BTreeMap<String, u64> = crate::documents::open_sessions(app).into_iter()
++        .filter_map(|session| {
++            let path = session.path.clone()?;
++            intcad_project::path::relative_within(std::path::Path::new(&path), root)
++                .map(|_| (path, session.uid))
++        })
++        .collect();
++    for (path, admitted_uid) in &entry.sessions {
++        if crate::file_tree::reload_kept(app, path) || crate::file_tree::reload_was_closed(app, path) {
++            continue;
+         }
+-        let Some(admitted_uid) = entry.sessions.get(path) else {
+-            // Opened after the install, so its bytes already came from the installed file.
+-            return true;
+-        };
+-        if session.uid == *admitted_uid {
+-            // The model that existed when the install was admitted has not reloaded yet.
+-            return false;
++        match open.get(path) {
++            Some(uid) if uid == admitted_uid => return false,
++            Some(_) => {}
++            // Absence is not success: a reload that closed the tab and failed stays guarded
++            // until the person explicitly closes or reopens the design.
++            None => return false,
+         }
+-        std::path::Path::new(path).is_file()
+-            && !crate::file_tree::reload_queued(app, path)
+-            && !app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, path))
+-    })
++    }
++    true
+ }
+ 
+ /// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
+@@ -1901,7 +1954,7 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
+ fn settle_pending_reloads(app: &mut SolveApp) {
+     let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
+         .map(|(root, entry)| (root.clone(), PendingReload {
+-            paths: entry.paths.clone(), sessions: entry.sessions.clone(),
++            paths: entry.paths.clone(), sessions: entry.sessions.clone(), attempted: entry.attempted.clone(),
+         }))
+         .collect();
+     for (root, entry) in roots {
+@@ -2035,8 +2088,11 @@ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::wor
+ pub fn tick(app: &mut SolveApp) {
+     if let Some(root) = root(app) {
+         let key = canonical_root(&root);
+-        if let Some(paths) = app.tickets.pending_reloads.get(&key).map(|entry| entry.paths.clone()) {
+-            reload_after_delivery_for_root(app, &key, &paths);
++        if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
++            reload_after_delivery_entry(app, &key, &mut entry);
++            if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
++                current.attempted = entry.attempted;
++            }
+         }
+     }
+     settle_pending_reloads(app);

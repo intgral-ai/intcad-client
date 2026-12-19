@@ -1,0 +1,11 @@
+--- a/f5-browser.mjs
++++ b/f5-browser.mjs
+@@ -80,7 +80,7 @@
+       id: 'comparison', sourceRef: 'refs/heads/work/t1/copy', sourceTip: head, targetRef: task,
+       targetTip: head, base: head, conflicts: [], candidate: { commit: head, tree: head }, published: false,
+     };
+-    const reason = 'This task is open in this window. Open a different copy of the design here before publishing.';
++    const reason = 'This task is open in this window, so the compared result cannot be published to it here.';
+     await push({ workItems: { ...workItems, comparison } });
+     await page.getByText(reason, { exact: true }).waitFor();
+     assert.equal(await button(strings.workItemsPublishTask).isDisabled(), true);

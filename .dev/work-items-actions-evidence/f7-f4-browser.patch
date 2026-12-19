@@ -1,0 +1,27 @@
+--- a/f5-f4-browser.mjs
++++ b/f5-f4-browser.mjs
+@@ -245,17 +245,21 @@
+       // No receipt arrives: the header must not discard the draft and its request.
+       await page.clock.runFor(10_001);
+       await text(strings.workItemsDefMissingReceipt).waitFor();
+-      assert.equal(await title.inputValue(), 'Unverified definition', 'the draft stays in the form');
+-      assert.equal(await header().count(), 0, 'the page header cannot discard an uncertain form');
++      await header().click();
++      await title.waitFor({ state: 'hidden' });
++      await button(strings.workItemsDefRetainedDraft).click();
++      assert.equal(await title.inputValue(), 'Unverified definition', 'Back and reopen retain the uncertain draft');
+       // A native uncertain receipt holds the same way.
+       await push(state({ definitionReceipt: { request: create.request, operation: 'create', status: 'uncertain', item: 't01',
+         reference: base.reference, commit: base.tip,
+         error: failure('interrupted', 'The last operation did not finish.', 'Use Recover to finish it.', 'lost acknowledgment') } }));
+       await text(strings.workItemsDefUncertain).waitFor();
+-      assert.equal(await header().count(), 0, 'a native uncertain receipt cannot be discarded from the header either');
++      await header().click();
++      await title.waitFor({ state: 'hidden' });
+       // A matching receipt settles it; the page header leaves the form as in every other state.
+       await push(state({ definitionReceipt: { request: create.request, operation: 'create', status: 'refused', identity: false,
+         error: failure('refused', 'The definition was not recorded.', 'Resolve the issue, then submit again when ready.', 'refused') } }));
++      await button(strings.workItemsDefRetainedDraft).click();
+       assert.equal(await title.inputValue(), 'Unverified definition', 'the draft stays after the refusal');
+       assert.equal(await button(strings.workItemsCreate).isEnabled(), true, 'a matching refusal settles the hold');
+       const leave = header();

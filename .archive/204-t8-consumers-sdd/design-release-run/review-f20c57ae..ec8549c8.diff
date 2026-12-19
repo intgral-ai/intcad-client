@@ -1,0 +1,1358 @@
+diff --git a/.github/release-drafts/native_package_workflow.py b/.github/release-drafts/native_package_workflow.py
+index 0fbb6e24..1af76e0b 100644
+--- a/.github/release-drafts/native_package_workflow.py
++++ b/.github/release-drafts/native_package_workflow.py
+@@ -29,8 +29,15 @@ EMPTY_SHA256 = intake._sha(b"")
+ # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
+ DMG_KIT = {"hdiutil", "codesign"}
+ INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
+-# package_inputs.MAX_ARTIFACT_PAGE_BYTES; not imported here to avoid a cycle.
++# package_inputs MAX_RUN_BYTES/MAX_JOBS_BYTES/MAX_ARTIFACT_PAGE_BYTES.
++_RUN_BYTES = 1024 * 1024
++_JOBS_BYTES = 4 * 1024 * 1024
+ _LISTING_BYTES = 4 * 1024 * 1024
++_RUN_ROUTE = re.compile(
++    r"repos/intgral-ai/intcad-client/actions/runs/([1-9][0-9]{0,19})")
++_JOBS_ROUTE = re.compile(
++    r"repos/intgral-ai/intcad-client/actions/runs/([1-9][0-9]{0,19})/"
++    r"attempts/1/jobs\?per_page=100")
+ _LISTING_ROUTE = re.compile(
+     r"repos/intgral-ai/intcad-client/actions/runs/([1-9][0-9]{0,19})/"
+     r"artifacts\?per_page=100&page=[1-5]"
+@@ -67,10 +74,15 @@ class Reader:
+             r"repos/intgral-ai/intcad-client/actions/artifacts/"
+             r"[1-9][0-9]*(?:/zip)?", path) is not None
+         if not allowed and self.listing_run_id is not None:
+-            listing = _LISTING_ROUTE.fullmatch(path)
+-            allowed = (listing is not None
+-                       and int(listing.group(1)) == self.listing_run_id
+-                       and limit == _LISTING_BYTES)
++            for route, limit_expected in (
++                    (_LISTING_ROUTE, _LISTING_BYTES),
++                    (_JOBS_ROUTE, _JOBS_BYTES),
++                    (_RUN_ROUTE, _RUN_BYTES)):
++                match = route.fullmatch(path)
++                if match is not None:
++                    allowed = (int(match.group(1)) == self.listing_run_id
++                               and limit == limit_expected)
++                    break
+         intake._require(allowed, "invalid native artifact route")
+         request = Request("https://api.github.com/" + path, headers={
+             "Authorization": "Bearer " + self.token, "User-Agent": "IntCAD-private-packaging",
+@@ -106,23 +118,6 @@ def download(reader, artifact, name, digest, destination, *, same_run=None):
+                         "native artifact archive digest mismatch")
+ 
+ 
+-def select_approval(raw, kind, context, binding_sha):
+-    pin = intake._json(raw, "native approval pin")
+-    intake._require(type(pin) is dict and set(pin) == {
+-        "format", "runId", "runAttempt", "workflowSha", "bindingSha256",
+-        "artifactId", "archiveSha256", "approvalSha256",
+-    }, "invalid native approval pin")
+-    intake._require(pin["format"] == kind and pin["runId"] == context["run_id"]
+-                    and pin["runAttempt"] == context["attempt"]
+-                    and pin["workflowSha"] == context["workflow_sha"]
+-                    and pin["bindingSha256"] == binding_sha
+-                    and intake._positive(pin["artifactId"])
+-                    and all(intake._matches(intake.SHA, pin[key])
+-                            for key in ("archiveSha256", "approvalSha256")),
+-                    "native pin is not for this format and protected attempt")
+-    return pin
+-
+-
+ def _agent_member(kind, label, name):
+     """Report whether a files entry lives in the lane's built-in agent folder."""
+     return label == "files" and name.startswith(AGENT_PREFIXES[kind])
+@@ -258,23 +253,271 @@ def _prepare_msi(env, work, context, *, now=None):
+     intake._write_output(env, {"approval_sha256": record["approvalSha256"]})
+ 
+ 
+-def prepare(kind, env, work, context, *, now=None):
++def _control_directory(env):
++    for name in ("INTCAD_NATIVE_CONTROL", "INTCAD_PACKAGE_INPUTS_CONTROL"):
++        if name in env:
++            path = Path(intake._environment_text(env, name))
++            intake._require(path.is_absolute() and path.is_dir()
++                            and not path.is_symlink(),
++                            "native control checkout is missing")
++            return path
++    policy_path = Path(intake._environment_text(
++        env, "INTCAD_LINUX_TAR_POLICY")).resolve()
++    intake._require(
++        policy_path.parts[-3:] == (
++            ".github", "release-drafts", "linux_tarball_policy.json"),
++        "invalid tarball policy control path")
++    return policy_path.parents[2]
++
++
++def _repository_directory(env):
++    for name in ("INTCAD_NATIVE_REPOSITORY",
++                 "INTCAD_PACKAGE_INPUTS_REPOSITORY"):
++        if name in env:
++            path = Path(intake._environment_text(env, name))
++            intake._require(path.is_absolute() and path.is_dir()
++                            and not path.is_symlink(),
++                            "candidate repository is missing")
++            return path
++    raise Refused("candidate repository is missing")
++
++
++def _locator_number(value, label):
++    intake._require(type(value) is str
++                    and intake._matches(intake.POSITIVE, value),
++                    f"invalid {label}")
++    return int(value)
++
++
++def _require_pin(pin, *, name, artifact_id, digest, label):
++    intake._require(pin["name"] == name and pin["artifactId"] == artifact_id
++                    and pin["digest"] == digest,
++                    f"DMG inputs pins {label} differs from upstream outputs")
++
++
++def _prepare_dmg(env, work, context, *, now=None, image=None):
++    import agent_inputs
++    import package_assemble
++    import package_assemble_native
++    import package_inputs
++    import package_inputs_workflow as inputs_workflow
++    import package_tools
++
++    control = _control_directory(env)
++    relative = ".github/release-drafts/package_tools.lock.json"
++    tools_lock = package_tools.load_tool_lock(
++        control / relative, control=control,
++        workflow_sha=context["workflow_sha"], relative=relative)
++    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
++        env.get(INPUT_PINS_ENV), "dmg", context, tools_lock)
++    admission = inputs_workflow._collect_outputs(
++        env, inputs_workflow.ADMISSION_ENV, "release admission")
++    native_outputs = inputs_workflow._collect_outputs(
++        env, inputs_workflow.NATIVE_ENV, "dmg payload",
++        allow_empty_missing=("cache_handoff",))
++    agent_outputs = inputs_workflow._collect_outputs(
++        env, inputs_workflow.AGENT_ENV, "agent tree")
++    smoke_outputs = inputs_workflow._collect_outputs(
++        env, inputs_workflow.SMOKE_ENV, "agent smoke")
++    intake._require(pins["bindingSha256"] == admission["binding_sha256"],
++                    "DMG inputs pins binding differs from the release admission")
++    if "RELEASE_BINDING_SHA256" in env:
++        intake._require(
++            pins["bindingSha256"] == env["RELEASE_BINDING_SHA256"],
++            "DMG inputs pins binding differs from the release admission")
++    intake._require(
++        type(admission["artifact_digest"]) is str
++        and re.fullmatch(r"[0-9a-f]{64}", admission["artifact_digest"]) is not None,
++        "invalid release admission output artifact_digest")
++    artifacts = pins["artifacts"]
++    _require_pin(
++        artifacts["admission"], name=intake.ADMISSION_ARTIFACT_NAME,
++        artifact_id=_locator_number(
++            admission["artifact_id"], "release admission output artifact_id"),
++        digest="sha256:" + admission["artifact_digest"],
++        label="admission")
++    _require_pin(
++        artifacts["payload"],
++        name="intcad-native-package-payload-" + LANES["dmg"][0],
++        artifact_id=_locator_number(
++            native_outputs["package_payload_id"], "dmg payload output package_payload_id"),
++        digest=native_outputs["package_payload_sha256"], label="payload")
++    _require_pin(
++        artifacts["receipt"],
++        name="intcad-desktop-native-" + LANES["dmg"][0],
++        artifact_id=_locator_number(
++            native_outputs["receipt_artifact_id"], "dmg payload output receipt_artifact_id"),
++        digest=native_outputs["receipt_artifact_digest"], label="receipt")
++    _require_pin(
++        artifacts["agentTree"],
++        name=package_assemble.AGENT_TREE_PREFIX
++        + package_assemble.LANE_PLATFORMS["dmg"][0],
++        artifact_id=_locator_number(
++            agent_outputs["artifact_id"], "agent tree output artifact_id"),
++        digest=agent_outputs["artifact_digest"], label="agent tree")
++    _require_pin(
++        artifacts["agentSmoke"],
++        name=package_assemble.AGENT_SMOKE_PREFIX
++        + package_assemble.LANE_PLATFORMS["dmg"][0],
++        artifact_id=_locator_number(
++            smoke_outputs["artifact_id"], "agent smoke output artifact_id"),
++        digest=smoke_outputs["artifact_digest"], label="agent smoke")
++    for label, digest in (
++            ("payload", artifacts["payload"]["digest"]),
++            ("receipt", artifacts["receipt"]["digest"]),
++            ("agent tree", artifacts["agentTree"]["digest"]),
++            ("agent smoke", artifacts["agentSmoke"]["digest"])):
++        intake._require(intake._matches(intake.SHA, digest),
++                        f"invalid DMG inputs pins {label} digest")
++    work.mkdir(mode=0o700)
++    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"],
++                    listing_run_id=context["run_id"])
++    sampled, min_lifetime = package_inputs._sampled_time(
++        now, package_inputs.MIN_LIFETIME)
++    outer = work / "inputs-upload.zip"
++    inputs_workflow.verify_input_upload(
++        reader, context, pins, outer, now=sampled, min_lifetime=min_lifetime)
++    record = pins["formats"]["dmg"]
++    member = record["manifestMember"]
++    limits = inputs_workflow.member_limits("dmg")
++    manifest_path = work / "stage-manifest.json"
++    intake._extract_outer_member(
++        outer, member, record["manifestSha256"], limits[member], manifest_path)
++    raw_manifest = intake._read_regular(
++        manifest_path, limits[member], "DMG stage manifest")
++    intake._require(
++        intake._sha(raw_manifest) == record["manifestSha256"]
++        and len(raw_manifest) == record["manifestBytes"],
++        "DMG stage manifest digest or size mismatch")
++    locators = {"admission": admission, "dmg": native_outputs}
++    agent_locators = {"agent": agent_outputs, "smoke": smoke_outputs}
++    lane_input = package_inputs.load_inputs(
++        context["run_id"], reader, work / "lane-inputs",
++        control=control, trusted_control_sha=context["workflow_sha"],
++        lane="dmg", locators=locators, now=sampled,
++        min_lifetime=min_lifetime)
++    agent_inputs_value = agent_inputs.load_agent_inputs(
++        lane_input, reader, work / "agent", control=control,
++        trusted_control_sha=context["workflow_sha"],
++        locators=agent_locators, now=sampled, min_lifetime=min_lifetime)
++    for label, measured in (
++            ("admission", lane_input.shared.admission_artifact),
++            ("payload", lane_input.payload_artifact),
++            ("receipt", lane_input.receipt),
++            ("agentTree", agent_inputs_value.tree_artifact),
++            ("agentSmoke", agent_inputs_value.smoke_artifact)):
++        intake._require(artifacts[label] == {
++            "name": measured.name, "artifactId": measured.artifact_id,
++            "digest": measured.digest, "size": measured.size,
++        }, f"DMG inputs pins {label} differs from loaded inputs")
++    repository = _repository_directory(env)
++    candidate = package_inputs.export_candidate(
++        repository, lane_input, work / "candidate")
++    assembled = package_assemble_native.assemble_dmg(
++        manifest_path, lane_input, agent_inputs_value, tools_lock, work,
++        source=candidate, image=image)
++    intake._write_output(
++        env, {"approval_sha256": assembled.approval_sha256})
++
++
++def prepare(kind, env, work, context, *, now=None, image=None):
+     if kind == "msi":
+         return _prepare_msi(env, work, context, now=now)
+-    pin = select_approval(env["NATIVE_APPROVAL_PIN"].encode(), kind, context, env["RELEASE_BINDING_SHA256"])
+-    reader = Reader(env["NATIVE_ARTIFACT_TOKEN"])
+-    work.mkdir(mode=0o700)
+-    for identifier, name, digest, filename, same_run in (
+-        (int(env["ADMISSION_ID"]), intake.ADMISSION_ARTIFACT_NAME, env["ADMISSION_SHA256"], "admission.zip", context),
+-        (int(env["PAYLOAD_ID"]), "intcad-native-package-payload-" + LANES[kind][0],
+-         env["PAYLOAD_SHA256"], "payload.zip", context),
+-        (pin["artifactId"], f"intcad-{kind}-approval", pin["archiveSha256"], "approval.zip", None),
+-    ):
+-        download(reader, identifier, name, digest, work / filename, same_run=same_run)
+-    intake._write_output(env, {"approval_sha256": pin["approvalSha256"]})
++    return _prepare_dmg(env, work, context, now=now, image=image)
++
++
++def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
++    intake._require(set(approval["kit"]) == DMG_KIT and not approval["fileIds"],
++                    "invalid DMG tool layout")
++    native.verify_installer_tree(kit, approval["kit"])
++    # The approval pins the bytes before signing. Sealing may change only the
++    # Mach-O files it signs and add _CodeSignature/; the image is read back
++    # against what sealing left, which is recorded here.
++    sealed, signed = native.seal_app_bundle(
++        root, approval["files"], kit / "codesign",
++        approval["kit"]["codesign"]["sha256"])
++    record = work / "sealed-inventory.json"
++    record.write_bytes((json.dumps({
++        "schemaVersion": 1, "kind": "intcad-client-dmg-sealed-inventory",
++        "approvalSha256": approval_sha, **signed, "files": sealed,
++    }, sort_keys=True, indent=1) + "\n").encode())
++    name = f"intcad-{binding['version']}-{LANES['dmg'][1]}.dmg"
++    package = work / name
++    native.produce_dmg(root, sealed, kit / "hdiutil",
++                       approval["kit"]["hdiutil"]["sha256"], package)
++    with _regular(package) as disk:
++        size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
++    intake._write_output(env, {
++        "package": str(package), "name": name, "bytes": size,
++        "sha256": digest, "sealed_inventory": str(record),
++        "sealed_inventory_sha256": intake._sha(record.read_bytes())})
++
++
++def _stage_prepared_dmg(env, work, context):
++    archive = work / "lane-inputs" / "admission.zip"
++    if not archive.is_file():
++        archive = work / "admission.zip"
++    with _regular(archive) as disk:
++        _, actual = _measure(disk, byte_limit=ZIP_LIMIT)
++    intake._require(actual == env["ADMISSION_SHA256"],
++                    "staged admission archive digest mismatch")
++    members = intake._read_zip_entries(
++        archive, {"binding.json": 16 * 1024, "admission.json": 64 * 1024})
++    raw = members["binding.json"]
++    intake._require(intake._sha(raw) == env["RELEASE_BINDING_SHA256"],
++                    "native binding digest mismatch")
++    binding = intake._json(raw, "release binding")
++    _validate_binding(binding)
++    intake._require(
++        (binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
++        (context["run_id"], context["attempt"], context["workflow_sha"]),
++        "native binding is not for this attempt")
++    root = work / "dmg" / "stage"
++    kit = work / "dmg" / "kit"
++    raw_approval = intake._read_regular(
++        work / "dmg" / "approval.json", 16 * 1024 * 1024, "native approval")
++    intake._require(
++        intake._sha(raw_approval) == env["NATIVE_APPROVAL_SHA256"],
++        "native approval digest mismatch")
++    approval = intake._json(raw_approval, "native approval")
++    intake._require(
++        type(approval) is dict
++        and set(approval) == {"format", "binding", "files", "kit", "fileIds"}
++        and approval["format"] == "dmg"
++        and approval["binding"] == binding,
++        "native approval format or binding mismatch")
++    intake._require(set(approval["kit"]) == DMG_KIT and not approval["fileIds"],
++                    "invalid DMG tool layout")
++    native.verify_installer_tree(root, approval["files"])
++    native.verify_installer_tree(kit, approval["kit"])
++    payload = work / "lane-inputs" / "native-payload-dmg.zip"
++    if not payload.is_file():
++        payload = work / "payload.zip"
++    with _regular(payload) as disk:
++        _, payload_digest = _measure(disk, byte_limit=ZIP_LIMIT)
++    intake._require(payload_digest == env["PAYLOAD_SHA256"],
++                    "staged native payload archive digest mismatch")
++    pins = intake._json(env["PAYLOAD_BINARY_PINS"].encode(),
++                        "native binary pins")
++    intake._require(
++        type(pins) is dict and set(pins) == set(native.BINARY_LAYOUTS["dmg"]),
++        "invalid native binary pins")
++    for name, relative in native.BINARY_LAYOUTS["dmg"].items():
++        fact = approval["files"].get(relative)
++        intake._require(
++            type(fact) is dict
++            and pins[name] == {"sha256": fact["sha256"], "bytes": fact["size"]},
++            "staged native payload differs from its binary pin")
++    # The staged desktop program must carry this release's build-info record.
++    native.check_build_info("dmg", root, native.release_build_info(
++        binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
++    _finish_dmg_stage(env, work, binding, approval, root, kit,
++                      env["NATIVE_APPROVAL_SHA256"])
+ 
+ 
+ def stage(kind, env, work, context):
++    if kind == "dmg" and (work / "dmg" / "approval.json").is_file():
++        return _stage_prepared_dmg(env, work, context)
+     archive = work / "admission.zip"
+     with _regular(archive) as disk:
+         _, actual = _measure(disk, byte_limit=ZIP_LIMIT)
+@@ -297,34 +540,18 @@ def stage(kind, env, work, context):
+     # The staged desktop program must carry this release's build-info record.
+     native.check_build_info(kind, root, native.release_build_info(
+         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
++    if kind == "dmg":
++        _finish_dmg_stage(env, work, binding, approval, root, kit,
++                          env["NATIVE_APPROVAL_SHA256"])
++        return
+     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
+     package = work / name
+-    outputs = {}
+-    if kind == "msi":
+-        native.produce_msi(root, approval["files"], approval["fileIds"],
+-                           kit, approval["kit"], binding["version"], package)
+-    else:
+-        native.verify_installer_tree(kit, approval["kit"])
+-        intake._require(set(approval["kit"]) == DMG_KIT and not approval["fileIds"],
+-                        "invalid DMG tool layout")
+-        # The approval pins the bytes before signing. Sealing may change only
+-        # the Mach-O files it signs and add _CodeSignature/; the image is read
+-        # back against what sealing left, which is recorded here.
+-        sealed, signed = native.seal_app_bundle(root, approval["files"], kit / "codesign",
+-                                                approval["kit"]["codesign"]["sha256"])
+-        record = work / "sealed-inventory.json"
+-        record.write_bytes((json.dumps({
+-            "schemaVersion": 1, "kind": "intcad-client-dmg-sealed-inventory",
+-            "approvalSha256": env["NATIVE_APPROVAL_SHA256"], **signed, "files": sealed,
+-        }, sort_keys=True, indent=1) + "\n").encode())
+-        outputs = {"sealed_inventory": str(record),
+-                   "sealed_inventory_sha256": intake._sha(record.read_bytes())}
+-        native.produce_dmg(root, sealed, kit / "hdiutil",
+-                           approval["kit"]["hdiutil"]["sha256"], package)
++    native.produce_msi(root, approval["files"], approval["fileIds"],
++                       kit, approval["kit"], binding["version"], package)
+     with _regular(package) as disk:
+         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
+     intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
+-                               "sha256": digest, **outputs})
++                               "sha256": digest})
+ 
+ 
+ def readback(kind, env, work, context):
+diff --git a/.github/release-drafts/test_native_package_readback.py b/.github/release-drafts/test_native_package_readback.py
+index 099960bd..92400266 100644
+--- a/.github/release-drafts/test_native_package_readback.py
++++ b/.github/release-drafts/test_native_package_readback.py
+@@ -151,15 +151,23 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+ 
+         listing = ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                    "?per_page=100&page=1")
++        run_route = "repos/intgral-ai/intcad-client/actions/runs/17"
++        jobs_route = (run_route + "/attempts/1/jobs?per_page=100")
+         other_run = listing.replace("/runs/17/", "/runs/18/")
++        other_run_route = run_route.replace("/runs/17", "/runs/18")
+         for factory in (
+                 lambda: workflow.Reader("fixture-token"),
+                 lambda: workflow.Reader("fixture-token", listing_run_id=18),
+         ):
+             reader = factory()
+             reader.opener = Opener()
+-            with self.assertRaises(workflow.intake.Refused):
+-                reader.fetch(listing, 4 * 1024 * 1024)
++            for path, limit in (
++                    (listing, 4 * 1024 * 1024),
++                    (run_route, 1024 * 1024),
++                    (jobs_route, 4 * 1024 * 1024)):
++                with self.subTest(path=path):
++                    with self.assertRaises(workflow.intake.Refused):
++                        reader.fetch(path, limit)
+             self.assertEqual(reader.opener.urls, [])
+         for bad in (0, True, "17"):
+             with self.subTest(listing_run_id=bad):
+@@ -170,14 +178,26 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+         reader = workflow.Reader("fixture-token", listing_run_id=17)
+         reader.opener = opener
+         self.assertEqual(reader.fetch(listing, 4 * 1024 * 1024), b"")
+-        self.assertEqual(opener.urls, ["https://api.github.com/" + listing])
++        self.assertEqual(reader.fetch(run_route, 1024 * 1024), b"")
++        self.assertEqual(reader.fetch(jobs_route, 4 * 1024 * 1024), b"")
++        self.assertEqual(opener.urls, [
++            "https://api.github.com/" + listing,
++            "https://api.github.com/" + run_route,
++            "https://api.github.com/" + jobs_route,
++        ])
+         for path, limit in (
+                 (other_run, 4 * 1024 * 1024),
++                (other_run_route, 1024 * 1024),
++                (other_run_route + "/attempts/1/jobs?per_page=100",
++                 4 * 1024 * 1024),
+                 (listing, 1024),
++                (run_route, 4 * 1024 * 1024),
++                (jobs_route, 1024 * 1024),
+                 ("repos/intgral-ai/intcad-client/actions/runs/17/artifacts"
+                  "?per_page=100&page=6", 4 * 1024 * 1024),
+-                ("repos/intgral-ai/intcad-client/actions/artifacts/0", 1024),
+-                ("repos/intgral-ai/intcad-client/actions/runs/17", 1024)):
++                ("repos/intgral-ai/intcad-client/actions/runs/17"
++                 "/pending_deployments", 256 * 1024),
++                ("repos/intgral-ai/intcad-client/actions/artifacts/0", 1024)):
+             with self.subTest(path=path, limit=limit):
+                 with self.assertRaises(workflow.intake.Refused):
+                     reader.fetch(path, limit)
+@@ -208,18 +228,6 @@ class NativeInstallerReadbackTests(unittest.TestCase):
+             native.verify_msi_identity(xml.replace('Name="Intcad"', 'Name="Other"').encode(),
+                                        {"SolidcraftExe": "intcad.exe", "SolidcraftCliExe": "intcad-cli.exe"})
+ 
+-    def test_owner_pin_requires_same_format_and_same_attempt(self):
+-        context = {"run_id": 21, "attempt": 1, "workflow_sha": "a" * 40}
+-        digest = metadata(b"binding")["sha256"]
+-        pin = {"format": "msi", "runId": 21, "runAttempt": 1, "workflowSha": "a" * 40,
+-               "bindingSha256": digest, "artifactId": 71,
+-               "archiveSha256": digest, "approvalSha256": digest}
+-        self.assertEqual(workflow.select_approval(json.dumps(pin).encode(), "msi", context, digest), pin)
+-        for format_name, attempt in (("dmg", 1), ("msi", 2)):
+-            with self.assertRaisesRegex(workflow.intake.Refused, "protected attempt"):
+-                workflow.select_approval(json.dumps(pin).encode(), format_name,
+-                                         context | {"attempt": attempt}, digest)
+-
+     def test_native_artifact_download_refuses_same_size_digest_swap(self):
+         class Provider:
+             def download(self, route, limit, out):
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index aaedea54..6215b719 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -27,6 +27,8 @@ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+     sys.path.append(SCRIPTS)
+ import agent_inputs  # noqa: E402
++import desktop_build_policy  # noqa: E402
++import native_package_readback as native_readback  # noqa: E402
+ import native_package_workflow as native_workflow  # noqa: E402
+ import package_assemble  # noqa: E402
+ import package_assemble_native as native_assemble  # noqa: E402
+@@ -36,6 +38,7 @@ import package_tools as tools  # noqa: E402
+ import real_tools  # noqa: E402
+ import test_package_assemble_same_run as same_run  # noqa: E402
+ import test_package_inputs as base  # noqa: E402
++from test_native_package_readback import CodesignStandIn  # noqa: E402
+ from test_package_assemble import TOOL_BYTES  # noqa: E402
+ from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
+ from test_package_inputs import (  # noqa: E402
+@@ -45,7 +48,7 @@ from test_package_inputs import (  # noqa: E402
+     REPOSITORY_ID, RUN_ID, encode, sha,
+ )
+ from test_package_tools import (  # noqa: E402
+-    FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, tar_bytes,
++    FAKE_ZSTD, JAMMY, SEQUOIA, Opener, deb_bytes, entry, tar_bytes,
+ )
+ from test_agent_inputs import AGENT_IDS, SMOKE_IDS  # noqa: E402
+ 
+@@ -65,6 +68,16 @@ JAMMY_READY = all(
+     for name, digest in producer.JAMMY_TOOLS.items())
+ SENTINEL = "intcad-package-inputs-test-sentinel"
+ NATIVE_INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
++NATIVE_PAYLOAD_ID_ENV = "NATIVE_PACKAGE_PAYLOAD_ID"
++NATIVE_PAYLOAD_SHA_ENV = "NATIVE_PACKAGE_PAYLOAD_SHA256"
++NATIVE_RECEIPT_ID_ENV = "NATIVE_RECEIPT_ARTIFACT_ID"
++NATIVE_RECEIPT_SHA_ENV = "NATIVE_RECEIPT_ARTIFACT_DIGEST"
++ADMISSION_ID_ENV = "ADMISSION_ARTIFACT_ID"
++ADMISSION_BINDING_ENV = "ADMISSION_BINDING_SHA256"
++AGENT_ID_ENV = "AGENT_ARTIFACT_ID"
++AGENT_DIGEST_ENV = "AGENT_ARTIFACT_DIGEST"
++SMOKE_ID_ENV = "SMOKE_ARTIFACT_ID"
++SMOKE_DIGEST_ENV = "SMOKE_ARTIFACT_DIGEST"
+ 
+ 
+ def canonical_json(value):
+@@ -236,6 +249,25 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+         context = module._trusted_context(env)
+         return pins_text, pins, context, wrapped, artifact_id
+ 
++    def _dmg_upload(self):
++        """Stage real DMG inputs, wrap the one manifest member, and emit pins."""
++        handoff, env, outputs, runner, output = self.assemble("dmg")
++        publish = Path(outputs["publish"])
++        self.assertEqual([path.name for path in publish.iterdir()],
++                         ["stage-manifest.json"])
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            for path in sorted(publish.iterdir(), key=lambda item: item.name):
++                archive.writestr(path.name, path.read_bytes())
++        wrapped = buffer.getvalue()
++        artifact_name = module.ARTIFACT_NAMES["dmg"]
++        artifact_id = 930001
++        self.replace(artifact_name, artifact_id, wrapped)
++        pins_text, pins = self.emit(
++            env, upload_id=str(artifact_id), digest=sha(wrapped))
++        context = module._trusted_context(env)
++        return pins_text, pins, context, wrapped, artifact_id
++
+ 
+ class LocatorContractTests(PackageInputsWorkflowFixture):
+     def test_environment_field_names_match_the_exact_upstream_output_sets(self):
+@@ -1777,6 +1809,474 @@ class MsiNativePrepareTests(PackageInputsWorkflowFixture):
+         self.assertIn("Native package step refused", err.getvalue())
+ 
+ 
++class DmgNativePrepareTests(PackageInputsWorkflowFixture):
++    """macos_dmg prepare consumes one explicit same-run DMG pins document."""
++
++    def setUp(self):
++        super().setUp()
++        self.policy_path = (
++            self.control / ".github/release-drafts/linux_tarball_policy.json")
++        self.write_policy(enabled=True)
++        (self.native_pins_text, self.native_pins, self.native_context,
++         self.native_wrapped, self.native_artifact_id) = self._dmg_upload()
++        with ZipFile(io.BytesIO(self.native_wrapped)) as archive:
++            self.native_outer_members = {
++                name: archive.read(name) for name in archive.namelist()}
++        self.assertEqual(set(self.native_outer_members),
++                         module.member_set("dmg"))
++        self.assertEqual(set(self.native_outer_members), {"stage-manifest.json"})
++        self.native_manifest_raw = self.native_outer_members["stage-manifest.json"]
++
++    def write_policy(self, *, enabled):
++        self.policy_path.write_bytes(json.dumps({
++            "schemaVersion": intake.POLICY_SCHEMA_VERSION,
++            "kind": intake.POLICY_KIND,
++            "enabled": enabled,
++        }, sort_keys=True).encode("utf-8"))
++        return self.policy_path
++
++    def prepare_environment(self, pins_text=None, *, policy=None, **changes):
++        pins = self.native_pins
++        env, _, _ = self.make_env("dmg")
++        env.update({
++            NATIVE_INPUT_PINS_ENV: (
++                self.native_pins_text if pins_text is None else pins_text),
++            "INTCAD_LINUX_TAR_POLICY": str(policy or self.policy_path),
++            "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
++            "PATH": os.environ.get("PATH", ""),
++            "ImageOS": "macos15",
++            "ImageVersion": "20261201.0001",
++            "RUNNER_ARCH": "ARM64",
++            "INTCAD_LINUX_TAR_OUTPUT": str(
++                self.next_serial("native-output")),
++        })
++        env.update(changes)
++        return env
++
++    def read_output(self, env):
++        path = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
++        if not path.exists():
++            return {}
++        values = {}
++        for line in path.read_text(encoding="utf-8").splitlines():
++            key, _, value = line.partition("=")
++            values[key] = value
++        return values
++
++    def run_prepare(self, env, context=None, *, now=NOW, image=SEQUOIA):
++        context = self.native_context if context is None else context
++        work = self.next_serial("native-dmg")
++        reader = FakeReader(self.routes())
++        calls = []
++
++        def make_reader(*args, **kwargs):
++            calls.append((args, kwargs))
++            return reader
++
++        with patch.object(native_workflow, "Reader", side_effect=make_reader):
++            native_workflow.prepare(
++                "dmg", env, work, context, now=now, image=image)
++        self.reader_calls = calls
++        return work, env, reader
++
++    def refuse_without_reader(self, env, context=None):
++        context = self.native_context if context is None else context
++        work = self.next_serial("native-dmg-refused")
++        with patch.object(native_workflow, "Reader",
++                          side_effect=AssertionError(
++                              "artifact reader created before pins check")):
++            with self.assertRaises(intake.Refused):
++                native_workflow.prepare(
++                    "dmg", env, work, context, now=NOW, image=SEQUOIA)
++        self.assertEqual(self.read_output(env), {})
++
++    def stage_environment(self, approval_sha, **changes):
++        env = {
++            "INTCAD_LINUX_TAR_POLICY": str(self.policy_path),
++            "ADMISSION_SHA256":
++                self.native_pins["artifacts"]["admission"]["digest"],
++            "RELEASE_BINDING_SHA256": self.native_pins["bindingSha256"],
++            "NATIVE_APPROVAL_SHA256": approval_sha,
++            "PAYLOAD_SHA256": self.native_pins["artifacts"]["payload"]["digest"],
++            "PAYLOAD_BINARY_PINS":
++                self.locators["dmg"]["package_binary_pins"],
++            "RELEASE_SOURCE_DATE_EPOCH": self.native_pins["sourceDateEpoch"],
++            "INTCAD_LINUX_TAR_OUTPUT": str(
++                self.next_serial("dmg-stage-output")),
++        }
++        env.update(changes)
++        return env
++
++    def run_stage(self, work, approval_sha, context=None, **changes):
++        # Explicitly simulated Apple tools: fixture bytes and stand-ins, no
++        # real hdiutil/codesign or Apple platform identifiers are claimed.
++        env = self.stage_environment(approval_sha, **changes)
++        codesign = CodesignStandIn()
++        created = {}
++
++        def run(argv, *, work):
++            argv = [str(part) for part in argv]
++            if Path(argv[0]).name == "codesign":
++                return codesign(argv, work=work)
++            if argv[1] == "create":
++                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
++                Path(argv[-1]).write_bytes(b"simulated fixture image")
++            elif argv[1] == "attach":
++                shutil.copytree(
++                    created["source"], argv[argv.index("-mountpoint") + 1],
++                    dirs_exist_ok=True)
++
++        with patch.object(native_readback, "_run_dmg_tool", side_effect=run):
++            native_workflow.stage(
++                "dmg", env, work,
++                self.native_context if context is None else context)
++        return env, self.read_output(env)
++
++    def replace_outer(self, members):
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            for name in sorted(members):
++                archive.writestr(name, members[name])
++        raw = buffer.getvalue()
++        self.replace(module.ARTIFACT_NAMES["dmg"], self.native_artifact_id,
++                     raw)
++        return raw
++
++    def test_dmg_prepare_assembles_and_stage_seals_with_simulated_apple(self):
++        self.assertEqual(native_workflow.INPUT_PINS_ENV, NATIVE_INPUT_PINS_ENV)
++        env = self.prepare_environment()
++        work, env, reader = self.run_prepare(env)
++        values = self.read_output(env)
++        approval_raw = (work / "dmg" / "approval.json").read_bytes()
++        self.assertEqual(values, {"approval_sha256": sha(approval_raw)})
++        self.assertEqual(self.reader_calls, [(
++            ("synthetic-native-read-token",),
++            {"listing_run_id": RUN_ID})])
++        prefix = f"repos/{payload.REPOSITORY}/actions"
++        self.assertEqual(reader.requests[:3], [
++            f"{prefix}/runs/{RUN_ID}/artifacts?per_page=100&page=1",
++            f"{prefix}/artifacts/{self.native_artifact_id}",
++            f"{prefix}/artifacts/{self.native_artifact_id}/zip",
++        ])
++        self.assertEqual((work / "stage-manifest.json").read_bytes(),
++                         self.native_manifest_raw)
++        self.assertTrue((work / "lane-inputs" / "admission.zip").is_file())
++        self.assertTrue(
++            (work / "lane-inputs" / "native-payload-dmg.zip").is_file())
++        self.assertTrue((work / "candidate" / "desktop/Cargo.lock").is_file())
++        approval = json.loads(approval_raw)
++        self.assertEqual((approval["format"], approval["binding"]),
++                         ("dmg", self.binding))
++        self.assertEqual(set(approval["kit"]), {"hdiutil", "codesign"})
++        self.assertEqual(approval["fileIds"], {})
++        validation = json.loads(
++            (work / "dmg" / "evidence" / "client-validation.json").read_bytes())
++        self.assertEqual(validation["stageManifestSha256"],
++                         sha(self.native_manifest_raw))
++        # Explicitly simulated Apple tools: fixture stand-ins copied as kit.
++        for name, path in self.simulated_apple.items():
++            self.assertEqual((work / "dmg" / "kit" / name).read_bytes(),
++                             path.read_bytes())
++        # The existing stage step seals and produces the installer from the
++        # assembled approval, stage and kit, with the same output contract.
++        _, outputs = self.run_stage(work, values["approval_sha256"])
++        self.assertEqual(outputs["name"], "intcad-0.1.4-macos-aarch64.dmg")
++        package = Path(outputs["package"])
++        self.assertEqual(package, work / "intcad-0.1.4-macos-aarch64.dmg")
++        self.assertTrue(package.is_file())
++        self.assertEqual(outputs["package"], str(package))
++        self.assertEqual(outputs["sha256"], sha(package.read_bytes()))
++        record = work / "sealed-inventory.json"
++        self.assertEqual(outputs["sealed_inventory"], str(record))
++        self.assertEqual(outputs["sealed_inventory_sha256"],
++                         sha(record.read_bytes()))
++
++    def test_dmg_prepare_main_reads_explicit_pins_and_writes_output(self):
++        env = self.prepare_environment()
++        reader = FakeReader(self.routes())
++        with patch.object(sys, "argv",
++                          ["native_package_workflow.py", "dmg", "prepare"]), \
++                patch.dict(os.environ, env, clear=True), \
++                patch.object(native_workflow, "Reader", return_value=reader), \
++                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
++            self.assertEqual(native_workflow.main(), 0)
++        work = Path(env["RUNNER_TEMP"]) / "intcad-native-dmg"
++        raw = (work / "dmg" / "approval.json").read_bytes()
++        self.assertEqual(self.read_output(env), {"approval_sha256": sha(raw)})
++        self.assertEqual((work / "stage-manifest.json").read_bytes(),
++                         self.native_manifest_raw)
++
++    def test_dmg_prepare_absent_malformed_and_mismatched_pins_refused(self):
++        cases = {}
++        for label, mutate in (
++                ("wrong run", lambda d: d["run"].__setitem__(
++                    "id", RUN_ID + 1)),
++                ("wrong attempt", lambda d: d["run"].__setitem__(
++                    "attempt", 2)),
++                ("wrong workflow", lambda d: d["run"].__setitem__(
++                    "workflowSha", "d" * 40)),
++                ("wrong lane", lambda d: d.__setitem__("lane", "msi")),
++                ("wrong binding", lambda d: d.__setitem__(
++                    "bindingSha256", sha(b"another binding"))),
++                ("wrong tool lock", lambda d: d.__setitem__(
++                    "toolLockSha256", sha(b"another tool lock"))),
++                ("wrong payload id", lambda d: d["artifacts"]["payload"]
++                    .__setitem__("artifactId", DMG_PAYLOAD_ARTIFACT + 1)),
++                ("wrong payload digest", lambda d: d["artifacts"]["payload"]
++                    .__setitem__("digest", sha(b"another payload"))),
++                ("wrong receipt id", lambda d: d["artifacts"]["receipt"]
++                    .__setitem__("artifactId", DMG_RECEIPT_ARTIFACT + 1)),
++                ("wrong receipt digest", lambda d: d["artifacts"]["receipt"]
++                    .__setitem__("digest", sha(b"another receipt"))),
++                ("wrong admission id", lambda d: d["artifacts"]["admission"]
++                    .__setitem__("artifactId", ADMISSION_ARTIFACT + 1)),
++                ("wrong agent id", lambda d: d["artifacts"]["agentTree"]
++                    .__setitem__("artifactId", AGENT_IDS["dmg"] + 1)),
++                ("wrong smoke id", lambda d: d["artifacts"]["agentSmoke"]
++                    .__setitem__("artifactId", SMOKE_IDS["dmg"] + 1)),
++                ("wrong upload id", lambda d: d["upload"].__setitem__(
++                    "artifactId", True)),
++        ):
++            changed = copy.deepcopy(self.native_pins)
++            mutate(changed)
++            cases[label] = canonical_json(changed)
++        tests = [
++            ("absent", self.prepare_environment(None)),
++            ("empty", self.prepare_environment("")),
++            ("non-canonical",
++             self.prepare_environment(self.native_pins_text + " ")),
++        ]
++        for label, pins_text in cases.items():
++            tests.append((label, self.prepare_environment(pins_text)))
++        tests.extend((
++            ("env payload id", self.prepare_environment(**{
++                NATIVE_PAYLOAD_ID_ENV: str(DMG_PAYLOAD_ARTIFACT + 1)})),
++            ("env payload digest", self.prepare_environment(**{
++                NATIVE_PAYLOAD_SHA_ENV: sha(b"other payload")})),
++            ("env receipt id", self.prepare_environment(**{
++                NATIVE_RECEIPT_ID_ENV: str(DMG_RECEIPT_ARTIFACT + 1)})),
++            ("env receipt digest", self.prepare_environment(**{
++                NATIVE_RECEIPT_SHA_ENV: sha(b"other receipt")})),
++            ("env admission id", self.prepare_environment(**{
++                ADMISSION_ID_ENV: str(ADMISSION_ARTIFACT + 1)})),
++            ("env binding", self.prepare_environment(**{
++                ADMISSION_BINDING_ENV: sha(b"other binding")})),
++            ("env agent id", self.prepare_environment(**{
++                AGENT_ID_ENV: str(AGENT_IDS["dmg"] + 1)})),
++            ("env agent digest", self.prepare_environment(**{
++                AGENT_DIGEST_ENV: sha(b"other agent")})),
++            ("env smoke id", self.prepare_environment(**{
++                SMOKE_ID_ENV: str(SMOKE_IDS["dmg"] + 1)})),
++            ("env smoke digest", self.prepare_environment(**{
++                SMOKE_DIGEST_ENV: sha(b"other smoke")})),
++        ))
++        for label, env in tests:
++            with self.subTest(label=label):
++                env = dict(env)
++                if label == "absent":
++                    env.pop(NATIVE_INPUT_PINS_ENV, None)
++                self.refuse_without_reader(env)
++
++    def test_dmg_prepare_rejects_crlf_tool_lock_worktree_bytes(self):
++        lock_path = self.control / ".github/release-drafts" / intake.TOOL_LOCK_NAME
++        original = lock_path.read_bytes()
++        converted = original.replace(b", ", b",\r\n")
++        self.assertNotEqual(original, converted)
++        lock_path.write_bytes(converted)
++        try:
++            env = self.prepare_environment()
++            work = self.next_serial("native-dmg-refused")
++            with patch.object(native_workflow, "Reader",
++                              side_effect=AssertionError(
++                                  "artifact reader created for bad control lock")):
++                with self.assertRaisesRegex(
++                        intake.Refused,
++                        "differs from the trusted workflow Git blob"):
++                    native_workflow.prepare(
++                        "dmg", env, work, self.native_context, now=NOW,
++                        image=SEQUOIA)
++            self.assertEqual(self.read_output(env), {})
++        finally:
++            lock_path.write_bytes(original)
++
++    def test_dmg_prepare_verifies_macos_account_config_control_blob(self):
++        account_path = (self.control / ".github/release-drafts"
++                        / "production_account_config.json")
++        original = account_path.read_bytes()
++        self.assertIn(b"\n", original)
++        self.assertNotEqual(original, original.replace(b"\n", b"\r\n"))
++        with patch.object(desktop_build_policy, "ACCOUNT_CONFIG_PATH",
++                          account_path), \
++                patch.object(desktop_build_policy, "_control_blob_required",
++                             return_value=True), \
++                patch.dict(os.environ, {
++                    "GITHUB_WORKFLOW_SHA": self.native_context["workflow_sha"]}):
++            env = self.prepare_environment()
++            work, env, _ = self.run_prepare(env)
++            self.assertEqual(self.read_output(env), {
++                "approval_sha256":
++                    sha((work / "dmg" / "approval.json").read_bytes())})
++            account_path.write_bytes(original.replace(b"\n", b"\r\n"))
++            try:
++                env = self.prepare_environment()
++                work = self.next_serial("native-dmg-account-refused")
++                reader = FakeReader(self.routes())
++                with patch.object(native_workflow, "Reader",
++                                  return_value=reader):
++                    with self.assertRaisesRegex(
++                            intake.Refused,
++                            "differs from the trusted workflow Git blob"):
++                        native_workflow.prepare(
++                            "dmg", env, work, self.native_context,
++                            now=NOW, image=SEQUOIA)
++                self.assertEqual(self.read_output(env), {})
++                self.assertFalse((work / "dmg" / "kit").exists())
++            finally:
++                account_path.write_bytes(original)
++
++    def test_dmg_prepare_wrong_upload_and_manifest_digest_are_refused(self):
++        for label, mutate in (
++                ("upload id", lambda d: d["upload"].__setitem__(
++                    "artifactId", self.native_artifact_id + 1)),
++                ("upload digest", lambda d: d["upload"].__setitem__(
++                    "digest", sha(b"other outer upload"))),
++                ("manifest digest", lambda d: d["formats"]["dmg"].__setitem__(
++                    "manifestSha256", sha(b"another manifest"))),
++                ("manifest bytes", lambda d: d["formats"]["dmg"].__setitem__(
++                    "manifestBytes", d["formats"]["dmg"]["manifestBytes"] + 1)),
++        ):
++            with self.subTest(label=label):
++                changed = copy.deepcopy(self.native_pins)
++                mutate(changed)
++                env = self.prepare_environment(canonical_json(changed))
++                if label.startswith("upload") or label == "manifest bytes":
++                    work = self.next_serial("native-dmg-refused")
++                    reader = FakeReader(self.routes())
++                    with patch.object(native_workflow, "Reader",
++                                      return_value=reader):
++                        with self.assertRaises(intake.Refused):
++                            native_workflow.prepare(
++                                "dmg", env, work, self.native_context,
++                                now=NOW, image=SEQUOIA)
++                    self.assertEqual(self.read_output(env), {})
++                    self.assertTrue(reader.requests)
++                    if label.startswith("upload"):
++                        self.assertNotIn(
++                            f"repos/{payload.REPOSITORY}/actions/artifacts/"
++                            f"{self.native_artifact_id}/zip", reader.requests)
++                else:
++                    self.refuse_without_reader(env)
++        for label in ("missing", "extra"):
++            with self.subTest(label=label):
++                if label == "missing":
++                    members = {}
++                else:
++                    members = self.native_outer_members | {
++                        "extra.json": b"{}"}
++                try:
++                    raw = self.replace_outer(members)
++                    changed = copy.deepcopy(self.native_pins)
++                    changed["upload"]["digest"] = sha(raw)
++                    env = self.prepare_environment(canonical_json(changed))
++                    work = self.next_serial("native-dmg-refused")
++                    reader = FakeReader(self.routes())
++                    with patch.object(native_workflow, "Reader",
++                                      return_value=reader):
++                        with self.assertRaises(intake.Refused):
++                            native_workflow.prepare(
++                                "dmg", env, work, self.native_context,
++                                now=NOW, image=SEQUOIA)
++                    self.assertEqual(self.read_output(env), {})
++                finally:
++                    self.replace(module.ARTIFACT_NAMES["dmg"],
++                                 self.native_artifact_id, self.native_wrapped)
++        with self.subTest(label="outer manifest tampered"):
++            members = {"stage-manifest.json":
++                       self.native_manifest_raw + b" "}
++            try:
++                raw = self.replace_outer(members)
++                changed = copy.deepcopy(self.native_pins)
++                changed["upload"]["digest"] = sha(raw)
++                env = self.prepare_environment(canonical_json(changed))
++                work = self.next_serial("native-dmg-refused")
++                reader = FakeReader(self.routes())
++                with patch.object(native_workflow, "Reader",
++                                  return_value=reader):
++                    with self.assertRaises(intake.Refused):
++                        native_workflow.prepare(
++                            "dmg", env, work, self.native_context,
++                            now=NOW, image=SEQUOIA)
++                self.assertEqual(self.read_output(env), {})
++            finally:
++                self.replace(module.ARTIFACT_NAMES["dmg"],
++                             self.native_artifact_id, self.native_wrapped)
++
++    def test_dmg_manifest_mismatch_is_refused_before_any_apple_kit(self):
++        document = json.loads(self.native_manifest_raw)
++        first = next(iter(document["files"]))
++        document["files"][first]["sha256"] = sha(b"tampered staged file")
++        tampered = json.dumps(
++            document, sort_keys=True, separators=(",", ":")).encode()
++        self.assertNotEqual(tampered, self.native_manifest_raw)
++        try:
++            raw = self.replace_outer({"stage-manifest.json": tampered})
++            changed = copy.deepcopy(self.native_pins)
++            changed["members"]["stage-manifest.json"] = sha(tampered)
++            changed["formats"]["dmg"]["manifestSha256"] = sha(tampered)
++            changed["formats"]["dmg"]["manifestBytes"] = len(tampered)
++            changed["upload"]["digest"] = sha(raw)
++            env = self.prepare_environment(canonical_json(changed))
++            work = self.next_serial("native-dmg-manifest-refused")
++            reader = FakeReader(self.routes())
++
++            def no_kit(*args, **kwargs):
++                raise AssertionError("Apple kit planned or fetched")
++
++            with patch.object(native_workflow, "Reader", return_value=reader), \
++                    patch.object(native_assemble, "_kit_plan",
++                                 side_effect=no_kit), \
++                    patch.object(native_assemble, "_fetch_kit",
++                                 side_effect=no_kit):
++                with self.assertRaisesRegex(intake.Refused, "manifest"):
++                    native_workflow.prepare(
++                        "dmg", env, work, self.native_context,
++                        now=NOW, image=SEQUOIA)
++            self.assertEqual(self.read_output(env), {})
++            self.assertFalse((work / "dmg" / "kit").exists())
++            self.assertFalse((work / "dmg" / "tools").exists())
++        finally:
++            self.replace(module.ARTIFACT_NAMES["dmg"],
++                         self.native_artifact_id, self.native_wrapped)
++
++    def test_dmg_stage_rejects_a_tampered_assembled_stage(self):
++        env = self.prepare_environment()
++        work, env, _ = self.run_prepare(env)
++        approval_sha = self.read_output(env)["approval_sha256"]
++        victim = work / "dmg" / "stage" / "Intcad.app/Contents/PkgInfo"
++        self.assertTrue(victim.is_file())
++        victim.write_bytes(b"APPL!!!?")
++        stage_env = self.stage_environment(approval_sha)
++        with self.assertRaises((intake.Refused, native_workflow.Refused)):
++            native_workflow.stage("dmg", stage_env, work,
++                                  self.native_context)
++        self.assertEqual(self.read_output(stage_env), {})
++
++    def test_dmg_prepare_refuses_a_disabled_policy(self):
++        disabled = self.write_policy(enabled=False)
++        env = self.prepare_environment(policy=disabled)
++        with patch.object(sys, "argv",
++                          ["native_package_workflow.py", "dmg", "prepare"]), \
++                patch.dict(os.environ, env, clear=True), \
++                patch.object(native_workflow, "Reader",
++                             side_effect=AssertionError(
++                                 "reader created for disabled policy")), \
++                redirect_stdout(io.StringIO()) as out, \
++                redirect_stderr(io.StringIO()) as err:
++            self.assertEqual(native_workflow.main(), 1)
++        self.assertEqual(self.read_output(env), {})
++        self.assertIn("Native package step refused", err.getvalue())
++
++
+ class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
+     """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
+ 
+diff --git a/.github/scripts/desktop_build_policy.py b/.github/scripts/desktop_build_policy.py
+index fc8479ee..9b47392b 100644
+--- a/.github/scripts/desktop_build_policy.py
++++ b/.github/scripts/desktop_build_policy.py
+@@ -260,20 +260,21 @@ def parse_account_config(raw):
+     return validate_account_config(values)
+ 
+ 
+-def _windows():
+-    return os.name == "nt"
++def _control_blob_required():
++    return os.name == "nt" or sys.platform == "darwin"
+ 
+ 
+ def account_config(path=None, *, control=None, workflow_sha=None):
+     """Return the validated production account values and the file's ``sha256:`` digest.
+ 
+-    On Windows (or when the verification context is given explicitly), the
+-    default control file must equal the trusted workflow commit's exact Git
++    On Windows/macOS (or when the verification context is given explicitly),
++    the default control file must equal the trusted workflow commit's exact Git
+     blob; a CRLF conversion, tampered file or missing context is refused.
+     """
+     if path is None:
+         path = ACCOUNT_CONFIG_PATH
+-        verify = control is not None or workflow_sha is not None or _windows()
++        verify = (control is not None or workflow_sha is not None
++                  or _control_blob_required())
+         if verify:
+             if workflow_sha is None:
+                 workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA")
+diff --git a/.github/scripts/test_agent_jobs_workflow.py b/.github/scripts/test_agent_jobs_workflow.py
+index 3ffd021c..eec7feb3 100644
+--- a/.github/scripts/test_agent_jobs_workflow.py
++++ b/.github/scripts/test_agent_jobs_workflow.py
+@@ -307,7 +307,8 @@ class AgentJobTests(unittest.TestCase):
+ 
+     def test_only_the_same_run_input_jobs_consume_agent_jobs(self):
+         # T7.4b/7.4c wire the control-only input and Flatpak runtime check
+-        # jobs; no packaging lane does yet.
++        # jobs; T8c.2's macos_dmg also consumes the macOS lane and smoke
++        # directly for its same-run assembly.
+         input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos",
+                       "flatpak_runtime_check", "inputs_flatpak"}
+         for name, block in self.blocks.items():
+@@ -316,6 +317,15 @@ class AgentJobTests(unittest.TestCase):
+             with self.subTest(job=name):
+                 waits = [node.text for node in self.doc.nodes
+                          if node.path[:3] == ("jobs", name, "needs") and node.kind == "scalar"]
++                if name == "macos_dmg":
++                    self.assertIn("agent_macos", waits)
++                    self.assertIn("agent_macos_smoke", waits)
++                    self.assertIn("needs.agent_macos.", block)
++                    self.assertIn("needs.agent_macos_smoke.", block)
++                    for job in JOBS:
++                        if job not in ("agent_macos", "agent_macos_smoke"):
++                            self.assertNotIn(f"needs.{job}.", block)
++                    continue
+                 for job in JOBS:
+                     self.assertNotIn(f"needs.{job}.", block)
+                     self.assertNotIn(job, waits)
+diff --git a/.github/scripts/test_desktop_build_policy.py b/.github/scripts/test_desktop_build_policy.py
+index 8df0d589..71f9916f 100644
+--- a/.github/scripts/test_desktop_build_policy.py
++++ b/.github/scripts/test_desktop_build_policy.py
+@@ -346,25 +346,37 @@ class AccountConfigTests(unittest.TestCase):
+             git(control, "commit", "-qm", "fixture")
+             sha = git(control, "rev-parse", "HEAD")
+             digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+-            with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
+-                    patch.object(policy, "_windows", return_value=True), \
+-                    patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
+-                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
+-                path.write_bytes(raw.replace(b"\n", b"\r\n"))
+-                with self.assertRaisesRegex(
+-                        policy.PolicyError,
+-                        "differs from the trusted workflow Git blob"):
+-                    policy.account_config()
+-                path.write_bytes(raw)
+-                self.assertEqual(policy.account_config(), (PRODUCTION, digest))
+-                for bad in ("b" * 40, "", "not-a-commit"):
+-                    with self.subTest(workflow_sha=bad), \
+-                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": bad}):
+-                        with self.assertRaises(policy.PolicyError):
++            for platform in ("nt", "darwin"):
++                with self.subTest(platform=platform):
++                    with patch.object(policy, "ACCOUNT_CONFIG_PATH", path), \
++                            patch.object(policy, "_control_blob_required",
++                                         return_value=True), \
++                            patch.dict(os.environ, {"GITHUB_WORKFLOW_SHA": sha}):
++                        self.assertEqual(policy.account_config(),
++                                         (PRODUCTION, digest))
++                        path.write_bytes(raw.replace(b"\n", b"\r\n"))
++                        with self.assertRaisesRegex(
++                                policy.PolicyError,
++                                "differs from the trusted workflow Git blob"):
+                             policy.account_config()
+-                with patch.dict(os.environ, {}, clear=True):
+-                    with self.assertRaises(policy.PolicyError):
+-                        policy.account_config()
++                        path.write_bytes(raw)
++                        self.assertEqual(policy.account_config(),
++                                         (PRODUCTION, digest))
++                        for bad in ("b" * 40, "", "not-a-commit"):
++                            with self.subTest(workflow_sha=bad), \
++                                    patch.dict(os.environ,
++                                               {"GITHUB_WORKFLOW_SHA": bad}):
++                                with self.assertRaises(policy.PolicyError):
++                                    policy.account_config()
++                        with patch.dict(os.environ, {}, clear=True):
++                            with self.assertRaises(policy.PolicyError):
++                                policy.account_config()
++        with patch.object(policy.os, "name", "posix"), \
++                patch.object(policy.sys, "platform", "darwin"):
++            self.assertTrue(policy._control_blob_required())
++        with patch.object(policy.os, "name", "posix"), \
++                patch.object(policy.sys, "platform", "linux"):
++            self.assertFalse(policy._control_blob_required())
+ 
+ 
+ class SourceDateEpochTests(unittest.TestCase):
+diff --git a/.github/scripts/test_desktop_release_caller.py b/.github/scripts/test_desktop_release_caller.py
+index 649cd50f..e19fa133 100644
+--- a/.github/scripts/test_desktop_release_caller.py
++++ b/.github/scripts/test_desktop_release_caller.py
+@@ -447,22 +447,120 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         self.assertEqual(set(windows),
+                          {"windows", "agent_windows_smoke", "windows_msi"})
+ 
++    DMG_GATE = (
++        "needs.linux_tar_policy.result == 'success'",
++        "needs.linux_tar_policy.outputs.enabled == 'true'",
++        "needs.release_admission.result == 'success'",
++        "needs.release_admission.outputs.approved == 'true'",
++        "needs.release_admission.outputs.run_id == github.run_id",
++        "needs.release_admission.outputs.run_attempt == github.run_attempt",
++        "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
++        "needs.release_admission.outputs.source_date_epoch != ''",
++        "needs.macos.result == 'success'",
++        "needs.macos.outputs.package_payload_id != ''",
++        "needs.macos.outputs.package_binary_pins != ''",
++        "needs.inputs_macos.result == 'success'",
++        "needs.inputs_macos.outputs.pins != ''",
++        "needs.agent_macos.result == 'success'",
++        "needs.agent_macos_smoke.result == 'success'",
++    )
++
++    def test_macos_dmg_consumes_inputs_macos_agents_and_pins(self):
++        job = self.jobs["macos_dmg"]
++        self.assertEqual(needs(job), [
++            "linux_tar_policy", "release_admission", "macos",
++            "inputs_macos", "agent_macos", "agent_macos_smoke", "admit",
++        ])
++        self.assertEqual(gate_value(self.jobs, "macos_dmg"),
++                         " && ".join(self.DMG_GATE))
++        for forbidden in (
++            "environment:", "NATIVE_PIN_NAME", "NATIVE_APPROVAL_PIN",
++            "secrets.", "secrets[", "toJSON(needs)", "RUNTIME_PIN",
++            "INTCAD_DMG_ENVIRONMENT_PIN",
++        ):
++            with self.subTest(forbidden=forbidden):
++                self.assertNotIn(forbidden, job)
++        self.assertEqual(job.count("needs.inputs_macos.outputs.pins"), 2)
++        for line in job.splitlines():
++            if "needs.inputs_macos.outputs.pins" in line:
++                self.assertTrue(
++                    re.fullmatch(
++                        r"\s+NATIVE_INPUT_PINS: "
++                        r"\$\{\{ needs\.inputs_macos\.outputs\.pins \}\}",
++                        line)
++                    or re.fullmatch(
++                        r"\s+needs\.inputs_macos\.outputs\.pins != ''(?: &&)?",
++                        line),
++                    line,
++                )
++        prepare = step_block(job, "prepare")
++        self.assertIn(
++            "          NATIVE_INPUT_PINS: "
++            "${{ needs.inputs_macos.outputs.pins }}", prepare)
++        self.assertEqual(prepare.count("needs.inputs_macos.outputs.pins"), 1)
++        self.assertNotIn(
++            "needs.inputs_macos.outputs.pins",
++            prepare.split("        run:", 1)[1])
++        self.assertIn("python3 -B control/.github/release-drafts/"
++                      "native_package_workflow.py dmg prepare", prepare)
++        self.assertIn(
++            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", prepare)
++        self.assertIn("      - *native-source\n", job)
++        for line in (
++            "          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}",
++            "          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}",
++            "          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}",
++            "          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}",
++            "          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}",
++            "          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}",
++            "          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}",
++        ):
++            self.assertIn(line, prepare)
++        readback = step_block(job, "readback")
++        self.assertIn(
++            "          NATIVE_ARTIFACT_TOKEN: ${{ github.token }}", readback)
++        for step_id in ("stage", "upload"):
++            self.assertNotIn("github.token", step_block(job, step_id))
++        self.assertEqual(job.count("github.token"), 2)
++
++    def test_only_release_readiness_keeps_environment_and_secret_index(self):
++        import release_workflow_rules as rules
++
++        doc = rules.load({
++            "workflows/desktop-build.yml": BUILD.read_text(encoding="utf-8"),
++        })["workflows/desktop-build.yml"]
++        with_environment = [
++            job for job in rules.job_names(doc)
++            if doc.get(("jobs", job, "environment")) is not None
++        ]
++        self.assertEqual(with_environment, ["release_readiness"])
++        for job, body in self.jobs.items():
++            with self.subTest(job=job):
++                if job == "release_readiness":
++                    self.assertIn("secrets[", body)
++                else:
++                    self.assertNotIn("secrets[", body)
++        self.assertEqual(
++            BUILD.read_text(encoding="utf-8").count("secrets["), 1)
++
+     def test_native_installer_jobs_only_wait_for_their_own_build(self):
+         for name, build, kind, dependencies in (
+                 ("windows_msi", "windows", "msi",
+                  ["linux_tar_policy", "release_admission", "windows",
+                   "inputs_windows"]),
+                 ("macos_dmg", "macos", "dmg",
+-                 ["linux_tar_policy", "release_admission", "macos"])):
++                 ["linux_tar_policy", "release_admission", "macos",
++                  "inputs_macos", "agent_macos", "agent_macos_smoke",
++                  "admit"])):
+             job = self.jobs[name]
+             self.assertEqual(needs(job), dependencies)
+             self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate_value(self.jobs, name))
+             self.assertIn(f"PAYLOAD_ID: ${{{{ needs.{build}.outputs.package_payload_id }}}}", job)
+-            if kind == "msi":
+-                self.assertNotIn("NATIVE_PIN_NAME", job)
+-                self.assertNotIn("NATIVE_APPROVAL_PIN", job)
+-            else:
+-                self.assertIn(f"NATIVE_PIN_NAME: INTCAD_{kind.upper()}_ENVIRONMENT_PIN", job)
++            self.assertNotIn("NATIVE_PIN_NAME", job)
++            self.assertNotIn("NATIVE_APPROVAL_PIN", job)
++            self.assertNotIn("environment:", job)
++            for forbidden in ("secrets.", "secrets["):
++                self.assertNotIn(forbidden, job)
+             self.assertIn(f"native_package_workflow.py {kind} readback", job)
+             self.assertNotIn("github.token", step_block(job, "stage"))
+             self.assertNotIn("cargo", job)
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index cd1b2d68..baeac46e 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -3212,7 +3212,7 @@ jobs:
+ 
+   macos_dmg:
+     name: Produce and verify private DMG
+-    needs: [linux_tar_policy, release_admission, macos]
++    needs: [linux_tar_policy, release_admission, macos, inputs_macos, agent_macos, agent_macos_smoke, admit]
+     if: >-
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+@@ -3224,16 +3224,20 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.macos.result == 'success' &&
+       needs.macos.outputs.package_payload_id != '' &&
+-      needs.macos.outputs.package_binary_pins != ''
++      needs.macos.outputs.package_binary_pins != '' &&
++      needs.inputs_macos.result == 'success' &&
++      needs.inputs_macos.outputs.pins != '' &&
++      needs.agent_macos.result == 'success' &&
++      needs.agent_macos_smoke.result == 'success'
+     runs-on: macos-15
+     timeout-minutes: 35
+-    environment:
+-      name: intcad-linux-tarball-approval
+     permissions:
+       contents: read
+       actions: read
+     env:
+       INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
++      INTCAD_NATIVE_CONTROL: ${{ github.workspace }}/control
++      INTCAD_NATIVE_REPOSITORY: ${{ github.workspace }}/candidate
+       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
+       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+@@ -3242,7 +3246,6 @@ jobs:
+       PAYLOAD_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
+       # The staged desktop program must carry this release's build-info record.
+       RELEASE_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
+-      NATIVE_PIN_NAME: INTCAD_DMG_ENVIRONMENT_PIN
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+@@ -3256,12 +3259,41 @@ jobs:
+       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+     steps:
+       - *control
++      - *native-source
+       - name: Read pinned native build and approval artifacts by ID
+         id: prepare
+         shell: bash
+         env:
+-          NATIVE_APPROVAL_PIN: ${{ secrets[env.NATIVE_PIN_NAME] }}
++          NATIVE_INPUT_PINS: ${{ needs.inputs_macos.outputs.pins }}
+           NATIVE_ARTIFACT_TOKEN: ${{ github.token }}
++          ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++          ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
++          ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
++          ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++          ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++          ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++          ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++          ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++          ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++          ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++          ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++          ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++          ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++          ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++          NATIVE_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
++          NATIVE_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
++          NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
++          NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
++          NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
++          NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
++          AGENT_ARTIFACT_DIGEST: ${{ needs.agent_macos.outputs.artifact_digest }}
++          AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
++          AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
++          AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
++          SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_macos_smoke.outputs.artifact_digest }}
++          SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}
++          SMOKE_SHA256: ${{ needs.agent_macos_smoke.outputs.smoke_sha256 }}
++          SMOKE_TREE_SHA256: ${{ needs.agent_macos_smoke.outputs.tree_sha256 }}
+         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg prepare
+       - name: Seal the approved bundle ad hoc, package it and verify the private installer
+         id: stage

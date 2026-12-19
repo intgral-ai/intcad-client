@@ -1,0 +1,54 @@
+cc6b558 Refresh Work Items publication hash after review
+b0e1a02 Clarify copy confirmation and manual attribution after both assistant outcomes
+ candidate/publication-manifest.json | 2 +-
+ docs/future/work-items.md           | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+diff --git a/candidate/publication-manifest.json b/candidate/publication-manifest.json
+index c57ae7d..29104a2 100644
+--- a/candidate/publication-manifest.json
++++ b/candidate/publication-manifest.json
+@@ -1,16 +1,16 @@
+ {
+   "future/assembly-mates.md": "68e3e911daac3bd9945f1185f9e03364cd9520bf062b4cc0f885e6f28baa1879",
+   "future/assistant-context.md": "f56851e370877f4bd0da54c1ad5ccf8278307a861b14ee16c84c5e6013775fa1",
+   "future/bom-materials.md": "936b1fadf9803070391a047bef72c6fde79924c60e8cea4a226076208798eee1",
+   "future/identity-renewal.md": "6478b7e689cfad1a37e500b1f8bd2dd5d2fc0ada99d84212cfc4faebb2cb3d16",
+-  "future/work-items.md": "aa740133afa0bee1f1f39c439414613615023539e7c6128dc179a699a9127782",
++  "future/work-items.md": "c21f6a65d4e12226b3afd9334eaefd86ef73ddf1cb5ff9fa0290944d20496d27",
+   "index.md": "c64ce61e430544cfa49b842068bbca2d5d21f51bdc4f06321fcb0f5e88cf159d",
+   "releases/v0.1.3-distribution.md": "292de686e2fa86d89948a2a0415a59982ce72afc92c153e76e9784c3e50a3a95",
+   "system/agent-runtime.md": "83dd27a72d8b06ccd7cbb9da41931fdc6cdd70af9d47db6ba7895d8ba907e75a",
+   "system/architecture.md": "87f08ace9960d5cae08bda2231e61ef089a42f4e4c5681bcc391264cf9bd0b43",
+   "system/design-files.md": "00d654383550b54d2ff4fdb546c5df2512a0141b8f84329f14979c87587820a5",
+   "system/desktop-contributor-setup.md": "03017db11905c84acd71e28d068fd17ef763ce998f7abdbfd57ea9de414888de",
+   "system/desktop-sign-in.md": "846e1adc44f86c8ef981ce00f7e6407c3bdc2d455ec2efc0c91a15b3ac3905a6",
+   "system/engineering-templates.md": "3f2f8f776c3c2eef5101489e63279986ced46acc9a884ad94280df4b2356394e",
+   "system/parametric-modeling.md": "181962ee32c93fbcfac3b06f72ab3626f6706be560bfb03f33752b8386433db9",
+   "system/platform-development.md": "fd449400ba361a5b843517919894b03e95586cabc5a12c30375edc6bf357a4e3",
+diff --git a/docs/future/work-items.md b/docs/future/work-items.md
+index df74a1b..3df0a10 100644
+--- a/docs/future/work-items.md
++++ b/docs/future/work-items.md
+@@ -357,21 +357,21 @@ As of 12 December 2026, [Client PR #145](https://github.com/intgral-ai/intcad-cl
+ The [corrected browser results](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7641530719) are separate from desktop evidence. Before merging the foundation, resolve misleading errors, scrolling and Windows blockers, clear high-priority findings and repeat the affected cases in real windows.
+ 
+ **Project switching is a separate merge blocker.** Review of local revision `51686a0` found that a delivery or recovery could finish after the user switched projects, leaving the first project's open design out of date. Saving it could overwrite the new file. [Client #172](https://github.com/intgral-ai/intcad-client/issues/172) tracks the fix and the two-project test on both platforms. This is a risk identified in code, not an observed loss of user data.
+ 
+ **Assistant feature branch, separate from PR #145.** The project layer and its [decision and closure commands at `73bfb0b`](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/src/command/work_items.rs#L46-L72) passed task review. In the project test run at that revision, [window_contract_waiver_round_trip](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/tests/work_items_commands.rs#L4798-L5040) passed. The gate reported a measured miss. After a simulated human choice granted a waiver for the exact reviewed design, the agent commands closed and delivered the goal. This test exercises commands, not a desktop conversation. The [headless CLI](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/apps/solidcraft-cli/src/main.rs#L96) has no signed-in account and cannot write items.
+ 
+ At `f405cce`, each window can bind one conversation at a time. When an approval arrives, [`admit_with`](https://github.com/intgral-ai/intcad-client/blob/f405cce1fc6a304461d8a8b8b4b70b10813bb80f/desktop/crates/ui-egui/src/work_items_session.rs#L537-L553) checks the live window again. Signing out or switching projects invalidates the request even before the next screen update. The [14 integration tests, including delayed approvals](https://github.com/intgral-ai/intcad-client/blob/f405cce1fc6a304461d8a8b8b4b70b10813bb80f/desktop/crates/ui-egui/tests/window_work.rs#L168-L403) and [two desktop host tests](https://github.com/intgral-ai/intcad-client/blob/f405cce1fc6a304461d8a8b8b4b70b10813bb80f/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs#L1507-L1607) passed without a GUI. These results do not establish real-window acceptance. [Assistant writes remain disabled](https://github.com/intgral-ai/intcad-client/issues/154#issuecomment-7651428171).
+ 
+ **Remaining work by dependency:**
+ 
+-1. Connect the [assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154) to the signed-in window. Verify that only a copy just created for this conversation can replace its editing copy. Check that the next manual action is credited to the person even if the assistant's operation failed. Keep [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and decisions consistent with the project rules.
++1. Connect the [assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154) to the signed-in window. Verify that only the editing copy the app just confirmed for this conversation can replace its current copy. Check that the next manual action is credited to the person whether the assistant's operation succeeded or failed. Keep [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and decisions consistent with the project rules.
+ 2. [Record assistant saves #158](https://github.com/intgral-ai/intcad-client/issues/158) under the bound identity. Do not enable a general write path.
+ 3. Build the goal panel and shared chat cards. Address [project entry #161](https://github.com/intgral-ai/intcad-client/issues/161), [plain-language errors and reviews #162](https://github.com/intgral-ai/intcad-client/issues/162), [Windows focus and menus #167](https://github.com/intgral-ai/intcad-client/issues/167) and [Linux scrolling #168](https://github.com/intgral-ai/intcad-client/issues/168).
+ 4. Run the [assistant cases](#accept-the-assistant-workflow) and [independent UX review](#accept-the-new-panel) on both platforms. Neither has passed on the new panel.
+ 
+ Track the [Windows Git prerequisite #163](https://github.com/intgral-ai/intcad-client/issues/163), [sign-in restoration #164](https://github.com/intgral-ai/intcad-client/issues/164), [temporary directories #165](https://github.com/intgral-ai/intcad-client/issues/165) and [recovery and overlay follow-ups #166](https://github.com/intgral-ai/intcad-client/issues/166) separately. The native New Project dialog also needs to [move raw setup errors into Technical details (#170)](https://github.com/intgral-ai/intcad-client/issues/170). [Undo and restore with LFS-managed files #171](https://github.com/intgral-ai/intcad-client/issues/171) remain unverified. Installing Git LFS does not prove that a restored design opens with its full contents.
+ 
+ Deferred: [additional measurements #156](https://github.com/intgral-ai/intcad-client/issues/156), [unattended agents #157](https://github.com/intgral-ai/intcad-client/issues/157), [Files panel additions and deletions #159](https://github.com/intgral-ai/intcad-client/issues/159) and [designs beyond single primitives #160](https://github.com/intgral-ai/intcad-client/issues/160). Do not assume the app can measure assembly clearance, draft, fillets, mass or arbitrary dimensions. Unsupported conditions still need a person.
+ 
+ #### Implementation status (candidate, 10 December 2026)
+ 

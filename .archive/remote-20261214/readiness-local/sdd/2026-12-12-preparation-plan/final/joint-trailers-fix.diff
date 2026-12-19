@@ -1,0 +1,25 @@
+commit 3c4c836479f6691bb75c979b4123ac103613512e
+Author: OpenCode <opencode@localhost>
+Date:   Sat Dec 12 17:26:25 2026 -0600
+
+    Local rehearsal only: give the goal review budget test its trailers
+    
+    #145 (298e46a) added goal_review_budget_covers_windows_command_startup_and_reports_history
+    with a Request literal; f405cce later added Request::trailers. The joint
+    snapshot c5378f5 therefore did not compile the Project lib tests. Fill the
+    field from the test's own actor; review() only carries it, so the budget
+    assertions are unchanged. Test-only. Never push.
+
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index d59a2de5..5880b9e6 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1588,7 +1588,7 @@ mod tests {
+         git.text(&["update-ref", "refs/heads/task/goal", &tip]).unwrap();
+         let request = Request {
+             id: "review".into(), context: "ctx".into(), item: "goal".into(),
+-            tip, actor: "alice".into(),
++            tip, actor: "alice".into(), trailers: Actor::human("alice").unwrap().trailers(),
+         };
+ 
+         super::super::git::set_test_history_command_cost(Duration::from_millis(50));

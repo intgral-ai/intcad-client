@@ -1,0 +1,73 @@
+"""Read only the fixed Windows Installer tables needed for release verification."""
+
+import ctypes
+from ctypes import wintypes
+
+from make_linux_tarball import Refused, _require
+
+
+TABLES = {
+    "Upgrade": ("UpgradeCode", "VersionMin", "VersionMax", "Attributes", "ActionProperty"),
+    "AppSearch": ("Property", "Signature_"),
+    "RegLocator": ("Signature_", "Root", "Key", "Name", "Type"),
+    "InstallExecuteSequence": ("Action", "Condition", "Sequence"),
+    "Feature": ("Feature", "Level"),
+    "FeatureComponents": ("Feature_", "Component_"),
+    "File": ("File", "Component_"),
+}
+
+
+def read_tables(path):
+    """Open the package database read-only; do not invoke Windows Installer."""
+    try:
+        api = ctypes.WinDLL("msi.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    except (AttributeError, OSError) as error:
+        raise Refused("Windows Installer read-only database API unavailable") from error
+    handle = wintypes.UINT
+    pointer = ctypes.POINTER(handle)
+    for name, arguments in {
+        "MsiOpenDatabaseW": (wintypes.LPCWSTR, ctypes.c_void_p, pointer),
+        "MsiDatabaseOpenViewW": (handle, wintypes.LPCWSTR, pointer),
+        "MsiViewExecute": (handle, handle),
+        "MsiViewFetch": (handle, pointer),
+        "MsiRecordGetStringW": (handle, wintypes.UINT, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)),
+        "MsiCloseHandle": (handle,),
+    }.items():
+        function = getattr(api, name)
+        function.argtypes, function.restype = arguments, wintypes.UINT
+    database = handle()
+    _require(api.MsiOpenDatabaseW(str(path), None, ctypes.byref(database)) == 0,
+             "cannot open MSI database read-only")
+    results = {}
+    try:
+        for table, columns in TABLES.items():
+            query = "SELECT " + ", ".join(f"`{column}`" for column in columns) + f" FROM `{table}`"
+            view = handle()
+            _require(api.MsiDatabaseOpenViewW(database, query, ctypes.byref(view)) == 0,
+                     f"required MSI table unavailable: {table}")
+            try:
+                _require(api.MsiViewExecute(view, 0) == 0, f"cannot read MSI table: {table}")
+                rows = []
+                for _ in range(50_001):
+                    record = handle()
+                    status = api.MsiViewFetch(view, ctypes.byref(record))
+                    if status == 259:  # ERROR_NO_MORE_ITEMS
+                        break
+                    _require(status == 0 and len(rows) < 50_000, f"invalid MSI rows: {table}")
+                    try:
+                        row = []
+                        for index in range(1, len(columns) + 1):
+                            text = ctypes.create_unicode_buffer(4096)
+                            size = wintypes.DWORD(len(text))
+                            _require(api.MsiRecordGetStringW(record, index, text, ctypes.byref(size)) == 0,
+                                     f"invalid MSI column value: {table}")
+                            row.append(text.value)
+                        rows.append(tuple(row))
+                    finally:
+                        api.MsiCloseHandle(record)
+                results[table] = rows
+            finally:
+                api.MsiCloseHandle(view)
+    finally:
+        api.MsiCloseHandle(database)
+    return results

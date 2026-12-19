@@ -1,0 +1,333 @@
+# Review package: 30c0225..035fddc
+
+## Commits
+035fddcc Mark the edited setup sources derived and prove the Chinese checks
+
+## Files changed
+ desktop/SOURCES.tsv                                |  4 +-
+ .../src/assistant_web/new_project_tests.rs         | 45 +++++++++++++++++-----
+ 2 files changed, 37 insertions(+), 12 deletions(-)
+
+## Diff
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 4566ecb9..ecb87eda 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -521,21 +521,21 @@ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf
+ crates/ui-egui/src/mesh_lod.rs	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/messages.rs	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/motion.rs	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mouse_gesture.rs	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/move_preview.rs	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation.rs	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar_view.rs	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_cube.rs	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/network_prompt.rs	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	df42ce100b69c441c76649da7bd551bbc3191567ad816d1080d5ba466f4623ae	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	df42ce100b69c441c76649da7bd551bbc3191567ad816d1080d5ba466f4623ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): New Project refusals explained in en/zh from the error variant and folder, raw text behind Technical details
+ crates/ui-egui/src/occurrence_drag.rs	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/op_auto.rs	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_elsewhere.rs	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_meshing.rs	9ac79a714f67bb8de540cff5c5a0c233a8545281c5eecc531a7481784c661e67	9ac79a714f67bb8de540cff5c5a0c233a8545281c5eecc531a7481784c661e67	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/app.rs	632ccad196a9e37bfb692002dc0c69d94ff0ddbf7b929b409af858ada679df91	632ccad196a9e37bfb692002dc0c69d94ff0ddbf7b929b409af858ada679df91	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/fixtures.rs	17a4809731ce9a8d47949677b9f22d79778662cf20b25e4d3ac31f7a4616d1c3	17a4809731ce9a8d47949677b9f22d79778662cf20b25e4d3ac31f7a4616d1c3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/host.rs	78f66996282dc9a8358146c1a684eb8dd52b7cf68cee2455a4a2183971fee6a4	78f66996282dc9a8358146c1a684eb8dd52b7cf68cee2455a4a2183971fee6a4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/mod.rs	68e95f50bc33431d3674cecb415e6095720047c0751661492ceda670bc9e1299	68e95f50bc33431d3674cecb415e6095720047c0751661492ceda670bc9e1299	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/panel_runtime/runtime.rs	3561bc888419c9b2aef5606cf0ca41fee539d7f0ba0cd73e9baecf96a982bfba	3561bc888419c9b2aef5606cf0ca41fee539d7f0ba0cd73e9baecf96a982bfba	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/params_dialog.rs	10a0e15ba36fa2a043f4eefb92a73cfe8d15f1e1ecd1d585ec5b8feb68062f63	29ba1e6cf98e80ad52f9d4ffae38d4d692a8890bc7091051bf3eccb0194eab78	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -663,21 +663,21 @@ crates/ui-egui/src/ui_kit/framing.rs	76bde3541ed462c0ce59094a491e3fda351c7f86525
+ crates/ui-egui/src/ui_kit/history.rs	0c8b146f434180ff8eaf72a6bc804901b292510d27a2ffc0ac595cb4aaa7c8d0	0c8b146f434180ff8eaf72a6bc804901b292510d27a2ffc0ac595cb4aaa7c8d0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/layout.rs	52b9a4775d31b8ed40d3e0e5089b888fa2ca311bd325e24243244dd522f61012	52b9a4775d31b8ed40d3e0e5089b888fa2ca311bd325e24243244dd522f61012	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/look_chain.rs	8e0dae89307ae06b68a73c1c9c3574fb70fdc4901413109876812b25587c9a17	8e0dae89307ae06b68a73c1c9c3574fb70fdc4901413109876812b25587c9a17	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/menu.rs	bf54fb2e7ae3a5889449606f3bf42b01b6f1263fee6441ed5f76a5d81f71bfeb	bf54fb2e7ae3a5889449606f3bf42b01b6f1263fee6441ed5f76a5d81f71bfeb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/metrics.rs	26ac4f3d4e79ef04b3cb93b91411902553a1cc4d4ce8064750ac1a3cd912b78a	26ac4f3d4e79ef04b3cb93b91411902553a1cc4d4ce8064750ac1a3cd912b78a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/mod.rs	ea55fab43fb9015e24205cfd07daace9dc672a573b4ef8f0adb39ecf109cb13d	94a23821bfb12572f11254f7b199731c18bb6399139d14228af7b0a567fa93ef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/name_list.rs	47f65b9b9a28660e59503ded0401a8ec45ba70da98c481cff7f37041400b7bf7	47f65b9b9a28660e59503ded0401a8ec45ba70da98c481cff7f37041400b7bf7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation.rs	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_menu.rs	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_settings.rs	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	122384129a18041f96e661e66a14baa279199946160aaaaf854f2a7e00d94eb6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	122384129a18041f96e661e66a14baa279199946160aaaaf854f2a7e00d94eb6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): opt-in Window::body_to_top opens a window body at its first line
+ crates/ui-egui/src/ui_kit/preferences.rs	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_assistant.rs	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_cards.rs	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_figure_data.rs	6c0ab1823e523bf3c8a2a4a6b9a49b3207836f6a8ed37ac2e1e4c762b2312c75	6c0ab1823e523bf3c8a2a4a6b9a49b3207836f6a8ed37ac2e1e4c762b2312c75	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_figure_ops.rs	0027a50ee23b7f6c20f9eed4c03ef6cb7bd8d8a306e2ed5b97693a99c3178aef	0027a50ee23b7f6c20f9eed4c03ef6cb7bd8d8a306e2ed5b97693a99c3178aef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_figures.rs	b2e2258fb185cfde6ca45b3735523cb7498cb0cbb2dff163b8ec1b2d186c6913	b2e2258fb185cfde6ca45b3735523cb7498cb0cbb2dff163b8ec1b2d186c6913	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_layout.rs	55c43489b032430d7188ab67ee5a3fcfc970dff1e7d7aa3bb0cf8c3334801328	55c43489b032430d7188ab67ee5a3fcfc970dff1e7d7aa3bb0cf8c3334801328	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_navigation.rs	04576bbb329e2e8e6c66273ecbcd7e7b85fddca429a65046e1a4bcb5d5552eb3	04576bbb329e2e8e6c66273ecbcd7e7b85fddca429a65046e1a4bcb5d5552eb3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_small.rs	928c74eed141ddc174e7d8376aeeaf7246448deb05fbcd45a06efd55d0dcee6d	928c74eed141ddc174e7d8376aeeaf7246448deb05fbcd45a06efd55d0dcee6d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/radial.rs	931f133d3660e395427ce6ed15e7a49a92335e186a3300b9e8bf3d2f82d55ada	931f133d3660e395427ce6ed15e7a49a92335e186a3300b9e8bf3d2f82d55ada	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index 1718d17a..8c15f623 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -120,20 +120,45 @@ fn copied_text(commands: &[egui::OutputCommand]) -> Vec<String> {
+         .collect()
+ }
+ 
+ /// A handle the last frame drew inside `screen`, so a click lands on it.
+ fn visible_handle(name: &str, screen: egui::Rect) -> egui::Pos2 {
+     let at = ui::scenario::handle_at(name).unwrap_or_else(|| panic!("{name} has no handle"));
+     assert!(screen.contains(at), "{name} must be visible and clickable at {:?}: {at:?}", screen.size());
+     at
+ }
+ 
++/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
++/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
++/// every lookup here first proves the id has Chinese text of its own.
++struct Words<'a>(&'a str);
++
++impl Words<'_> {
++    fn translated(&self, id: &str, text: &str, english: &str) {
++        if self.0 == "zh" {
++            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
++        }
++    }
++
++    fn text(&self, id: &'static str) -> &'static str {
++        let text = ui::i18n::Locale::for_language(self.0).text(id);
++        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
++        text
++    }
++
++    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
++        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
++        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
++        text
++    }
++}
++
+ /// A directory this test made and owns. It is removed when the last user drops it, including
+ /// while a failed assertion unwinds; nothing scans the shared temporary directory for it.
+ struct OwnedDir(PathBuf);
+ 
+ impl OwnedDir {
+     fn new(label: &str) -> Self {
+         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+         loop {
+             let path = std::env::temp_dir().join(format!(
+                 "intcad-{label}-{}-{}",
+@@ -408,40 +433,40 @@ fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
+         let dialog = host.app.new_project.as_mut().expect("the window is open");
+         dialog.name = "Inner".into();
+         dialog.folder = folder.clone();
+     }
+     host.app.preferences.language = "en".into();
+     create_in_window(&mut host, screen);
+     let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
+     assert!(!outer.join("Inner").exists(), "nothing was made");
+     check_new_project_refusal(&mut host, screen, &raw, "Inner", &folder, |language| {
+-        ui::i18n::Locale::for_language(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
++        Words(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
+     });
+ 
+     // Inside another Git repository.
+     let plain = host.root.join("in-repository");
+     std::fs::create_dir_all(&plain).unwrap();
+     assert!(git(&plain, &["init", "-q", "-b", "main"]).status.success());
+     let folder = plain.to_string_lossy().into_owned();
+     let raw = intcad_project::project::create(&plain, "InRepository", "InRepository").unwrap_err().to_string();
+     {
+         let dialog = host.app.new_project.as_mut().expect("the window is open");
+         dialog.name = "InRepository".into();
+         dialog.folder = folder.clone();
+     }
+     create_in_window(&mut host, screen);
+     let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
+     assert!(!plain.join("InRepository").exists(), "nothing was made");
+     check_new_project_refusal(&mut host, screen, &raw, "InRepository", &folder, |language| {
+-        ui::i18n::Locale::for_language(language).text("ui.work_items_new_project_nested_repository").to_string()
++        Words(language).text("ui.work_items_new_project_nested_repository").to_string()
+     });
+ 
+     // A folder of that name already exists.
+     std::fs::create_dir_all(host.root.join("taken").join("Taken")).unwrap();
+     let folder = host.root.join("taken").to_string_lossy().into_owned();
+     {
+         let dialog = host.app.new_project.as_mut().expect("the window is open");
+         dialog.name = "Taken".into();
+         dialog.folder = folder.clone();
+     }
+@@ -471,21 +496,21 @@ fn new_project_beside_refusals_explain_the_design_folder() {
+     ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
+     let (name, folder) = {
+         let dialog = host.app.new_project.as_ref().unwrap();
+         (dialog.name.clone(), dialog.folder.clone())
+     };
+     create_in_window(&mut host, screen);
+     let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+     assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
+     assert!(!sub.join(".intcad").exists());
+     check_new_project_refusal(&mut host, screen, &raw, &name, &folder, |language| {
+-        ui::i18n::Locale::for_language(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
++        Words(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
+     });
+ 
+     // A design already inside a project.
+     let project_root = host.project("Holder");
+     let design = project_root.join("Holder.sc");
+     let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
+     let project = intcad_project::project::Project::locate(&project_root).unwrap().display().to_string();
+     ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
+     create_in_window(&mut host, screen);
+     let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
+@@ -510,21 +535,21 @@ fn an_applied_baseline_shows_its_result_first_at_1024x720() {
+     host.app.new_project_baseline = Some(baseline);
+     host.app.preferences.language = "en".into();
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     host.settle_at(screen.size());
+     host.click_at(screen.size(), visible_handle("dialog:ok", screen));
+     let applied = host.app.new_project_baseline.as_ref().expect("the step shows its result").applied.clone().expect("the baseline was made");
+     assert_eq!(applied.commit.len(), 40);
+ 
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let painted = painted_text(&host.settle_at(screen.size()));
+         assert!(painted.contains(locale.text("ui.work_items_baseline_applied")), "{language}: ready:\n{painted}");
+         assert!(painted.contains(&applied.branch) && painted.contains(&applied.commit), "{language}: branch and commit:\n{painted}");
+         for future in [
+             locale.format("ui.work_items_baseline_repository_create", &[("root", &plan_root)]),
+             locale.text("ui.work_items_baseline_create").to_string(),
+             locale.text("ui.work_items_baseline_intro").to_string(),
+         ] {
+             assert!(!painted.contains(&future), "{language}: no plan in the future tense once applied (`{future}`):\n{painted}");
+         }
+@@ -688,21 +713,21 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
+     baseline.confirm_error = Some(raw.into());
+     // That Windows failure came after blobs were written: the window must ask for a readback.
+     baseline.readback = ui::new_project_baseline::Readback::Required;
+     host.app.new_project_baseline = Some(baseline);
+ 
+     // The interrupted state in English and Chinese: collapsed first, then expanded, then
+     // collapsed again for the next language.
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let painted = painted_text(&host.settle_at(screen.size()));
+ 
+         let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
+         assert!(screen.contains_rect(window), "{language}: the dialog must fit the 1024x720 viewport: {window:?} in {screen:?}");
+         for (name, rect) in [
+             ("name field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_name")))),
+             ("email field", ui::scenario::rect_of(&format!("dialog:widget:{}", locale.text("ui.work_items_baseline_email")))),
+             ("error text", ui::scenario::rect_of("dialog:report:baseline_confirm_error")),
+             ("readback action", ui::scenario::rect_of("dialog:baseline:readback")),
+             ("Technical details", ui::scenario::rect_of("dialog:baseline:details")),
+@@ -886,21 +911,21 @@ fn a_readback_that_finds_the_work_done_says_it_finished() {
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     host.app.preferences.language = "en".into();
+     host.settle_at(screen.size());
+     host.click_at(screen.size(), visible_handle("dialog:baseline:readback", screen));
+     let read = host.app.new_project_baseline.as_ref().expect("the step stays open");
+     assert_eq!(read.readback, ui::new_project_baseline::Readback::Done);
+     assert!(!read.has_work() && !read.ready(), "nothing is left to do");
+     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let painted = painted_text(&host.settle_at(screen.size()));
+         assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
+         assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
+         assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+         visible_handle("dialog:baseline:details", screen);
+     }
+     assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head, "the readback wrote nothing");
+ }
+ 
+ /// A refused preview explains itself in a short sentence with a next action, keeps the raw
+@@ -917,21 +942,21 @@ fn a_refused_preview_explains_the_next_action_and_checks_again() {
+     assert!(raw.contains("inside another Git repository"), "{raw}");
+     assert!(!baseline.git_missing);
+     baseline.name = "Typed Person".into();
+     baseline.email = "typed@example.invalid".into();
+     host.app.new_project_baseline = Some(baseline);
+ 
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+         let painted = painted_text(&host.settle_at(screen.size()));
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         assert!(painted.contains(locale.text("ui.work_items_baseline_preview_failed")), "{language}: the short explanation:\n{painted}");
+         assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+         assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
+         visible_handle("dialog:baseline:details", screen);
+         visible_handle("dialog:baseline:check_again", screen);
+     }
+     host.app.preferences.language = "en".into();
+     host.settle_at(screen.size());
+ 
+     host.click_at(screen.size(), visible_handle("dialog:baseline:details", screen));
+@@ -1127,38 +1152,38 @@ fn new_project_missing_git_child() {
+     let raw = baseline.error.clone().expect("the preview is refused");
+     assert!(raw.contains("install Git"), "{raw}");
+     assert!(!root.join(".git").exists());
+     baseline.name = "Typed Person".into();
+     baseline.email = "typed@example.invalid".into();
+     host.app.new_project_baseline = Some(baseline);
+ 
+     // The guidance in both languages: Git for Windows from its official site, PATH, a restart,
+     // and the 2.26 floor kept apart from the 2.34 operations. No version is claimed as tested.
+     for language in ["en", "zh"] {
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let windows = locale.text("ui.work_items_baseline_install_windows");
+         assert!(windows.contains("Git for Windows") && windows.contains("PATH") && windows.contains("Intcad"), "{language}: {windows}");
+         let versions = locale.text("ui.work_items_baseline_git_versions");
+         assert!(versions.contains("2.26") && versions.contains("2.34"), "{language}: {versions}");
+         let other = locale.text("ui.work_items_baseline_install");
+         assert!(other.contains("PATH") && other.contains("Intcad") && !other.contains("Git for Windows"), "{language}: {other}");
+         for text in [windows, versions, other] {
+             assert!(!text.contains("tested") && !text.contains("测试"), "{language}: no version is claimed as tested: {text}");
+         }
+     }
+     assert_eq!(ui::new_project_baseline::GIT_FOR_WINDOWS_URL, "https://gitforwindows.org/");
+ 
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     host.ctx.set_os(egui::os::OperatingSystem::Windows);
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
+         let output = host.frame_at(screen.size(), Vec::new());
+         commands.extend(output.platform_output.commands.iter().cloned());
+         let painted = painted_text(&output);
+         assert!(painted.contains(locale.text("ui.work_items_baseline_install_windows")), "{language}: Windows guidance:\n{painted}");
+         assert!(painted.contains(locale.text("ui.work_items_baseline_git_versions")), "{language}: versions:\n{painted}");
+         assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+         assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
+         visible_handle("dialog:baseline:details", screen);
+         for name in ["dialog:report:baseline_install", "dialog:baseline:git_for_windows"] {
+@@ -1261,21 +1286,21 @@ fn new_project_outdated_git_child() {
+     assert!(!baseline.ready(), "confirm stays disabled for a Git older than 2.26");
+     assert!(baseline.confirm().is_err(), "a direct confirm refuses too");
+     assert_eq!(baseline.readback, ui::new_project_baseline::Readback::NotNeeded, "the refusal comes before any write");
+     assert!(!root.join(".git").exists(), "no repository is started for a Git the floor refuses");
+     host.app.new_project_baseline = Some(baseline);
+ 
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     host.ctx.set_os(egui::os::OperatingSystem::Windows);
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
+         assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
+         let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
+         assert!(other.contains("2.25.9") && other.contains("2.26") && other.contains("PATH") && !other.contains("Git for Windows"), "{language}: {other}");
+         for text in [&guidance, &other] {
+             assert!(!text.contains("tested") && !text.contains("测试"), "{language}: no version is claimed as tested: {text}");
+         }
+         let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
+         let output = host.frame_at(screen.size(), Vec::new());
+         commands.extend(output.platform_output.commands.iter().cloned());

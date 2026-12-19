@@ -1,0 +1,107 @@
+# Review package: f1ada56..d134d0d
+
+## Commits
+d134d0d Update Wiki publication manifest
+8be0047 Record the Assistant sign-in rule and the unmerged Tickets and setup candidates
+
+## Files changed
+ candidate/publication-manifest.json | 2 +-
+ docs/future/work-items.md           | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/candidate/publication-manifest.json b/candidate/publication-manifest.json
+index df7a503..51a465c 100644
+--- a/candidate/publication-manifest.json
++++ b/candidate/publication-manifest.json
+@@ -1,16 +1,16 @@
+ {
+   "future/assembly-mates.md": "68e3e911daac3bd9945f1185f9e03364cd9520bf062b4cc0f885e6f28baa1879",
+   "future/assistant-context.md": "f56851e370877f4bd0da54c1ad5ccf8278307a861b14ee16c84c5e6013775fa1",
+   "future/bom-materials.md": "936b1fadf9803070391a047bef72c6fde79924c60e8cea4a226076208798eee1",
+   "future/identity-renewal.md": "6478b7e689cfad1a37e500b1f8bd2dd5d2fc0ada99d84212cfc4faebb2cb3d16",
+-  "future/work-items.md": "739041c2e6800d133e6687724f7279a5754ee671f684b1b06905844d01c4bdb6",
++  "future/work-items.md": "ef002ae71a0da744450407b54bb033d250627d76e923ee4fa2e28906d77385da",
+   "index.md": "c64ce61e430544cfa49b842068bbca2d5d21f51bdc4f06321fcb0f5e88cf159d",
+   "releases/v0.1.3-distribution.md": "292de686e2fa86d89948a2a0415a59982ce72afc92c153e76e9784c3e50a3a95",
+   "system/agent-runtime.md": "83dd27a72d8b06ccd7cbb9da41931fdc6cdd70af9d47db6ba7895d8ba907e75a",
+   "system/architecture.md": "87f08ace9960d5cae08bda2231e61ef089a42f4e4c5681bcc391264cf9bd0b43",
+   "system/design-files.md": "00d654383550b54d2ff4fdb546c5df2512a0141b8f84329f14979c87587820a5",
+   "system/desktop-contributor-setup.md": "03017db11905c84acd71e28d068fd17ef763ce998f7abdbfd57ea9de414888de",
+   "system/desktop-sign-in.md": "846e1adc44f86c8ef981ce00f7e6407c3bdc2d455ec2efc0c91a15b3ac3905a6",
+   "system/engineering-templates.md": "3f2f8f776c3c2eef5101489e63279986ced46acc9a884ad94280df4b2356394e",
+   "system/parametric-modeling.md": "181962ee32c93fbcfac3b06f72ab3626f6706be560bfb03f33752b8386433db9",
+   "system/platform-development.md": "fd449400ba361a5b843517919894b03e95586cabc5a12c30375edc6bf357a4e3",
+diff --git a/docs/future/work-items.md b/docs/future/work-items.md
+index bfa1aaa..51f1774 100644
+--- a/docs/future/work-items.md
++++ b/docs/future/work-items.md
+@@ -230,21 +230,21 @@ Use UTF-8 JSON, one definition per item, one file per independent event. Version
+ ```
+ 
+ The directory identifies the event's item. `links` contains `{rel,id}` edges such as `parent`, `requires` or `resolves`, not titles. Use the [item fields and ownership rules](#hand-a-goal-to-the-assistant), including pending and confirmed requirement states and evidence for each Decision alternative. A missing linked definition is unresolved, not deleted: fetch its task branch. Carry explicit revisions and check them against their source before delivery. Preserve unknown fields on round-trip; open newer unsupported formats read-only.
+ 
+ Create `refs/heads/task/<id>` from the selected base, with the defining commit already prepared on a detached worktree; create the ref only if absent. Return the task only after success. Contribute on `work/<id>/<contribution-uuid>` with a display label such as Alice. This avoids both ref prefix collisions and two sessions claiming the same contributor name. Retain task branches after delivery. Do not turn contributor branches, arbitrary branches or each inherited definition into tasks.
+ 
+ Enumerate local `refs/heads/task/*` and fetched `refs/remotes/<remote>/task/*`; read only the matching ID's definition from each tip, without checkout. Group by ID and show differing tips and locations rather than choosing one silently. Key a disposable list cache by full ref and object ID; rescan on focus, fetch and after mutations. Editing the display title never renames the branch; duplicate titles show key and short ID. A missing/malformed definition, duplicate ID with unrelated roots or externally renamed task ref is a repair item: show ref, available object IDs and error. Offer inspection of other refs and explicit restoration of the canonical ref from a chosen commit. Do not “fix” the repository on open.
+ 
+ ### Connect the desktop views to project operations
+ 
+-Extend the existing Part Tickets entry rather than building a second task list or a general Git client. Show the entry on fresh installs and when no preference is saved. Keep an explicit choice, including off. Showing the entry does not open the panel, override a hidden rail or grant write access; the third-result editor still forces it off. A stored `false` from an earlier build cannot be distinguished from a person's choice: keep it, and state this limitation in the release documentation. At the Client pin above, [`page_state`, `receive` and `act`](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs) connect project data and button actions; `start`, `attach_comment_views` and `show_parts` provide handoff, view attachment and part selection. Reuse these interactions and their seen-revision check. They do **not** establish a Git-aware UI or a verified assistant write path.
++Extend the existing Part Tickets entry rather than building a second task list or a general Git client. Show the entry on fresh installs and when no preference is saved. Keep an explicit choice, including off. Showing the entry does not open the panel, override a hidden rail or grant write access; the third-result editor still forces it off. The in-app Assistant writes tickets, goals or Work Items only while someone is signed in; reads need no sign-in. A stored `false` from an earlier build cannot be distinguished from a person's choice: keep it, and state this limitation in the release documentation. At the Client pin above, [`page_state`, `receive` and `act`](https://github.com/intgral-ai/intcad-client/blob/003e2d6ed04f357001f59c997bb58897e2d21660/desktop/crates/ui-egui/src/tickets.rs) connect project data and button actions; `start`, `attach_comment_views` and `show_parts` provide handoff, view attachment and part selection. Reuse these interactions and their seen-revision check. They do **not** establish a Git-aware UI or a verified assistant write path.
+ 
+ | Surface | Inputs and commands to connect | Result visible to the user |
+ | --- | --- | --- |
+ | Task list and detail (slices 1–2) | List the discovered refs; open by stable ID, not title. Send create, edit or comment with the expected revision through the project writer. | Show an empty-list create action, distinguish conflicting tips from duplicates, and display a new item as recorded only after its defining commit. Keep unsaved input and show a retry or recovery action when the writer fails. |
+ | CAD editing context (slice 3) | Bind editor and assistant commands to project root, worktree, item and session. History selection opens a read-only view. | Name the active copy and contributor at the point of editing. A held assistant write shows its refusal and leaves the task unchanged; the UI must not claim that dispatch applied an edit. |
+ | Contribution comparison (slice 3) | Read pinned parent versions and conflict paths. Label each file choice with contributor, copy and version. Launch the scratch editor for a third result. | Show the shared starting version on request, selected result per file and unresolved files. Do not enable integration with unresolved conflicts. Cancel returns to T01 without advancing a shared branch. |
+ | Candidate review and history (slice 4) | Display the frozen candidate, target tip, requirement inputs and Check records. Send the confirmation tuple defined below, not the current selection. Read receipts and reverts from target history. | Separate measured pass/miss, human check, assistant report, stale and uncovered. On a ref race disable the old confirmation and offer **Review updated candidate**. Preview affected paths and mainline before undo; identify a partial restore as such. |
+ 
+ Refresh the view from the operation result and the selected ref; ignore a late response for a different project, worktree or candidate. A spinner, button click or timer is not a save receipt. Keep selection, expanded sections and focus local. Use text as well as color for failures and stale evidence; keep actions keyboard reachable, with visible focus and a predictable return to the initiating control after a comparison closes.
+ 
+@@ -338,21 +338,21 @@ On **each** platform, a person who did not develop the feature uses a real windo
+ 2. Confirm only some of the assistant's proposed requirements.
+ 3. Find a decision in the sidebar or chat, choose an alternative and see work resume.
+ 4. Explain the evidence for delivery and undo it.
+ 5. Cause a save failure, explain what happened and whether the file was lost, then resolve it in the window.
+ 6. Check every term and Chinese equivalent in the [panel language rules](#panel-language-and-failures), internal identifiers and raw errors. None may appear outside expanded technical details. Check the wording and preferred units on every result.
+ 7. Find one primary action per actionable card and the review action at bottom right without searching.
+ 8. Complete the flow with wheel scrolling and keyboard navigation (Tab and Enter). Distinguish outcomes by text without relying on color.
+ 
+ #### Implementation status
+ 
+-As of 12 December 2026, [Client PR #145](https://github.com/intgral-ai/intcad-client/pull/145) is an **unmerged foundation** at [`298e46a`](https://github.com/intgral-ai/intcad-client/commit/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1). The [Tickets preference](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/ui-egui/src/prefs.rs#L1333-L1336) stores `part_tickets` as off by default, so the entry is hidden on fresh installs. The [required default](#connect-the-desktop-views-to-project-operations) is not implemented at this revision. The [assistant write hold](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/mcp/src/document_guard.rs#L102) remains. The [existing panel audit](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7643374928) did not approve that interaction. These are engineering results, not acceptance of the new panel.
++As of 12 December 2026, [Client PR #145](https://github.com/intgral-ai/intcad-client/pull/145) is an **unmerged foundation** at [`298e46a`](https://github.com/intgral-ai/intcad-client/commit/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1). The [Tickets preference](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/ui-egui/src/prefs.rs#L1333-L1336) stores `part_tickets` as off by default, so the entry is hidden on fresh installs. The [required default](#connect-the-desktop-views-to-project-operations) is not implemented at this revision. [Draft Client PR #176](https://github.com/intgral-ai/intcad-client/pull/176) at `12eef8e`, an unmerged candidate, shows the entry by default and requires sign-in for in-app Assistant writes. Its guard decision is tested, but not a refused write on disk, because `298e46a` has no desktop route for one. The [assistant write hold](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/mcp/src/document_guard.rs#L102) remains. The [existing panel audit](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7643374928) did not approve that interaction. These are engineering results, not acceptance of the new panel.
+ 
+ | Real window and revision | Observed result |
+ | --- | --- |
+ | [Linux binaries, `b591a09` and `eaeaf11`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7638839686) | Cases 1–9 on `b591a09`: `PASS` except adding and deleting files in case 4 (`FAIL`). Cases 10–11 on `eaeaf11`: delivery, undo and one-file restore `PASS`. |
+ | [Linux binary, `f28d7f8`](https://github.com/intgral-ai/intcad-client/issues/168#issuecomment-7646298007) | Local build, not pushed at test time: wheel scrolling and 3D zoom `PASS`. Keyboard activation unconfirmed. Touch and pen `NOT_RUN`. |
+ | [Windows 11 MSI, `f27bdbc`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7640669372) | Recovery, separate copies, pointer integration and stale-target refusal `PASS`. Goal review and delivery `BLOCKED`. Undo and one-file restore `BLOCKED` because there was no delivery to undo. |
+ | [Windows 11 MSI, `298e46a`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7648828170) | Discarding the unfinished Box delivery `PASS`. Case 8 `FAIL` on repeat. Case 10 delivery `PASS`, but [unsaved edits #169](https://github.com/intgral-ai/intcad-client/issues/169) need a retest: opening review immediately cleared the unsaved marker; waiting preserved the edit. Case 11 `FAIL`: undo recorded but the window could not verify it. One-file restore `BLOCKED`. |
+ 
+ The [corrected browser results](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7641530719) are separate from desktop evidence. Before merging the foundation, resolve misleading errors, scrolling and Windows blockers, clear high-priority findings and repeat the affected cases in real windows.
+ 
+@@ -364,21 +364,21 @@ At `f405cce`, each window can bind one conversation at a time. When an approval
+ 
+ **Remaining work by dependency:**
+ 
+ 1. Connect the [assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154) to the signed-in window. Verify that only the editing copy the app just confirmed for this conversation can replace its current copy. Check that the next manual action is credited to the person whether the assistant's operation succeeded or failed. Keep [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and decisions consistent with the project rules.
+ 2. [Record assistant saves #158](https://github.com/intgral-ai/intcad-client/issues/158) under the bound identity. Do not enable a general write path.
+ 3. Build the goal panel and shared chat cards. Address [project entry #161](https://github.com/intgral-ai/intcad-client/issues/161), [plain-language errors and reviews #162](https://github.com/intgral-ai/intcad-client/issues/162), [Windows focus and menus #167](https://github.com/intgral-ai/intcad-client/issues/167) and [Linux scrolling #168](https://github.com/intgral-ai/intcad-client/issues/168).
+ 4. Run the [assistant cases](#accept-the-assistant-workflow) and [independent UX review](#accept-the-new-panel) on both platforms. Neither has passed on the new panel.
+ 
+ Track the [Windows Git prerequisite #163](https://github.com/intgral-ai/intcad-client/issues/163), [sign-in restoration #164](https://github.com/intgral-ai/intcad-client/issues/164), [temporary directories #165](https://github.com/intgral-ai/intcad-client/issues/165) and [recovery and overlay follow-ups #166](https://github.com/intgral-ai/intcad-client/issues/166) separately. [Draft Client PR #173](https://github.com/intgral-ai/intcad-client/pull/173) is a test-only change for #165 against PR #101; it changes no product behavior. The native New Project dialog also needs to [move raw setup errors into Technical details (#170)](https://github.com/intgral-ai/intcad-client/issues/170). [Undo and restore with LFS-managed files #171](https://github.com/intgral-ai/intcad-client/issues/171) remain unverified. Installing Git LFS does not prove that a restored design opens with its full contents.
+ 
+-**Git prerequisite.** [Client #163](https://github.com/intgral-ai/intcad-client/issues/163) tracks the installation guidance. At `298e46a`, the source refuses a Git older than [2.26 for every Work Items entry point](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/git.rs#L79-L97) and [2.34 for recording definitions](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/panel_definition.rs#L16-L19). Source inspected; tests not run. At that revision, a missing Git produces a refusal that says to install Git, without a link or `PATH` instructions. The earlier Windows run for [#99](https://github.com/intgral-ai/intcad-client/issues/99) used Git for Windows 2.56.1.2, installed by hand. That version was tested before the guidance existed; record new results separately.
++**Git prerequisite.** [Client #163](https://github.com/intgral-ai/intcad-client/issues/163) tracks the installation guidance. At `298e46a`, the source refuses a Git older than [2.26 for every Work Items entry point](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/git.rs#L79-L97) and [2.34 for recording definitions](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/panel_definition.rs#L16-L19). Source inspected; tests not run. At that revision, a missing Git produces a refusal that says to install Git, without a link or `PATH` instructions. The earlier Windows run for [#99](https://github.com/intgral-ai/intcad-client/issues/99) used Git for Windows 2.56.1.2, installed by hand. That version was tested before the guidance existed; record new results separately. [Draft Client PR #177](https://github.com/intgral-ai/intcad-client/pull/177) at `8ab9e38`, an unmerged candidate for #163 and #170, changes only the New Project dialog. It is not tested in real windows. Owner follow-up: in `intcad-project` at `298e46a`, [`git init` runs](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/store.rs#L440-L443) before [`Git::open` checks the version](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/project/src/work_items/store.rs#L456).
+ 
+ Deferred: [additional measurements #156](https://github.com/intgral-ai/intcad-client/issues/156), [unattended agents #157](https://github.com/intgral-ai/intcad-client/issues/157), [Files panel additions and deletions #159](https://github.com/intgral-ai/intcad-client/issues/159) and [designs beyond single primitives #160](https://github.com/intgral-ai/intcad-client/issues/160). Do not assume the app can measure assembly clearance, draft, fillets, mass or arbitrary dimensions. Unsupported conditions still need a person.
+ 
+ #### Implementation status (candidate, 10 December 2026)
+ 
+ Historical evidence only. See the [newer desktop results](#implementation-status) for the foundation.
+ 
+ [Draft Client PR #101](https://github.com/intgral-ai/intcad-client/pull/101) at [`f7b3568`](https://github.com/intgral-ai/intcad-client/commit/f7b35688ed9ec9549b18d047d909643eee9734d8) connects the existing Tickets panel to the Git-backed backend. It is not merged. This section records candidate evidence, not current `develop` behavior, a release or UX approval.
+ 
+ In the candidate, a signed-in user can create and edit item definitions, comment, compare a contribution and choose a file for each conflict, publish the result to the local task, review a goal and record a bounded goal closure, deliver locally, read delivery history, undo a delivery or restore one file, and open a delivered or resulting version read-only. Reading and history views work without an account. The Assistant and MCP write holds are unchanged.

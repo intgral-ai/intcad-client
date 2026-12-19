@@ -1,0 +1,11 @@
+# Seeded cache worker ownership
+
+Stock sccache 0.18.0 updates a disk cache entry's timestamps before reading it. The process must own the file for this timestamp update; ACL write permission is not enough. In the hosted path the imported seed belongs to the controller and the daemon runs as the sandbox worker, so the read returns `EPERM` and sccache falls back to a cache miss. A local network-isolated stock reproduction showed a worker-owned entry hitting and the same entry after transfer to another owner producing `Cache read error: Operation not permitted` and a miss.
+
+Transfer only the seed leaf file's owner to the worker and set its mode to `640` with the controller's group. Remove the leaf named ACL: an ACL mask would leave effective group access unreadable. The controller keeps group read for the post-build digest and seed readback, checked once immediately after the handoff. Parent directories remain controller-owned with the existing worker ACL. fs-verity still protects the file contents, and mountpoints still pin the leaf name. The worker can change leaf metadata (a denial-of-service risk), but cannot change bytes; any loss of controller readback fails closed.
+
+Rejected alternatives: giving the worker broader write access would weaken the sandbox; running the daemon as the controller would expose its credentials and privileges; copied or overlay seed storage would add a second representation and weaken the verity invariant. Failure to change ownership or mode stops the release; there is no fallback.
+
+## Novel object handback
+
+The stock daemon also creates each new cache object mode `0600` as the sandbox worker. The controller's post-build byte-equality check would otherwise fail even after strict trace verification. After the sandbox exits, verify with `lstat` that the expected novel path is a real single-link file and that its two parent components are real directories, not symlinks. Chown those two expected directories and the file to the controller (the daemon creates the directories `0750` as its own user), setting the directories to `0700` and the file to `0600`. The strict verifier still repeats the no-follow open and byte comparison. No candidate process remains at handback time; a missing or non-regular object is left in place and fails strict verification.

@@ -1,0 +1,1331 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index d8cd4f3f..7cc6e20c 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -1243,6 +1243,92 @@ fn window_work_close_and_deliver_budget_12_and_50_goals() {
+     }
+ }
+ 
++#[test]
++fn window_work_inspect_refuses_a_malformed_typed_definition() {
++    let mut fixture = Goal::new();
++    bind_window_goal(&mut fixture);
++    set_goal_member(&mut fixture, "delivery_target", json!(7));
++    let run = ui::agent_chat::test_run_work_command;
++    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.inspect", json!({"id": "goal"}));
++    assert_eq!(refused["ok"], false, "{refused}");
++    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
++    assert!(refused.get("item").is_none(), "a partial definition leaked: {refused}");
++    assert!(refused.get("version").is_none(), "a partial version leaked: {refused}");
++}
++
++#[test]
++fn window_work_decision_lookup_reuses_the_inbox_inventory() {
++    use intcad_project::work_items::{
++        Actor, CreateDraft, WorkItems, kinds::Alternative,
++    };
++    for size in [12, 50] {
++        let mut fixture = Goal::new();
++        let store = WorkItems::open(&fixture.root).unwrap();
++        let actor = Actor::human("alice").unwrap();
++        let decision = store
++            .open_decision(
++                &actor,
++                "Review the volume",
++                "",
++                &["goal".into()],
++                vec![Alternative {
++                    id: "keep".into(),
++                    title: "Keep it".into(),
++                    candidate: None,
++                    review: None,
++                    note: String::new(),
++                }],
++            )
++            .unwrap();
++        for index in 1..size {
++            store
++                .create_as(
++                    &actor,
++                    CreateDraft {
++                        kind: "goal".into(),
++                        title: format!("Other goal {index}"),
++                        ..Default::default()
++                    },
++                )
++                .unwrap();
++        }
++        bind_window_goal(&mut fixture);
++        let inbox = fixture.inbox(|inbox| inbox["loaded"] == true);
++        let inbox_spawns = inbox["testSpawnCount"]
++            .as_u64()
++            .expect("the inbox reports its Git spawns") as usize;
++        let run = ui::agent_chat::test_run_work_command;
++        let listed = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
++        assert_eq!(listed["ok"], true, "{listed}");
++        assert!(
++            listed["decisions"]
++                .as_array()
++                .unwrap()
++                .iter()
++                .any(|row| row["id"] == decision.item.id),
++            "{listed}"
++        );
++        let lookup = ui::work_items_session::test_last_worker_spawns(&fixture.app);
++        let comment = run(
++            &mut fixture.app,
++            &fixture.ctx,
++            "work_item.comment",
++            json!({"id": "goal", "text": "budget"}),
++        );
++        assert_eq!(comment["ok"], true, "{comment}");
++        let write = ui::work_items_session::test_last_worker_spawns(&fixture.app);
++        eprintln!(
++            "{size} goals: inbox {inbox_spawns} Git spawns, Decision lookup {lookup}, same-scope write {write}"
++        );
++        assert!(lookup <= 250, "{size} goals: the Decision lookup used {lookup} Git spawns");
++        assert!(write <= 250, "{size} goals: the same-scope write used {write} Git spawns");
++        assert!(
++            lookup <= write,
++            "{size} goals: the Decision lookup scanned the inventory again ({lookup} > {write})"
++        );
++    }
++}
++
+ #[test]
+ fn window_work_bound_goal_scope_and_decisions() {
+     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+@@ -1884,6 +1970,19 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
+     }
+ }
+ 
++/// Replace one typed member on the goal's branch, keeping the definition parseable as an item.
++fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
++    let tip = fixture.git.resolve(GOAL_REF).unwrap();
++    let path = Item::path("goal");
++    let bytes = fixture.git.blob(&tip, &path).unwrap().unwrap();
++    let mut definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
++    definition[member] = value;
++    let bytes = serde_json::to_vec_pretty(&definition).unwrap();
++    let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(bytes))]).unwrap();
++    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed goal member").unwrap();
++    fixture.git.text(&["update-ref", GOAL_REF, &changed, &tip]).unwrap();
++}
++
+ fn bind_window_goal(fixture: &mut Goal) {
+     use intcad_project::work_items::{Actor, WorkItems};
+     let store = WorkItems::open(&fixture.root).unwrap();
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 0e4c5d99..88c804e4 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -1819,6 +1819,90 @@ fn record_page_state_clears_on_an_account_lifecycle() {
+     assert_eq!(host.head(), head);
+ }
+ 
++#[test]
++fn account_teardown_ends_the_working_chat_turn() {
++    use std::sync::atomic::Ordering;
++    let mut host = Host::new("teardown-turn");
++    let (reply, turn) = ui::control::test_hold_chat_request(
++        &mut host.app,
++        "engine.execute",
++        json!({"command":"ticket.list","params":{}}),
++        false,
++    );
++    assert!(turn.load(Ordering::Relaxed), "the fixture starts a live turn");
++    let event = std::sync::Arc::new(std::sync::Mutex::new(Some(ui::account::LifecycleEvent::SignedOut)));
++    host.app.account = ui::account::State::with_port(Box::new(LifecycleAccount(event)));
++    host.app.drain_account_lifecycle();
++    assert!(!turn.load(Ordering::Relaxed), "account teardown left the chat turn alive");
++    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
++    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
++    host.app.logic(&host.ctx);
++    let refused = reply.try_recv().expect("the held request is answered");
++    assert_eq!(refused["ok"], false, "{refused}");
++    assert!(
++        refused["error"].as_str().is_some_and(|error| error.contains("turn ended")),
++        "{refused}"
++    );
++}
++
++#[test]
++fn a_window_write_completed_after_an_account_switch_is_not_reported_to_the_new_account() {
++    use std::sync::atomic::Ordering;
++    let mut host = Host::new("late-window-write");
++    let goal = inbox_goal(&host, "A recorded write");
++    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
++    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
++    let (billing, scope) = SaveBridgeAccount::install(&mut host);
++    let (entered_tx, entered) = std::sync::mpsc::channel();
++    let (release, wait) = std::sync::mpsc::channel();
++    ui::work_items_session::test_after_window_write(move || {
++        let _ = entered_tx.send(());
++        let _ = wait.recv();
++    });
++    let request = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
++        "jsonrpc":"2.0","id":1,"method":"tools/call",
++        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Recorded by A"}}
++    }));
++    let deadline = Instant::now() + Duration::from_secs(15);
++    loop {
++        if let Some(id) = ui::agent_chat::test_pump_in_app_tools(&mut host.app) {
++            ui::agent_chat::approve(&mut host.app, id, true);
++        }
++        host.app.logic(&host.ctx);
++        if entered.try_recv().is_ok() {
++            break;
++        }
++        assert!(Instant::now() < deadline, "the window write never reached the account switch");
++        std::thread::sleep(Duration::from_millis(2));
++    }
++    assert!(
++        WorkItems::open(&host.root).unwrap().events(&goal).unwrap().iter()
++            .any(|event| event.text.as_deref() == Some("Recorded by A")),
++        "A's write must have happened before the switch"
++    );
++    host.set_account(Some("bob"));
++    host.app.end_controlled_session();
++    billing.live.store(false, Ordering::Release);
++    let (bob_authority, _) = SaveBridgeAccount::install_for(&mut host, "bob");
++    release.send(()).unwrap();
++    let result = loop {
++        host.app.logic(&host.ctx);
++        if let Ok(result) = request.try_recv() {
++            break result;
++        }
++        assert!(Instant::now() < deadline, "the switched write never answered");
++        std::thread::sleep(Duration::from_millis(2));
++    };
++    assert_eq!(
++        result["result"]["structuredContent"]["ok"],
++        false,
++        "A's recorded success was reported to B: {result}"
++    );
++    assert!(bob_authority.begun.lock().unwrap().is_empty(), "B's operation was not started");
++    let state: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
++    assert_eq!(state["stopped"], true, "the stopped state must be truthful");
++}
++
+ #[test]
+ fn record_failure_keeps_the_save_and_retry_records_after_the_other_change_is_removed() {
+     let mut host = Host::new("failure");
+@@ -5310,7 +5394,7 @@ fn window_work_inbox_records_outcome_after_redirect() {
+     panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
+     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+     let seen = store.load(&goal).unwrap().tip;
+-    let delivery = deliver::deliver_goal(&host.root, &actor, &goal, &review.review, &main).unwrap();
++    let delivery = deliver::deliver_goal_checked(&host.root, &actor, &goal, &review.review, &main, || true).unwrap();
+     assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
+     let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
+     assert_eq!(receipts.receipts.len(), 1, "raw receipt: {}", host.git_text(&["show", &format!("{}:{}", delivery.commit, delivery.receipt)]));
+diff --git a/desktop/crates/project/src/command/mod.rs b/desktop/crates/project/src/command/mod.rs
+index 421139e8..45024674 100644
+--- a/desktop/crates/project/src/command/mod.rs
++++ b/desktop/crates/project/src/command/mod.rs
+@@ -11,6 +11,7 @@ mod ticket_target;
+ mod work_items;
+ 
+ pub use ticket_target::{TicketTarget, TicketTargetError};
++pub use work_items::typed_view;
+ 
+ type Run = fn(&mut Session, &Host, &Value) -> Result<Value>;
+ 
+@@ -168,13 +169,35 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str,
+ /// Create a Work Item under the goal supplied by the native window, not the tool.
+ pub fn execute_window_create(
+     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
++    admit: &dyn Fn() -> bool,
+ ) -> Result<Value> {
+-    work_items::create_in_scope(session, host, params, Some(enclosing), destination)
++    work_items::create_in_scope(session, host, params, Some(enclosing), destination, admit)
+ }
+ 
+ /// Keep the native assistant's edit restrictions out of the ordinary project command.
+-pub fn execute_window_edit(session: &Session, host: &Host, params: &Value) -> Result<Value> {
+-    work_items::edit_in_scope(session, host, params, true)
++pub fn execute_window_edit(
++    session: &Session, host: &Host, params: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
++    work_items::edit_in_scope(session, host, params, true, admit)
++}
++
++/// The window's generic record writes, each rechecking the admitted writer before it records.
++/// `None` leaves dispatch to another route.
++pub fn execute_window_write(
++    session: &Session, host: &Host, id: &str, params: &Value, admit: &dyn Fn() -> bool,
++) -> Option<Result<Value>> {
++    match resolve_id(id)? {
++        "work_item.check" => Some(work_items::check_in_scope(session, host, params, admit)),
++        "work_item.comment" => Some(work_items::comment_in_scope(session, host, params, admit)),
++        "work_item.integrate" => Some(work_items::integrate_in_scope(session, host, params, admit)),
++        "work_item.link_requirement" => {
++            Some(work_items::link_requirement_in_scope(session, host, params, admit))
++        }
++        "work_item.open_decision" => {
++            Some(work_items::open_decision_in_scope(session, host, params, admit))
++        }
++        _ => None,
++    }
+ }
+ 
+ /// Run a recognized private command. `None` leaves dispatch to the caller; a refusal
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 3339f84c..4081219f 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -378,7 +378,9 @@ fn recorded_event_actor(
+ }
+ 
+ /// The typed view of one item, or the reason its typed members cannot be read.
+-fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
++/// The typed member view and, when it does not parse, the reason. Shared with the window's
++/// inspect so both routes refuse the same malformed definition.
++pub fn typed_view(item: &Item, bytes: &[u8]) -> (Value, Option<String>) {
+     match item.kind.as_str() {
+         "requirement" => match kinds::requirement(bytes) {
+             Ok(spec) => {
+@@ -567,12 +569,22 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     reply(value, "work_item.inspect")
+ }
+ 
++/// A write admitted for a native writer rechecks that writer just before it records.
++fn admit_or_refuse(admit: &dyn Fn() -> bool, command: &str) -> Result<()> {
++    if admit() {
++        Ok(())
++    } else {
++        Err(bad(command, "the original writer is no longer authorized"))
++    }
++}
++
+ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    create_in_scope(s, host, p, None, None)
++    create_in_scope(s, host, p, None, None, &|| true)
+ }
+ 
+ pub(super) fn create_in_scope(
+     s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
++    admit: &dyn Fn() -> bool,
+ ) -> Result<Value> {
+     const ID: &str = "work_item.create";
+     let root = root(s, host, p, ID)?;
+@@ -614,6 +626,9 @@ pub(super) fn create_in_scope(
+         extra,
+     };
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    #[cfg(any(test, feature = "test-support"))]
++    work_items::store::test_hooks::before_create();
++    admit_or_refuse(admit, ID)?;
+     let created = match enclosing.filter(|_| draft.kind == "goal") {
+         Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
+             destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
+@@ -653,6 +668,12 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
+ }
+ 
+ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    comment_in_scope(s, host, p, &|| true)
++}
++
++pub(super) fn comment_in_scope(
++    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.comment";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["id", "actor", "text", "action", "path"])?;
+@@ -661,6 +682,7 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
+     let action = str_(p, "action");
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    admit_or_refuse(admit, ID)?;
+     let commit = store
+         .comment(id, &actor, text, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -680,10 +702,12 @@ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    edit_in_scope(s, host, p, false)
++    edit_in_scope(s, host, p, false, &|| true)
+ }
+ 
+-pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) -> Result<Value> {
++pub(super) fn edit_in_scope(
++    s: &Session, host: &Host, p: &Value, protect: bool, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.edit";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -758,6 +782,7 @@ pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool)
+         return Err(bad(ID, "the definition changed before this edit"));
+     }
+     let why = str_(p, "why");
++    admit_or_refuse(admit, ID)?;
+     let edited = store
+         .edit_as(&actor, &item, Some(seen), why)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -846,6 +871,12 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    check_in_scope(s, host, p, &|| true)
++}
++
++pub(super) fn check_in_scope(
++    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.check";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -921,6 +952,7 @@ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+     };
+     let action = str_(p, "action");
++    admit_or_refuse(admit, ID)?;
+     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+     let label = if commit.recorded {
+@@ -967,6 +999,12 @@ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    link_requirement_in_scope(s, host, p, &|| true)
++}
++
++pub(super) fn link_requirement_in_scope(
++    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.link_requirement";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["goal", "requirement", "seen", "path"])?;
+@@ -975,6 +1013,7 @@ fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+         str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+     };
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    admit_or_refuse(admit, ID)?;
+     let commit = store
+         .link_requirement(
+             &actor,
+@@ -1007,6 +1046,12 @@ fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    open_decision_in_scope(s, host, p, &|| true)
++}
++
++pub(super) fn open_decision_in_scope(
++    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.open_decision";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -1036,6 +1081,7 @@ fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     )
+     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
++    admit_or_refuse(admit, ID)?;
+     let created = store
+         .open_decision(&actor, title, description, &resolves, alternatives)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -1230,6 +1276,12 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
++    integrate_in_scope(s, host, p, &|| true)
++}
++
++pub(super) fn integrate_in_scope(
++    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
++) -> Result<Value> {
+     const ID: &str = "work_item.integrate";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
+@@ -1272,6 +1324,7 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+             return Err(bad(ID, format!("duplicate resolution for `{path}`")));
+         }
+     }
++    admit_or_refuse(admit, ID)?;
+     let mut integration = if let Some(id) = optional_text("integrationId")? {
+         if p.get("source").is_some() || p.get("target").is_some() {
+             return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
+@@ -1309,7 +1362,12 @@ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+         );
+     }
+     let candidate = integration
+-        .finish_review(None, &actor, &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()))
++        .finish_review_authorized(
++            None,
++            &actor,
++            &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()),
++            admit,
++        )
+         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+     reply(
+         json!({
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index eaa94aa1..e3ee7dac 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -430,6 +430,15 @@ fn deliver_with_review_held(
+     event.extra = extra;
+     let bytes =
+         format::event_bytes(&event).map_err(|error| DeliveryError::Io(error.to_string()))?;
++    #[cfg(any(test, feature = "test-support"))]
++    before_delivery_objects();
++    // The first durable effect is object creation below. Recheck the admitted writer here, as
++    // every other writer does under its lock, so a sign-out during the preflight writes nothing.
++    if let Some(pins) = &goal_pins
++        && !(pins.authorized)()
++    {
++        return Err(DeliveryError::WriterRevoked);
++    }
+     let tree = git.tree_from(Some(&confirm.candidate), &[(path.clone(), Some(bytes))])?;
+     let subject = format!(
+         "Work Items: deliver {} to {} at {}",
+@@ -656,6 +665,11 @@ fn deliver_goal_with_writer(
+     acceptance: Option<(&[String], Option<&FrozenReview>)>,
+     began: impl FnOnce(DeliveryProposal),
+ ) -> Result<Delivery, DeliveryError> {
++    // A goal leaves only through its acceptance page: that writer supplies the acceptance pins.
++    // Every other caller, a person or an agent, is refused before this writer reads or writes.
++    if authorized.is_none() && acceptance.is_none() {
++        return Err(invalid("open the goal's acceptance review to deliver it"));
++    }
+     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
+     let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+     let lock = Lock::acquire(&git)?;
+@@ -1566,6 +1580,22 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
+ thread_local! {
+     static BEFORE_DELIVERY_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+         const { std::cell::RefCell::new(None) };
++    static BEFORE_DELIVERY_OBJECTS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Run once, immediately before a delivery writes its first object. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_delivery_objects(hook: Box<dyn FnOnce()>) {
++    BEFORE_DELIVERY_OBJECTS.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_delivery_objects() {
++    let hook = BEFORE_DELIVERY_OBJECTS.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
+ }
+ 
+ /// Run once, immediately before a delivery's publication transaction. Test-only.
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 2180805a..8131e617 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -881,7 +881,7 @@ impl Integration {
+         self.finish_review_authorized(item, actor, message, || true)
+     }
+ 
+-    pub(super) fn finish_review_authorized(
++    pub(crate) fn finish_review_authorized(
+         &mut self, item: Option<&str>, actor: &Actor, message: &str, authorized: impl FnOnce() -> bool,
+     ) -> Result<Candidate, IntegrationError> {
+         self.finish_review_record(item, actor, message, authorized, None)
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 3344b2bc..2d52e6f1 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -44,10 +44,14 @@ pub use action::{set_test_publication_failure, set_test_replace_failure};
+ #[cfg(feature = "test-support")]
+ pub use deliver::set_test_before_delivery_publication;
+ #[cfg(feature = "test-support")]
++pub use deliver::set_test_before_delivery_objects;
++#[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
+ #[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
+ #[cfg(feature = "test-support")]
++pub use store::test_hooks::set_before_create as set_test_before_create;
++#[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_closure_commit as set_test_before_closure_commit;
+ #[cfg(any(test, feature = "test-support"))]
+ pub use action::set_test_fail_after_ref;
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index f2d2aeb4..0eb1b733 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -167,8 +167,19 @@ impl AcceptanceReview {
+         &self, root: &Path, checked: &[String], admit: impl FnOnce() -> Result<(), action::ActionError>,
+     ) -> (super::panel::DeliveryChangeOutcome, String) {
+         let admit = std::cell::Cell::new(Some(admit));
++        let admitted = std::cell::Cell::new(None);
++        let authorized = || match admitted.get() {
++            Some(value) => value,
++            None => {
++                // The acceptance writer runs the admission once; its write boundary and its
++                // publication consult the same verdict.
++                let value = admit.take().expect("acceptance authorizes its writer once")().is_ok();
++                admitted.set(Some(value));
++                value
++            }
++        };
+         super::deliver::publish_acceptance(root, &self.actor, &self.item, &self.id, &self.frozen, checked,
+-            &|| admit.take().expect("acceptance authorizes its writer once")().is_ok())
++            &authorized)
+     }
+ 
+     pub fn accept_later(
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 3b340d73..2b4776c5 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -2865,6 +2865,7 @@ pub mod test_hooks {
+ 
+     thread_local! {
+         static BEFORE_EDIT_LOAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
++        static BEFORE_CREATE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static BEFORE_CHECKED_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static BEFORE_CARRY_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+         static AFTER_CONFIRMATION_COMMIT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+@@ -2876,6 +2877,19 @@ pub mod test_hooks {
+         BEFORE_EDIT_LOAD.with(|slot| *slot.borrow_mut() = Some(hook));
+     }
+ 
++    /// Run once, after a command opened its store and before it calls the store create.
++    pub fn set_before_create(hook: Box<dyn FnOnce()>) {
++        BEFORE_CREATE.with(|slot| *slot.borrow_mut() = Some(hook));
++    }
++
++    #[allow(dead_code)]
++    pub(crate) fn before_create() {
++        let hook = BEFORE_CREATE.with(|slot| slot.borrow_mut().take());
++        if let Some(hook) = hook {
++            hook();
++        }
++    }
++
+     #[allow(dead_code)]
+     pub(crate) fn before_edit_load() {
+         let hook = BEFORE_EDIT_LOAD.with(|slot| slot.borrow_mut().take());
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 988280a5..7b0a8f02 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -10,7 +10,7 @@ use intcad_project::command;
+ use intcad_project::project::tickets::{Host, Person};
+ use intcad_project::work_items::{
+     Actor, Check, CheckResult, CreateDraft, Event, Git, Item, Link, WorkItems, close_goal,
+-    deliver_goal, format, gate, kinds,
++    deliver_goal_checked, format, gate, kinds,
+ };
+ use serde_json::{Value, json};
+ use solidcraft_engine::Session;
+@@ -187,6 +187,18 @@ fn agent_actor() -> Actor {
+     Actor::agent("alice", "claude").unwrap()
+ }
+ 
++/// The admitted window writer: these fixtures exercise the writer itself, which every real
++/// window reaches with its live writer check.
++fn deliver_checked(
++    root: &std::path::Path,
++    actor: &Actor,
++    goal: &str,
++    review: &str,
++    target: &str,
++) -> Result<intcad_project::work_items::Delivery, intcad_project::work_items::DeliveryError> {
++    deliver_goal_checked(root, actor, goal, review, target, || true)
++}
++
+ fn box_design(length: u32, width: u32, height: u32) -> Vec<u8> {
+     let mut design = Session::default();
+     design
+@@ -529,7 +541,7 @@ fn panel_accept_delivery_refuses_a_warning_in_the_locked_task_ref_scan() {
+     let project = Project::new("panel-accept-strict-refs");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+     std::fs::write(project.root.join(".git/refs/heads/task/unreadable"), "a broken ref\n").unwrap();
+-    let result = deliver_goal(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
++    let result = deliver_checked(&project.root, &Actor::human("alice").unwrap(), GOAL, &candidate.review, &project.base);
+     assert!(result.is_err(), "panel_accept_delivery: an incomplete task ref list cannot authorize delivery");
+     assert_eq!(project.git.resolve("main").unwrap(), project.base);
+ }
+@@ -647,7 +659,7 @@ fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
+     assert_eq!(envelope_check.result, CheckResult::Pass);
+     assert_eq!(envelope_check.extents_mm, Some([20.0, 30.0, 40.0]));
+ 
+-    let delivery = deliver_goal(
++    let delivery = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -947,7 +959,7 @@ fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiv
+     assert_eq!(verdict(&closure, ENVELOPE)["verdict"], "waived");
+     assert_eq!(verdict(&closure, ENVELOPE)["decision"], decision);
+ 
+-    let delivery = deliver_goal(
++    let delivery = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1163,7 +1175,7 @@ fn delivery_goes_only_to_the_goals_target() {
+ 
+     let refused = close_goal(&project.root, &agent_actor(), GOAL, &main_review.review).unwrap_err();
+     assert_eq!(refused.to_string(), "this review is for another target");
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1175,7 +1187,7 @@ fn delivery_goes_only_to_the_goals_target() {
+ 
+     let release_review = project.freeze(GOAL, "refs/heads/release");
+     close_goal(&project.root, &agent_actor(), GOAL, &release_review.review).unwrap();
+-    let delivery = deliver_goal(
++    let delivery = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1236,7 +1248,7 @@ fn a_moved_target_invalidates_the_review() {
+         refused.to_string(),
+         "the goal or its target changed; review it again"
+     );
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1283,7 +1295,7 @@ fn a_moved_target_invalidates_the_review() {
+         refused.to_string(),
+         "the goal or its target changed; review it again"
+     );
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1322,13 +1334,16 @@ fn a_moved_target_invalidates_the_review() {
+ }
+ 
+ #[test]
+-fn non_route_delivery_reports_missing_closure_before_gate_blockers() {
++fn window_delivery_reports_the_gate_before_a_missing_closure() {
+     let project = Project::new("blocked-no-closure");
+     project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
+     let candidate = project.freeze(GOAL, "refs/heads/main");
+-    let error = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
++    let error = deliver_checked(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base)
+         .unwrap_err();
+-    assert_eq!(error.to_string(), "close the goal for this candidate before delivering");
++    assert!(
++        error.to_string().contains("the goal has no confirmed requirement"),
++        "{error}"
++    );
+     assert_eq!(project.git.resolve("refs/heads/main").unwrap(), project.base);
+ }
+ 
+@@ -1336,7 +1351,7 @@ fn non_route_delivery_reports_missing_closure_before_gate_blockers() {
+ fn an_agent_delivery_without_a_closure_is_refused() {
+     let project = Project::new("no-closure");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1349,7 +1364,7 @@ fn an_agent_delivery_without_a_closure_is_refused() {
+         "close the goal for this candidate before delivering"
+     );
+     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+-    deliver_goal(
++    deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1363,7 +1378,7 @@ fn an_agent_delivery_without_a_closure_is_refused() {
+ fn a_person_delivers_without_a_closure_and_says_approved() {
+     let project = Project::new("person-delivers");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+-    let delivery = deliver_goal(
++    let delivery = deliver_checked(
+         &project.root,
+         &human_actor(),
+         GOAL,
+@@ -1405,7 +1420,7 @@ fn a_goal_with_no_target_is_refused_for_both_actors() {
+             refused.to_string(),
+             "this goal has no delivery target; a person sets it"
+         );
+-        let refused = deliver_goal(
++        let refused = deliver_checked(
+             &project.root,
+             &actor,
+             GOAL,
+@@ -1452,7 +1467,7 @@ fn a_deleted_destination_is_refused_instead_of_redirected() {
+             refused.to_string(),
+             "the goal or its target changed; review it again"
+         );
+-        let refused = deliver_goal(
++        let refused = deliver_checked(
+             &project.root,
+             &actor,
+             GOAL,
+@@ -1485,7 +1500,7 @@ fn the_receipt_says_evidence_and_names_the_agent() {
+     let project = Project::new("receipt");
+     let (_, candidate) = build_passing(&project, "refs/heads/main", false);
+     close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
+-    let delivery = deliver_goal(
++    let delivery = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         GOAL,
+@@ -1580,7 +1595,7 @@ fn a_persons_edit_of_a_confirmed_requirement_is_carried_to_the_goal() {
+         "the goal holds the edited confirmed definition"
+     );
+ 
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &agent_actor(),
+         &goal.item.id,
+@@ -1645,19 +1660,16 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+     )
+     .unwrap()
+     .unwrap();
+-    let delivered = command::execute(
+-        &mut session,
+-        &host,
+-        "work_item.deliver_goal",
+-        &json!({
+-            "goal": GOAL, "review": review["review"],
+-            "expectedTarget": project.base
+-        }),
++    let delivered = deliver_checked(
++        &project.root,
++        &agent_actor(),
++        GOAL,
++        review["review"].as_str().unwrap(),
++        &project.base,
+     )
+-    .unwrap()
+     .unwrap();
+-    assert_eq!(delivered["decision"], "evidence");
+-    assert_ne!(closed["commit"], delivered["commit"]);
++    assert_eq!(project.receipt(&delivered).extra["decision"], "evidence");
++    assert_ne!(closed["commit"], delivered.commit);
+ 
+     // The goal -> destination review is review-only; it never publishes onto a task.
+     let refused = command::execute(
+@@ -1688,6 +1700,31 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+     );
+ }
+ 
++#[cfg(feature = "test-support")]
++#[test]
++fn a_revoked_writer_cannot_create_delivery_objects() {
++    let project = Project::new("revoked-delivery-objects");
++    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
++    let before_objects = revoked.clone();
++    intcad_project::work_items::set_test_before_delivery_objects(Box::new(move || before_objects.set(true)));
++    let objects = || project.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
++    let before = objects();
++    let target = project.git.ref_target("refs/heads/main").unwrap();
++    let error = intcad_project::work_items::deliver_goal_checked(
++        &project.root,
++        &human_actor(),
++        GOAL,
++        &candidate.review,
++        &project.base,
++        || !revoked.get(),
++    )
++    .unwrap_err();
++    assert!(matches!(error, intcad_project::work_items::DeliveryError::WriterRevoked), "{error}");
++    assert_eq!(objects(), before, "a revoked writer created delivery objects");
++    assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target);
++}
++
+ #[cfg(feature = "test-support")]
+ #[test]
+ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+@@ -1721,16 +1758,14 @@ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+             .unwrap();
+     }));
+     let main_before = project.git.ref_target("refs/heads/main").unwrap();
+-    let refused = command::execute(
+-        &mut session,
+-        &host,
+-        "work_item.deliver_goal",
+-        &json!({
+-            "goal": GOAL, "review": candidate.review,
+-            "expectedTarget": project.base
+-        }),
++    let refused = intcad_project::work_items::deliver_goal_checked(
++        &project.root,
++        &agent_actor(),
++        GOAL,
++        &candidate.review,
++        &project.base,
++        || true,
+     )
+-    .unwrap()
+     .unwrap_err();
+     assert!(
+         refused.to_string().contains("changed during delivery"),
+@@ -1762,7 +1797,7 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
+         .git_dir()
+         .join("objects/pack/pack-unavailable.promisor");
+     std::fs::write(&marker, []).unwrap();
+-    let refused = deliver_goal(
++    let refused = deliver_checked(
+         &project.root,
+         &human_actor(),
+         GOAL,
+@@ -1780,7 +1815,7 @@ fn a_promisor_pack_blocks_delivery_before_publication() {
+         "nothing is published before the evidence prerequisite holds"
+     );
+     std::fs::remove_file(marker).unwrap();
+-    deliver_goal(
++    deliver_checked(
+         &project.root,
+         &human_actor(),
+         GOAL,
+@@ -1906,19 +1941,64 @@ fn the_goal_commands_close_and_deliver_on_evidence() {
+             "expectedTarget": project.base
+         }),
+     )
+-    .unwrap()
+     .unwrap();
+-    assert_eq!(delivered["actor"], "agent claude for alice");
+-    assert_eq!(delivered["decision"], "evidence");
+-    let receipt = project.receipt(&intcad_project::work_items::Delivery {
+-        commit: delivered["commit"].as_str().unwrap().into(),
+-        tree: delivered["tree"].as_str().unwrap().into(),
+-        receipt: delivered["receipt"].as_str().unwrap().into(),
+-        candidate: delivered["candidate"].as_str().unwrap().into(),
+-        checked_out: false,
+-        paths: Vec::new(),
+-    });
+-    assert_eq!(receipt.extra["decision"], "evidence");
++    let refused = delivered.expect_err("a command delivery is not the acceptance writer");
++    assert!(
++        refused.to_string().contains("acceptance review"),
++        "{refused}"
++    );
++}
++
++#[test]
++fn goal_delivery_outside_the_acceptance_writer_is_refused_for_every_caller() {
++    use intcad_project::work_items::deliver::accept_and_deliver_goal;
++    for agent in [false, true] {
++        let project = Project::new(if agent { "deliver-command-agent" } else { "deliver-command-human" });
++        let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++        let mut session = Session::default();
++        session.path = Some(project.root.join("Bracket.sc").to_string_lossy().into_owned());
++        let host = command_host(agent.then_some("claude"));
++        let closed = command::execute(
++            &mut session,
++            &host,
++            "work_item.close_goal",
++            &json!({"goal": GOAL, "review": candidate.review}),
++        )
++        .unwrap()
++        .unwrap();
++        assert_eq!(closed["report"]["satisfied"], true, "{closed}");
++        let refs = project.git.text(&["show-ref"]).unwrap();
++        let target = project.git.ref_target("refs/heads/main").unwrap();
++        let status = project.git.text(&["status", "--porcelain"]).unwrap();
++        let delivered = command::execute(
++            &mut session,
++            &host,
++            "work_item.deliver_goal",
++            &json!({"goal": GOAL, "review": candidate.review, "expectedTarget": project.base}),
++        )
++        .unwrap();
++        assert!(
++            delivered.is_err(),
++            "a {agent} command delivery did not go through acceptance: {delivered:?}"
++        );
++        let refused = delivered.unwrap_err();
++        assert!(refused.to_string().contains("acceptance review"), "{refused}");
++        assert_eq!(project.git.text(&["show-ref"]).unwrap(), refs, "a refused command delivery moved a ref");
++        assert_eq!(project.git.ref_target("refs/heads/main").unwrap(), target);
++        assert_eq!(project.git.text(&["status", "--porcelain"]).unwrap(), status);
++    }
++
++    let project = Project::new("deliver-acceptance-only");
++    let (_goal_tip, candidate) = build_passing(&project, "refs/heads/main", false);
++    let delivered = accept_and_deliver_goal(
++        &project.root, &human_actor(), GOAL, &candidate.review, &project.base, &[],
++    )
++    .unwrap();
++    assert_eq!(
++        project.git.ref_target("refs/heads/main").unwrap().unwrap(),
++        delivered.commit,
++        "acceptance still delivers"
++    );
+ }
+ 
+ #[cfg(feature = "test-support")]
+@@ -1981,7 +2061,8 @@ fn window_budget_12_and_50() {
+             let open = run("open decisions", "work_item.open_decisions", json!({"ids": linked}), &agent_host);
+             assert_eq!(open["decisions"][0]["id"], decision.item.id);
+             run("close", "work_item.close_goal", json!({"goal": GOAL, "review": candidate.review}), &agent_host);
+-            run("deliver", "work_item.deliver_goal", json!({"goal": GOAL, "review": candidate.review, "expectedTarget": project.base}), &agent_host);
++            // Delivery is not a command-entry operation: it runs only through the acceptance
++            // writer, whose window budget is measured in the host's deliver_goal test.
+             let confirmed = run("confirm", "work_item.confirm_requirement", json!({"id": proposed_id, "seen": proposal}), &human_host);
+             assert_eq!(confirmed["carried"].as_array().unwrap().len(), linked.len());
+             assert!(confirmed["skipped"].as_array().unwrap().is_empty(), "{confirmed}");
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 98b7ccd4..1370b477 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -5043,16 +5043,20 @@ fn window_contract_waiver_round_trip() {
+     );
+     assert_eq!(closed["report"]["blockers"], json!([]), "{closed}");
+ 
+-    let delivered = call(
+-        &mut session,
+-        &agent,
+-        "work_item.deliver_goal",
+-        json!({
+-            "goal": goal_id, "review": review_id,
+-            "expectedTarget": review["expectedTarget"]
+-        }),
+-    );
+-    assert_eq!(delivered["decision"], "evidence");
++    let actor = intcad_project::work_items::Actor::agent("alice", "claude").unwrap();
++    let delivered = intcad_project::work_items::deliver_goal_checked(
++        &path,
++        &actor,
++        &goal_id,
++        &review_id,
++        review["expectedTarget"].as_str().unwrap(),
++        || true,
++    )
++    .unwrap();
++    let receipt =
++        format::parse_event(&git.blob(&delivered.commit, &delivered.receipt).unwrap().unwrap())
++            .unwrap();
++    assert_eq!(receipt.extra["decision"], "evidence");
+ 
+     // The historical closure still verifies after the target moves; the current
+     // gate report is stale and cannot authorize another delivery.
+@@ -5087,7 +5091,7 @@ fn window_contract_waiver_round_trip() {
+     .unwrap()
+     .unwrap_err();
+     assert!(
+-        refused.to_string().contains("review it again"),
++        refused.to_string().contains("acceptance review"),
+         "{refused}"
+     );
+ 
+@@ -7314,6 +7318,63 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[cfg(feature = "test-support")]
++#[test]
++fn the_window_writer_is_rechecked_before_create_and_edit_record() {
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let refs = || git.text(&["show-ref"]).unwrap();
++
++    // Create: the account changes after the command opened its store and before it records.
++    let before = refs();
++    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
++    let before_create = revoked.clone();
++    intcad_project::work_items::set_test_before_create(Box::new(move || before_create.set(true)));
++    let refused = command::execute_window_create(
++        &session,
++        &human,
++        &json!({"kind": "ticket", "title": "Second bracket"}),
++        "goal",
++        None,
++        &|| !revoked.get(),
++    )
++    .unwrap_err();
++    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
++    assert_eq!(refs(), before, "a revoked writer created work");
++
++    // Edit: the same boundary, after the item was loaded.
++    let created = command::execute(
++        &mut session,
++        &human,
++        "work_item.create",
++        &json!({"kind": "ticket", "title": "Bracket"}),
++    )
++    .unwrap()
++    .unwrap();
++    let id = created["item"]["id"].as_str().unwrap().to_string();
++    let before = refs();
++    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
++    let before_edit = revoked.clone();
++    intcad_project::work_items::set_test_before_edit_load(Box::new(move || before_edit.set(true)));
++    let refused = command::execute_window_edit(
++        &session,
++        &human,
++        &json!({"id": id, "title": "Edited after the switch"}),
++        &|| !revoked.get(),
++    )
++    .unwrap_err();
++    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
++    assert_eq!(refs(), before, "a revoked writer recorded an edit");
++    let tip = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
++    let bytes = git.blob(&tip, &intcad_project::work_items::Item::path(&id)).unwrap().unwrap();
++    assert_ne!(
++        intcad_project::work_items::format::parse_item(&bytes).unwrap().title,
++        "Edited after the switch"
++    );
++    std::fs::remove_dir_all(path).unwrap();
++}
++
+ #[test]
+ fn an_agent_edit_needs_the_revision_it_read() {
+     let (path, mut session) = project();
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index 4c8a478d..7369eeaa 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -927,6 +927,9 @@ impl AgentChat {
+             b.shutdown(wait);
+         }
+         for h in self.held.drain(..) {
++            if let Some(turn) = &h.req.chat_turn {
++                turn.store(false, std::sync::atomic::Ordering::Relaxed);
++            }
+             let _ = h.req.reply.send(json!({"ok": false, "error": "the agent chat stopped"}));
+         }
+         for i in &mut self.items {
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index d18db88b..cd157f2f 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -2811,8 +2811,18 @@ fn finish_request(app: &mut SolveApp, req: &ControlRequest, admission: &Admissio
+         settle_request_evidence(app, req, admission, decision, evidence)
+     };
+     if !decision.allowed() {
++        // A result that happened belongs to the turn and account that admitted it. Report the
++        // write only while that same live turn still holds the authority; a result that arrives
++        // after an account change is a refusal for the new session, never its own success.
+         #[cfg(not(target_arch = "wasm32"))]
+-        if dedicated_project_write(req) && matches!(evidence, ResultEvidence::Effect)
++        let same_writer = !chat_turn_cancelled(req.chat_turn.as_deref())
++            && req.admission_scope.as_ref().is_none_or(|admitted| {
++                host_authority(app).is_some_and(|(live, _, _)| live == admitted)
++            });
++        #[cfg(not(target_arch = "wasm32"))]
++        if same_writer
++            && dedicated_project_write(req)
++            && matches!(evidence, ResultEvidence::Effect)
+             && let Outcome::Done(reply) = out
+         {
+             return Outcome::Done(with_settlement_notice(reply, notice.as_ref()));
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index 538e16d6..a8735e99 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1192,6 +1192,17 @@ impl SolveApp {
+     pub fn end_controlled_session(&mut self) {
+         self.revoke_controlled_session();
+         crate::save_job::clear_record_state(self);
++        // The turn belonged to the account that just ended: end it in the same truthful stopped
++        // state. Its queued and held requests cannot run, and no later result is reported to the
++        // next account as its own.
++        crate::agent_chat::cancel(self);
++        // Requests queued with the ended session's turn end with it, so none can start under
++        // the next account as if it were still the old one's work.
++        for req in &self.control_held {
++            if let Some(turn) = &req.chat_turn {
++                turn.store(false, std::sync::atomic::Ordering::Relaxed);
++            }
++        }
+     }
+ 
+     fn revoke_controlled_session(&mut self) {
+diff --git a/desktop/crates/ui-egui/src/work_items_session.rs b/desktop/crates/ui-egui/src/work_items_session.rs
+index eb117a12..3b8493bb 100644
+--- a/desktop/crates/ui-egui/src/work_items_session.rs
++++ b/desktop/crates/ui-egui/src/work_items_session.rs
+@@ -25,6 +25,12 @@ pub fn test_last_worker_spawns(app: &SolveApp) -> usize {
+     app.work_items_session.dispatch.last_spawns
+ }
+ 
++/// Host tests: run once on the worker thread after its write returns and before it reports.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_after_window_write(callback: impl FnOnce() + Send + 'static) {
++    dispatch::test_after_window_write(callback);
++}
++
+ /// A process-wide counter, never persisted. Each window takes one value for itself and another
+ /// every time its identity context changes; a restarted window therefore can never reuse a
+ /// binding's generation.
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index f8bbf434..b4d5b79d 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -348,6 +348,25 @@ enum Outcome {
+     Delivered(Delivery),
+ }
+ 
++#[cfg(feature = "test-support")]
++static AFTER_WINDOW_WRITE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
++    std::sync::Mutex::new(None);
++
++/// Host tests: run once on the worker thread after its write returns and before it reports the
++/// result, so a test can change the account across that gap.
++#[cfg(feature = "test-support")]
++pub(crate) fn test_after_window_write(callback: impl FnOnce() + Send + 'static) {
++    assert!(AFTER_WINDOW_WRITE.lock().unwrap().replace(Box::new(callback)).is_none());
++}
++
++#[cfg(feature = "test-support")]
++fn after_window_write() {
++    let hook = AFTER_WINDOW_WRITE.lock().unwrap().take();
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
+ pub(crate) fn ready(app: &SolveApp) -> bool {
+     #[cfg(feature = "test-support")]
+     {
+@@ -669,6 +688,8 @@ fn start_with_effect(
+             );
+             #[cfg(feature = "test-support")]
+             measured.store(work_items::git::test_spawn_count(), Ordering::Relaxed);
++            #[cfg(feature = "test-support")]
++            after_window_write();
+             let _ = send.send(answer);
+         })
+         .map_err(|_| WorkFailure::new(Reason::Unavailable))?;
+@@ -773,14 +794,18 @@ fn execute(
+     }
+     let goal = lease.goal();
+     let writes = action.writes();
+-    let check_writer = || {
+-        if !checkout.verifies_opened(root)
+-            || !copy.verifies_opened(lease.copy())
+-            || !lease
++    // The writer predicate the project's write boundary rechecks; `check_writer` also records
++    // that this worker started a write.
++    let writer_ok = || {
++        checkout.verifies_opened(root)
++            && copy.verifies_opened(lease.copy())
++            && lease
+                 .branch()
+                 .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+-            || writer.as_ref().is_some_and(|writer| !writer.may_start())
+-        {
++            && writer.as_ref().is_none_or(|writer| writer.may_start())
++    };
++    let check_writer = || {
++        if !writer_ok() {
+             Err(WorkFailure::new(Reason::Changed))
+         } else {
+             if writes {
+@@ -896,8 +921,20 @@ fn execute(
+             .as_str()
+             .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
+         let found = store.load(id).map_err(read_failure)?;
++        // Pin the definition to the version read and refuse a typed member that does not parse:
++        // a partial item would state a version whose kind cannot be interpreted.
++        let item = found
++            .item
++            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++        let bytes = git
++            .blob(&found.tip, &work_items::Item::path(id))
++            .map_err(read_failure)?
++            .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++        if command::typed_view(&item, &bytes).1.is_some() {
++            return Err(WorkFailure::new(Reason::Incomplete));
++        }
+         return Ok(Outcome::Command(
+-            json!({"item": found.item, "version": found.tip}),
++            json!({"item": item, "version": found.tip}),
+         ));
+     }
+     if matches!(
+@@ -912,32 +949,29 @@ fn execute(
+         }
+         let (_, mut subjects) = gate::goal_scope(&tasks, &goal_item);
+         if kind == Kind::OpenDecisions {
+-            params.insert("ids".into(), json!(subjects));
+-        } else {
+-            let related_decisions = tasks
+-                .iter()
+-                .filter_map(|task| task.item.as_ref())
+-                .filter(|item| {
+-                    item.kind == "decision"
+-                        && item
+-                            .links
+-                            .iter()
+-                            .any(|link| link.rel == "resolves" && subjects.contains(&link.id))
+-                })
+-                .map(|item| item.id.clone())
+-                .collect::<Vec<_>>();
+-            subjects.extend(related_decisions);
+-            let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
+-            let permitted = match kind {
+-                Kind::Check => allowed(&params["item"]),
+-                Kind::OpenDecision => params["resolves"]
+-                    .as_array()
+-                    .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
+-                _ => allowed(&params["id"]),
+-            };
+-            if !permitted {
+-                return Err(WorkFailure::new(Reason::Invalid));
++            // Answer from this inventory: the command would discover every task ref again.
++            let mut decisions = Vec::new();
++            for id in gate::open_decisions(&tasks, &subjects) {
++                let item = tasks
++                    .iter()
++                    .find(|task| task.id == id)
++                    .and_then(|task| task.item.as_ref())
++                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++                decisions.push(json!({ "item": item }));
+             }
++            return Ok(Outcome::Command(json!({ "decisions": decisions })));
++        }
++        subjects.extend(gate::open_decisions(&tasks, &subjects));
++        let allowed = |value: &Value| value.as_str().is_some_and(|id| subjects.contains(id));
++        let permitted = match kind {
++            Kind::Check => allowed(&params["item"]),
++            Kind::OpenDecision => params["resolves"]
++                .as_array()
++                .is_some_and(|items| !items.is_empty() && items.iter().all(allowed)),
++            _ => allowed(&params["id"]),
++        };
++        if !permitted {
++            return Err(WorkFailure::new(Reason::Invalid));
+         }
+     }
+     let mut reviewed_item = None;
+@@ -1070,18 +1104,26 @@ fn execute(
+     check_writer()?;
+     let params = Value::Object(params);
+     let value = if kind == Kind::Create {
+-        command::execute_window_create(&session, &host, &params, goal, phase_destination.as_deref())
++        command::execute_window_create(
++            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
++        )
+     } else if kind == Kind::Edit {
+-        command::execute_window_edit(&session, &host, &params)
++        command::execute_window_edit(&session, &host, &params, &writer_ok)
+     } else if writes {
+-        command::execute(&mut session, &host, command, &params)
+-            .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
++        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
++            Some(result) => result,
++            None => command::execute(&mut session, &host, command, &params)
++                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
++        }
+     } else {
+         command::execute_window_record_read(&mut session, &host, command, &params)
+             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
+     }
+     .map_err(|error| {
+         WorkFailure::new(match (kind, error) {
++            // The project's write boundary rechecks this writer; a refusal while it is revoked
++            // means the write never recorded, not that its outcome is unknown.
++            _ if writes && !writer_ok() => Reason::Changed,
+             (Kind::Edit, solidcraft_engine::EngineError::Refused { .. }) => {
+                 Reason::PersonMustDecide
+             }

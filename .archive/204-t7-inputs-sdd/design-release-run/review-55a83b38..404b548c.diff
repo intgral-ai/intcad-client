@@ -1,0 +1,1748 @@
+# Review package: 55a83b38..404b548c
+
+## Commits
+404b548c Harden same-run intake formats, receipts and build identity
+
+## Files changed
+ .github/release-drafts/linux_build_payload.py     |  78 ++++--
+ .github/release-drafts/native_package_readback.py |  84 +++++++
+ .github/release-drafts/package_inputs.py          | 234 +++++++++++++-----
+ .github/release-drafts/test_package_inputs.py     | 276 ++++++++++++++++++++--
+ .github/scripts/build_info_fixture.py             |  18 ++
+ .github/scripts/desktop_build_native.py           |  17 +-
+ .github/scripts/test_desktop_build_native.py      |  53 ++++-
+ 7 files changed, 656 insertions(+), 104 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/linux_build_payload.py b/.github/release-drafts/linux_build_payload.py
+index ebf612c1..ce09066e 100644
+--- a/.github/release-drafts/linux_build_payload.py
++++ b/.github/release-drafts/linux_build_payload.py
+@@ -61,20 +61,21 @@ not extract members or write files, and the same facts can feed DEB, RPM and
+ AppImage staging and the Linux tar fan-out.
+ """
+ 
+ from dataclasses import dataclass
+ from hashlib import sha256
+ from importlib.util import module_from_spec, spec_from_file_location
+ from io import BytesIO
+ import json
+ from pathlib import Path
+ import re
++import struct
+ import sys
+ from zipfile import BadZipFile, ZipFile
+ import zlib
+ 
+ from verify_release_bytes import Blocked, check_zip_members
+ 
+ # The build-info reader is shared with the native lanes. Append the scripts
+ # directory so none of its modules can shadow a release-drafts one.
+ _SCRIPTS = str(Path(__file__).resolve().parent.parent / "scripts")
+ if _SCRIPTS not in sys.path:
+@@ -533,39 +534,88 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
+         "binaries": {
+             name: {"sha256": by_name[name].sha256, "bytes": by_name[name].bytes}
+             for name in BINARIES
+         },
+     }
+ 
+ 
+ DESKTOP_PROGRAM = "intcad"
+ 
+ 
+-def verify_linux_build_info(*, raw_archive, pins, expected):
+-    """Require the pinned ``intcad`` member to carry exactly the ``expected`` record.
+-
+-    ``raw_archive`` is the archive ``verify_linux_build_payload`` admitted with
+-    the same ``pins``; ``expected`` is a ``build_info_record.Expected`` built
+-    from control data. Returns the per-slice record facts, or raises.
+-    """
+-    by_name = _validated_binaries(pins)
+-    _require(type(expected) is build_info_record.Expected, "invalid build-info expectation")
+-    _require(expected.commit == pins.source_revision,
+-             "build-info expectation names another candidate than the pins")
++def _require_bounded_archive(raw_archive, pins):
+     _require(type(raw_archive) is bytes and 0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
+              "expected bounded Linux build archive bytes")
+     _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
+              "Linux build archive digest mismatch")
+-    pin = by_name[DESKTOP_PROGRAM]
++
++
++def _pinned_program(raw_archive, name, pin, label):
+     try:
+         with ZipFile(BytesIO(raw_archive)) as archive:
+-            with archive.open(DESKTOP_PROGRAM) as member:
++            with archive.open(name) as member:
+                 program = member.read(pin.bytes + 1)
+     except (BadZipFile, EOFError, KeyError, NotImplementedError, OSError, RuntimeError,
+             ValueError, zlib.error, UnicodeError):
+         raise LinuxBuildPayloadError("invalid Linux build archive") from None
+     _require(len(program) == pin.bytes and "sha256:" + sha256(program).hexdigest() == pin.sha256,
+-             "Linux desktop program digest mismatch")
++             f"{label} digest mismatch")
++    return program
++
++
++def _require_elf_x86_64_executable(raw, name):
++    _require(type(raw) is bytes and len(raw) >= 64 and bytes(raw[:4]) == b"\x7fELF",
++             f"{name} is not an ELF image")
++    _require(raw[4] == 2 and raw[5] == 1,
++             f"{name} is not an ELF64 little-endian image")
++    _require(raw[6] == 1, f"{name} has an invalid ELF version")
++    (e_type, e_machine, e_version, e_entry, e_phoff, _e_shoff, _e_flags,
++     e_ehsize, e_phentsize, e_phnum, _e_shentsize, _e_shnum,
++     _e_shstrndx) = struct.unpack_from("<HHIQQQIHHHHHH", raw, 16)
++    _require(e_type in (2, 3), f"{name} is not an executable ELF image")
++    _require(e_machine == 62, f"{name} is not an x86_64 ELF image")
++    _require(e_version == 1, f"{name} has an invalid ELF version")
++    _require(e_entry != 0, f"{name} has no ELF entry point")
++    _require(e_ehsize == 64, f"{name} has an invalid ELF header size")
++    _require(e_phentsize == 56 and e_phnum > 0,
++             f"{name} has no valid ELF program headers")
++    end = e_phoff + e_phnum * e_phentsize
++    _require(e_phoff >= 64 and end <= len(raw),
++             f"{name} has truncated ELF program headers")
++    for index in range(e_phnum):
++        p_type, p_flags, p_offset, _vaddr, _paddr, p_filesz, _memsz, _align = \
++            struct.unpack_from("<IIQQQQQQ", raw, e_phoff + index * e_phentsize)
++        if p_type == 1 and (p_flags & 1) and p_filesz > 0 \
++                and p_offset + p_filesz <= len(raw):
++            return
++    raise LinuxBuildPayloadError(f"{name} has no executable ELF program segment")
++
++
++def verify_linux_binary_formats(*, raw_archive, pins):
++    """Require both pinned Linux programs to be x86_64 ELF executables."""
++    by_name = _validated_binaries(pins)
++    _require_bounded_archive(raw_archive, pins)
++    for name in BINARIES:
++        program = _pinned_program(
++            raw_archive, name, by_name[name], f"Linux {name} program")
++        _require_elf_x86_64_executable(program, name)
++
++
++def verify_linux_build_info(*, raw_archive, pins, expected):
++    """Require the pinned ``intcad`` member to carry exactly the ``expected`` record.
++
++    ``raw_archive`` is the archive ``verify_linux_build_payload`` admitted with
++    the same ``pins``; ``expected`` is a ``build_info_record.Expected`` built
++    from control data. Returns the per-slice record facts, or raises.
++    """
++    by_name = _validated_binaries(pins)
++    _require(type(expected) is build_info_record.Expected, "invalid build-info expectation")
++    _require(expected.commit == pins.source_revision,
++             "build-info expectation names another candidate than the pins")
++    _require_bounded_archive(raw_archive, pins)
++    program = _pinned_program(
++        raw_archive, DESKTOP_PROGRAM, by_name[DESKTOP_PROGRAM],
++        "Linux desktop program",
++    )
+     try:
+         return build_info_record.check(program, "elf", expected)
+     except build_info_record.BuildInfoError as error:
+         raise LinuxBuildPayloadError(f"Linux desktop program build-info: {error}") from None
+diff --git a/.github/release-drafts/native_package_readback.py b/.github/release-drafts/native_package_readback.py
+index e8d7842f..944cfce0 100644
+--- a/.github/release-drafts/native_package_readback.py
++++ b/.github/release-drafts/native_package_readback.py
+@@ -1,20 +1,22 @@
+ """Native packaging byte handoff and installer readback, without a rebuild."""
+ 
+ import ctypes
+ import ctypes.util
+ import errno
+ import functools
++import mmap
+ import os
+ from pathlib import Path, PurePosixPath
+ import re
+ import stat
++import struct
+ import subprocess
+ import sys
+ import tempfile
+ from xml.etree import ElementTree
+ from zipfile import BadZipFile, ZipFile
+ 
+ from make_linux_tarball import Refused, SHA, _matches, _measure, _regular, _require
+ from linux_format_readback import copy_pinned_tool
+ import msi_cab_directory as cabinet
+ from msi_database_readback import (SUMMARY_COMPRESSED, read_stream, read_summary_word_count,
+@@ -85,20 +87,102 @@ def _require_static_crt(path):
+     that has run no candidate code, so it is the static-runtime check that
+     later jobs rely on; the build job's own check only fails a build early.
+     """
+     try:
+         found = crt.vc_runtime_imports(path)
+     except crt.MalformedImage as error:
+         raise Refused(f"{path.name} is not a readable x64 Windows image: {error}") from None
+     _require(not found, f"{path.name} loads {', '.join(found)}; the static C runtime is required")
+ 
+ 
++_PE_MACHINE_AMD64 = 0x8664
++_PE32_PLUS_MAGIC = 0x20B
++_IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002
++_IMAGE_FILE_DLL = 0x2000
++_MACHO_64 = {b"\xcf\xfa\xed\xfe": "<", b"\xfe\xed\xfa\xcf": ">"}
++_ARM64_CPU_TYPE = 0x0100000C
++_MH_EXECUTE = 2
++
++
++def _require_pe_executable(path, name):
++    try:
++        with _regular(path) as stream:
++            info = os.fstat(stream.fileno())
++            _require(info.st_size >= 0x40 and info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
++                     f"{name} is not a Windows PE executable")
++            header = stream.read(0x40)
++            _require(len(header) == 0x40 and header[:2] == b"MZ",
++                     f"{name} is not a Windows PE executable")
++            pe = struct.unpack_from("<I", header, 0x3c)[0]
++            _require(0x40 <= pe <= info.st_size - 24,
++                     f"{name} is not a Windows PE executable")
++            stream.seek(pe)
++            raw = stream.read(24)
++            _require(len(raw) == 24 and raw[:4] == b"PE\0\0",
++                     f"{name} is not a Windows PE executable")
++            (machine, _sections, _stamp, _symbols, _count, optional_size,
++             characteristics) = struct.unpack_from("<HHIIIHH", raw, 4)
++            _require(machine == _PE_MACHINE_AMD64,
++                     f"{name} is not an AMD64 x64 PE executable")
++            _require(bool(characteristics & _IMAGE_FILE_EXECUTABLE_IMAGE)
++                     and not characteristics & _IMAGE_FILE_DLL,
++                     f"{name} is not a Windows executable image")
++            _require(optional_size >= 2 and pe + 24 + optional_size <= info.st_size,
++                     f"{name} is not a PE32+ executable")
++            stream.seek(pe + 24)
++            magic = struct.unpack("<H", stream.read(2))[0]
++            _require(magic == _PE32_PLUS_MAGIC,
++                     f"{name} is not a PE32+ x64 executable")
++    except OSError:
++        raise Refused(f"{name} is not a Windows PE executable") from None
++
++
++def _require_macho_arm64_executable(path, name):
++    try:
++        with _regular(path) as stream:
++            info = os.fstat(stream.fileno())
++            _require(0 < info.st_size <= MAX_NATIVE_ARCHIVE_BYTES // 2,
++                     f"{name} is not an ARM64 Mach-O executable")
++            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as view:
++                try:
++                    parts = build_info_record.slices(view, "macho")
++                except build_info_record.BuildInfoError as error:
++                    raise Refused(
++                        f"{name} is not an ARM64 Mach-O executable: {error}"
++                    ) from None
++                for _label, start, end in parts:
++                    magic = bytes(view[start:start + 4])
++                    order = _MACHO_64.get(magic)
++                    _require(order is not None and end - start >= 32,
++                             f"{name} is not a 64-bit ARM64 Mach-O executable")
++                    cputype = struct.unpack_from(order + "i", view, start + 4)[0]
++                    filetype = struct.unpack_from(order + "I", view, start + 12)[0]
++                    _require(cputype == _ARM64_CPU_TYPE,
++                             f"{name} is not an ARM64 Mach-O executable")
++                    _require(filetype == _MH_EXECUTE,
++                             f"{name} is not an executable Mach-O image")
++    except OSError:
++        raise Refused(f"{name} is not an ARM64 Mach-O executable") from None
++
++
++def verify_native_binary_formats(kind, stage):
++    """Require both staged native programs to be the lane's target executables."""
++    _require(kind in BINARY_LAYOUTS, "invalid native package kind")
++    for name, relative in BINARY_LAYOUTS[kind].items():
++        path = stage / relative
++        if kind == "msi":
++            _require_pe_executable(path, name)
++            _require_static_crt(path)
++        else:
++            _require_macho_arm64_executable(path, name)
++
++
+ # The desktop program of each lane and its executable format. intcad-cli
+ # links no build-info record (develop desktop/crates/ui-egui/src/build_info.rs).
+ DESKTOP_PROGRAMS = {"msi": ("intcad.exe", "pe"), "dmg": ("intcad", "macho")}
+ _EPOCH = re.compile(r"[1-9][0-9]{0,11}")
+ 
+ 
+ def release_build_info(binding, source_date_epoch):
+     """The record a release of ``binding`` carries, from control data only.
+ 
+     ``source_date_epoch`` is the release admission's ``source_date_epoch``
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index 649dbf04..dfbfcc1b 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -192,20 +192,27 @@ ADMISSION_OUTPUT_NAMES = frozenset({
+     "source_tree", "lock_sha256", "workflow_sha", "run_id", "run_attempt",
+     "version", "source_date_epoch",
+ })
+ LINUX_OUTPUT_NAMES = frozenset({
+     "verified", "artifact_id", "archive_sha256", "archive_bytes",
+     "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
+     "intcad_cli_sha256", "intcad_cli_bytes", "engine_revision",
+     "source_revision", "source_tree", "lock_sha256", "workflow_sha",
+     "run_id", "run_attempt", "binding_sha256", "qualification_sha256",
+ })
++BUILD_OUTPUT_NAMES = frozenset({
++    "artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
++    "run_attempt", "cache_handoff", "workflow_sha", "engine_revision",
++    "source_revision", "source_tree", "lock_sha256", "inventory_sha256",
++    "inventory_bytes", "intcad_sha256", "intcad_bytes",
++    "intcad_cli_sha256", "intcad_cli_bytes",
++})
+ NATIVE_OUTPUT_NAMES = frozenset({
+     "package_payload_id", "package_payload_sha256", "package_binary_pins",
+     "cache_handoff",
+ })
+ _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
+ 
+ 
+ @dataclass(frozen=True)
+ class ReleaseInputs:
+     """The exact, authenticated inputs of one waiting protected release run."""
+@@ -228,52 +235,59 @@ class ArtifactPin:
+     """The exact, independently checked identity of one same-run artifact."""
+ 
+     name: str
+     artifact_id: int
+     digest: str
+     size: int
+ 
+ 
+ @dataclass(frozen=True)
+ class SharedInputs:
+-    """Admission and binding shared by every independently loaded lane."""
++    """Admission and binding shared by every independently loaded lane.
++
++    ``source_date_epoch`` comes only from the same reusable workflow's
++    protected ``release_admission`` job outputs. The shipped GUI build-info
++    record proves the UTC date (``YYYY-MM-DD``), not the exact commit second.
++    """
+ 
+     run_id: int
+     run_attempt: int
+     workflow_sha: str
+     created_at: str
+     binding: dict[str, object]
+     binding_sha256: str
+     admission: dict[str, object]
+     admission_artifact: ArtifactPin
+     version: str
+     source_date_epoch: str
+ 
+ 
+ @dataclass(frozen=True)
+ class LinuxInputs:
+     """The verified same-run Linux desktop payload and its build-info facts."""
+ 
+     shared: SharedInputs
+     payload: Path
++    payload_artifact: ArtifactPin
+     facts: dict[str, object]
+     build_info: tuple[dict[str, object], ...]
+     receipt: ArtifactPin
+ 
+ 
+ @dataclass(frozen=True)
+ class NativeInputs:
+     """The verified same-run MSI or DMG payload and its build-info facts."""
+ 
+     shared: SharedInputs
+     kind: str
+     payload: Path
++    payload_artifact: ArtifactPin
+     facts: dict[str, dict[str, object]]
+     build_info: tuple[dict[str, object], ...]
+     receipt: ArtifactPin
+ 
+ 
+ class Reader(Protocol):
+     """The bounded GitHub read abstraction the release lanes already use."""
+ 
+     def fetch(self, path: str, limit: int) -> bytes:
+         """Return the bounded response bytes for one fixed API route."""
+@@ -423,27 +437,34 @@ def load_inputs(
+     *,
+     control: Path,
+     trusted_control_sha: str,
+     lane: str,
+     locators: Mapping[str, Mapping[str, str]],
+     now: datetime | None = None,
+     min_lifetime: timedelta = MIN_LIFETIME,
+ ) -> LinuxInputs | NativeInputs:
+     """Load one lane's verified desktop inputs from a protected in-progress run.
+ 
+-    ``locators`` carries the actual upstream job outputs for the shared
+-    ``release_admission`` job and the selected ``linux`` (``linux_build_payload``)
+-    or ``msi``/``dmg`` (``windows``/``macos``) job. Admission and payload
+-    artifacts use their exact upstream ID and digest. Receipt artifacts have no
+-    exported ID/digest locator yet, so each is selected by its unique same-run
+-    artifact name and its checked ID and digest are returned for later wiring.
+-    No approval environment or unrelated platform job is required.
++    ``locators`` carries the actual upstream job outputs: the shared
++    ``release_admission`` outputs and the selected ``linux`` outputs
++    (``linux_build_payload`` plus ``build`` for its receipt artifact ID) or
++    ``msi``/``dmg`` outputs (``windows``/``macos``). Admission and payload
++    artifacts use their exact upstream ID and digest. The Linux receipt uses
++    ``build.receipt_artifact_id`` with its digest measured from metadata and
++    bytes; native receipt upload IDs are not exported yet, so each native
++    receipt is selected by its unique same-run name and its checked ID/digest
++    is returned for later wiring. No approval environment or unrelated platform
++    job is required.
++
++    The exact ``source_date_epoch`` is accepted only from the protected
++    ``needs.release_admission`` outputs of this reusable workflow. The GUI
++    build-info record independently proves only its UTC date, not the second.
+     """
+     _require_posix()
+     intake._require(intake._positive(run_id), "invalid release run ID")
+     intake._require(isinstance(work, Path) and work.is_absolute(),
+                     "release work directory must be absolute")
+     intake._require(intake._matches(intake.COMMIT, trusted_control_sha),
+                     "invalid trusted control SHA")
+     parsed = _parse_locators(
+         locators, lane=lane, run_id=run_id,
+         trusted_control_sha=trusted_control_sha,
+@@ -500,20 +521,21 @@ def load_inputs(
+         admission=admission,
+         admission_artifact=_artifact_pin(admission_actual),
+         version=admission_artifact["version"],
+         source_date_epoch=admission_artifact["source_date_epoch"],
+     )
+     if lane == "linux":
+         result = _linux_same_run_inputs(
+             reader, records, root, shared=shared,
+             admission_record=admission_record, binding=binding,
+             admission=admission, locators=parsed["linux"],
++            build_locators=parsed["build"],
+             expected_build_info=expected_build_info, now=now,
+             min_lifetime=min_lifetime,
+         )
+     else:
+         result = _native_same_run_inputs(
+             reader, records, root, shared=shared,
+             admission_record=admission_record, binding=binding, lane=lane,
+             locators=parsed[lane], expected_build_info=expected_build_info,
+             now=now, min_lifetime=min_lifetime,
+         )
+@@ -801,21 +823,23 @@ def _job_rows(document):
+ 
+ 
+ def _require_job(rows, counts, name, *, run_id, workflow_sha):
+     intake._require(counts.get(name) == 1,
+                     f"release job {name!r} is missing or duplicated")
+     row = next(row for row in rows if row["name"] == name)
+     intake._require(row.get("status") == "completed"
+                     and row.get("conclusion") == "success",
+                     f"release job {name!r} did not succeed")
+     intake._require(row.get("run_id") == run_id
+-                    and row.get("run_attempt") == 1,
++                    and ("run_attempt" not in row
++                         or (type(row["run_attempt"]) is int
++                             and row["run_attempt"] == 1)),
+                     f"release job {name!r} is not from this run attempt")
+     intake._require(row.get("head_sha") == workflow_sha,
+                     f"release job {name!r} is not at the release workflow SHA")
+ 
+ 
+ def _validate_jobs(document, *, run_id, workflow_sha):
+     rows, counts = _job_rows(document)
+     for name in REQUIRED_JOBS:
+         _require_job(rows, counts, name, run_id=run_id,
+                      workflow_sha=workflow_sha)
+@@ -1438,172 +1462,195 @@ def _linux_payload_from_download(archive_path, receipt_path, artifact, *,
+     return facts, pins, raw_archive
+ 
+ 
+ def _download_native_lane(reader, root, kind, label, payload_record,
+                           receipt_record, *, binding, run_id, workflow_sha,
+                           now, min_lifetime):
+     """Download and authenticate both the native payload and its cold receipt."""
+     context = {"run_id": run_id, "workflow_sha": workflow_sha}
+     archive_path = root / NATIVE_ARCHIVE.format(kind=kind)
+     receipt_path = root / NATIVE_RECEIPT_ARCHIVE.format(kind=kind)
+-    _download(reader, payload_record, f"intcad-native-package-payload-{label}",
+-              native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, context,
+-              now=now, min_lifetime=min_lifetime)
++    _, payload_actual = _download_checked(
++        reader, payload_record, f"intcad-native-package-payload-{label}",
++        native.MAX_NATIVE_ARCHIVE_BYTES, archive_path, context,
++        now=now, min_lifetime=min_lifetime,
++    )
+     _, receipt_actual = _download_checked(
+         reader, receipt_record, f"intcad-desktop-native-{label}",
+         transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
+         now=now, min_lifetime=min_lifetime,
+     )
+-    _validate_native_receipt(
+-        intake._json(
+-            intake._read_zip_entries(
+-                receipt_path,
+-                {NATIVE_RECEIPT_MEMBER: transport.MAX_RECEIPT_BYTES},
+-            )[NATIVE_RECEIPT_MEMBER],
+-            "native build receipt",
+-        ),
+-        kind, binding, **context,
++    receipt = intake._json(
++        intake._read_zip_entries(
++            receipt_path,
++            {NATIVE_RECEIPT_MEMBER: transport.MAX_RECEIPT_BYTES},
++        )[NATIVE_RECEIPT_MEMBER],
++        "native build receipt",
+     )
+-    return archive_path, receipt_path, receipt_actual
++    _validate_native_receipt(receipt, kind, binding, **context)
++    return archive_path, receipt_path, payload_actual, receipt_actual, receipt
+ 
+ 
+ def _native_inputs(reader, records, root, *, binding, run_id, workflow_sha,
+                    now, min_lifetime):
+     context = {"run_id": run_id, "workflow_sha": workflow_sha}
+     payloads, facts = {}, {}
+     for kind, label in NATIVE_LABELS.items():
+         payload_name = f"intcad-native-package-payload-{label}"
+         receipt_name = f"intcad-desktop-native-{label}"
+         artifact = _single_artifact(records, payload_name, **context)
+         receipt_artifact = _single_artifact(records, receipt_name, **context)
+-        archive_path, _, _ = _download_native_lane(
++        archive_path = _download_native_lane(
+             reader, root, kind, label, artifact, receipt_artifact,
+             binding=binding, run_id=run_id, workflow_sha=workflow_sha,
+             now=now, min_lifetime=min_lifetime,
+-        )
++        )[0]
+         members = intake._read_zip_entries(archive_path, {
+             name: native.MAX_NATIVE_ARCHIVE_BYTES // 2
+             for name in native.BINARY_LAYOUTS[kind]
+         })
+         payloads[kind] = archive_path
+         facts[kind] = {
+             name: {"sha256": intake._sha(content), "bytes": len(content)}
+             for name, content in members.items()
+         }
+     return payloads, facts
+ 
+ 
+-def _located_artifact(records, name, *, artifact_id, digest, run_id,
++def _located_artifact(records, name, *, artifact_id, digest=None, run_id,
+                       workflow_sha):
+     record = _single_artifact(records, name, run_id=run_id,
+                               workflow_sha=workflow_sha)
+     intake._require(record["id"] == artifact_id,
+                     f"release artifact {name!r} ID differs from its upstream locator")
+-    intake._require(record["digest"] == digest,
+-                    f"release artifact {name!r} digest differs from its upstream locator")
++    if digest is not None:
++        intake._require(record["digest"] == digest,
++                        f"release artifact {name!r} digest differs from its upstream locator")
+     return record
+ 
+ 
+ def _require_independent_artifacts(*records):
+     identifiers = [record["id"] for record in records]
+     names = [record["name"] for record in records]
+     intake._require(len(set(identifiers)) == len(identifiers)
+                     and len(set(names)) == len(names),
+                     "selected release artifacts must be unique and independent")
+ 
+ 
+ def _artifact_pin(record):
+     return ArtifactPin(
+         name=record["name"], artifact_id=record["id"],
+         digest=record["digest"], size=record["size_in_bytes"],
+     )
+ 
+ 
+ def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
+-                           binding, admission, locators, expected_build_info,
+-                           now, min_lifetime):
++                           binding, admission, locators, build_locators,
++                           expected_build_info, now, min_lifetime):
+     context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+     artifact = _located_artifact(
+         records, payload.ARTIFACT_NAME,
+         artifact_id=locators["artifact_id"],
+         digest=locators["archive_sha256"], **context,
+     )
+-    receipt_record = _single_artifact(
+-        records, transport.RECEIPT_ARTIFACT_NAME, **context,
++    receipt_record = _located_artifact(
++        records, transport.RECEIPT_ARTIFACT_NAME,
++        artifact_id=build_locators["receipt_artifact_id"], **context,
+     )
+     _require_independent_artifacts(
+         admission_record, artifact, receipt_record,
+     )
+     archive_path = root / LINUX_ARCHIVE
+     receipt_path = root / LINUX_RECEIPT_ARCHIVE
+-    _download(reader, artifact, payload.ARTIFACT_NAME,
+-              intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
+-              now=now, min_lifetime=min_lifetime)
++    _, payload_actual = _download_checked(
++        reader, artifact, payload.ARTIFACT_NAME,
++        intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
++        now=now, min_lifetime=min_lifetime,
++    )
+     _, receipt_actual = _download_checked(
+         reader, receipt_record, transport.RECEIPT_ARTIFACT_NAME,
+         transport.MAX_RECEIPT_ZIP_BYTES, receipt_path, context,
+         now=now, min_lifetime=min_lifetime,
+     )
+     facts, pins, raw_archive = _linux_payload_from_download(
+         archive_path, receipt_path, artifact, binding=binding,
+         admission=admission, run_id=shared.run_id,
+         workflow_sha=shared.workflow_sha,
+     )
+     _validate_linux_locators(locators, facts=facts)
+     try:
++        payload.verify_linux_binary_formats(
++            raw_archive=raw_archive, pins=pins,
++        )
+         build_info = payload.verify_linux_build_info(
+             raw_archive=raw_archive, pins=pins, expected=expected_build_info,
+         )
+     except payload.LinuxBuildPayloadError as error:
+         raise Refused(str(error)) from None
+     return LinuxInputs(
+-        shared=shared, payload=archive_path, facts=facts,
+-        build_info=tuple(build_info), receipt=_artifact_pin(receipt_actual),
++        shared=shared, payload=archive_path,
++        payload_artifact=_artifact_pin(payload_actual),
++        facts=facts, build_info=tuple(build_info),
++        receipt=_artifact_pin(receipt_actual),
+     )
+ 
+ 
+ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
+                             binding, lane, locators, expected_build_info, now,
+                             min_lifetime):
+     kind, label = lane, NATIVE_LABELS[lane]
+     context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+     payload_record = _located_artifact(
+         records, f"intcad-native-package-payload-{label}",
+         artifact_id=locators["artifact_id"], digest=locators["digest"],
+         **context,
+     )
+     receipt_name = f"intcad-desktop-native-{label}"
+     receipt_record = _single_artifact(records, receipt_name, **context)
+     _require_independent_artifacts(
+         admission_record, payload_record, receipt_record,
+     )
+-    archive_path, _, receipt_actual = _download_native_lane(
+-        reader, root, kind, label, payload_record, receipt_record,
+-        binding=binding, run_id=shared.run_id,
+-        workflow_sha=shared.workflow_sha, now=now, min_lifetime=min_lifetime,
++    archive_path, _, payload_actual, receipt_actual, receipt = (
++        _download_native_lane(
++            reader, root, kind, label, payload_record, receipt_record,
++            binding=binding, run_id=shared.run_id,
++            workflow_sha=shared.workflow_sha, now=now,
++            min_lifetime=min_lifetime,
++        )
+     )
+     stage = root / f"native-stage-{kind}"
+     stage.mkdir(mode=0o700)
+     try:
+         native.stage_native_payload(
+             kind, archive_path, payload_record["digest"], locators["pins"],
+             stage,
+         )
++        native.verify_native_binary_formats(kind, stage)
+     except native.Refused as error:
+         raise Refused(str(error)) from None
+     facts = _native_stage_facts(kind, stage, locators["pins"])
++    receipt_pins = receipt.get("package_binary_pins")
++    intake._require(type(receipt_pins) is dict,
++                    "native packaging receipt has no binary pins")
++    receipt_pins = _validate_native_pins(
++        receipt_pins, kind, "native packaging receipt",
++    )
++    intake._require(receipt_pins == facts,
++                    "native packaging receipt binary pins differ from the "
++                    "measured payload")
+     try:
+         build_info = native.check_build_info(kind, stage, expected_build_info)
+     except native.Refused as error:
+         raise Refused(str(error)) from None
+     return NativeInputs(
+-        shared=shared, kind=kind, payload=archive_path, facts=facts,
++        shared=shared, kind=kind, payload=archive_path,
++        payload_artifact=_artifact_pin(payload_actual), facts=facts,
+         build_info=tuple(build_info), receipt=_artifact_pin(receipt_actual),
+     )
+ 
+ 
+ def _native_stage_facts(kind, stage, pins):
+     facts = {}
+     limit = native.MAX_NATIVE_ARCHIVE_BYTES // 2
+     for name, relative in native.BINARY_LAYOUTS[kind].items():
+         try:
+             with producer._regular(stage / relative) as stream:
+@@ -1691,20 +1738,23 @@ def _parse_admission_locators(value, *, run_id, trusted_control_sha):
+             outputs, "source_revision", intake.COMMIT, "release admission"),
+         "source_tree": _output_pattern(
+             outputs, "source_tree", intake.COMMIT, "release admission"),
+         "lock_sha256": _output_pattern(
+             outputs, "lock_sha256", intake.SHA, "release admission"),
+         "workflow_sha": _output_pattern(
+             outputs, "workflow_sha", intake.COMMIT, "release admission"),
+         "run_id": _output_number(outputs, "run_id", "release admission"),
+         "run_attempt": _output_number(
+             outputs, "run_attempt", "release admission"),
++        # The exact commit second comes only from the same reusable workflow's
++        # protected needs.release_admission outputs; the shipped GUI record
++        # proves only its UTC date, not the second.
+         "source_date_epoch": str(_output_number(
+             outputs, "source_date_epoch", "release admission")),
+     }
+     version = outputs["version"]
+     intake._require(type(version) is str and bool(version),
+                     "invalid release admission output version")
+     result["version"] = version
+     intake._require(result["run_id"] == run_id
+                     and result["run_attempt"] == 1,
+                     "release admission outputs name another run or attempt")
+@@ -1759,67 +1809,133 @@ def _parse_linux_locators(value, *, admission):
+     for key in (
+         "engine_revision", "source_revision", "source_tree", "lock_sha256",
+         "workflow_sha", "run_id", "run_attempt", "binding_sha256",
+         "qualification_sha256",
+     ):
+         intake._require(result[key] == admission[key],
+                         "Linux payload outputs differ from the release admission")
+     return result
+ 
+ 
+-def _parse_native_locators(value, kind):
+-    outputs = _workflow_outputs(
+-        value, NATIVE_OUTPUT_NAMES, f"{kind} payload",
+-    )
+-    intake._require(outputs["cache_handoff"] == "",
+-                    "native build handed over a warm compiler cache")
+-    raw_pins = outputs["package_binary_pins"]
+-    intake._require(0 < len(raw_pins.encode("utf-8")) <= MAX_NATIVE_PINS_BYTES,
+-                    "invalid native binary pins output")
+-    pins = intake._json(raw_pins.encode("utf-8"), "native binary pins")
++def _validate_native_pins(pins, kind, label):
+     layout = native.BINARY_LAYOUTS[kind]
+     intake._require(type(pins) is dict and set(pins) == set(layout),
+-                    "invalid native binary pins")
++                    f"invalid {label} binary pins")
+     validated = {}
+     for name, pin in pins.items():
+         intake._require(type(pin) is dict
+                         and set(pin) == {"sha256", "bytes"}
+                         and intake._matches(intake.SHA, pin["sha256"])
+                         and type(pin["bytes"]) is int
+                         and 0 < pin["bytes"] <= native.MAX_NATIVE_ARCHIVE_BYTES // 2,
+-                        "invalid native binary pins")
++                        f"invalid {label} binary pins")
+         validated[name] = {"sha256": pin["sha256"], "bytes": pin["bytes"]}
++    return validated
++
++
++def _parse_native_locators(value, kind):
++    outputs = _workflow_outputs(
++        value, NATIVE_OUTPUT_NAMES, f"{kind} payload",
++    )
++    intake._require(outputs["cache_handoff"] == "",
++                    "native build handed over a warm compiler cache")
++    raw_pins = outputs["package_binary_pins"]
++    intake._require(0 < len(raw_pins.encode("utf-8")) <= MAX_NATIVE_PINS_BYTES,
++                    "invalid native binary pins output")
++    pins = _validate_native_pins(
++        intake._json(raw_pins.encode("utf-8"), "native binary pins"),
++        kind, "native",
++    )
+     return {
+         "artifact_id": _output_number(
+             outputs, "package_payload_id", f"{kind} payload"),
+         "digest": _output_pattern(
+             outputs, "package_payload_sha256", intake.SHA,
+             f"{kind} payload"),
+-        "pins": validated,
++        "pins": pins,
++    }
++
++
++def _parse_build_locators(value, *, admission, linux):
++    outputs = _workflow_outputs(value, BUILD_OUTPUT_NAMES, "Linux build")
++    intake._require(outputs["cache_handoff"] == "",
++                    "Linux build handed over a warm compiler cache")
++    result = {
++        "artifact_id": _output_number(
++            outputs, "artifact_id", "Linux build"),
++        "archive_sha256": _output_pattern(
++            outputs, "archive_sha256", intake.SHA, "Linux build"),
++        "receipt_artifact_id": _output_number(
++            outputs, "receipt_artifact_id", "Linux build"),
++        "run_id": _output_number(outputs, "run_id", "Linux build"),
++        "run_attempt": _output_number(
++            outputs, "run_attempt", "Linux build"),
++        "workflow_sha": _output_pattern(
++            outputs, "workflow_sha", intake.COMMIT, "Linux build"),
++        "engine_revision": _output_pattern(
++            outputs, "engine_revision", intake.COMMIT, "Linux build"),
++        "source_revision": _output_pattern(
++            outputs, "source_revision", intake.COMMIT, "Linux build"),
++        "source_tree": _output_pattern(
++            outputs, "source_tree", intake.COMMIT, "Linux build"),
++        "lock_sha256": _output_pattern(
++            outputs, "lock_sha256", intake.SHA, "Linux build"),
++        "inventory_sha256": _output_pattern(
++            outputs, "inventory_sha256", intake.SHA, "Linux build"),
++        "inventory_bytes": _output_number(
++            outputs, "inventory_bytes", "Linux build"),
++        "intcad_sha256": _output_pattern(
++            outputs, "intcad_sha256", intake.SHA, "Linux build"),
++        "intcad_bytes": _output_number(
++            outputs, "intcad_bytes", "Linux build"),
++        "intcad_cli_sha256": _output_pattern(
++            outputs, "intcad_cli_sha256", intake.SHA, "Linux build"),
++        "intcad_cli_bytes": _output_number(
++            outputs, "intcad_cli_bytes", "Linux build"),
+     }
++    for key in (
++        "artifact_id", "archive_sha256", "run_id", "run_attempt",
++        "workflow_sha", "engine_revision", "source_revision", "source_tree",
++        "lock_sha256", "inventory_sha256", "inventory_bytes",
++        "intcad_sha256", "intcad_bytes", "intcad_cli_sha256",
++        "intcad_cli_bytes",
++    ):
++        intake._require(result[key] == linux[key],
++                        "Linux build outputs differ from the verified Linux "
++                        "payload outputs")
++    intake._require(result["run_id"] == admission["run_id"]
++                    and result["run_attempt"] == admission["run_attempt"]
++                    and result["workflow_sha"] == admission["workflow_sha"],
++                    "Linux build outputs differ from the release admission")
++    return result
+ 
+ 
+ def _parse_locators(locators, *, lane, run_id, trusted_control_sha):
+     intake._require(lane in LANES, "invalid release input lane")
+     intake._require(isinstance(locators, Mapping),
+                     "upstream workflow output locators are missing")
+-    intake._require(set(locators) == {"admission", lane},
++    expected = {"admission", lane}
++    if lane == "linux":
++        expected.add("build")
++    intake._require(set(locators) == expected,
+                     "upstream locators do not name this lane")
+     admission = _parse_admission_locators(
+         locators["admission"], run_id=run_id,
+         trusted_control_sha=trusted_control_sha,
+     )
+     if lane == "linux":
++        linux = _parse_linux_locators(locators[lane], admission=admission)
+         return {
+             "admission": admission,
+-            "linux": _parse_linux_locators(
+-                locators[lane], admission=admission),
++            "linux": linux,
++            "build": _parse_build_locators(
++                locators["build"], admission=admission, linux=linux),
+         }
+     return {
+         "admission": admission,
+         lane: _parse_native_locators(locators[lane], lane),
+     }
+ 
+ 
+ def _validate_admission_locators(locators, *, binding, binding_sha256,
+                                  admission):
+     intake._require(binding_sha256 == locators["binding_sha256"],
+@@ -1891,20 +2007,20 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
+                     and candidate.get("ref") == binding["sourceRef"]
+                     and candidate.get("commit") == binding["sourceRevision"]
+                     and candidate.get("tree") == binding["sourceTree"]
+                     and candidate.get("lock_sha256")
+                     == binding["lockSha256"].removeprefix("sha256:"),
+                     "native build receipt is not from this protected release "
+                     "candidate")
+     build = receipt.get("build")
+     intake._require(type(build) is dict and build.get("profile") == "release",
+                     "native build receipt is not a release build")
+-    # Self-attested, like the rest of this receipt (rule R): the controller
+-    # refuses a cache before any candidate code runs and records "none".
++    # This field is a refusal veto only, not proof: cold builds are guaranteed
++    # by preceding policy refusing a compiler cache before candidate code runs.
+     intake._require(build.get("cache") == "none",
+                     "native build receipt shows a compiler cache; a release payload "
+                     "is built cold")
+     runner = receipt.get("runner")
+     intake._require(type(runner) is dict
+                     and runner.get("label") == NATIVE_LABELS[kind]
+                     and runner.get("environment") == "github-hosted",
+                     "native build receipt names the wrong runner")
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index 450723ea..b7914480 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -11,37 +11,40 @@ artifact, uploads a package or approves a release.
+ 
+ from copy import deepcopy
+ from dataclasses import replace
+ from datetime import datetime, timedelta, timezone
+ import hashlib
+ import io
+ import json
+ from pathlib import Path
+ import os
+ import shutil
++import struct
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from unittest.mock import patch
+ from zipfile import ZIP_DEFLATED, ZipFile
+ 
+ import linux_build_payload as payload
++import native_package_readback as native
+ import package_inputs
+ import release_admission
+ import test_linux_build_payload as linux_fixture
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+     sys.path.append(SCRIPTS)
+ import build_info_fixture as info  # noqa: E402
+ import build_info_record as build_info_reader  # noqa: E402
++import windows_pe_fixture as pe_fixture  # noqa: E402
+ 
+ 
+ REPOSITORY_ID = payload.REPOSITORY_ID
+ RUN_ID = linux_fixture.RUN
+ ENGINE_REVISION = payload.ENGINE_REVISION
+ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+ EXPIRES = "2026-12-20T12:00:00Z"
+ 
+ CALLER = "Qualify the pinned Client with the protected desktop build / "
+ CALLED_JOBS = (
+@@ -1280,60 +1283,68 @@ class ReadCandidateTests(ReleaseFixture):
+         with self.assertRaisesRegex(package_inputs.Refused, "not in the admitted"):
+             package_inputs.read_candidate_file(candidate, "desktop/absent", 64)
+         moved = self.directory / "moved"
+         (destination / "desktop/deep").rename(moved)
+         (destination / "desktop/deep").symlink_to(moved)
+         with self.assertRaisesRegex(package_inputs.Refused, "outside"):
+             package_inputs.read_candidate_file(candidate, "desktop/deep/er/file", 64)
+ 
+ 
+ 
++def _patch(raw, fmt, offset, value):
++    data = bytearray(raw)
++    struct.pack_into(fmt, data, offset, value)
++    return bytes(data)
++
++
+ class SameRunFixture(ReleaseFixture):
+     """One in-progress protected release run whose payloads carry real build-info."""
+ 
+     def setUp(self):
+         self._counter = 0
+         super().setUp()
+ 
+     def build(self):
+         super().build()
+         self.epoch = int(git(self.source, "show", "-s", "--format=%ct", "HEAD"))
+         self.epoch_text = str(self.epoch)
+         self.record_bytes = info.record(
+             version=payload.PRODUCT_VERSION, commit=self.source_revision,
+             date=build_info_reader.utc_date(self.epoch),
+             account=info.PRODUCTION_ACCOUNT_DIGEST,
+         )
+         self.binaries = {
+-            "intcad": info.elf(self.record_bytes,
+-                               filler=b"synthetic intcad desktop bytes\n"),
+-            "intcad-cli": b"synthetic intcad cli bytes\n",
++            "intcad": info.elf_executable(
++                self.record_bytes, filler=b"synthetic intcad desktop bytes\n"),
++            "intcad-cli": info.elf_executable(
++                filler=b"synthetic intcad cli bytes\n"),
+         }
+         self.inventory_document = linux_fixture.base_inventory(
+             run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
+             engine=ENGINE_REVISION, source=self.source_revision,
+         )
+         self.inventory_document["candidate"] = {
+             "ref": SOURCE_REF, "commit": self.source_revision,
+             "tree": self.source_tree, "lock_sha256": self.lock_sha256,
+         }
+         self.inventory_document["build"]["release"] = (
+             linux_fixture.release_evidence(self.source_revision, self.epoch))
+         self._refresh_linux()
+         self.native_members = {
+             "msi": {
+                 "intcad.exe": info.pe(self.record_bytes),
+                 "intcad-cli.exe": info.pe(),
+             },
+             "dmg": {
+                 "intcad": info.macho(self.record_bytes),
+-                "intcad-cli": b"\xcf\xfa\xed\xfe synthetic macOS cli bytes\n",
++                "intcad-cli": info.macho(
++                    filler=b"synthetic macOS cli bytes\n"),
+             },
+         }
+         self._refresh_native()
+         self.run["status"] = "in_progress"
+         self.locators = self.make_locators()
+ 
+     def _refresh_linux(self):
+         for name, content in self.binaries.items():
+             row = self.inventory_document["binaries"][name]
+             row["sha256"] = hashlib.sha256(content).hexdigest()
+@@ -1357,20 +1368,21 @@ class SameRunFixture(ReleaseFixture):
+         self.native_archives = {
+             kind: archive(members)
+             for kind, members in self.native_members.items()
+         }
+         self.native_receipts = {}
+         self.native_receipt_archives = {}
+         for kind in self.native_members:
+             receipt = self.native_receipt(kind)
+             receipt["release"] = linux_fixture.release_evidence(
+                 self.source_revision, self.epoch)
++            receipt["package_binary_pins"] = self.native_pins[kind]
+             raw = encode(receipt)
+             self.native_receipts[kind] = raw
+             self.native_receipt_archives[kind] = archive({"receipt.json": raw})
+         if hasattr(self, "records"):
+             names = {
+                 "msi": (MSI_PAYLOAD_NAME, MSI_PAYLOAD_ARTIFACT,
+                         MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT),
+                 "dmg": (DMG_PAYLOAD_NAME, DMG_PAYLOAD_ARTIFACT,
+                         DMG_RECEIPT_NAME, DMG_RECEIPT_ARTIFACT),
+             }
+@@ -1408,62 +1420,82 @@ class SameRunFixture(ReleaseFixture):
+             "inventory_sha256": sha(self.inventory_raw),
+             "inventory_bytes": str(len(self.inventory_raw)),
+             "intcad_sha256": sha(self.binaries["intcad"]),
+             "intcad_bytes": str(len(self.binaries["intcad"])),
+             "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
+             "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
+             "binding_sha256": self.admission["bindingSha256"],
+             "qualification_sha256": self.admission["qualificationSha256"],
+             **common,
+         }
++        build = {
++            "artifact_id": str(LINUX_ARTIFACT),
++            "archive_sha256": sha(self.linux_archive),
++            "receipt_artifact_id": str(LINUX_RECEIPT_ARTIFACT),
++            "cache_handoff": "",
++            "inventory_sha256": sha(self.inventory_raw),
++            "inventory_bytes": str(len(self.inventory_raw)),
++            "intcad_sha256": sha(self.binaries["intcad"]),
++            "intcad_bytes": str(len(self.binaries["intcad"])),
++            "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
++            "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
++            **common,
++        }
+         return {
+             "admission": admission,
++            "build": build,
+             "linux": linux,
+             "msi": self._native_locators("msi", MSI_PAYLOAD_ARTIFACT),
+             "dmg": self._native_locators("dmg", DMG_PAYLOAD_ARTIFACT),
+         }
+ 
+     def _native_locators(self, kind, payload_id):
+         return {
+             "package_payload_id": str(payload_id),
+             "package_payload_sha256": sha(self.native_archives[kind]),
+             "package_binary_pins": json.dumps(
+                 self.native_pins[kind], sort_keys=True, separators=(",", ":")),
+             "cache_handoff": "",
+         }
+ 
+     def locators_for(self, lane):
+-        return {
++        locators = {
+             "admission": deepcopy(self.locators["admission"]),
+             lane: deepcopy(self.locators[lane]),
+         }
++        if lane == "linux":
++            locators["build"] = deepcopy(self.locators["build"])
++        return locators
+ 
+     def load_inputs(self, lane, *, locators=None, routes=None, now=NOW,
+                     trusted_control_sha=None, work=None, **kwargs):
+         if work is None:
+             self._counter += 1
+             work = self.directory / f"inputs-{lane}-{self._counter}"
+         self.reader = FakeReader(self.routes() if routes is None else routes)
+         return package_inputs.load_inputs(
+             RUN_ID, self.reader, work, control=self.control,
+             trusted_control_sha=self.head_sha if trusted_control_sha is None
+             else trusted_control_sha,
+             lane=lane,
+             locators=self.locators_for(lane) if locators is None else locators,
+             now=now, **kwargs,
+         )
+ 
+-    def replace_linux_program(self, content):
+-        self.binaries = self.binaries | {"intcad": content}
++    def replace_linux_binary(self, name, content):
++        self.binaries = self.binaries | {name: content}
+         self._refresh_linux()
+         self.locators = self.make_locators()
+ 
++    def replace_linux_program(self, content):
++        self.replace_linux_binary("intcad", content)
++
+     def replace_native_member(self, kind, name, content):
+         self.native_members[kind] = self.native_members[kind] | {name: content}
+         self._refresh_native()
+         self.locators = self.make_locators()
+ 
+     def replace_native_program(self, kind, content):
+         program = "intcad.exe" if kind == "msi" else "intcad"
+         self.replace_native_member(kind, program, content)
+ 
+     def replace_native_receipt(self, kind, receipt):
+@@ -1478,20 +1510,21 @@ class SameRunFixture(ReleaseFixture):
+         name, artifact_id = names[kind]
+         self.replace(name, artifact_id, archive_bytes)
+ 
+     def mutate_receipt(self, kind):
+         if kind == "linux":
+             receipt = self.linux_receipt()
+         else:
+             receipt = self.native_receipt(kind)
+             receipt["release"] = linux_fixture.release_evidence(
+                 self.source_revision, self.epoch)
++            receipt["package_binary_pins"] = self.native_pins[kind]
+         return receipt
+ 
+ 
+ class LoadInputsTests(SameRunFixture):
+     def test_linux_inputs_load_independently_without_other_lanes_or_gate(self):
+         for job in self.jobs:
+             if job["name"] in (CALLER + "windows", CALLER + "macos"):
+                 job["status"] = "in_progress"
+                 job["conclusion"] = None
+         routes = self.routes()
+@@ -1505,20 +1538,26 @@ class LoadInputsTests(SameRunFixture):
+         self.assertEqual(shared.created_at, "2026-12-14T09:00:00Z")
+         self.assertEqual(shared.binding, self.binding)
+         self.assertEqual(shared.binding_sha256, sha(self.binding_raw))
+         self.assertEqual(shared.admission, self.admission)
+         self.assertEqual(shared.version, payload.PRODUCT_VERSION)
+         self.assertEqual(shared.source_date_epoch, self.epoch_text)
+         self.assertEqual(shared.admission_artifact.name, ADMISSION_NAME)
+         self.assertEqual(shared.admission_artifact.artifact_id, ADMISSION_ARTIFACT)
+         self.assertEqual(shared.admission_artifact.digest,
+                          self.records[ADMISSION_NAME]["digest"])
++        self.assertEqual(result.payload_artifact.name, LINUX_NAME)
++        self.assertEqual(result.payload_artifact.artifact_id, LINUX_ARTIFACT)
++        self.assertEqual(result.payload_artifact.digest,
++                         self.records[LINUX_NAME]["digest"])
++        self.assertEqual(result.payload_artifact.size,
++                         self.records[LINUX_NAME]["size_in_bytes"])
+         self.assertEqual(result.payload, self.work / "linux-payload.zip")
+         self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
+         self.assertEqual(result.payload.read_bytes(), self.linux_archive)
+         self.assertEqual(result.facts, {
+             "schemaVersion": 1, "kind": payload.PAYLOAD_KIND,
+             "repositoryId": REPOSITORY_ID, "runId": RUN_ID, "runAttempt": 1,
+             "workflowSha": self.head_sha, "engineRevision": ENGINE_REVISION,
+             "artifactId": LINUX_ARTIFACT, "artifactName": payload.ARTIFACT_NAME,
+             "archiveSha256": sha(self.linux_archive),
+             "archiveBytes": len(self.linux_archive),
+@@ -1545,56 +1584,63 @@ class LoadInputsTests(SameRunFixture):
+                                CALLER + "Verify the one Linux build payload",
+                                CALLER + "macos"):
+                 job["status"] = "in_progress"
+                 job["conclusion"] = None
+         result = self.load_inputs("msi", work=self.work)
+         self.assertIsInstance(result, package_inputs.NativeInputs)
+         self.assertEqual(result.kind, "msi")
+         self.assertEqual(result.shared.binding, self.binding)
+         self.assertEqual(result.payload.read_bytes(), self.native_archives["msi"])
+         self.assertEqual(result.payload.stat().st_mode & 0o777, 0o600)
++        self.assertEqual(result.payload_artifact.name, MSI_PAYLOAD_NAME)
++        self.assertEqual(result.payload_artifact.artifact_id, MSI_PAYLOAD_ARTIFACT)
++        self.assertEqual(result.payload_artifact.digest,
++                         self.records[MSI_PAYLOAD_NAME]["digest"])
+         self.assertEqual(result.facts, self.native_pins["msi"])
+         self.assertEqual([row["slice"] for row in result.build_info], ["pe"])
+         self.assertEqual(result.receipt.name, MSI_RECEIPT_NAME)
+         self.assertEqual(result.receipt.artifact_id, MSI_RECEIPT_ARTIFACT)
+         self.assertEqual(result.receipt.digest,
+                          self.records[MSI_RECEIPT_NAME]["digest"])
+ 
+     def test_dmg_inputs_load_independently(self):
+         for job in self.jobs:
+             if job["name"] in (CALLER + "build",
+                                CALLER + "Verify the one Linux build payload",
+                                CALLER + "windows"):
+                 job["status"] = "in_progress"
+                 job["conclusion"] = None
+         result = self.load_inputs("dmg", work=self.work)
+         self.assertIsInstance(result, package_inputs.NativeInputs)
+         self.assertEqual(result.kind, "dmg")
+         self.assertEqual(result.shared.admission, self.admission)
+         self.assertEqual(result.payload.read_bytes(), self.native_archives["dmg"])
++        self.assertEqual(result.payload_artifact.name, DMG_PAYLOAD_NAME)
++        self.assertEqual(result.payload_artifact.artifact_id, DMG_PAYLOAD_ARTIFACT)
++        self.assertEqual(result.payload_artifact.digest,
++                         self.records[DMG_PAYLOAD_NAME]["digest"])
+         self.assertEqual(result.facts, self.native_pins["dmg"])
+         self.assertEqual([row["slice"] for row in result.build_info], ["macho"])
+         self.assertEqual(result.receipt.name, DMG_RECEIPT_NAME)
+         self.assertEqual(result.receipt.artifact_id, DMG_RECEIPT_ARTIFACT)
+         self.assertEqual(result.receipt.digest,
+                          self.records[DMG_RECEIPT_NAME]["digest"])
+ 
+-    def test_dmg_universal_program_checks_every_architecture_slice(self):
++    def test_dmg_universal_program_must_contain_only_the_arm64_target(self):
+         slices = info.fat(
+             (info.CPU_X86_64, info.macho(self.record_bytes,
+                                           cputype=info.CPU_X86_64)),
+             (info.CPU_ARM64, info.macho(self.record_bytes)),
+         )
+         self.replace_native_program("dmg", slices)
+-        result = self.load_inputs("dmg")
+-        self.assertEqual([row["slice"] for row in result.build_info],
+-                         ["x86_64", "arm64"])
++        with self.assertRaisesRegex(package_inputs.Refused, "x86_64|ARM64"):
++            self.load_inputs("dmg")
+ 
+     def test_wrong_run_and_attempt_are_refused(self):
+         cases = (
+             ("run id", lambda: self.run.update(id=RUN_ID + 1)),
+             ("second attempt", lambda: self.run.update(run_attempt=2)),
+             ("release path", lambda: self.run.update(
+                 path=".github/workflows/desktop-build.yml")),
+             ("branch", lambda: self.run.update(head_branch="release/other")),
+             ("actor", lambda: self.run["actor"].update(id=1)),
+             ("completed run", lambda: self.run.update(
+@@ -1819,62 +1865,56 @@ class LoadInputsTests(SameRunFixture):
+         ):
+             with self.subTest(label=label):
+                 self.setUp()
+                 fields = {
+                     "version": payload.PRODUCT_VERSION,
+                     "commit": self.source_revision,
+                     "date": build_info_reader.utc_date(self.epoch),
+                     "account": info.PRODUCTION_ACCOUNT_DIGEST,
+                 }
+                 if label == "missing":
+-                    content = info.elf(filler=b"no build-info record\n")
++                    content = info.elf_executable(
++                        filler=b"no build-info record\n")
+                 else:
+                     fields[{
+                         "release flag": "release",
+                     }.get(label, label)] = {
+                         "release flag": "0", "version": "9.9.9",
+                         "commit": "9" * 40, "date": "2020-01-01",
+                         "account": "sha256:" + "0" * 64,
+                     }[label]
+-                    content = info.elf(info.record(**fields))
++                    content = info.elf_executable(info.record(**fields))
+                 self.replace_linux_program(content)
+                 with self.assertRaisesRegex(package_inputs.Refused, reason):
+                     self.load_inputs("linux")
+ 
+     def test_missing_or_mismatched_native_build_info_is_refused(self):
+         cases = (
+             ("msi missing", "msi", None, "no build-info record"),
+             ("msi release flag", "msi", "release", "field release"),
+             ("msi version", "msi", "version", "field version"),
+             ("dmg missing", "dmg", None, "no build-info record"),
+             ("dmg commit", "dmg", "commit", "field commit"),
+             ("dmg date", "dmg", "date", "field date"),
+             ("dmg account", "dmg", "account", "field account"),
+-            ("dmg one slice", "dmg", "one slice", "arm64"),
+         )
+         for label, lane, kind, reason in cases:
+             with self.subTest(label=label):
+                 self.setUp()
+                 fields = {
+                     "version": payload.PRODUCT_VERSION,
+                     "commit": self.source_revision,
+                     "date": build_info_reader.utc_date(self.epoch),
+                     "account": info.PRODUCTION_ACCOUNT_DIGEST,
+                 }
+                 if kind is None:
+                     content = info.pe() if lane == "msi" else info.macho()
+-                elif kind == "one slice":
+-                    content = info.fat(
+-                        (info.CPU_X86_64, info.macho(
+-                            self.record_bytes, cputype=info.CPU_X86_64)),
+-                        (info.CPU_ARM64, info.macho()),
+-                    )
+                 else:
+                     fields[kind] = {
+                         "release": "0", "version": "9.9.9", "commit": "9" * 40,
+                         "date": "2020-01-01", "account": "sha256:" + "0" * 64,
+                     }[kind]
+                     record = info.record(**fields)
+                     content = info.pe(record) if lane == "msi" else info.macho(record)
+                 self.replace_native_program(lane, content)
+                 with self.assertRaisesRegex(package_inputs.Refused, reason):
+                     self.load_inputs(lane)
+@@ -1920,12 +1960,208 @@ class LoadInputsTests(SameRunFixture):
+                      if job["name"] == CALLER + "Verify the one Linux build payload")
+         self.jobs[index]["conclusion"] = "failure"
+         with self.refusal():
+             self.load_inputs("linux")
+ 
+     def test_loading_refuses_a_windows_runner(self):
+         with patch.object(package_inputs.sys, "platform", "win32"), self.refusal():
+             self.load_inputs("linux")
+ 
+ 
++    def test_linux_binary_formats_are_static_x86_64_elf_executables(self):
++        cases = (
++            ("wrong machine", lambda raw: _patch(raw, "<H", 18, 183),
++             "x86_64"),
++            ("short header", lambda raw: raw[:64], "ELF|program header"),
++            ("non-executable type", lambda raw: _patch(raw, "<H", 16, 1),
++             "executable ELF"),
++            ("ELF32", lambda raw: _patch(raw, "<B", 4, 1), "ELF64"),
++            ("not ELF", lambda raw: b"#!/bin/sh\nexit 0\n", "ELF"),
++        )
++        for name in ("intcad", "intcad-cli"):
++            base = (info.elf_executable(self.record_bytes) if name == "intcad"
++                    else info.elf_executable(filler=b"synthetic cli bytes\n"))
++            for label, mutate, reason in cases:
++                with self.subTest(name=name, label=label):
++                    self.setUp()
++                    self.replace_linux_binary(name, mutate(base))
++                    with self.assertRaisesRegex(package_inputs.Refused, reason):
++                        self.load_inputs("linux")
++
++    def test_native_binary_formats_are_static_target_executables(self):
++        for lane in ("msi", "dmg"):
++            for name in native.BINARY_LAYOUTS[lane]:
++                with self.subTest(lane=lane, name=name, label="wrong machine"):
++                    self.setUp()
++                    if lane == "msi":
++                        base = (info.pe(self.record_bytes) if name == "intcad.exe"
++                                else info.pe())
++                        raw = _patch(base, "<H", pe_fixture.PE_OFFSET + 4, 0xAA64)
++                        reason = "AMD64|x64"
++                    else:
++                        base = (info.macho(self.record_bytes) if name == "intcad"
++                                else info.macho(filler=b"synthetic cli bytes\n"))
++                        raw = info.macho(
++                            self.record_bytes if name == "intcad"
++                            else b"synthetic cli bytes\n",
++                            cputype=info.CPU_X86_64)
++                        reason = "ARM64|x86_64"
++                    self.replace_native_member(lane, name, raw)
++                    with self.assertRaisesRegex(package_inputs.Refused, reason):
++                        self.load_inputs(lane)
++                with self.subTest(lane=lane, name=name, label="short header"):
++                    self.setUp()
++                    raw = b"MZ" + bytes(24) if lane == "msi" else (
++                        info.macho(self.record_bytes)[:16]
++                        if name == "intcad" else
++                        info.macho(filler=b"cli")[:16])
++                    self.replace_native_member(lane, name, raw)
++                    with self.assertRaisesRegex(package_inputs.Refused,
++                                                "PE|Windows|Mach-O|header"):
++                        self.load_inputs(lane)
++                with self.subTest(lane=lane, name=name,
++                                  label="non-executable type"):
++                    self.setUp()
++                    if lane == "msi":
++                        base = (info.pe(self.record_bytes) if name == "intcad.exe"
++                                else info.pe())
++                        raw = _patch(base, "<H", pe_fixture.PE_OFFSET + 22,
++                                     0x2022)
++                        reason = "executable image|DLL|Windows"
++                    else:
++                        base = (info.macho(self.record_bytes) if name == "intcad"
++                                else info.macho(filler=b"synthetic cli bytes\n"))
++                        raw = _patch(base, "<I", 12, 6)
++                        reason = "executable|file type|Mach-O"
++                    self.replace_native_member(lane, name, raw)
++                    with self.assertRaisesRegex(package_inputs.Refused, reason):
++                        self.load_inputs(lane)
++                with self.subTest(lane=lane, name=name, label="not executable"):
++                    self.setUp()
++                    raw = (b"not a PE executable\n" if lane == "msi"
++                           else b"not a Mach-O executable\n")
++                    self.replace_native_member(lane, name, raw)
++                    with self.assertRaisesRegex(package_inputs.Refused,
++                                                "PE|Windows|Mach-O"):
++                        self.load_inputs(lane)
++
++    def test_linux_build_outputs_must_match_the_verified_payload(self):
++        self.setUp()
++        locators = self.locators_for("linux")
++        locators.pop("build")
++        with self.refusal():
++            self.load_inputs("linux", locators=locators)
++        for field, value in (
++            ("artifact_id", str(LINUX_ARTIFACT + 1)),
++            ("archive_sha256", sha(b"other archive")),
++            ("receipt_artifact_id", str(LINUX_RECEIPT_ARTIFACT + 1)),
++            ("cache_handoff", "12345"),
++            ("inventory_sha256", sha(b"other inventory")),
++            ("intcad_sha256", sha(b"other binary")),
++            ("source_revision", "9" * 40),
++            ("run_id", str(RUN_ID + 1)),
++            ("run_attempt", "2"),
++        ):
++            with self.subTest(field=field):
++                self.setUp()
++                locators = self.locators_for("linux")
++                locators["build"][field] = value
++                with self.refusal():
++                    self.load_inputs("linux", locators=locators)
++        with self.subTest(field="missing output"):
++            self.setUp()
++            locators = self.locators_for("linux")
++            locators["build"].pop("receipt_artifact_id")
++            with self.refusal():
++                self.load_inputs("linux", locators=locators)
++
++    def test_linux_receipt_artifact_id_and_digest_are_checked(self):
++        result = self.load_inputs("linux")
++        self.assertEqual(result.receipt.artifact_id, LINUX_RECEIPT_ARTIFACT)
++        self.assertEqual(result.receipt.digest,
++                         self.records[LINUX_RECEIPT_NAME]["digest"])
++        self.setUp()
++        self.metadata_overrides[LINUX_RECEIPT_NAME] = deepcopy(
++            self.records[LINUX_RECEIPT_NAME]) | {"digest": sha(b"other")}
++        with self.refusal():
++            self.load_inputs("linux")
++        self.setUp()
++        changed = bytearray(self.blobs[LINUX_RECEIPT_NAME])
++        changed[-1] ^= 1
++        self.blobs[LINUX_RECEIPT_NAME] = bytes(changed)
++        with self.assertRaisesRegex(package_inputs.Refused, "digest mismatch|mismatch"):
++            self.load_inputs("linux")
++        self.setUp()
++        del self.records[LINUX_RECEIPT_NAME]
++        del self.blobs[LINUX_RECEIPT_NAME]
++        with self.assertRaisesRegex(package_inputs.Refused, "missing"):
++            self.load_inputs("linux")
++
++    def test_native_receipt_must_bind_the_measured_binary_pins(self):
++        for lane in ("msi", "dmg"):
++            with self.subTest(lane=lane, label="sha256"):
++                self.setUp()
++                receipt = self.mutate_receipt(lane)
++                pins = deepcopy(receipt["package_binary_pins"])
++                next(iter(pins.values()))["sha256"] = sha(b"other")
++                receipt["package_binary_pins"] = pins
++                self.replace_native_receipt(lane, receipt)
++                with self.assertRaisesRegex(package_inputs.Refused,
++                                            "binary pins|receipt"):
++                    self.load_inputs(lane)
++            with self.subTest(lane=lane, label="bytes"):
++                self.setUp()
++                receipt = self.mutate_receipt(lane)
++                pins = deepcopy(receipt["package_binary_pins"])
++                next(iter(pins.values()))["bytes"] += 1
++                receipt["package_binary_pins"] = pins
++                self.replace_native_receipt(lane, receipt)
++                with self.assertRaisesRegex(package_inputs.Refused,
++                                            "binary pins|receipt"):
++                    self.load_inputs(lane)
++            for label, value in (("missing", None), ("wrong type", [])):
++                with self.subTest(lane=lane, label=label):
++                    self.setUp()
++                    receipt = self.mutate_receipt(lane)
++                    if value is None:
++                        receipt.pop("package_binary_pins")
++                    else:
++                        receipt["package_binary_pins"] = value
++                    self.replace_native_receipt(lane, receipt)
++                    with self.assertRaisesRegex(package_inputs.Refused,
++                                                "binary pins|receipt"):
++                        self.load_inputs(lane)
++
++    def test_job_run_attempt_may_be_omitted_or_must_be_int_one(self):
++        for job in self.jobs:
++            job.pop("run_attempt", None)
++        result = self.load_inputs("linux")
++        self.assertEqual(result.shared.run_id, RUN_ID)
++        for value in (2, True, "1", None):
++            with self.subTest(value=value):
++                self.setUp()
++                index = next(index for index, job in enumerate(self.jobs)
++                             if job["name"] == CALLER + "Verify the one Linux build payload")
++                self.jobs[index]["run_attempt"] = value
++                with self.refusal():
++                    self.load_inputs("linux")
++
++    def test_run_record_attempt_stays_strict_at_start_and_end(self):
++        for value in (2, True, "1", None):
++            with self.subTest(start=value):
++                self.setUp()
++                self.run["run_attempt"] = value
++                with self.refusal():
++                    self.load_inputs("linux")
++        for value in (2, True, "1", None):
++            with self.subTest(end=value):
++                self.setUp()
++                routes = self.routes()
++                run_route = f"{self.prefix()}/runs/{RUN_ID}"
++                changed = self.run | {"run_attempt": value}
++                routes[run_route] = [encode(self.run), encode(changed)]
++                with self.refusal():
++                    self.load_inputs("linux", routes=routes)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/scripts/build_info_fixture.py b/.github/scripts/build_info_fixture.py
+index b4742b65..01a2699d 100644
+--- a/.github/scripts/build_info_fixture.py
++++ b/.github/scripts/build_info_fixture.py
+@@ -36,20 +36,38 @@ def record(*, release="1", version=VERSION, commit=COMMIT, date=DATE,
+     body = b"\0".join(f"{key}={value}".encode() for key, value in fields)
+     return b"INTCAD_BUILD_INFO_V1\0" + body + end
+ 
+ 
+ def elf(*records, filler=b"synthetic ELF section bytes\n"):
+     """An ELF64 header followed by data that holds ``records``."""
+     header = b"\x7fELF\x02\x01\x01" + bytes(57)
+     return header + filler + b"".join(raw + filler for raw in records)
+ 
+ 
++def elf_executable(*records, filler=b"synthetic ELF64 x86_64 section bytes\n"):
++    """A structurally valid x86_64 ELF64 executable holding ``records``."""
++    phoff, phentsize = 64, 56
++    payload = filler + b"".join(raw + filler for raw in records)
++    total = phoff + phentsize + len(payload)
++    header = bytearray(64)
++    header[:4] = b"\x7fELF"
++    header[4], header[5], header[6] = 2, 1, 1
++    struct.pack_into(
++        "<HHIQQQIHHHHHH", header, 16,
++        2, 62, 1, 0x401000, phoff, 0, 0, 64, phentsize, 1, 64, 0, 0,
++    )
++    program = struct.pack(
++        "<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, total, total, 0x1000,
++    )
++    return bytes(header) + program + payload
++
++
+ def pe(*records):
+     """A PE32+ AMD64 image whose .rdata section holds ``records``."""
+     return pe_image(marker=b"".join(records))
+ 
+ 
+ def macho(*records, cputype=CPU_ARM64, filler=b"synthetic __const bytes\n"):
+     """A thin 64-bit Mach-O shell (a 32-byte header) whose data holds ``records``."""
+     return MH_MAGIC_64 + struct.pack("<iiIIIII", cputype, 0, 2, 0, 0, 0, 0) + filler + \
+         b"".join(raw + filler for raw in records)
+ 
+diff --git a/.github/scripts/desktop_build_native.py b/.github/scripts/desktop_build_native.py
+index 839ebb6b..51c6ebd4 100644
+--- a/.github/scripts/desktop_build_native.py
++++ b/.github/scripts/desktop_build_native.py
+@@ -331,40 +331,45 @@ def stop_compiler_cache(env):
+     try:
+         subprocess.run(
+             [wrapper, "--stop-server"], cwd=env["TEMP"], env=env | {"SCCACHE_NO_DAEMON": "1"},
+             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+             timeout=30, check=False,
+         )
+     except (OSError, subprocess.SubprocessError):
+         pass
+ 
+ 
+-def receipt(facts, runner, target, durations, release, cache):
+-    return {
++def receipt(facts, runner, target, durations, release, cache,
++            *, package_pins=None):
++    document = {
+         "schema": "intcad-desktop-native-smoke/1",
+         "scope": "private-release-build-link-smoke",
+         "run": facts,
+         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
+                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
+         "runner": runner,
+-        # cache: "none" or "sccache", the compiler cache this build used. The
+-        # release inputs check (package_inputs) requires "none".
++        # cache: "none" or "sccache". The release inputs check treats this as
++        # a refusal veto only; a cold build is guaranteed by preceding policy
++        # refusing any cache before candidate code runs.
+         "build": {"profile": "release", "target": target, "rust": RUST, "cache": cache},
+         "checks": ["release-build-link", "desktop-version", "cli-version"]
+         + (["windows-static-crt", "windows-embedded-app-icon"]
+            if runner["label"] == "windows-2025" else []),
+         "durations_ms": durations,
+         # The release values this build compiled with, and the account file's digest.
+         "release": policy.release_evidence(release),
+         "excluded": ["platform-qualification", "gui", "cli-save-reopen", "installer",
+                      "signing-notarization", "updates", "binary-publication", "public-release"],
+     }
++    if package_pins is not None:
++        document["package_binary_pins"] = package_pins
++    return document
+ 
+ 
+ def main(cache_receipt=None):
+     facts = policy.run_facts()
+     # Before anything else: only a direct desktop-build.yml dispatch may build
+     # with a compiler cache. A release run that was handed one stops here.
+     if desktop_cache.compiler_cache(os.environ, cache_receipt) == "none":
+         cache_receipt = None
+     control = Path(__file__).resolve().parents[2]
+     policy.require(policy.git(control, "rev-parse", "HEAD") == facts["workflow_sha"], "wrong control checkout")
+@@ -423,21 +428,23 @@ def main(cache_receipt=None):
+         pins = {path.name: packaging_binary_facts(path) for path in binaries} if packaging else {}
+         timed("binary-smoke", lambda: smoke_binaries(binaries, suffix, desktop, scratch, env))
+     finally:
+         print(f"::{marker}::", flush=True)
+         if "RUSTC_WRAPPER" in env and desktop_cache.approved_local_cache(
+                 os.environ, lane, cache_receipt):
+             stop_compiler_cache(env)
+ 
+     verify_source(candidate, admitted)
+     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
+-        json.dump(receipt(facts, runner, target, durations, release, cache), output, indent=2, sort_keys=True)
++        json.dump(receipt(facts, runner, target, durations, release, cache,
++                          package_pins=pins if packaging else None),
++                  output, indent=2, sort_keys=True)
+         output.write("\n")
+     if packaging:
+         staged = stage_packaging_binaries(binaries, scratch / "package-payload")
+         policy.require(staged == pins, "native package payload changed after smoke")
+         with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+             print("package_binary_pins=" + json.dumps(staged, sort_keys=True, separators=(",", ":")),
+                   file=output)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 076000ec..4393792c 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -849,60 +849,86 @@ class DesktopBuildNativeTest(unittest.TestCase):
+                                               {"cargo-release-build": 12}, release_values(), "none")
+                 self.assertEqual(receipt["schema"], "intcad-desktop-native-smoke/1")
+                 self.assertEqual(receipt["scope"], "private-release-build-link-smoke")
+                 self.assertEqual(receipt["durations_ms"], {"cargo-release-build": 12})
+                 self.assertEqual(receipt["build"], {"profile": "release", "target": target, "rust": "1.99.1",
+                                                     "cache": "none"})
+                 self.assertIn("platform-qualification", receipt["excluded"])
+                 self.assertIn("binary-publication", receipt["excluded"])
+                 self.assertEqual("windows-static-crt" in receipt["checks"], label == "windows-2025")
+                 self.assertEqual(receipt["release"], policy.release_evidence(release_values()))
++                self.assertNotIn("package_binary_pins", receipt)
++
++    def test_a_packaging_receipt_carries_the_known_binary_pins(self):
++        pins = {
++            "intcad.exe": {"sha256": "sha256:" + "a" * 64, "bytes": 10},
++            "intcad-cli.exe": {"sha256": "sha256:" + "b" * 64, "bytes": 11},
++        }
++        receipt = self.native.receipt(
++            {"run_attempt": 1}, {"label": "windows-2025"},
++            "x86_64-pc-windows-msvc", {"cargo-release-build": 12},
++            release_values(), "none", package_pins=pins,
++        )
++        self.assertEqual(receipt["package_binary_pins"], pins)
+ 
+ 
+ DIRECT = {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
+ RELEASE = {"GITHUB_WORKFLOW_REF": policy.CALLER_WORKFLOW_REF, "GITHUB_EVENT_NAME": "workflow_dispatch"}
+ CACHE_ENV = {"RUSTC_WRAPPER": "/runner/sccache", "SCCACHE_DIR": "/runner/cache",
+              "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"}
+ 
+ 
+ class NativeColdBuildTest(unittest.TestCase):
+     """A release run's native build uses no compiler cache and records that."""
+ 
+     def setUp(self):
+         self.native = importlib.import_module("desktop_build_native")
+ 
+-    def run_main(self, environ, receipt=None, *, approved=False, packaging=False):
++    def run_main(self, environ, receipt=None, *, approved=False, packaging=False,
++                 label="macos-15"):
+         native = self.native
++        target, suffix = (("x86_64-pc-windows-msvc", ".exe")
++                          if label == "windows-2025"
++                          else ("aarch64-apple-darwin", ""))
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             tool = root / "tool"
+             tool.write_text("")
++            output_file = root / "github-output"
++            output_file.write_text("")
+ 
+             def run(*args, cwd, env, capture=False):
+                 if args[1:3] == ("which", "--toolchain"):
+                     return str(tool)
+-                return "release: 1.99.1\nhost: aarch64-apple-darwin\n" if args[-1] == "-vV" else ""
++                return f"release: 1.99.1\nhost: {target}\n" if args[-1] == "-vV" else ""
+ 
+-            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": "macos-15",
+-                         "RUNNER_TEMP": str(root),
++            def build_release(*args, **kwargs):
++                for name in policy.BINARIES:
++                    path = (root / "intcad-desktop-native/target" / target /
++                            "release" / (name + suffix))
++                    path.parent.mkdir(parents=True, exist_ok=True)
++                    path.write_bytes(f"binary {name}\n".encode())
++
++            variables = {"INTCAD_ADMITTED_SOURCE": policy.SOURCE_COMMIT, "INTCAD_NATIVE_LABEL": label,
++                         "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output_file),
+                          "INTCAD_NATIVE_PACKAGE_PAYLOAD": "true" if packaging else "false"} | environ
+             with patch.dict(os.environ, variables), \
+                     patch.object(policy, "run_facts", return_value={"workflow_sha": "b" * 40}), \
+                     patch.object(policy, "git", return_value="b" * 40), \
+                     patch.object(policy, "release_env", return_value=release_values()), \
+                     patch.object(native, "verify_source"), \
+                     patch.object(native.desktop_cache, "approved_local_cache",
+                                  return_value=(dict(CACHE_ENV), b"") if approved else None), \
+-                    patch.object(native, "runner_facts", return_value={"label": "macos-15"}), \
++                    patch.object(native, "runner_facts", return_value={"label": label}), \
+                     patch.object(native.shutil, "which", return_value="/runner/rustup"), \
+                     patch.object(native, "run", side_effect=run), \
+-                    patch.object(native, "build_release") as self.build_release, \
++                    patch.object(native, "build_release", side_effect=build_release) as self.build_release, \
+                     patch.object(native, "smoke_binaries"), \
+                     patch.object(native, "stop_compiler_cache"), \
+                     redirect_stdout(io.StringIO()):
+                 native.main(receipt)
+             return json.loads((root / "intcad-desktop-native/receipt.json").read_text())
+ 
+     def test_a_release_build_records_that_it_used_no_compiler_cache(self):
+         for environ in (RELEASE, DIRECT):
+             with self.subTest(environ=environ):
+                 self.assertEqual(self.run_main(environ)["build"]["cache"], "none")
+@@ -922,13 +948,28 @@ class NativeColdBuildTest(unittest.TestCase):
+             with self.subTest(case=label):
+                 with self.assertRaises(self.native.desktop_cache.ColdBuildRequired):
+                     self.run_main(environ, receipt, approved=True)
+                 self.build_release.assert_not_called()
+ 
+     def test_a_release_payload_is_never_built_with_a_cache(self):
+         with self.assertRaisesRegex(policy.PolicyError, "release payload"):
+             self.run_main(DIRECT, '{"platform":"macos-arm64"}', approved=True, packaging=True)
+         self.build_release.assert_not_called()
+ 
++    def test_main_writes_the_packaging_receipt_with_the_exact_binary_pins(self):
++        for label, suffix in (("windows-2025", ".exe"), ("macos-15", "")):
++            with self.subTest(label=label):
++                receipt = self.run_main(RELEASE, packaging=True, label=label)
++                expected = {
++                    name + suffix: {
++                        "sha256": "sha256:" + hashlib.sha256(
++                            f"binary {name}\n".encode()).hexdigest(),
++                        "bytes": len(f"binary {name}\n".encode()),
++                    }
++                    for name in policy.BINARIES
++                }
++                self.assertEqual(receipt["package_binary_pins"], expected)
++                self.assertEqual(receipt["build"]["cache"], "none")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

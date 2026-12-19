@@ -1,0 +1,496 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 0889ad92..73efe2f1 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	a25fee0ec214f825d16f653a24ebb54ab8a114889270149d9fde12507c23d9f8	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	abb424c96d66e05cb6ae83a14e151f0f42c69403a7bdc32f4b57e48eecef50a9	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	dd9ab7e9e1e940757009a1cf1151756ab195d7b4f8079541949b95c43db58337	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	be3a92bb79f5016b90501d7d72bbe2a88a8371026b575dc922111239f84df752	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	bfa91f217b99b938a06fc7434adf57fa12f0680c3b212821e2425b2879b499c1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	dac2ee337d0c7f1dc68a9a757e25342d6a4fe6c93a164af86afdc14552b4c226	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,7 +1241,7 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	fc416bb24b2f591a648562e7ef3753fee9a90e8718ad5e530b8d70e1f0077f6d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	45648ce5a681a8caeedfcf21ef45082f4cd0830fbaa0d1d425886eefcd0f742a	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	abb8e1c83aa79b3efdf4473946c980f12efec85ed2fd313be685e50c7b53c039	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	9dd999d4bbc98f3bf1e8275df6a9ca7f9919f2a858fe672cd2ee657a7898620c	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	d842b2671bb76d2e9aab103758c23770bd7e7d4bf660fdf20a5e7bac6115be7b	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index c04da4a1..cf8a8c74 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -106,6 +106,75 @@ fn panel_decision_returns_to_goal_and_resumes_once() {
+     assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })));
+ }
+ 
++#[test]
++fn panel_decision_refuses_an_older_requirement_definition() {
++    use intcad_project::work_items::WorkItems;
++    let mut fixture = Goal::bare();
++    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let requirement = store.load(&goal).unwrap().item.unwrap().links[0].id.clone();
++    let previous = store.load(&requirement).unwrap();
++    let mut revised = previous.item.unwrap();
++    revised.title.push_str(" and the slots");
++    // Model a valid human definition edit whose carry has not reached the goal.
++    let tree = fixture.git.tree_from(Some(&previous.tip), &[
++        (Item::path(&requirement), Some(format::item_bytes(&revised).unwrap())),
++    ]).unwrap();
++    let person = intcad_project::work_items::Actor::human("alice").unwrap();
++    let edited = fixture.git.commit_object(&tree, &[previous.tip.clone()],
++        &format!("Work Items: edit requirement\n\n{}", person.trailers())).unwrap();
++    fixture.git.text(&["update-ref", &WorkItems::task_ref_for(&requirement), &edited, &previous.tip]).unwrap();
++    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
++    let option = &review["options"][0];
++    assert_eq!(option["ready"], false, "panel_decision: an older requirement cannot be waived by this review");
++    assert_eq!(option["requirementChanged"], true, "the person needs to know why this review is stale");
++    let context = fixture.state()["workItemsContext"].clone();
++    assert!(fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
++        "option":"reviewed","reason":"Accept it"})).is_err());
++    assert_eq!(store.load(&decision).unwrap().tip, seen);
++}
++
++#[test]
++fn panel_preview_does_not_drive_pending_recovery() {
++    use intcad_project::work_items::Recovery;
++    let mut fixture = Goal::bare();
++    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
++    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
++    let context = fixture.state()["workItemsContext"].clone();
++    let action = |kind| json!({"type":kind,"context":context,"review":review["id"],
++        "option":"reviewed","dx":25,"dy":12}).to_string();
++    ui::tickets::test_pending_recovery(&mut fixture.app, vec![
++        Recovery::PublicationCompleted { action: "preview-must-not-recover".into(), paths: vec!["Box.sc".into()] },
++    ]);
++    for kind in ["ticket_work_items_preview_open", "ticket_work_items_preview_orbit", "ticket_work_items_preview_close",
++        "ticket_work_items_decision_close"]
++    {
++        ui::tickets::receive(&mut fixture.app, &fixture.ctx, &action(kind)).unwrap();
++        assert!(ui::tickets::test_recovery_pending(&fixture.app), "{kind} drove recovery on the preview command path");
++    }
++    fixture.state();
++    assert!(!ui::tickets::test_recovery_pending(&fixture.app), "normal lifecycle still owns recovery");
++}
++
++#[test]
++fn panel_preview_and_review_can_close_without_a_readable_checkout() {
++    let mut fixture = Goal::bare();
++    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
++    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
++    let context = fixture.state()["workItemsContext"].clone();
++    fixture.send(json!({"type":"ticket_work_items_preview_open","context":context,
++        "review":review["id"],"option":"reviewed"})).unwrap();
++    let git = fixture.root.join(".git");
++    let unavailable = fixture.root.join(".git-unavailable");
++    std::fs::rename(&git, &unavailable).unwrap();
++    let close = |kind| json!({"type":kind,"context":context,"review":review["id"],"option":"reviewed"}).to_string();
++    let preview = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_preview_close"));
++    let decision = ui::tickets::receive(&mut fixture.app, &fixture.ctx, &close("ticket_work_items_decision_close"));
++    std::fs::rename(&unavailable, &git).unwrap();
++    assert!(preview.is_ok() && decision.is_ok(), "local dismissal must not require a readable checkout: {preview:?} {decision:?}");
++    assert!(fixture.state()["workItemsDecision"].is_null());
++}
++
+ #[test]
+ fn panel_preview_keeps_dirty_document_and_binding() {
+     let render_picture = std::env::var_os("INTCAD_TEST_DECISION_CAPTURE").is_some();
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index 08a403b8..242510b1 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -6,6 +6,7 @@
+     "ui.work_items_decision_none": "None of these",
+     "ui.work_items_decision_no_picture": "A picture is unavailable for this option.",
+     "ui.work_items_decision_unverified": "This option could not be verified. Review the options again before choosing.",
++    "ui.work_items_decision_requirement_changed": "A requirement changed. Check this option again.",
+     "ui.work_items_decision_waiver": "Choosing this option excuses the marked requirements for this exact design version.",
+     "ui.work_items_decision_preview": "Open this option in the window",
+     "ui.work_items_decision_back": "Back to the options",
+@@ -111,6 +112,7 @@
+     "ui.work_items_decision_none": "都不选",
+     "ui.work_items_decision_no_picture": "此方案暂无预览图片。",
+     "ui.work_items_decision_unverified": "此方案无法核实。请重新查看方案后再选择。",
++    "ui.work_items_decision_requirement_changed": "要求已更改。请重新检查此方案。",
+     "ui.work_items_decision_waiver": "选择此方案会对当前设计版本豁免标出的要求。",
+     "ui.work_items_decision_preview": "在窗口中打开此方案",
+     "ui.work_items_decision_back": "返回方案",
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index aaa730de..42ba5ab7 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -909,6 +909,8 @@ fn model_geometry_at(
+ /// scene used by historical snapshots. Neither carries a live document.
+ pub struct DecisionOptionEvidence {
+     pub report: super::gate::GateReport,
++    pub requirement_changed: bool,
++    pub requirements_current: bool,
+     pub waiver: Option<super::kinds::Waiver>,
+     pub pins: Vec<(String, String)>,
+     pub model: Option<DecisionOptionModel>,
+@@ -967,10 +969,16 @@ pub fn decision_option_evidence(
+         if !report.current || !report.unreadable_items.is_empty() || report.candidate_tree != review.tree {
+             return None;
+         }
++        let requirement_changed = report.requirements.iter().any(|(_, verdict, _)| {
++            matches!(verdict, RequirementVerdict::NeedsCarry | RequirementVerdict::NotInCandidate)
++        });
++        let requirements_current = !requirement_changed && !report.requirements.iter().any(|(_, verdict, _)| {
++            matches!(verdict, RequirementVerdict::MissingTaskBranch | RequirementVerdict::Malformed(_))
++        });
+         let requirements: Vec<_> = report.requirements.iter()
+             .filter(|(id, verdict, _)| resolves(id) && matches!(verdict, RequirementVerdict::Miss | RequirementVerdict::Uncovered(_)))
+             .map(|(id, _, _)| id.clone()).collect();
+-        let waiver = (!requirements.is_empty()).then_some(kinds::Waiver { candidate_tree: review.tree, requirements });
++        let waiver = (requirements_current && !requirements.is_empty()).then_some(kinds::Waiver { candidate_tree: review.tree, requirements });
+         let mut pins = vec![
+             (review.source_ref, review.source), (review.target_ref, review.target),
+             (format!("refs/intcad/candidates/{review_id}"), review.commit.clone()),
+@@ -987,7 +995,7 @@ pub fn decision_option_evidence(
+             let (camera, scene) = model_geometry_at(&git, &review.commit, &DeliverySnapshotModel { path, mode, object }).ok()?;
+             Some(DecisionOptionModel { camera, scene })
+         })();
+-        Some(DecisionOptionEvidence { report, waiver, pins, model })
++        Some(DecisionOptionEvidence { report, requirement_changed, requirements_current, waiver, pins, model })
+     };
+     let options = spec.alternatives.into_iter().map(|alternative| {
+         let evidence = read(&alternative);
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 6427ae0a..87211bb4 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -3406,6 +3406,14 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         ctx.request_repaint();
+         return Ok(());
+     }
++    // Preview controls own detached data. They must not drive checkout or recovery polling.
++    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
++        let result = work_items_inbox::receive_preview(app, kind, &action)
++            .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
++        answer(app, (n, ask, result.is_ok()));
++        ctx.request_repaint();
++        return result;
++    }
+     let review = goal::Operation::from_wire(kind);
+     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+         return Err("unknown Tickets review action".into());
+@@ -3429,8 +3437,8 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+         return result;
+     }
+     observe_work_items(app);
+-    if kind == "ticket_work_items_decision_close" || kind == "ticket_work_items_decision_choose" || kind == "ticket_work_items_preview_open" || kind == "ticket_work_items_preview_orbit" || kind == "ticket_work_items_preview_close" {
+-        let result = work_items_inbox::receive_decision(app, kind, &action)
++    if kind == "ticket_work_items_decision_choose" {
++        let result = work_items_inbox::choose_decision(app, &action)
+             .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
+         answer(app, (n, ask, result.is_ok()));
+         ctx.request_repaint();
+@@ -4448,6 +4456,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsDecisionReason", "ui.work_items_inbox_reason"),
+         ("workItemsDecisionNoPicture", "ui.work_items_decision_no_picture"),
+         ("workItemsDecisionUnverified", "ui.work_items_decision_unverified"),
++        ("workItemsDecisionRequirementChanged", "ui.work_items_decision_requirement_changed"),
+         ("workItemsDecisionWaiver", "ui.work_items_decision_waiver"),
+         ("workItemsDecisionPreview", "ui.work_items_decision_preview"),
+         ("workItemsDecisionBack", "ui.work_items_decision_back"),
+diff --git a/desktop/crates/ui-egui/src/tickets/decision.rs b/desktop/crates/ui-egui/src/tickets/decision.rs
+index a92a2537..14230ecd 100644
+--- a/desktop/crates/ui-egui/src/tickets/decision.rs
++++ b/desktop/crates/ui-egui/src/tickets/decision.rs
+@@ -18,6 +18,7 @@ pub(super) struct Review {
+     pub request: HumanRequest,
+     pub previous_rail: Option<String>,
+     pub choosing: bool,
++    pub visible: bool,
+     read: Option<ReviewRead>,
+     options: Vec<OptionView>,
+     preview: Option<Preview>,
+@@ -46,7 +47,8 @@ impl Review {
+                 &root, (&goal_pin.0, &goal_pin.1), (&decision_pin.0, &decision_pin.1),
+             ));
+         }).map_err(|_| ResponseError::Unavailable)?;
+-        Ok(Self { id, goal, request, previous_rail, choosing: false, read: Some(read), options: Vec::new(), preview: None })
++        Ok(Self { id, goal, request, previous_rail, choosing: false, visible: true,
++            read: Some(read), options: Vec::new(), preview: None })
+     }
+ 
+     pub(super) fn poll(&mut self, ctx: &egui::Context) {
+@@ -89,10 +91,12 @@ impl Review {
+                         "extents": check.as_ref().and_then(|check| check.extents_mm) })
+                 })
+             }).collect();
++            let ready = view.checked.evidence.as_ref().is_some_and(|evidence| evidence.requirements_current);
+             json!({
+-                "id": option.id, "title": option.title, "note": option.note, "ready": view.checked.evidence.is_some(),
++                "id": option.id, "title": option.title, "note": option.note, "ready": ready,
++                "requirementChanged": view.checked.evidence.as_ref().is_some_and(|evidence| evidence.requirement_changed),
+                 "picture": view.picture, "checks": checks,
+-                "canPreview": view.checked.evidence.as_ref().is_some_and(|evidence| evidence.model.is_some()),
++                "canPreview": ready && view.checked.evidence.as_ref().is_some_and(|evidence| evidence.model.is_some()),
+             })
+         }).collect();
+         let preview = self.preview.as_ref().map(|preview| json!({
+@@ -112,7 +116,8 @@ impl Review {
+     pub(super) fn evidence(&self, option: &str) -> Result<&intcad_project::work_items::panel::DecisionOptionEvidence, ResponseError> {
+         if self.preview.is_some() || self.choosing { return Err(ResponseError::Busy); }
+         self.options.iter().find(|view| view.checked.alternative.id == option)
+-            .and_then(|view| view.checked.evidence.as_ref()).ok_or(ResponseError::Changed)
++            .and_then(|view| view.checked.evidence.as_ref()).filter(|evidence| evidence.requirements_current)
++            .ok_or(ResponseError::Changed)
+     }
+ 
+     pub(super) fn preview(&mut self, option: &str) -> Result<(), ResponseError> {
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+index b8d4158b..3e270589 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -246,7 +246,9 @@ pub(super) struct State {
+ }
+ 
+ impl State {
+-    pub(super) fn decision_open(&self) -> bool { self.decision.is_some() }
++    pub(super) fn decision_open(&self) -> bool {
++        self.decision.as_ref().is_some_and(|review| review.visible)
++    }
+ 
+     pub(super) fn records_changed(&mut self) {
+         self.snapshot.generation = generation();
+@@ -452,6 +454,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+             result => {
+                 let mut recorded_decision = false;
+                 let mut bound_decision = false;
++                let mut dismissed_decision = false;
+                 if state.scope.as_ref() == Some(owner) {
+                     let abandoned_review = state.decision.as_ref().filter(|review| review.choosing);
+                     let response = result.unwrap_or_else(|_| ResponseOutcome {
+@@ -467,6 +470,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                         && response.submission.as_deref() == Some(&review.id)
+                     {
+                         review.choosing = false;
++                        dismissed_decision = !review.visible;
+                         recorded_decision = response.error.is_none();
+                         bound_decision = recorded_decision && owner.session.as_ref()
+                             .is_some_and(|(goal, _)| goal == &response.goal);
+@@ -477,7 +481,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
+                 state.refs = None;
+                 state.next = None;
+                 super::work_items_record::read_again(app);
+-                if recorded_decision {
++                if recorded_decision || dismissed_decision {
+                     close_decision(app);
+                     if bound_decision {
+                         crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
+@@ -994,19 +998,25 @@ fn open_decision(
+     let goal = state.snapshot.goals.iter().find(|row| row.goal == goal).ok_or(ResponseError::Changed)?;
+     if goal.legacy || goal.incomplete { return Err(ResponseError::Unavailable); }
+     let root = state.scope.as_ref().and_then(|scope| scope.live.copy()).ok_or(ResponseError::Unavailable)?.root().to_owned();
+-    state.decision = Some(super::decision::Review::begin(
++    let review = super::decision::Review::begin(
+         generation().to_string(), root, goal.clone(), request.clone(),
+         from_chat.then(|| app.preferences.right_rail_open.clone()),
+-    )?);
++    )?;
++    let context = app.tickets.work_items.context();
++    app.tickets.work_items.open(&context, &review.goal.goal);
++    state.decision = Some(review);
+     Ok(true)
+ }
+ 
+ fn close_decision(app: &mut SolveApp) {
+     let state = &mut app.tickets.work_items_inbox;
+-    let Some(mut review) = state.decision.take() else { return };
+-    state.retired_decision_read = review.release_read();
+-    let _ = super::open_inbox_item(app, &review.goal.goal);
+-    if let Some(rail) = review.previous_rail { app.preferences.right_rail_open = rail; }
++    let Some(review) = &mut state.decision else { return };
++    review.visible = false;
++    if let Some(rail) = review.previous_rail.take() { app.preferences.right_rail_open = rail; }
++    if !review.choosing {
++        state.retired_decision_read = review.release_read();
++        state.decision = None;
++    }
+ }
+ 
+ fn decision_current(snapshot: &InboxSnapshot, review: &super::decision::Review) -> bool {
+@@ -1022,7 +1032,7 @@ fn decision_current(snapshot: &InboxSnapshot, review: &super::decision::Review)
+ 
+ pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
+     let state = &app.tickets.work_items_inbox;
+-    let review = state.decision.as_ref()?;
++    let review = state.decision.as_ref().filter(|review| review.visible)?;
+     let error = state.snapshot.last_response.as_ref().filter(|reply| {
+         reply.operation == "choose" && reply.goal == review.goal.goal && reply.item == review.request.item
+             && reply.submission.as_deref() == Some(&review.id)
+@@ -1031,18 +1041,14 @@ pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
+         state.snapshot.loaded && state.reading.is_none(), state.snapshot.read_only || review.goal.read_only, error))
+ }
+ 
+-pub(super) fn receive_decision(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
+-    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
+-        || !super::work_items_record::verify_shown_checkout(app)
+-    {
++pub(super) fn receive_preview(app: &mut SolveApp, kind: &str, action: &serde_json::Value) -> Result<(), ResponseError> {
++    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str()) {
+         return Err(ResponseError::Changed);
+     }
+-    observe(app);
+-    let state = &mut app.tickets.work_items_inbox;
+-    let review = state.decision.as_mut().filter(|review| action["review"].as_str() == Some(&review.id))
++    let review = app.tickets.work_items_inbox.decision.as_mut()
++        .filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
+         .ok_or(ResponseError::Changed)?;
+     if kind == "ticket_work_items_decision_close" {
+-        if review.choosing { return Err(ResponseError::Busy); }
+         close_decision(app);
+         return Ok(());
+     }
+@@ -1055,26 +1061,37 @@ pub(super) fn receive_decision(app: &mut SolveApp, kind: &str, action: &serde_js
+             review.orbit(option, dx, dy)
+         }
+         "ticket_work_items_preview_close" => review.close_preview(option),
+-        "ticket_work_items_decision_choose" => {
+-            if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
+-            let evidence = review.evidence(option)?;
+-            let pins = evidence.pins.clone();
+-            let id = review.id.clone();
+-            let reason = action["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or(ResponseError::Refused)?;
+-            let response = HumanResponse {
+-                generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
+-                seen: review.request.seen.clone(), action: HumanAction::Choose {
+-                    alternative: option.into(), reason: reason.into(), waive: evidence.waiver.clone(),
+-                },
+-            };
+-            apply_human_with_submission(app, response, Some(id), pins)?;
+-            if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
+-            Ok(())
+-        }
+         _ => Err(ResponseError::Refused),
+     }
+ }
+ 
++pub(super) fn choose_decision(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
++    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
++        || !super::work_items_record::verify_shown_checkout(app)
++    {
++        return Err(ResponseError::Changed);
++    }
++    observe(app);
++    let state = &app.tickets.work_items_inbox;
++    let review = state.decision.as_ref().filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
++        .ok_or(ResponseError::Changed)?;
++    if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
++    let option = action["option"].as_str().ok_or(ResponseError::Changed)?;
++    let evidence = review.evidence(option)?;
++    let pins = evidence.pins.clone();
++    let id = review.id.clone();
++    let reason = action["reason"].as_str().filter(|reason| !reason.trim().is_empty()).ok_or(ResponseError::Refused)?;
++    let response = HumanResponse {
++        generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
++        seen: review.request.seen.clone(), action: HumanAction::Choose {
++            alternative: option.into(), reason: reason.into(), waive: evidence.waiver.clone(),
++        },
++    };
++    apply_human_with_submission(app, response, Some(id), pins)?;
++    if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
++    Ok(())
++}
++
+ /// Set a missing destination from the current Tickets page, using the exact inbox request.
+ pub(super) fn set_missing_destination(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+     let generation = action["generation"].as_u64().ok_or(ResponseError::Changed)?;
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index c73f1f1d..d4e2e025 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1549,8 +1549,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2013006,
+-      "sha256": "a25fee0ec214f825d16f653a24ebb54ab8a114889270149d9fde12507c23d9f8"
++      "bytes": 2013065,
++      "sha256": "abb424c96d66e05cb6ae83a14e151f0f42c69403a7bdc32f4b57e48eecef50a9"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 036db323..2b6164c5 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -728,6 +728,7 @@ export interface WorkItemsDecision {
+     title: string;
+     note?: string;
+     ready: boolean;
++    requirementChanged?: boolean;
+     canPreview: boolean;
+     picture?: string | null;
+     checks: { title?: string | null; verdict: GoalVerdict; waiver: boolean; measured?: number | null; extents?: number[] | null }[];
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
+index abbe38ff..297fdd99 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsDecisionView.tsx
+@@ -98,7 +98,8 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }:
+             ask({ type: 'ticket_work_items_preview_open', ...pin, option: row.id }, ok => setRefused(!ok));
+           }}>{words.workItemsDecisionPreview}</Button>}
+           {row.note && <p className="whitespace-pre-wrap break-words text-sm">{row.note}</p>}
+-          {!row.ready && <p className="text-sm">{words.workItemsDecisionUnverified}</p>}
++          {!row.ready && <p className="text-sm">{row.requirementChanged
++            ? words.workItemsDecisionRequirementChanged : words.workItemsDecisionUnverified}</p>}
+           <ul className="space-y-1 text-sm">{row.checks.map((check, index) => <li key={index} className="break-words">
+             {check.title && <bdi>{check.title}: </bdi>}{verdicts[check.verdict]}
+             {check.measured != null && ` · ${check.measured} mm³`}
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index a79dce5a..68b29eb6 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -1,7 +1,7 @@
+ import assert from 'node:assert/strict';
+ import { fixture } from './fixture.mjs';
+ 
+-await fixture(async function decisionFromEitherSurface(page, push, _language, strings) {
++await fixture(async function decisionFromEitherSurface(page, push, language, strings) {
+   await page.setViewportSize({ width: 1024, height: 720 });
+   const goal = { goal: 'bracket', title: 'Bracket', session: 1, requirements: [], tasks: [] };
+   const row = { kind: 'choose', goal: goal.goal, item: 'shape', seen: 'decision-tip', title: 'Choose a shape',
+@@ -32,7 +32,7 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
+       { id: 'wide', title: 'Wide', ready: true, canPreview: true,
+         picture: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvZ8AAAAASUVORK5CYII=',
+         checks: [{ title: 'Maximum width', verdict: 'miss', waiver: true }] },
+-      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, checks: [] },
++      { id: 'narrow', title: 'Narrow', ready: false, canPreview: false, requirementChanged: true, checks: [] },
+     ],
+   };
+   const state = { ...sidebar, workItemsDecision: ready };
+@@ -43,6 +43,9 @@ await fixture(async function decisionFromEitherSurface(page, push, _language, st
+   assert.equal(await options.first().getByText('Maximum width', { exact: false }).count(), 1);
+   assert.equal(await options.first().locator('img').count(), 1);
+   assert.equal(await options.last().getByText(strings.workItemsDecisionNoPicture, { exact: true }).count(), 1);
++  const changed = language === 'zh' ? '要求已更改。请重新检查此方案。' : 'A requirement changed. Check this option again.';
++  assert.equal(await options.last().getByText(changed, { exact: true }).count(), 1,
++    'decisionFromEitherSurface: explain why a changed requirement needs another check');
+   await options.first().getByRole('radio').check();
+   const reason = review.getByRole('textbox');
+   await reason.fill('Keep the wider mounting feet.');

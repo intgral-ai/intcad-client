@@ -1,0 +1,873 @@
+# Review package: 272727fd..c023de59
+
+## Commits
+c023de59 Bind producer receipts and align release retention
+
+## Files changed
+ .github/release-drafts/package_inputs.py      |  50 ++++----
+ .github/release-drafts/test_package_inputs.py | 166 ++++++++++++++++++++++++++
+ .github/scripts/test_desktop_build_native.py  |  99 ++++++++++++++-
+ .github/workflows/desktop-build.yml           |  16 ++-
+ 4 files changed, 304 insertions(+), 27 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index d7c5c875..b43798e9 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -47,24 +47,25 @@ configuration disabled), so ``.gitattributes`` such as ``export-ignore`` or
+ ``ls-tree -r -z --full-tree``, accepts only regular ``100644``/``100755``
+ blobs, refuses ``120000`` symlinks and ``160000`` gitlinks, writes each blob
+ from ``cat-file --batch`` with mode 0644/0755, re-hashes the exported inventory
+ against the tree, and verifies the exported ``desktop/Cargo.lock`` SHA-256
+ against the binding. Later steps use only the exported directory.
+ 
+ ``load_inputs`` is the separate same-run path: it admits one lane (``linux``,
+ ``msi`` or ``dmg``) of a protected in-progress run from the actual upstream
+ job outputs, without the approval gate or unrelated platform jobs. It returns
+ typed per-lane results carrying the shared admission/binding and the selected
+-verified payload, facts and per-slice build-info records. Receipts without
+-exported ID/digest locators are selected by unique same-run name and their
+-checked pins are returned. The waiting-run ``load_release`` contract above is
+-unchanged.
++verified payload, facts and per-slice build-info records. Admission, payload
++and receipt artifacts use their exact upstream ID and digest locators, matched
++against the unique expected name, run listing, by-ID metadata and downloaded
++bytes; a receipt is never selected by name alone. The waiting-run
++``load_release`` contract above is unchanged.
+ 
+ This module reads only. It downloads into a private directory, does not run a
+ packager, does not upload, and does not approve the waiting environment. The
+ GitHub artifact metadata does not expose the uploading job or the run attempt;
+ those links stay caller-trusted exactly as the existing lanes document.
+ """
+ 
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta, timezone
+ import ast
+@@ -193,29 +194,29 @@ ADMISSION_OUTPUT_NAMES = frozenset({
+     "version", "source_date_epoch",
+ })
+ LINUX_OUTPUT_NAMES = frozenset({
+     "verified", "artifact_id", "archive_sha256", "archive_bytes",
+     "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
+     "intcad_cli_sha256", "intcad_cli_bytes", "engine_revision",
+     "source_revision", "source_tree", "lock_sha256", "workflow_sha",
+     "run_id", "run_attempt", "binding_sha256", "qualification_sha256",
+ })
+ BUILD_OUTPUT_NAMES = frozenset({
+-    "artifact_id", "archive_sha256", "receipt_artifact_id", "run_id",
+-    "run_attempt", "cache_handoff", "workflow_sha", "engine_revision",
+-    "source_revision", "source_tree", "lock_sha256", "inventory_sha256",
+-    "inventory_bytes", "intcad_sha256", "intcad_bytes",
+-    "intcad_cli_sha256", "intcad_cli_bytes",
++    "artifact_id", "archive_sha256", "receipt_artifact_id",
++    "receipt_artifact_digest", "run_id", "run_attempt", "cache_handoff",
++    "workflow_sha", "engine_revision", "source_revision", "source_tree",
++    "lock_sha256", "inventory_sha256", "inventory_bytes", "intcad_sha256",
++    "intcad_bytes", "intcad_cli_sha256", "intcad_cli_bytes",
+ })
+ NATIVE_OUTPUT_NAMES = frozenset({
+     "package_payload_id", "package_payload_sha256", "package_binary_pins",
+-    "cache_handoff",
++    "receipt_artifact_id", "receipt_artifact_digest", "cache_handoff",
+ })
+ _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
+ 
+ 
+ @dataclass(frozen=True)
+ class ReleaseInputs:
+     """The exact, authenticated inputs of one waiting protected release run."""
+ 
+     run_id: int
+     run_attempt: int
+@@ -439,28 +440,26 @@ def load_inputs(
+     trusted_control_sha: str,
+     lane: str,
+     locators: Mapping[str, Mapping[str, str]],
+     now: datetime | None = None,
+     min_lifetime: timedelta = MIN_LIFETIME,
+ ) -> LinuxInputs | NativeInputs:
+     """Load one lane's verified desktop inputs from a protected in-progress run.
+ 
+     ``locators`` carries the actual upstream job outputs: the shared
+     ``release_admission`` outputs and the selected ``linux`` outputs
+-    (``linux_build_payload`` plus ``build`` for its receipt artifact ID) or
+-    ``msi``/``dmg`` outputs (``windows``/``macos``). Admission and payload
+-    artifacts use their exact upstream ID and digest. The Linux receipt uses
+-    ``build.receipt_artifact_id`` with its digest measured from metadata and
+-    bytes; native receipt upload IDs are not exported yet, so each native
+-    receipt is selected by its unique same-run name and its checked ID/digest
+-    is returned for later wiring. No approval environment or unrelated platform
+-    job is required.
++    (``linux_build_payload`` plus ``build`` for its receipt artifact ID and
++    digest) or ``msi``/``dmg`` outputs (``windows``/``macos``). Admission,
++    payload and receipt artifacts use their exact upstream ID and digest
++    locators, matched against the unique expected name, the run listing, by-ID
++    metadata and downloaded bytes. A receipt is never selected by name alone.
++    No approval environment or unrelated platform job is required.
+ 
+     The exact ``source_date_epoch`` is accepted only from the protected
+     ``needs.release_admission`` outputs of this reusable workflow. The GUI
+     build-info record independently proves only its UTC date, not the second.
+     """
+     _require_posix()
+     intake._require(intake._positive(run_id), "invalid release run ID")
+     intake._require(isinstance(work, Path) and work.is_absolute(),
+                     "release work directory must be absolute")
+     intake._require(intake._matches(intake.COMMIT, trusted_control_sha),
+@@ -1572,21 +1571,22 @@ def _linux_same_run_inputs(reader, records, root, *, shared, admission_record,
+                            binding, admission, locators, build_locators,
+                            expected_build_info, now, min_lifetime):
+     context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+     artifact = _located_artifact(
+         records, payload.ARTIFACT_NAME,
+         artifact_id=locators["artifact_id"],
+         digest=locators["archive_sha256"], **context,
+     )
+     receipt_record = _located_artifact(
+         records, transport.RECEIPT_ARTIFACT_NAME,
+-        artifact_id=build_locators["receipt_artifact_id"], **context,
++        artifact_id=build_locators["receipt_artifact_id"],
++        digest=build_locators["receipt_artifact_digest"], **context,
+     )
+     _require_independent_artifacts(
+         admission_record, artifact, receipt_record,
+     )
+     archive_path = root / LINUX_ARCHIVE
+     receipt_path = root / LINUX_RECEIPT_ARCHIVE
+     _, payload_actual = _download_checked(
+         reader, artifact, payload.ARTIFACT_NAME,
+         intake.MAX_PAYLOAD_ARCHIVE_BYTES, archive_path, context,
+         now=now, min_lifetime=min_lifetime,
+@@ -1623,21 +1623,24 @@ def _native_same_run_inputs(reader, records, root, *, shared, admission_record,
+                             binding, lane, locators, expected_build_info, now,
+                             min_lifetime):
+     kind, label = lane, NATIVE_LABELS[lane]
+     context = {"run_id": shared.run_id, "workflow_sha": shared.workflow_sha}
+     payload_record = _located_artifact(
+         records, f"intcad-native-package-payload-{label}",
+         artifact_id=locators["artifact_id"], digest=locators["digest"],
+         **context,
+     )
+     receipt_name = f"intcad-desktop-native-{label}"
+-    receipt_record = _single_artifact(records, receipt_name, **context)
++    receipt_record = _located_artifact(
++        records, receipt_name, artifact_id=locators["receipt_artifact_id"],
++        digest=locators["receipt_artifact_digest"], **context,
++    )
+     _require_independent_artifacts(
+         admission_record, payload_record, receipt_record,
+     )
+     archive_path, _, payload_actual, receipt_actual, receipt = (
+         _download_native_lane(
+             reader, root, kind, label, payload_record, receipt_record,
+             binding=binding, run_id=shared.run_id,
+             workflow_sha=shared.workflow_sha, now=now,
+             min_lifetime=min_lifetime,
+         )
+@@ -1870,34 +1873,41 @@ def _parse_native_locators(value, kind):
+         intake._json(raw_pins.encode("utf-8"), "native binary pins"),
+         kind, "native",
+     )
+     return {
+         "artifact_id": _output_number(
+             outputs, "package_payload_id", f"{kind} payload"),
+         "digest": _output_pattern(
+             outputs, "package_payload_sha256", intake.SHA,
+             f"{kind} payload"),
+         "pins": pins,
++        "receipt_artifact_id": _output_number(
++            outputs, "receipt_artifact_id", f"{kind} payload"),
++        "receipt_artifact_digest": _output_pattern(
++            outputs, "receipt_artifact_digest", intake.SHA,
++            f"{kind} payload"),
+     }
+ 
+ 
+ def _parse_build_locators(value, *, admission, linux):
+     outputs = _workflow_outputs(value, BUILD_OUTPUT_NAMES, "Linux build")
+     intake._require(outputs["cache_handoff"] == "",
+                     "Linux build handed over a warm compiler cache")
+     result = {
+         "artifact_id": _output_number(
+             outputs, "artifact_id", "Linux build"),
+         "archive_sha256": _output_pattern(
+             outputs, "archive_sha256", intake.SHA, "Linux build"),
+         "receipt_artifact_id": _output_number(
+             outputs, "receipt_artifact_id", "Linux build"),
++        "receipt_artifact_digest": _output_pattern(
++            outputs, "receipt_artifact_digest", intake.SHA, "Linux build"),
+         "run_id": _output_number(outputs, "run_id", "Linux build"),
+         "run_attempt": _output_number(
+             outputs, "run_attempt", "Linux build"),
+         "workflow_sha": _output_pattern(
+             outputs, "workflow_sha", intake.COMMIT, "Linux build"),
+         "engine_revision": _output_pattern(
+             outputs, "engine_revision", intake.COMMIT, "Linux build"),
+         "source_revision": _output_pattern(
+             outputs, "source_revision", intake.COMMIT, "Linux build"),
+         "source_tree": _output_pattern(
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index 826e7280..d9af6e03 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -10,20 +10,21 @@ artifact, uploads a package or approves a release.
+ """
+ 
+ from copy import deepcopy
+ from dataclasses import replace
+ from datetime import datetime, timedelta, timezone
+ import hashlib
+ import io
+ import json
+ from pathlib import Path
+ import os
++import re
+ import shutil
+ import struct
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ from unittest.mock import patch
+ from zipfile import ZIP_DEFLATED, ZipFile
+ 
+ import linux_build_payload as payload
+@@ -1424,43 +1425,49 @@ class SameRunFixture(ReleaseFixture):
+             "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
+             "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
+             "binding_sha256": self.admission["bindingSha256"],
+             "qualification_sha256": self.admission["qualificationSha256"],
+             **common,
+         }
+         build = {
+             "artifact_id": str(LINUX_ARTIFACT),
+             "archive_sha256": sha(self.linux_archive),
+             "receipt_artifact_id": str(LINUX_RECEIPT_ARTIFACT),
++            "receipt_artifact_digest": self.records[LINUX_RECEIPT_NAME]["digest"],
+             "cache_handoff": "",
+             "inventory_sha256": sha(self.inventory_raw),
+             "inventory_bytes": str(len(self.inventory_raw)),
+             "intcad_sha256": sha(self.binaries["intcad"]),
+             "intcad_bytes": str(len(self.binaries["intcad"])),
+             "intcad_cli_sha256": sha(self.binaries["intcad-cli"]),
+             "intcad_cli_bytes": str(len(self.binaries["intcad-cli"])),
+             **common,
+         }
+         return {
+             "admission": admission,
+             "build": build,
+             "linux": linux,
+             "msi": self._native_locators("msi", MSI_PAYLOAD_ARTIFACT),
+             "dmg": self._native_locators("dmg", DMG_PAYLOAD_ARTIFACT),
+         }
+ 
+     def _native_locators(self, kind, payload_id):
++        receipt_name = {"msi": MSI_RECEIPT_NAME, "dmg": DMG_RECEIPT_NAME}[kind]
++        receipt_id = {"msi": MSI_RECEIPT_ARTIFACT,
++                      "dmg": DMG_RECEIPT_ARTIFACT}[kind]
+         return {
+             "package_payload_id": str(payload_id),
+             "package_payload_sha256": sha(self.native_archives[kind]),
+             "package_binary_pins": json.dumps(
+                 self.native_pins[kind], sort_keys=True, separators=(",", ":")),
++            "receipt_artifact_id": str(receipt_id),
++            "receipt_artifact_digest": self.records[receipt_name]["digest"],
+             "cache_handoff": "",
+         }
+ 
+     def locators_for(self, lane):
+         locators = {
+             "admission": deepcopy(self.locators["admission"]),
+             lane: deepcopy(self.locators[lane]),
+         }
+         if lane == "linux":
+             locators["build"] = deepcopy(self.locators["build"])
+@@ -1502,20 +1509,21 @@ class SameRunFixture(ReleaseFixture):
+         raw = encode(receipt)
+         self.native_receipts[kind] = raw
+         archive_bytes = archive({"receipt.json": raw})
+         self.native_receipt_archives[kind] = archive_bytes
+         names = {
+             "msi": (MSI_RECEIPT_NAME, MSI_RECEIPT_ARTIFACT),
+             "dmg": (DMG_RECEIPT_NAME, DMG_RECEIPT_ARTIFACT),
+         }
+         name, artifact_id = names[kind]
+         self.replace(name, artifact_id, archive_bytes)
++        self.locators = self.make_locators()
+ 
+     def mutate_receipt(self, kind):
+         if kind == "linux":
+             receipt = self.linux_receipt()
+         else:
+             receipt = self.native_receipt(kind)
+             receipt["release"] = linux_fixture.release_evidence(
+                 self.source_revision, self.epoch)
+             receipt["package_binary_pins"] = self.native_pins[kind]
+         return receipt
+@@ -2184,20 +2192,104 @@ class LoadInputsTests(SameRunFixture):
+         changed[-1] ^= 1
+         self.blobs[LINUX_RECEIPT_NAME] = bytes(changed)
+         with self.assertRaisesRegex(package_inputs.Refused, "digest mismatch|mismatch"):
+             self.load_inputs("linux")
+         self.setUp()
+         del self.records[LINUX_RECEIPT_NAME]
+         del self.blobs[LINUX_RECEIPT_NAME]
+         with self.assertRaisesRegex(package_inputs.Refused, "missing"):
+             self.load_inputs("linux")
+ 
++    def test_linux_receipt_locator_digest_is_required_and_single_prefixed(self):
++        for label, value in (
++            ("bare", self.records[LINUX_RECEIPT_NAME]["digest"].removeprefix(
++                "sha256:")),
++            ("double prefix", "sha256:" + self.records[LINUX_RECEIPT_NAME][
++                "digest"]),
++            ("uppercase", "sha256:" + "A" * 64),
++            ("other", sha(b"other receipt")),
++        ):
++            with self.subTest(label=label):
++                self.setUp()
++                locators = self.locators_for("linux")
++                locators["build"]["receipt_artifact_digest"] = value
++                with self.refusal():
++                    self.load_inputs("linux", locators=locators)
++        self.setUp()
++        locators = self.locators_for("linux")
++        locators["build"].pop("receipt_artifact_digest")
++        with self.refusal():
++            self.load_inputs("linux", locators=locators)
++
++    def test_native_receipt_locators_are_required_and_bound_by_id_and_digest(self):
++        for lane in ("msi", "dmg"):
++            receipt_name = {"msi": MSI_RECEIPT_NAME, "dmg": DMG_RECEIPT_NAME}[lane]
++            receipt_id = {"msi": MSI_RECEIPT_ARTIFACT,
++                          "dmg": DMG_RECEIPT_ARTIFACT}[lane]
++            payload_id = {"msi": MSI_PAYLOAD_ARTIFACT,
++                          "dmg": DMG_PAYLOAD_ARTIFACT}[lane]
++            self.setUp()
++            result = self.load_inputs(
++                lane, work=self.directory / f"valid-{lane}")
++            self.assertEqual(result.receipt.name, receipt_name)
++            self.assertEqual(result.receipt.artifact_id, receipt_id)
++            self.assertEqual(result.receipt.digest,
++                             self.records[receipt_name]["digest"])
++            for field in ("receipt_artifact_id", "receipt_artifact_digest"):
++                with self.subTest(lane=lane, missing=field):
++                    self.setUp()
++                    locators = self.locators_for(lane)
++                    locators[lane].pop(field)
++                    with self.refusal():
++                        self.load_inputs(lane, locators=locators)
++            for field, value in (
++                ("receipt_artifact_id", str(receipt_id + 1)),
++                ("receipt_artifact_id", str(payload_id)),
++                ("receipt_artifact_digest", sha(self.native_archives[lane])),
++                ("receipt_artifact_digest", self.records[receipt_name][
++                    "digest"].removeprefix("sha256:")),
++                ("receipt_artifact_digest", "sha256:" + self.records[
++                    receipt_name]["digest"]),
++            ):
++                with self.subTest(lane=lane, field=field, value=value[:24]):
++                    self.setUp()
++                    locators = self.locators_for(lane)
++                    locators[lane][field] = value
++                    with self.refusal():
++                        self.load_inputs(lane, locators=locators)
++            with self.subTest(lane=lane, by_id="metadata"):
++                self.setUp()
++                self.metadata_overrides[receipt_name] = deepcopy(
++                    self.records[receipt_name]) | {
++                        "digest": sha(b"other receipt")}
++                with self.refusal():
++                    self.load_inputs(lane)
++            with self.subTest(lane=lane, bytes="downloaded"):
++                self.setUp()
++                changed = bytearray(self.blobs[receipt_name])
++                changed[-1] ^= 1
++                self.blobs[receipt_name] = bytes(changed)
++                with self.assertRaisesRegex(package_inputs.Refused,
++                                            "digest mismatch|mismatch"):
++                    self.load_inputs(lane)
++
++    def test_explicit_empty_cache_handoffs_are_required_for_every_lane(self):
++        for lane, section in (("linux", "build"), ("msi", "msi"),
++                              ("dmg", "dmg")):
++            with self.subTest(lane=lane):
++                self.setUp()
++                locators = self.locators_for(lane)
++                self.assertEqual(locators[section]["cache_handoff"], "")
++                locators[section].pop("cache_handoff")
++                with self.refusal():
++                    self.load_inputs(lane, locators=locators)
++
+     def test_native_receipt_must_bind_the_measured_binary_pins(self):
+         for lane in ("msi", "dmg"):
+             with self.subTest(lane=lane, label="sha256"):
+                 self.setUp()
+                 receipt = self.mutate_receipt(lane)
+                 pins = deepcopy(receipt["package_binary_pins"])
+                 next(iter(pins.values()))["sha256"] = sha(b"other")
+                 receipt["package_binary_pins"] = pins
+                 self.replace_native_receipt(lane, receipt)
+                 with self.assertRaisesRegex(package_inputs.Refused,
+@@ -2251,12 +2343,86 @@ class LoadInputsTests(SameRunFixture):
+             with self.subTest(end=value):
+                 self.setUp()
+                 routes = self.routes()
+                 run_route = f"{self.prefix()}/runs/{RUN_ID}"
+                 changed = self.run | {"run_attempt": value}
+                 routes[run_route] = [encode(self.run), encode(changed)]
+                 with self.refusal():
+                     self.load_inputs("linux", routes=routes)
+ 
+ 
++class WorkflowOutputContractTests(unittest.TestCase):
++    """The intake's exact locator names and workflow outputs agree."""
++
++    WORKFLOW = (
++        Path(__file__).resolve().parents[1] / "workflows" / "desktop-build.yml")
++
++    @classmethod
++    def setUpClass(cls):
++        cls.text = cls.WORKFLOW.read_text(encoding="utf-8")
++        cls.top, jobs = cls.text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_]*):\n", jobs, flags=re.M)
++        cls.jobs = dict(zip(parts[1::2], parts[2::2]))
++
++    @classmethod
++    def outputs(cls, job):
++        lines = cls.jobs[job].splitlines()
++        start = lines.index("    outputs:") + 1
++        result = {}
++        for line in lines[start:]:
++            if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", line):
++                break
++            match = re.fullmatch(r"      ([a-z][a-z0-9_]*): (.*)", line)
++            if match:
++                result[match.group(1)] = match.group(2).strip()
++        return result
++
++    def test_locator_names_equal_the_registered_workflow_outputs(self):
++        self.assertEqual(set(package_inputs.ADMISSION_OUTPUT_NAMES),
++                         set(self.outputs("release_admission")))
++        self.assertEqual(set(package_inputs.LINUX_OUTPUT_NAMES),
++                         set(self.outputs("linux_build_payload")))
++        self.assertEqual(set(package_inputs.BUILD_OUTPUT_NAMES),
++                         set(self.outputs("build")))
++        for job in ("windows", "macos"):
++            with self.subTest(job=job):
++                self.assertEqual(set(package_inputs.NATIVE_OUTPUT_NAMES),
++                                 set(self.outputs(job)))
++
++    def test_receipt_locators_are_single_prefixed_and_shared_by_both_natives(self):
++        build = self.outputs("build")
++        self.assertEqual(build["receipt_artifact_id"],
++                         "${{ steps.receipt_upload.outputs.artifact-id }}")
++        self.assertEqual(
++            build["receipt_artifact_digest"],
++            "${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}",
++        )
++        for job in ("windows", "macos"):
++            with self.subTest(job=job):
++                outputs = self.outputs(job)
++                self.assertEqual(outputs["receipt_artifact_id"],
++                                 "${{ steps.native_receipt.outputs.artifact-id }}")
++                self.assertEqual(
++                    outputs["receipt_artifact_digest"],
++                    "${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}",
++                )
++                # Existing Linux evidence and native payload pins stay.
++                self.assertEqual(outputs["package_payload_id"],
++                                 "${{ steps.native_payload.outputs.artifact-id }}")
++                self.assertEqual(
++                    outputs["package_payload_sha256"],
++                    "${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}",
++                )
++                self.assertIn("package_binary_pins", outputs)
++                self.assertIn("cache_handoff", outputs)
++        self.assertIn("      - &native-receipt\n", self.jobs["windows"])
++        self.assertIn("      - *native-receipt\n", self.jobs["macos"])
++        self.assertEqual(self.text.count("id: native_receipt"), 1)
++        anchored = self.jobs["windows"].split(
++            "      - &native-receipt\n", 1)[1].split("\n      - ", 1)[0]
++        self.assertIn("        id: native_receipt\n", anchored)
++        self.assertNotIn("sha256:sha256:", self.text)
++        self.assertNotIn("receipt_artifact_digest", self.top)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 4393792c..d6190127 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -15,20 +15,24 @@ from pathlib import Path
+ from unittest.mock import patch
+ 
+ import desktop_build_policy as policy
+ from windows_pe_fixture import pe_image
+ 
+ 
+ STATIC_CRT_KEY = "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+ STATIC_CRT_FLAG = "-C target-feature=+crt-static"
+ 
+ CACHE_LANES = {"build": "linux_x64", "windows": "windows_x64", "macos": "macos_arm64"}
++CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
++BUILD_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
++RELEASE_RETENTION = (
++    f"${{{{ github.workflow_ref == '{CALLER_REF}' && 90 || 7 }}}}")
+ 
+ 
+ def release_values(commit=None):
+     """A valid release_env() result for the policy's candidate commit."""
+     account, _ = policy.account_config()
+     return {
+         "SOLIDCRAFT_RELEASE": "1", "SOLIDCRAFT_VERSION": policy.PRODUCT_VERSION,
+         "SOLIDCRAFT_GIT_REVISION_OVERRIDE": commit or policy.SOURCE_COMMIT,
+         "SOLIDCRAFT_WITH_MASTRA": "0", "SOURCE_DATE_EPOCH": "1797316305", **account,
+     }
+@@ -258,49 +262,52 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertNotIn("continue-on-error", evidence + receipt + upload)
+         self.assertIn("        id: evidence\n", evidence)
+         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
+         self.assertIn(
+             "          path: |\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/intcad\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/inventory.json\n",
+             evidence,
+         )
+-        self.assertIn("          retention-days: 7\n", evidence)
++        self.assertIn(
++            f"          retention-days: {RELEASE_RETENTION}\n", evidence)
+         self.assertIn("          if-no-files-found: error\n", evidence)
+ 
+         self.assertIn(
+             "          EVIDENCE_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}\n", receipt)
+         self.assertIn(
+             "          EVIDENCE_ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}\n", receipt)
+         for rejected in ("github.event", "candidate/", "inventory", "secrets.", "continue-on-error"):
+             self.assertNotIn(rejected, receipt)
+         self.assertNotIn("if:", receipt)
+ 
+         self.assertIn(
+             "          name: intcad-desktop-build-jammy-x86_64-upload-receipt\n", upload)
+         self.assertIn(
+             "          path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json\n", upload)
+-        self.assertIn("          retention-days: 7\n", upload)
++        self.assertIn(
++            f"          retention-days: {RELEASE_RETENTION}\n", upload)
+         self.assertIn("          if-no-files-found: error\n", upload)
+         self.assertNotIn("if:", upload)
+         self.assertNotIn("github.event", upload)
+ 
+     def test_jammy_build_publishes_pinned_outputs_without_packaging(self):
+         text = WORKFLOW.read_text()
+         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+         header, steps = build.split("    steps:\n", 1)
+         self.assertEqual(
+             header.split("    outputs:\n", 1)[1],
+             "      artifact_id: ${{ steps.evidence.outputs.artifact-id }}\n"
+             "      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}\n"
+             "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
++            "      receipt_artifact_digest: ${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}\n"
+             "      run_id: ${{ github.run_id }}\n"
+             "      run_attempt: ${{ github.run_attempt }}\n"
+             "      cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}\n"
+             "      workflow_sha: ${{ github.workflow_sha }}\n"
+             "      engine_revision: ${{ steps.build.outputs.engine_revision }}\n"
+             "      source_revision: ${{ steps.build.outputs.source_revision }}\n"
+             "      source_tree: ${{ steps.build.outputs.source_tree }}\n"
+             "      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}\n"
+             "      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}\n"
+             "      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}\n"
+@@ -331,20 +338,108 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "Upload only the private build evidence",
+             "Emit the authenticated producer upload receipt",
+             "Upload only the private Jammy upload receipt",
+             "Package the local sccache snapshot",
+             "Upload the local sccache snapshot",
+         ])
+         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
+                           "softprops/action-gh-release"):
+             self.assertNotIn(forbidden, build)
+ 
++    def retention_days(self, expression, workflow_ref):
++        self.assertTrue(expression.startswith("${{")
++                        and expression.endswith("}}"))
++        body = expression[3:-2].strip()
++        body = body.replace("github.workflow_ref", repr(workflow_ref))
++        body = body.replace("&&", " and ").replace("||", " or ")
++        self.assertNotIn("github.", body)
++        return int(eval(body, {"__builtins__": {}}))
++
++    def test_native_receipt_upload_is_one_anchored_step_for_both_jobs(self):
++        text = WORKFLOW.read_text()
++        _, jobs = text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
++        lanes = dict(zip(parts[1::2], parts[2::2]))
++        windows, macos = lanes["windows"], lanes["macos"]
++        self.assertIn("      - &native-receipt\n", windows)
++        self.assertIn("      - *native-receipt\n", macos)
++        anchored = windows.split(
++            "      - &native-receipt\n", 1)[1].split("\n      - ", 1)[0]
++        self.assertIn("        id: native_receipt\n", anchored)
++        self.assertIn(
++            f"          retention-days: {RELEASE_RETENTION}\n", anchored)
++        self.assertEqual(text.count("id: native_receipt"), 1)
++        expected = {
++            "package_payload_id":
++                "${{ steps.native_payload.outputs.artifact-id }}",
++            "package_payload_sha256":
++                "${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}",
++            "package_binary_pins":
++                "${{ steps.build.outputs.package_binary_pins }}",
++            "cache_handoff":
++                "${{ steps.cache_upload.outputs.artifact-id }}",
++            "receipt_artifact_id":
++                "${{ steps.native_receipt.outputs.artifact-id }}",
++            "receipt_artifact_digest":
++                "${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}",
++        }
++        for name in ("windows", "macos"):
++            with self.subTest(job=name):
++                outputs = lanes[name].split("    outputs:\n", 1)[1].split(
++                    "    env:\n", 1)[0]
++                for key, value in expected.items():
++                    self.assertIn(f"      {key}: {value}\n", outputs)
++        self.assertNotIn("sha256:sha256:", text)
++
++    def test_formal_release_payloads_are_retained_90_days_direct_builds_7(self):
++        text = WORKFLOW.read_text()
++        _, jobs = text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
++        lanes = dict(zip(parts[1::2], parts[2::2]))
++
++        def step(job, name):
++            block = lanes[job]
++            start = block.index(f"      - name: {name}\n")
++            end = block.find("\n      - ", start + 10)
++            return block[start:] if end == -1 else block[start:end]
++
++        formal = {
++            "admission": step(
++                "release_admission",
++                "Upload only the private release admission"),
++            "linux evidence": step(
++                "build", "Upload only the private build evidence"),
++            "linux receipt": step(
++                "build", "Upload only the private Jammy upload receipt"),
++            "native receipt": lanes["windows"].split(
++                "      - &native-receipt\n", 1)[1].split(
++                    "\n      - ", 1)[0],
++            "native payload": lanes["windows"].split(
++                "      - &native-payload-upload\n", 1)[1].split(
++                    "\n      - ", 1)[0],
++        }
++        for label, block in formal.items():
++            with self.subTest(artifact=label):
++                self.assertIn(
++                    f"          retention-days: {RELEASE_RETENTION}\n", block)
++                self.assertEqual(
++                    self.retention_days(RELEASE_RETENTION, CALLER_REF), 90)
++                self.assertEqual(
++                    self.retention_days(RELEASE_RETENTION, BUILD_REF), 7)
++                self.assertEqual(self.retention_days(
++                    RELEASE_RETENTION,
++                    "intgral-ai/intcad-client/.github/workflows/"
++                    "other.yml@refs/heads/main"), 7)
++        # Cache handoffs stay at one day and legacy package consumers at seven.
++        self.assertEqual(text.count("          retention-days: 1\n"), 6)
++        self.assertEqual(text.count("          retention-days: 7\n"), 9)
++
+     def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
+         text = WORKFLOW.read_text()
+         _, jobs = text.split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+         verifier = lanes["linux_build_payload"]
+         needs = re.search(r"^    needs: (.+)$", verifier, flags=re.M).group(1)
+         self.assertEqual(needs, "[build, release_admission]")
+         self.assertIn("runs-on: ubuntu-22.04", verifier)
+         for native in ("windows", "macos"):
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 042afe4e..699524a4 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -134,21 +134,21 @@ jobs:
+         run: python3 -B control/.github/release-drafts/release_admission.py
+ 
+       - name: Upload only the private release admission
+         id: upload
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-release-admission
+           path: |
+             ${{ runner.temp }}/intcad-release-admission/binding.json
+             ${{ runner.temp }}/intcad-release-admission/admission.json
+-          retention-days: 7
++          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+           if-no-files-found: error
+ 
+   cache_restore_linux_x64:
+     name: Restore the private Linux sccache snapshot
+     # Direct desktop-build.yml dispatch only. A release run (desktop-release.yml)
+     # restores no cache on any platform and builds cold (design W, section 4);
+     # the helper refuses one too. The key names the admitted source commit,
+     # desktop/Cargo.lock and the Rust toolchain, so only a build of the same
+     # candidate reads the snapshot.
+     # Fresh trusted job: no candidate checkout and no candidate script. The
+@@ -340,20 +340,21 @@ jobs:
+     # build scripts run in this job. In a direct dispatch the verified snapshot
+     # arrives only as a one-day repository-readable artifact; materialize and
+     # package are credential-free. A release run skips every cache step, and
+     # the controller refuses a cache and records cache "none" in the inventory.
+     # Pin the successful upload identities for a same-run downstream consumer.
+     # A failed upload step fails this job, so an empty pin is never consumed.
+     outputs:
+       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
+       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
++      receipt_artifact_digest: ${{ format('sha256:{0}', steps.receipt_upload.outputs.artifact-digest) }}
+       run_id: ${{ github.run_id }}
+       run_attempt: ${{ github.run_attempt }}
+       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
+       workflow_sha: ${{ github.workflow_sha }}
+       engine_revision: ${{ steps.build.outputs.engine_revision }}
+       source_revision: ${{ steps.build.outputs.source_revision }}
+       source_tree: ${{ steps.build.outputs.source_tree }}
+       lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
+       inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}
+       inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}
+@@ -406,21 +407,21 @@ jobs:
+ 
+       - name: Upload only the private build evidence
+         id: evidence
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64
+           path: |
+             ${{ runner.temp }}/intcad-desktop-evidence/intcad
+             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
+             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
+-          retention-days: 7
++          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+           if-no-files-found: error
+ 
+       # Bind the exact uploaded evidence to this protected run. The receipt
+       # reads only the successful upload step's outputs and the runner's
+       # authenticated GitHub environment, never candidate files or inventory.
+       - name: Emit the authenticated producer upload receipt
+         env:
+           EVIDENCE_ARTIFACT_ID: ${{ steps.evidence.outputs.artifact-id }}
+           EVIDENCE_ARTIFACT_DIGEST: ${{ steps.evidence.outputs.artifact-digest }}
+         run: |
+@@ -483,21 +484,21 @@ jobs:
+               json.dump(receipt, output, separators=(",", ":"), sort_keys=True)
+               output.write("\n")
+           PY
+ 
+       - name: Upload only the private Jammy upload receipt
+         id: receipt_upload
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64-upload-receipt
+           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
+-          retention-days: 7
++          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+           if-no-files-found: error
+ 
+       # Credential-free local packaging, direct dispatch only. Only a
+       # successful build that materialized a cache after a cold restore
+       # produces the snapshot handed to cache_save: a key is written once.
+       - name: Package the local sccache snapshot
+         id: cache_package
+         continue-on-error: true
+         timeout-minutes: 8
+         if: github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' && needs.cache_restore_linux_x64.outputs.available == 'cold' && steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+@@ -527,20 +528,22 @@ jobs:
+     # Sized for a cold release build: design W, section 4 estimates about 100
+     # minutes (a local 8 vCPU VM took 1,409 s); the rehearsal (T12) measures it.
+     timeout-minutes: 180
+     permissions:
+       contents: read
+     outputs:
+       package_payload_id: ${{ steps.native_payload.outputs.artifact-id }}
+       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
+       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
+       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
++      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
++      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
+     env:
+       INTCAD_NATIVE_LABEL: windows-2025
+       INTCAD_NATIVE_PYTHON: python
+     steps:
+       - *control
+       - &native-source
+         name: Check out the admitted candidate without CRLF conversion
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         env:
+           GIT_CONFIG_COUNT: '1'
+@@ -577,35 +580,36 @@ jobs:
+         id: build
+         shell: bash
+         env:
+           INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+           INTCAD_CACHE_RECEIPT: ${{ steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.cache_materialize.outputs.materialization || '' }}
+           INTCAD_NATIVE_PACKAGE_PAYLOAD: ${{ needs.linux_tar_policy.result == 'success' && needs.linux_tar_policy.outputs.enabled == 'true' }}
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py --materialized-cache'
+       - &native-receipt
+         name: Upload only the private native scope receipt
++        id: native_receipt
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+-          retention-days: 7
++          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+           if-no-files-found: error
+       - &native-payload-upload
+         name: Upload only the private, measured native packaging binaries
+         id: native_payload
+         if: needs.linux_tar_policy.result == 'success' && needs.linux_tar_policy.outputs.enabled == 'true' && steps.build.outputs.package_binary_pins != ''
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-native-package-payload-${{ env.INTCAD_NATIVE_LABEL }}
+           path: ${{ runner.temp }}/intcad-desktop-native/package-payload/
+-          retention-days: 7
++          retention-days: ${{ github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' && 90 || 7 }}
+           if-no-files-found: error
+       - name: Package the local sccache snapshot
+         id: cache_package
+         continue-on-error: true
+         timeout-minutes: 8
+         if: github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' && needs.cache_restore_windows_x64.outputs.available == 'cold' && steps.cache_materialize.outcome == 'success' && steps.cache_materialize.outputs.enabled == 'true' && steps.build.outcome == 'success'
+         env:
+           INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
+         run: python -B control/.github/scripts/desktop_build_cache.py package --platform windows-x64
+       - name: Upload the local sccache snapshot
+@@ -629,20 +633,22 @@ jobs:
+     # Sized for a cold release build: design W, section 4 estimates about 70
+     # minutes; the rehearsal (T12) measures it.
+     timeout-minutes: 150
+     permissions:
+       contents: read
+     outputs:
+       package_payload_id: ${{ steps.native_payload.outputs.artifact-id }}
+       package_payload_sha256: ${{ format('sha256:{0}', steps.native_payload.outputs.artifact-digest) }}
+       package_binary_pins: ${{ steps.build.outputs.package_binary_pins }}
+       cache_handoff: ${{ steps.cache_upload.outputs.artifact-id }}
++      receipt_artifact_id: ${{ steps.native_receipt.outputs.artifact-id }}
++      receipt_artifact_digest: ${{ format('sha256:{0}', steps.native_receipt.outputs.artifact-digest) }}
+     env:
+       INTCAD_NATIVE_LABEL: macos-15
+       INTCAD_NATIVE_PYTHON: python3
+     steps:
+       - *control
+       - *native-source
+       - name: Download the verified sccache snapshot
+         id: cache_download
+         continue-on-error: true
+         timeout-minutes: 4

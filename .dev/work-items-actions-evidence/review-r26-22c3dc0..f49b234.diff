@@ -1,0 +1,438 @@
+f49b2348 chore(sources): refresh R26 hashes
+8f149e5e fix(work-items): guard the explicit destination of Save
+7d481fdd test(work-items): cover an explicit destination on Save
+d45a5e85 fix(work-items): reserve project record trees from design saves
+489b06ed test(work-items): cover saves and records in project-owned data
+ desktop/SOURCES.tsv                                |   4 +-
+ .../src/assistant_web/work_items_record_tests.rs   |  66 +++++++++++++
+ .../assets/locales/pending/work-items-record.json  |   2 +
+ desktop/crates/project/src/work_items/action.rs    | 108 +++++++++++++++++++--
+ desktop/crates/ui-egui/src/tickets.rs              |  16 ++-
+ 5 files changed, 184 insertions(+), 12 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 73c66d92..15daabec 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -631,17 +631,17 @@ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b7
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	e0a7966e123928fe01c22c3dcf9390bf9709ad2b488dc5a230e65a47d48e2cde	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	fb965e91545aa39bc544136e167deeb1f7295c68735d975b07c8a4343086c69b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	89c8eaea6df992a2f6b266d2dcb1844dcc207ef33cec7e6c82b70b615908732a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1241,17 +1241,17 @@ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafe
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	43af3c53b4db5bcc9d703a7299b2e0ff7284ce46d10ff07829c701e03b40365d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	72eb54c74211bd0419b4383022b753b3d0a572247ecba915af9bd2cd56455632	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	2b314cab3281edd456364d37c9953d6931a7517f764cc7900b1629fa913d6e14	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	c763e7c5089911dc0366597a8fd1b76c603442b9b8752642c6bca199a97eb1a0	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	adc0bb792fd19ed52afb02f0f7485bae2c8f878310d9c6edeea3faef89a97910	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	dd553e8b86c29046432c38b4eda6d9fb81ae41dc558244659ca023a29a9e6518	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-signed-out.json	-	7207ace9442c3863e09d0a2515ddd013c3b33201b504044ae1fd5fb9bafa5fd0	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	27aa8089b1a19d321b66aeea1add37e968fb5cf2ffd8cd2085cdbdf799b68e93	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	9ca772bdf9404d091066f8a607f68cbb5587eaad6d14d439c72866556a9eae46	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 113544b6..3aed74dd 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -733,16 +733,82 @@ fn record_save_as_into_the_project_records_and_outside_records_nothing() {
+     let outside = outside_root.join("Free.sc");
+     let before = outside_host.count();
+     outside_host.save("file.save_as", json!({"path": outside.to_string_lossy(), "overwrite": true}));
+     assert_eq!(outside_host.count(), before, "a save outside Work Items records nothing");
+     assert!(ui::save_job::record_status(&outside_host.app).is_none(), "no extra record status outside a repository");
+     let _ = std::fs::remove_dir_all(&outside_root);
+ }
+ 
++#[test]
++fn record_save_destinations_refuse_project_owned_work_items_data() {
++    use crate::assistant_ticket_writes_tests::project_evidence;
++    use intcad_project::{project::{self, tickets}, work_items::{CreateDraft, Item, WorkItems, format, migrate}};
++
++    let mut host = Host::signed_out("reserved-save");
++    let store = WorkItems::open(&host.root).unwrap();
++    let item = store.create(CreateDraft { kind: "goal".into(), title: "Save destination".into(), ..Default::default() }).unwrap();
++    store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
++    host.git_text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]);
++    let events = store.events(&item.item.id).unwrap();
++    assert_eq!(events.len(), 1);
++    let event_dir = Item::event_dir(&item.item.id);
++    let trees = [event_dir.clone(), migrate::RECEIPT_DIR.into(), migrate::LEGACY_DIR.into(), tickets::rounds_folder()];
++    for tree in &trees {
++        std::fs::create_dir_all(host.root.join(tree)).unwrap();
++    }
++    host.change_design();
++    let before = project_evidence(&host.root);
++    let mut destinations = Vec::new();
++    for tree in trees {
++        for extension in ["sc", "json"] {
++            destinations.push(format!("{tree}/Wrong.{extension}"));
++        }
++    }
++    for name in [format::ROOT, tickets::DIR, tickets::ROUNDS] {
++        destinations.push(format!("{}/{}/Wrong.sc", project::FOLDER, name.to_ascii_uppercase()));
++        destinations.push(format!("{}/{name}. /Wrong.json", project::FOLDER.to_ascii_uppercase()));
++    }
++    for (locale, reason) in [
++        ("en", "Choose another folder: this one holds the project's own records"),
++        ("zh", "请选择其他文件夹：此文件夹存放项目自己的记录"),
++    ] {
++        let _language = ui::i18n::scope(locale);
++        for relative in &destinations {
++            let path = host.root.join(relative);
++            assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": path, "overwrite": true})),
++                "Save As admitted a worker for {relative}");
++            assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
++                "{locale} {relative}: {:?}", host.app.status);
++            assert!(!path.exists(), "{relative}");
++        }
++        let path = host.root.join(&event_dir).join("Wrong.sc");
++        assert!(!ui::save_job::start(&mut host.app, "file.save", json!({"path": path, "overwrite": true})),
++            "Save admitted a worker for an explicit path inside the item event directory");
++        assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
++            "{locale} Save with a path: {:?}", host.app.status);
++        host.app.session.path = Some(path.to_string_lossy().into_owned());
++        assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
++        assert!(host.app.status.as_ref().is_some_and(|(text, _, error)| *error && text == reason),
++            "{locale} Save: {:?}", host.app.status);
++        assert!(!path.exists());
++        host.app.session.path = Some(host.design.to_string_lossy().into_owned());
++    }
++    assert_eq!(project_evidence(&host.root), before);
++    assert_eq!(store.events(&item.item.id).unwrap(), events);
++
++    let base = host.count();
++    let path = host.root.join("Other.sc");
++    host.save("file.save_as", json!({"path": path, "overwrite": true}));
++    assert!(path.is_file());
++    assert_eq!(host.count(), base + 1);
++    assert_eq!(host.commit_paths("HEAD"), ["Other.sc"]);
++    assert_eq!(host.state()["workItemsRecord"]["status"], "recorded");
++}
++
+ #[test]
+ fn record_two_quick_saves_never_lose_the_last_save() {
+     let mut host = Host::new("two-saves");
+     let base = host.count();
+     host.change_design();
+     assert!(ui::save_job::start(&mut host.app, "file.save", json!({})));
+     ui::save_job::tick(&mut host.app, true);
+     // Start the second save before waiting for the first record: at least one is still queued.
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index 913cd8bd..85c2af67 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -17,16 +17,17 @@
+     "ui.work_items_record_recovery_error": "Saved changes could not be checked: {reason}",
+     "ui.work_items_record_sign_in": "Sign in to record saved changes",
+     "ui.work_items_lock_notice": "Another Work Items write is running or was interrupted.",
+     "ui.work_items_lock_recover": "Recover",
+     "ui.work_items_record_sign_in_summary": "You are not signed in.",
+     "ui.work_items_record_sign_in_next": "Sign in to record this saved change.",
+     "ui.work_items_recovery_running": "Checking unfinished work…",
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
++    "ui.work_items_save_project_records": "Choose another folder: this one holds the project's own records",
+     "ui.work_items_owner_operation_unreadable": "The project folder cannot be read right now. When it is readable again, the app can finish reloading the design. You can save a copy outside this project or close the design and reopen it once the folder is back.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
+     "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
+     "ui.work_items_reload_retrying": "The installed change did not load; trying again…",
+     "ui.work_items_sign_in_unavailable": "Signing in is not available in this app. Ask whoever installed it to enable your account.",
+     "ui.work_items_record_superseded_save_again": "This design changed again before it could be recorded. Save it again.",
+@@ -50,16 +51,17 @@
+     "ui.work_items_record_recovery_error": "无法检查已保存的更改：{reason}",
+     "ui.work_items_record_sign_in": "登录后记录已保存的更改",
+     "ui.work_items_lock_notice": "另一个工作项写入正在进行或已中断。",
+     "ui.work_items_lock_recover": "恢复",
+     "ui.work_items_record_sign_in_summary": "当前未登录。",
+     "ui.work_items_record_sign_in_next": "请登录以记录此已保存的更改。",
+     "ui.work_items_recovery_running": "正在检查未完成的工作…",
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
++    "ui.work_items_save_project_records": "请选择其他文件夹：此文件夹存放项目自己的记录",
+     "ui.work_items_owner_operation_unreadable": "目前无法读取项目文件夹。文件夹恢复可读后，应用才能完成设计的重新加载。你可以在项目外保存副本，或关闭设计，等待文件夹恢复后重新打开。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
+     "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
+     "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…",
+     "ui.work_items_sign_in_unavailable": "此应用无法登录。请让安装此应用的人启用账户。",
+     "ui.work_items_record_superseded_save_again": "此设计在记录前再次更改。请重新保存。",
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 24d98ea9..1deee04f 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1209,23 +1209,21 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
+         // A drive-like component (`X:`) is a prefix on Windows even when this build runs on
+         // Unix. `a:b.sc` is a valid Unix file name and is not a drive prefix.
+         if component.len() == 2
+             && component.as_bytes()[0].is_ascii_alphabetic()
+             && component.as_bytes()[1] == b':'
+         {
+             return Err(refuse());
+         }
+-        if component.ends_with('.') || component.ends_with(' ') {
+-            return Err(refuse());
+-        }
+         // Windows strips trailing dots and spaces when resolving a name, so compare the trimmed
+         // spelling with the names that would escape or address Git metadata.
+-        let trimmed = component.trim_end_matches(['.', ' ']);
+-        if trimmed.is_empty()
++        let trimmed = trim_component_end(component);
++        if trimmed != component
++            || trimmed.is_empty()
+             || trimmed == "."
+             || trimmed == ".."
+             || trimmed.eq_ignore_ascii_case(".git")
+         {
+             return Err(refuse());
+         }
+         // Windows reserved device names are reserved with any extension. Trailing dots/spaces
+         // above are refused on Unix too: a project shared with Windows must not acquire a name
+@@ -1244,16 +1242,34 @@ pub fn safe_path(path: &str) -> Result<(), ActionError> {
+         any = true;
+     }
+     if !any {
+         return Err(refuse());
+     }
+     Ok(())
+ }
+ 
++fn trim_component_end(component: &str) -> &str {
++    component.trim_end_matches(['.', ' '])
++}
++
++/// Whether a project-relative path names a tree reserved for the project's work records.
++/// Use the same spelling rules on every platform so a shared project cannot gain aliases.
++pub fn is_work_items_data_path(path: &Path) -> bool {
++    use crate::project::{FOLDER, tickets};
++
++    let mut parts = path.iter().map(|part| part.to_str().map(trim_component_end));
++    let (Some(Some(folder)), Some(Some(tree))) = (parts.next(), parts.next()) else {
++        return false;
++    };
++    folder.eq_ignore_ascii_case(FOLDER)
++        && [super::format::ROOT, tickets::DIR, tickets::ROUNDS]
++            .iter().any(|name| tree.eq_ignore_ascii_case(name))
++}
++
+ /// Commit a tree change on a named ref without touching the work tree or its index. Used for
+ /// item definitions and events on `task/<id>` branches.
+ pub fn commit_on_ref(
+     git: &Git,
+     ref_name: &str,
+     base_for_new: Option<&str>,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+@@ -1435,17 +1451,17 @@ pub fn snapshot_saved(design_path: &Path) -> Result<Option<SavedSnapshot>, Actio
+         .to_str()
+         .ok_or_else(|| ActionError::Path(design_path.display().to_string()))?;
+     // Git paths always use `/`; a literal backslash is refused rather than silently retargeted.
+     #[cfg(windows)]
+     let path = path.replace('\\', "/");
+     #[cfg(not(windows))]
+     let path = path.to_string();
+     safe_path(&path)?;
+-    if git.runtime_only(&path) || !solidcraft_io::is_design_path(&path) {
++    if git.runtime_only(&path) || is_work_items_data_path(Path::new(&path)) || !solidcraft_io::is_design_path(&path) {
+         return Ok(None);
+     }
+     let path = normalize_index_path(git, &path)?;
+     let tracked = git.tree_entry(&base_commit, &path)?.is_some();
+     let bytes = read_opened(file, &path, Some(limit))?;
+     // Parse a JSON design at most once, and carry the answer to `record_saved`; a new file is
+     // recordable only when this succeeds, and a tracked JSON file is held to the same rule.
+     let native_design = native_design_file(&path, &bytes, tracked);
+@@ -1770,16 +1786,22 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
+     if git.runtime_only(&snapshot.path) {
+         return not_recorded(
+             format!("`{}` is runtime state, not project work", snapshot.path),
+             false,
+         );
+     }
+     // A snapshot is serializable and may be replayed by a caller; re-check here that it still
+     // names a design file, not any other project path.
++    if is_work_items_data_path(Path::new(&snapshot.path)) {
++        return not_recorded(
++            format!("`{}` is part of the project's own records, not a design to record", snapshot.path),
++            false,
++        );
++    }
+     if !solidcraft_io::is_design_path(&snapshot.path) {
+         return not_recorded(
+             format!("`{}` is not a design file", snapshot.path),
+             false,
+         );
+     }
+     if !is_object_id(&snapshot.blob) {
+         return not_recorded("the saved design snapshot has no valid Git blob", false);
+@@ -1819,17 +1841,19 @@ fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
+         return Ok(Vec::new());
+     }
+     let entries = git.blocking_status()?;
+     let head = git.resolve("HEAD")?;
+     let manifest_json = head_manifest_json_designs(git, &head)?;
+     let limit = solidcraft_io::limits::Kind::Design.limit();
+     let mut paths = std::collections::BTreeSet::new();
+     for entry in entries {
+-        if entry.code != " M" || git.runtime_only(&entry.path) || safe_path(&entry.path).is_err() {
++        if entry.code != " M" || git.runtime_only(&entry.path) || is_work_items_data_path(Path::new(&entry.path))
++            || safe_path(&entry.path).is_err()
++        {
+             continue;
+         }
+         let is_json_design = entry
+             .path
+             .rsplit_once('.')
+             .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
+             && manifest_json.contains(&entry.path);
+         if !solidcraft_io::is_design_container_path(Path::new(&entry.path)) && !is_json_design {
+@@ -6771,16 +6795,86 @@ pub(super) mod tests {
+         };
+         let outcome = record_saved(&git, &snapshot, "Save project file");
+         let RecordOutcome::NotRecorded { reason, retryable, .. } = &outcome else { panic!("{outcome:?}") };
+         assert!(!retryable);
+         assert!(reason.contains("design"), "{reason}");
+         std::fs::remove_dir_all(parent).unwrap();
+     }
+ 
++    fn record_item_checkout(label: &str) -> (PathBuf, PathBuf, super::super::WorkItems, super::super::Created) {
++        let (parent, root, design) = scratch_project(label);
++        let store = super::super::WorkItems::open(&root).unwrap();
++        let item = store.create(super::super::CreateDraft {
++            kind: "goal".into(), title: "Keep the item readable".into(), ..Default::default()
++        }).unwrap();
++        store.comment(&item.item.id, "Fixture", "Keep this event", None).unwrap();
++        store.git().text(&["switch", item.branch.strip_prefix("refs/heads/").unwrap()]).unwrap();
++        (parent, design, store, item)
++    }
++
++    #[test]
++    fn record_snapshot_skips_designs_in_item_events() {
++        let (parent, design, store, item) = record_item_checkout("reserved-snapshot");
++        let git = store.git();
++        let dir = super::super::Item::event_dir(&item.item.id);
++        let path = git.root().join(dir).join("Wrong.sc");
++        std::fs::copy(design, &path).unwrap();
++        assert!(snapshot_saved(&path).unwrap().is_none(), "took a save snapshot in an item event directory");
++        assert_eq!(store.events(&item.item.id).unwrap().len(), 1);
++        std::fs::remove_dir_all(parent).unwrap();
++    }
++
++    #[test]
++    fn record_saved_refuses_a_snapshot_in_item_events() {
++        let (parent, design, store, item) = record_item_checkout("reserved-record");
++        let git = store.git();
++        let path = format!("{}/Wrong.sc", super::super::Item::event_dir(&item.item.id));
++        std::fs::copy(&design, git.root().join(&path)).unwrap();
++        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
++        let before = refs();
++        let events = store.events(&item.item.id).unwrap();
++        let snapshot = SavedSnapshot {
++            root: git.root().to_path_buf(),
++            path,
++            blob: git.hash_blob(&std::fs::read(design).unwrap()).unwrap(),
++            base_commit: git.resolve("HEAD").unwrap(),
++            branch_ref: item.branch,
++        };
++        let outcome = record_saved(git, &snapshot, "Save reserved design");
++        assert!(matches!(outcome, RecordOutcome::NotRecorded {
++            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
++        }), "{outcome:?}");
++        assert_eq!(refs(), before);
++        assert_eq!(store.events(&item.item.id).unwrap(), events);
++        std::fs::remove_dir_all(parent).unwrap();
++    }
++
++    #[test]
++    fn record_current_refuses_a_tracked_design_in_item_data() {
++        let (parent, design, store, item) = record_item_checkout("reserved-current");
++        let git = store.git();
++        let path = super::super::Item::path(&item.item.id).replace(super::super::format::ITEM_FILE, "Old.sc");
++        std::fs::copy(design, git.root().join(&path)).unwrap();
++        git.text(&["add", "--", &path]).unwrap();
++        git.text(&["commit", "-qm", "Pre-existing design alongside item definition"]).unwrap();
++        std::fs::write(git.root().join(&path), b"edited tracked design").unwrap();
++        let refs = || git.text(&["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap();
++        let before = refs();
++        let events = store.events(&item.item.id).unwrap();
++        let outcome = record_current(git, std::slice::from_ref(&path));
++        assert!(matches!(outcome, RecordOutcome::NotRecorded {
++            published: false, situation: super::super::Situation::NotRecorded, retryable: false, ..
++        }), "{outcome:?}");
++        assert!(!unrecorded_changes(git).contains(&path));
++        assert_eq!(refs(), before);
++        assert_eq!(store.events(&item.item.id).unwrap(), events);
++        std::fs::remove_dir_all(parent).unwrap();
++    }
++
+     #[test]
+     fn index_path_spelling_normalization_only_folds_when_ignorecase_is_true() {
+         // A case-sensitive repository keeps the selected spelling: these are different files.
+         assert_eq!(
+             unique_index_spelling("box.sc", ["Box.sc", "Frame.sc"].into_iter(), false),
+             None
+         );
+         assert_eq!(
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 0a3d529a..e854b30c 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -791,24 +791,34 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
+ /// Whether a save would write a design that a publication, recovery or its queued reload owns.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+     work_items_save_block_reason(app, command, params).is_some()
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params: &serde_json::Value) -> Option<&'static str> {
++    let explicit = params.get("path").and_then(serde_json::Value::as_str).filter(|path| !path.trim().is_empty());
+     let target = if command == "file.save_as" {
+-        params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
++        explicit
+     } else {
+-        app.session.path.as_deref().map(std::path::PathBuf::from)
++        explicit.or(app.session.path.as_deref())
++    }.map(std::path::Path::new);
++    let reserved = |path: &std::path::Path| {
++        intcad_project::project::Project::locate(path).is_some_and(|root| {
++            path.strip_prefix(root).is_ok_and(intcad_project::work_items::action::is_work_items_data_path)
++        })
+     };
++    if target.is_some_and(|path| {
++        reserved(path) || intcad_project::path::canonical_with_missing(path).as_deref().is_some_and(reserved)
++    }) {
++        return Some("ui.work_items_save_project_records");
++    }
+     // The two conditions are independent: another checkout's writer must not mask a reload that
+     // still owns this save's destination.
+-    let target = target.as_deref();
+     if let Some((_, reason)) = work_items_record::paused_recovery_save_holds(app).find(|(checkout, _)| {
+         target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
+     }) {
+         return Some(reason);
+     }
+     let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
+         let active_destination = target.is_none()
+             || target == app.session.path.as_deref().map(std::path::Path::new);

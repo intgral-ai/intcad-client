@@ -1,0 +1,1062 @@
+f0d104f6 Require sign-in for Assistant ticket and Work Items writes
+fac9f891 Show the Tickets entry by default
+ desktop/SOURCES.tsv                                |  15 +-
+ .../src/assistant_ticket_writes_tests.rs           | 280 +++++++++++++++++++++
+ desktop/apps/solidcraft/src/main.rs                |   4 +
+ desktop/apps/solidcraft/src/prefs_tickets_tests.rs | 220 +++++++++++++---
+ .../locales/pending/work-items-preferences.json    |   4 +-
+ desktop/crates/ui-egui/src/agent_chat/mod.rs       |   6 +
+ desktop/crates/ui-egui/src/control.rs              |   9 +
+ desktop/crates/ui-egui/src/execution_guard.rs      |  72 ++++++
+ desktop/crates/ui-egui/src/prefs.rs                |  14 +-
+ desktop/crates/ui-egui/src/save_job.rs             |  22 +-
+ 10 files changed, 589 insertions(+), 57 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 20410cc5..3d7c96b4 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -9,17 +9,17 @@ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fff
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	dd5e918af736c4758555ad56130fc8d053292dbe72d9ebb03aebb6e990e8320d	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state; Client #101 Work Items page goal hooks and page-load reset
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/device_lost.rs	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	126b062a79a19566436cd1788a88612c55ad5f8a1a1f09a97650ce449bdb0a0e	derived	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/keyring_store.rs	ed2c7cd3f393ce6f68273ec32ee0efb7f6a4f14c660a90643799ee49d9bbb0a1	ed2c7cd3f393ce6f68273ec32ee0efb7f6a4f14c660a90643799ee49d9bbb0a1	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/main.rs	ceeb30d9aa5dc27a0142e3bca1352e9f69746a467b80fc84a43721d8be4e4664	5d7e09b8f82333895108b923727c6483ae090a6b9654f497c224f14e698fd7e0	derived	first-party production source; repo MIT OR Apache-2.0
++apps/solidcraft/src/main.rs	ceeb30d9aa5dc27a0142e3bca1352e9f69746a467b80fc84a43721d8be4e4664	ffa266aaf6c132e7ed3a5f696555a9d782944d170f18c89d57c80666371dad3a	derived	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_crash.rs	23cc73974674b5ecaa03495c72079a4720595b67302fe31993dfd7ecb139a01a	23cc73974674b5ecaa03495c72079a4720595b67302fe31993dfd7ecb139a01a	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_crash_macos.rs	f63468780a4bad85b20e81f3a5925f1e20325144d44a932eeb81685e3402c9bf	f63468780a4bad85b20e81f3a5925f1e20325144d44a932eeb81685e3402c9bf	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_frame.rs	617494d86cfa4753e2f872a85a668ca9b2cc7ea1ceb797315652c625883f740f	617494d86cfa4753e2f872a85a668ca9b2cc7ea1ceb797315652c625883f740f	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/native_menu.rs	0a53c76414475cdcdcef5589475ed2a7a9ba1433f96376e5546b1ac20c990c8f	0a53c76414475cdcdcef5589475ed2a7a9ba1433f96376e5546b1ac20c990c8f	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/nav_bridge.rs	a64a489dfb26237b4103e3bd6e1476b0866664bbfd4c802a1bb6d60f35ebb584	a64a489dfb26237b4103e3bd6e1476b0866664bbfd4c802a1bb6d60f35ebb584	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/open_documents.rs	33f0d6fd4326d9f0a3b9d6b2d8d7f872c04e35836ffec4196c2f1be1ebebfa90	33f0d6fd4326d9f0a3b9d6b2d8d7f872c04e35836ffec4196c2f1be1ebebfa90	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/runtime_assent.rs	84b8686600a232c253f4b91ee9f8e229b8e20deb0973ed74ad35af70c4c586dc	84b8686600a232c253f4b91ee9f8e229b8e20deb0973ed74ad35af70c4c586dc	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/space_mouse/hidraw.rs	239787e1dbedeb4fd6c55be44cab6fbc14171c17d26bd42e53d7f26e7a15ad9e	239787e1dbedeb4fd6c55be44cab6fbc14171c17d26bd42e53d7f26e7a15ad9e	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -391,17 +391,17 @@ crates/ui-egui/src/agent_chat/host_ai/task.rs	17faebe0b1bf9b66d2f3af6a2ef9aa7d00
+ crates/ui-egui/src/agent_chat/host_ai/types.rs	1a5f562bcd6518e44261d22bfd28a0572568aab985bf75194c5a51693473e33b	913ec94ac26a8eb09728dd9450e6ec24c840cd5cb1d842c6d4b8c715a54f9059	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/host_bridge.rs	82f6728f834ab4c2242d1bf5d7f6a82372b9bd998c8cb4e2a55cc1caff3dba78	2637e8905f8c3de28220bee8f85cb14ec4b0b16e6728ef3b8bf0f67bf1f16c32	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/agent_chat/markdown.rs	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	fa520cf35ddc51745928c6d020f97640c31346e5b63fc04af004d7176d17ccb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/markdown_view.rs	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	9aefce8ecea968d87d401a91e8e13c06d7330b1d748c4355894ff55575f59d28	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_backend.rs	a48e0c4ed717cbd61366b250361018a9b62239d0a1a68edc6e6d9b74e0af2bdf	6673d29726a87d4bb710ce1e46bef3a1dc19e62bcae1ec49fb4edf57a5a98284	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/mastra_protocol.rs	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	6c52416e615e0f3c98e96577dfe10f262381c55eee35cc6c1ecf8700e4eb436a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/codec.rs	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	12c1317cf21d3a72577d9129901361adbc7ba6392bd9e55e049ab31e19adc747	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/mastra_protocol/data.rs	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	0d720b72d87175fa5a026fbb7ca901ecfb818f7a7162900c60fc4a7e99658dd8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	119649dea9cf2ef42950505f0bdf02db6ca0039452de82c92b26d5baf441ebf3	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/mod.rs	b47d179a18c2ddb06f3e1cd7355275b200058cbd96d7ea3981adb08652609a80	ad98341fd7323369c1a7c80820dd402bc1001dcb00abf75e0308e74551c2ae10	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/object_ref.rs	89f5fdbc51e594dae2f6ac63d16a6feb5dbda23e922d38eb1ab79e98b677824a	77da9c5df39f68d2301b239c408b7ec4374348c6428691a634c77a0a2809bfb9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/packaged_runtime.rs	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	1e22b870cc115267cca9804a47352a250befee2ceb5e05b8c93563578e7fb0e9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/panel.rs	26101cf7d654138cd4c7d8bfd7fcfd745e18e50e982fb2c7965dfb5ec0fde690	bc4690fbcf68a71db0894c093ddef4fc0c3ecb83edf7d75b3eb9b377cdf90fe4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/paste.rs	d1d48512dc30e7ad07e98003cff056f1b640ae3596dea9afb83fb534fe35d7da	d1d48512dc30e7ad07e98003cff056f1b640ae3596dea9afb83fb534fe35d7da	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/predict.rs	577db7c6a54ede58f187ce6ae26ad611e2f38bbaea56e828a7895ebd0c4df878	6544e7f8c2d56804a641fe31cac1866ff41f3e85135fe501314ef8ec7ff22eb5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/predict_card.rs	14b7ceb4d25fb44f3ee9c5b0395f6b63650085a0a6c0e7c2e893ff8b03e51e05	14b7ceb4d25fb44f3ee9c5b0395f6b63650085a0a6c0e7c2e893ff8b03e51e05	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/predict_panel.rs	73c96b9da1cefc163f893ba09ce56ae80cf139409de58214f41bb2150d2e83ec	73c96b9da1cefc163f893ba09ce56ae80cf139409de58214f41bb2150d2e83ec	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/process.rs	82bfde6a8024379251db3acc24c0b4d760784fc10f803f6eaaf65454c970c5dc	82bfde6a8024379251db3acc24c0b4d760784fc10f803f6eaaf65454c970c5dc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -435,17 +435,17 @@ crates/ui-egui/src/browser_canvas.rs	0cdc9361df991c4a11dc1e0c49ea4ddebcd5401157a
+ crates/ui-egui/src/browser_model.rs	2470692a8d42384236b84182e7f006df48999e4dfe4c35c9f035212f86b6c79c	2470692a8d42384236b84182e7f006df48999e4dfe4c35c9f035212f86b6c79c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/browser_prompts.rs	7b64b7a21c9823f6b261df5c382e3bb6a9b52282240e4cc5a8cf53e76895ee44	7b64b7a21c9823f6b261df5c382e3bb6a9b52282240e4cc5a8cf53e76895ee44	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/canvas.rs	692d32192c787036918b9c5dd1b585f4a8cafaada1d6e3aae217fe1529174c5c	692d32192c787036918b9c5dd1b585f4a8cafaada1d6e3aae217fe1529174c5c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/cli_link.rs	ab438c89b84d863e50cc0a31b7a437264ad81711462c6cffd7a0fbc06f5e5c2a	ab438c89b84d863e50cc0a31b7a437264ad81711462c6cffd7a0fbc06f5e5c2a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	d3cb7322ad3a5c437b99148515a2b0bbe423ecda74b1f3598d0f63377cb6b7ee	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	9c49eaf80b9685a4b49d487fc055426138aeccdcdb956874bed1fafa3ec85143	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	c9e79f32e74af4409697965a725693ef8abe58088721728ccc68a73e9b076aa2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/delete.rs	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/design_properties.rs	ca7810d1e829ed45cd038c777cea8f96e4a704017af6901282a7a6936125afb3	ca7810d1e829ed45cd038c777cea8f96e4a704017af6901282a7a6936125afb3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dfm_chat.rs	242aed0785308649e7dc3a1bc317484d4e51b1706bb6bdf133fe38f0214be9de	6e11a3a971f0e6e93fc466591b4a46cf72ba1786a150ba745087336a71435c93	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; native private DFM report read only
+ crates/ui-egui/src/dfm_overlay.rs	f19c66d15197b144283f858deb65d23ca2d8acf835ee623492ae57e795f9e3af	f19c66d15197b144283f858deb65d23ca2d8acf835ee623492ae57e795f9e3af	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dfm_review.rs	a5dab56295425f392ec1fc5d4de596806902f87ebf16fa523d6933cb2f8d9aa8	0d73c3682a0071f213c86d5f09e4b277e600ad5b58e4921310bd27e14291f394	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; private DFM worker wiring; Client #122 notices kept as message id and arguments, worded when shown
+@@ -478,17 +478,17 @@ crates/ui-egui/src/dim_view.rs	bbd39932b828e71eed24e56b1fbbe0880f55b6dcbb8f3de92
+ crates/ui-egui/src/dim_view/window.rs	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/display_lod.rs	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	cdbeafd7923c112f83f5e120da47acda47e360dc48c47fc100cd8bc12246ac89	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	a5be37bb999b05cd643f6e5e586faa15bb26c62ac3ff74bb8acc1ff322cb1a61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	dfee7d074e3201308c8e316cc75fcbbae5a368dcd26d34d2da8dcac8c781ba2e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	ee448d8fc79725d16b0458097325d3a7b609d150402e1e28851921e03adc7825	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/file_picker.rs	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	a5c1c86a799abd0ce5bb80cd127b513b566c3741093d30bf0bec558f08c03c56	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/file_tree_panel.rs	9a7e1ec5da2142b1fd686d8e613a180138ea3b8dc166e822b51692b98a6bb4a5	043079ebb7530b6d015e6796371459e2aeca04be289768ed2b7c7e9ab530090b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/fonts.rs	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -545,17 +545,17 @@ crates/ui-egui/src/personal_sheet_rules.rs	34bb6dd4233cffdfe81566d7c28e5e865fc1e
+ crates/ui-egui/src/pick_index.rs	b775f3ce8796fc14f03b014d1dec5ddf295c334e08d82dc42c5302343abb6978	b775f3ce8796fc14f03b014d1dec5ddf295c334e08d82dc42c5302343abb6978	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/place_gizmo.rs	ad5982a54001a9fbdd3412357b5a7cdc171ce6b90b1ac9d4b0d2c50c7f51cbe3	ad5982a54001a9fbdd3412357b5a7cdc171ce6b90b1ac9d4b0d2c50c7f51cbe3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/place_gizmo/boss.rs	427a9942ddc39a4fb737a36c3ad0e2468bccafa00fb5cd4ba553a4c6a64a97ee	427a9942ddc39a4fb737a36c3ad0e2468bccafa00fb5cd4ba553a4c6a64a97ee	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/place_gizmo/look.rs	dde97b4d48aee8b60b8ea2e45e146c502209917835a9c19b649f05acc01a9dc6	dde97b4d48aee8b60b8ea2e45e146c502209917835a9c19b649f05acc01a9dc6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/place_gizmo/rest.rs	33902c42951b0817cc626c989b73b813b8392b29723b61ac4822555806165d09	33902c42951b0817cc626c989b73b813b8392b29723b61ac4822555806165d09	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/place_gizmo/snap_fit.rs	544d0bffcbefbe8d560312cfae46f73ff28f85e27f4977cb2352b144bf79f761	544d0bffcbefbe8d560312cfae46f73ff28f85e27f4977cb2352b144bf79f761	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/plugins.rs	0cb224e2c5b724393323537128f3dcbb697aab1671f3486e8340ee679389d697	0cb224e2c5b724393323537128f3dcbb697aab1671f3486e8340ee679389d697	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/point_clouds.rs	144cb75345183771816e661b0a8f1d0ced678f9d238c52aa4c9825aa2c9ad5b1	144cb75345183771816e661b0a8f1d0ced678f9d238c52aa4c9825aa2c9ad5b1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/prefs.rs	99d798181452fc7f2a914dc4a658d01d20a8e8ba214532a5217cf55161a81210	eb9e240118a8c0d59599ed56c0452615b7df6de2911675044056ea423567a2ca	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/prefs.rs	99d798181452fc7f2a914dc4a658d01d20a8e8ba214532a5217cf55161a81210	c2b8e04f06c0796828cf4bd5a09f394d15962268f76539f35268659cb6283e73	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/design.rs	9899c70502e2df1023a73d8eff89f4fd461cbc23334007b1d0769c644728b7fd	9899c70502e2df1023a73d8eff89f4fd461cbc23334007b1d0769c644728b7fd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/general.rs	21f199f19b0a08160d50a538914faa806dfde102a85f1191ace0339471011daf	21f199f19b0a08160d50a538914faa806dfde102a85f1191ace0339471011daf	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/graphics.rs	5b4db11a5104fef34650072e874cd0b941821729271bed3d3d7bfe239edb8079	5b4db11a5104fef34650072e874cd0b941821729271bed3d3d7bfe239edb8079	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/interface.rs	2203e104a22a1a58b6346a5649ee8861426fa9fe882ef7710d036d5ff0afc472	c9328bf0f894dc772af800b9f840cc464fc6d42f7c97462e7190362b8b722cbc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/mouse3d.rs	39b28bc6eca435ef1641687796a1acf6ab7d3887139305a9dd38242e14edbf79	39b28bc6eca435ef1641687796a1acf6ab7d3887139305a9dd38242e14edbf79	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/navbar.rs	9a8e6e96e422b4fca7c85a5c016e3391a8748437bd650d5039682c57a4885e43	9a8e6e96e422b4fca7c85a5c016e3391a8748437bd650d5039682c57a4885e43	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/navigation.rs	80b5f70c2261549460bb72167ec99a28f287edd1b51b65b9f62c7f2e73feb5f9	80b5f70c2261549460bb72167ec99a28f287edd1b51b65b9f62c7f2e73feb5f9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/prefs/sketch.rs	a92c451dc4714369b16e1248cb88d7ce9aa65c03aa4adbbafecc626be322e244	a92c451dc4714369b16e1248cb88d7ce9aa65c03aa4adbbafecc626be322e244	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -594,17 +594,17 @@ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f5
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	6a4e362e66b8ff42344f4dedc13fbe870968b7208ce3ffcb19d2b66e664d8f19	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	317b9f05b2636cc4f4e4e1b57d30eb5e7d6790b09ed623f0ea78c1f4593273ab	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1238,28 +1238,29 @@ assets/locales/pending/work-items-contribution.json	-	6086b5dbf252c24363e05a8cea
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	98cb6ec738ee8d046093ae87901a251aa69896bf2d350bbfc879c8f7321aca46	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	903a8e0a02dfc8ea84de6f27fc20fe179a5f5f853cd62c0520b36a45b51f8187	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
++apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	f92be9b2a792e9eae8ed8c58d93a8ae42a77d4aaa4d735434ee3e3003643a545	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+ packaging/linux/postinst.sh	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	dd71f9ebaae3a82d0e7c917630b456fd1f6b4bc55c238d9973d7c86fefd57440	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 775e4df91a104cb98467aa14d8ce343538bc638c; desktop, MIME and icon cache integration
+ packaging/linux/AppRun	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	22548e2c399bfe9b800f4bea0d5fcb09bea512a4578c1031779ecf543591d29f	verbatim	INT-1501 approved private Linux source intake; frozen Git blob 6c959850c8b439f4580257b41f75ac4e49714091; desktop and CLI launch from AppImage
+ assets/platforms/linux/ai.intgral.intcad.desktop	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	9db9cdaae6d2d853e82f3515582d2d57d9ad7f3c14c85f3a5dc7a27b1de48c9a	verbatim	INT-1501 approved private Linux source intake; frozen Git blob b15954e9e2b4af914f4e7594800fc7fc88945dbf; usr/share/applications metadata
+ assets/platforms/linux/ai.intgral.intcad.mime.xml	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	8a6dfbd59df634867279ba17aadbc3984c261bcbcb778be1fb044dae10a90657	verbatim	INT-1501 approved private Linux source intake; frozen Git blob d7fb365e90ea771f14de69f7b25b6aa8b6162ca1; usr/share/mime/packages metadata
+ assets/platforms/linux/ai.intgral.intcad.metainfo.xml.in	da5712c94ac23820160683f9bc8095115df7a07ba814c99276ba2e643ba384da	f658935b86ddcc087d70b3a3e53458a49ca410ef2a04a9153dffde972fa492ee	derived	INT-1501 approved private Linux source intake; frozen Git blob dd47c03e3c70d7d5cee1d2296176f1bba8655621; usr/share/metainfo release metadata; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and omits the product-level project_license while preserving metadata_license CC0-1.0
+diff --git a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+new file mode 100644
+index 00000000..d0eb484b
+--- /dev/null
++++ b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+@@ -0,0 +1,280 @@
++//! v0.1.4 Tickets entry: the in-app Assistant writes tickets, goals and Work Items only while
++//! someone is signed in to Intcad. Tickets is shown by default, and showing it grants no write.
++//! The desktop command guard refuses such a write from a chat turn when the Work Items panel's
++//! account rule fails (no account port, or no non-empty signed-in account): alone, inside
++//! `engine.batch` and `engine.script`, inside nested execute and batch wrappers, and with or
++//! without `expectedDocument`. Reads, requests without a chat turn and signed-in turns are
++//! unchanged. Headless egui through `control::handle` and the window's request queue.
++
++use std::sync::{Arc, atomic::AtomicBool};
++
++use intcad_entitlement::Refusal;
++use serde_json::{Value, json};
++use solidcraft_ui_egui::{
++    self as ui, ControlRequest,
++    account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView},
++    control::Outcome,
++    scenario::Harness,
++};
++
++/// The refusal the Assistant relays to the person.
++const SIGN_IN: &str =
++    "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in";
++
++/// An installed account port: signed in with `label`, or signed out.
++struct Account {
++    signed_in: bool,
++    label: &'static str,
++}
++
++impl AccountPort for Account {
++    fn view(&self) -> AccountView {
++        if self.signed_in {
++            AccountView { signed_in: true, account_label: Some(self.label.into()), ..AccountView::signed_out() }
++        } else {
++            AccountView::signed_out()
++        }
++    }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
++        Ok(self.view())
++    }
++    fn delete_account_guide(&self) -> DeleteAccountGuide {
++        DeleteAccountGuide { help_url: "", steps: &[] }
++    }
++    fn own_model_view(&self) -> Option<OwnModelView> {
++        None
++    }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
++        unreachable!()
++    }
++    fn sign_in(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn sign_out(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn switch_account(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++enum Who {
++    /// No account port installed.
++    NoPort,
++    SignedOut,
++    /// Signed in, but the account has no name to record.
++    Unnamed,
++    SignedIn,
++}
++
++fn install(app: &mut ui::SolveApp, who: Who) {
++    let account = match who {
++        Who::NoPort => return,
++        Who::SignedOut => Account { signed_in: false, label: "" },
++        Who::Unnamed => Account { signed_in: true, label: "  " },
++        Who::SignedIn => Account { signed_in: true, label: "synthetic-account" },
++    };
++    app.account = ui::account::State::with_port(Box::new(account));
++}
++
++fn app(who: Who) -> Harness {
++    let mut h = Harness::new();
++    install(&mut h.app, who);
++    h
++}
++
++fn turn() -> Arc<AtomicBool> {
++    Arc::new(AtomicBool::new(true))
++}
++
++/// Run one request at the window's dispatch seam, from a chat turn or not.
++fn send(h: &mut Harness, method: &str, params: Value, chat: bool) -> Value {
++    let (req, _rx) = ControlRequest::trusted_gui(method, params);
++    let mut req = if chat { req.in_chat_turn(turn()) } else { req };
++    match ui::control::handle(&mut h.app, &egui::Context::default(), &mut req) {
++        Outcome::Done(reply) => reply,
++        Outcome::Screenshot { .. } => panic!("a command request answered with a screenshot"),
++    }
++}
++
++/// The open design's stamp, as `expectedDocument` names it.
++fn stamp(h: &mut Harness) -> Value {
++    let stamp = h.app.session.document_stamp();
++    json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()})
++}
++
++/// Every guarded write, with parameters it could run with: (canonical id, spelling sent, params).
++fn writes() -> Vec<(&'static str, &'static str, Value)> {
++    vec![
++        ("ticket.update", "ticket.update", json!({"id":"T1","action":"state","to":"done","text":"built and measured"})),
++        ("ticket.update", "ticket.update", json!({"id":"T1","action":"comment","text":"a note"})),
++        ("ticket.update", "ticket.update", json!({"id":"T1","action":"void","text":"not needed"})),
++        ("ticket.update", "ticket.update", json!({"id":"T1","action":"restore"})),
++        ("ticket.update", " TICKET.Update ", json!({"id":"T1","action":"comment","text":"respelled"})),
++        ("ticket.edit", "ticket.edit", json!({"id":"T1","title":"Bracket","why":"clearer"})),
++        ("ticket.create", "ticket.create", json!({"title":"Bracket"})),
++        ("ticket.draft", "ticket.draft", json!({"title":"Bracket"})),
++        ("goal.create", "goal.create", json!({"title":"Bracket","request":"make a bracket"})),
++        ("goal.update", "goal.update", json!({"id":"G1","action":"comment","text":"a note"})),
++        ("work_item.commit", "work_item.commit", json!({"message":"Record","changes":[]})),
++        ("work_item.comment", "work_item.comment", json!({"id":"item","text":"a note"})),
++        ("work_item.fetch", "work_item.fetch", json!({"remote":"origin"})),
++        ("work_item.publish", "work_item.publish", json!({"remote":"origin","refspecs":[],"dryRun":true})),
++    ]
++}
++
++/// The shapes one command can arrive in: (what, method, envelope).
++fn shapes(sent: &str, params: &Value, stamp: &Value) -> Vec<(&'static str, &'static str, Value)> {
++    let step = json!({"command": sent, "params": params});
++    vec![
++        ("execute", "engine.execute", step.clone()),
++        ("command alias, id spelling", "command", json!({"id": sent, "params": params})),
++        ("execute with expectedDocument", "engine.execute", json!({"command": sent, "params": params, "expectedDocument": stamp})),
++        ("batch", "engine.batch", json!({"commands": [{"command":"document.inspect"}, step.clone()]})),
++        ("batch with expectedDocument", "engine.batch", json!({"commands": [step.clone()], "expectedDocument": stamp})),
++        ("execute of a batch", "engine.execute", json!({"command":"engine.batch","params":{"commands":[step.clone()]}})),
++        ("batch of an execute", "engine.batch", json!({"commands":[{"command":"execute","params":step.clone()}]})),
++        (
++            "batch of an execute of a batch",
++            "engine.batch",
++            json!({"commands":[{"command":"engine.execute","params":{"command":"batch","params":{"commands":[step.clone()]}}}]}),
++        ),
++        ("script", "engine.script", json!({"commands": [step.clone()]})),
++        ("script as a list", "engine.script", json!([step])),
++    ]
++}
++
++fn assert_sign_in(reply: &Value, command: &str, what: &str) {
++    assert_eq!(reply["ok"], false, "{what}: {reply}");
++    assert_eq!(reply["error"], SIGN_IN, "{what}: {reply}");
++    assert_eq!(reply["errorDetails"]["code"], "AUTH_REQUIRED", "{what}: {reply}");
++    assert_eq!(reply["errorDetails"]["message"], SIGN_IN, "{what}: {reply}");
++    assert_eq!(reply["errorDetails"]["details"]["command"], command, "{what}: {reply}");
++}
++
++/// Past the sign-in rule: whatever the request does next, it was not refused for want of one.
++fn assert_not_sign_in(reply: &Value, what: &str) {
++    assert_ne!(reply["errorDetails"]["code"], "AUTH_REQUIRED", "{what}: {reply}");
++    assert!(!reply.to_string().contains("sign in to change tickets"), "{what}: {reply}");
++}
++
++#[test]
++fn a_signed_out_assistant_write_is_refused_in_every_shape() {
++    for who in [Who::SignedOut, Who::NoPort, Who::Unnamed] {
++        let mut h = app(who);
++        let stamp = stamp(&mut h);
++        for (command, sent, params) in writes() {
++            for (what, method, envelope) in shapes(sent, &params, &stamp) {
++                let reply = send(&mut h, method, envelope, true);
++                assert_sign_in(&reply, command, &format!("{who:?}, {sent} {params}, {what}"));
++            }
++        }
++        assert_eq!(stamp, self::stamp(&mut h), "{who:?}: nothing changed the design");
++    }
++}
++
++#[test]
++fn deeply_nested_wrappers_are_refused_signed_out() {
++    let mut h = app(Who::SignedOut);
++    let wrap = |levels: usize| {
++        let mut envelope = json!({"command":"ticket.update","params":{"id":"T1","action":"comment","text":"deep"}});
++        for _ in 0..levels {
++            envelope = json!({"command":"engine.execute","params":envelope});
++        }
++        envelope
++    };
++    assert_sign_in(&send(&mut h, "engine.execute", wrap(10), true), "ticket.update", "ten execute wrappers");
++    // Past the scan's depth nothing can be proved: refused rather than let through.
++    assert_sign_in(&send(&mut h, "engine.execute", wrap(40), true), "command nesting", "forty execute wrappers");
++}
++
++#[test]
++fn a_signed_in_assistant_write_passes_the_sign_in_rule() {
++    let mut h = app(Who::SignedIn);
++    let stamp = stamp(&mut h);
++    for (_, sent, params) in writes() {
++        for (what, method, envelope) in shapes(sent, &params, &stamp) {
++            let reply = send(&mut h, method, envelope, true);
++            assert_not_sign_in(&reply, &format!("signed in, {sent} {params}, {what}"));
++        }
++    }
++}
++
++#[test]
++fn requests_without_a_chat_turn_are_unchanged() {
++    for who in [Who::SignedOut, Who::NoPort] {
++        let mut h = app(who);
++        let stamp = stamp(&mut h);
++        for (_, sent, params) in writes() {
++            for (what, method, envelope) in shapes(sent, &params, &stamp) {
++                let reply = send(&mut h, method, envelope, false);
++                assert_not_sign_in(&reply, &format!("{who:?} without a chat turn, {sent} {params}, {what}"));
++            }
++        }
++    }
++}
++
++#[test]
++fn a_signed_out_assistant_still_reads_tickets_and_work_items() {
++    let mut h = app(Who::SignedOut);
++    let stamp = stamp(&mut h);
++    let reads = [
++        ("ticket.list", json!({})),
++        ("ticket.inspect", json!({"id":"T1"})),
++        ("work_item.list", json!({})),
++        ("work_item.inspect", json!({"id":"item"})),
++        ("work_item.history", json!({"item":"item"})),
++        ("work_item.verify_volume", json!({"item":"item","current":"c","evidence":"e","event":"v","requirement":"r"})),
++        ("work_item.init_preview", json!({})),
++        ("work_item.migrate_preview", json!({})),
++    ];
++    for (sent, params) in reads {
++        for (what, method, envelope) in shapes(sent, &params, &stamp) {
++            let reply = send(&mut h, method, envelope, true);
++            assert_not_sign_in(&reply, &format!("signed out read, {sent}, {what}"));
++        }
++    }
++    // A design command is not a project record either.
++    let reply = send(&mut h, "engine.execute", json!({"command":"document.inspect"}), true);
++    assert_eq!(reply["ok"], true, "{reply}");
++}
++
++/// The window's queue, as the control channel and the chat's tools reach it: admitted (and so
++/// refused) before the cursor, the loader or an off-thread copy can take the request.
++fn queued(who: Who, envelope: Value) -> Value {
++    let mut h = Harness::new();
++    let (tx, rx) = std::sync::mpsc::channel();
++    let app = std::mem::replace(&mut h.app, ui::SolveApp::new(solidcraft_engine::Session::default(), ui::Services::default()));
++    h.app = app.with_control(rx);
++    install(&mut h.app, who);
++    let (req, reply) = ControlRequest::trusted_gui("engine.execute", envelope);
++    tx.send(req.in_chat_turn(turn())).unwrap();
++    for _ in 0..30 {
++        h.frames(1);
++        if let Ok(reply) = reply.try_recv() {
++            return reply;
++        }
++    }
++    panic!("the queued request was not answered");
++}
++
++#[test]
++fn the_window_queue_refuses_a_signed_out_assistant_write_at_admission() {
++    let envelope = json!({"command":"ticket.update","params":{"id":"T1","action":"state","to":"blocked","text":"waiting"}});
++    assert_sign_in(&queued(Who::SignedOut, envelope.clone()), "ticket.update", "queued, signed out");
++    assert_not_sign_in(&queued(Who::SignedIn, envelope), "queued, signed in");
++}
++
++#[test]
++fn the_panel_write_rule_is_unchanged() {
++    let mut h = app(Who::SignedIn);
++    assert!(h.app.preferences.part_tickets);
++    assert!(ui::save_job::panel_write_allowed(&mut h.app), "signed in with Tickets on: the panel may write");
++    h.app.preferences.part_tickets = false;
++    assert!(!ui::save_job::panel_write_allowed(&mut h.app), "Tickets off: no panel write");
++    for who in [Who::NoPort, Who::SignedOut, Who::Unnamed] {
++        let mut h = app(who);
++        assert!(!ui::save_job::panel_write_allowed(&mut h.app), "{who:?}: no panel write");
++    }
++}
+diff --git a/desktop/apps/solidcraft/src/main.rs b/desktop/apps/solidcraft/src/main.rs
+index 82d7554d..cc2d4003 100644
+--- a/desktop/apps/solidcraft/src/main.rs
++++ b/desktop/apps/solidcraft/src/main.rs
+@@ -2649,8 +2649,12 @@ mod msaa_tests {
+         assert_eq!(super::scene_samples(Backend::Vulkan, 4, &[1, 4]), 4);
+         assert_eq!(super::scene_samples(Backend::Dx12, 8, &[1, 2, 4]), 4);
+     }
+ }
+ 
+ #[cfg(test)]
+ #[path = "prefs_tickets_tests.rs"]
+ mod prefs_tickets_tests;
++
++#[cfg(test)]
++#[path = "assistant_ticket_writes_tests.rs"]
++mod assistant_ticket_writes_tests;
+diff --git a/desktop/apps/solidcraft/src/prefs_tickets_tests.rs b/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
+index f7dc97a3..0a76064a 100644
+--- a/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
++++ b/desktop/apps/solidcraft/src/prefs_tickets_tests.rs
+@@ -1,66 +1,222 @@
+-//! #98 Decision 7: Tickets is reachable from Preferences. A Layout row turns the rail item on
+-//! and off, the default stays off, the Layout page's Defaults turns it off again, and the
+-//! third-result editor keeps forcing it off. Headless egui through the real dialog and rail.
++//! #98 Decision 7 and the v0.1.4 Tickets entry: Tickets is reachable from Preferences and shown by
++//! default. A fresh install, or saved preferences without the `part_tickets` key, show the rail
++//! item; an explicit saved choice, on or off, is kept. Earlier builds saved `part_tickets: false`
++//! with every preferences file, chosen or not; it reads as a choice and is kept, not migrated.
++//! The Layout page's Defaults turn the item back on without opening its panel, a hidden rail
++//! stays hidden, the third-result editor keeps forcing Tickets off, and the visible item does not
++//! lift the Work Items write rule (an installed account port and a signed-in account). Headless
++//! egui through the real dialog and rail.
+ 
++use intcad_entitlement::Refusal;
+ use serde_json::json;
+-use solidcraft_ui_egui::{self as ui, scenario::Harness};
++use solidcraft_ui_egui::{
++    self as ui,
++    account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView},
++    scenario::Harness,
++};
+ 
+-#[test]
+-fn prefs_tickets_row_shows_the_rail_item_and_layout_defaults_turn_it_off() {
++/// The app as a fresh install draws it: every preference at its default, which shows the rail
++/// (the suite's harness turns the rail off), past Home.
++fn fresh() -> Harness {
+     let mut h = Harness::new();
++    h.app.preferences.right_rail = ui::prefs::Prefs::default().right_rail;
+     h.app.home.open = false;
+-    h.app.preferences.right_rail = true;
+     h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:item:tickets").is_none(), "Tickets is off by default");
++    h
++}
+ 
+-    h.call("ui.prefs", json!({"language":"en","open":"Layout"}));
+-    h.app.prefs_window.filter = "Show Tickets in the right rail".into();
+-    h.frames(5);
+-    h.step(&json!({"click":{"handle":"prefs:part_tickets"}})).unwrap();
+-    assert!(h.app.preferences.part_tickets, "the Layout row turns Tickets on");
++/// The app after loading a stored preferences file, past Home.
++fn loaded(saved: &serde_json::Value) -> Harness {
++    let mut h = Harness::new();
++    h.app.load_prefs(&saved.to_string());
++    h.app.home.open = false;
++    h.frames(3);
++    h
++}
++
++fn tickets_item_shown() -> bool {
++    ui::scenario::handle_at("rail:item:tickets").is_some()
++}
++
++fn tickets_panel_shown() -> bool {
++    ui::scenario::handle_at("rail:panel").is_some()
++}
++
++#[test]
++fn a_fresh_install_shows_tickets_in_the_visible_rail_without_opening_its_panel() {
++    let defaults = ui::prefs::Prefs::default();
++    assert!(defaults.part_tickets, "Tickets is on by default");
++    assert!(defaults.right_rail, "the rail is on by default");
++    assert!(defaults.right_rail_open.is_empty(), "no rail panel is open by default");
++
++    let h = fresh();
++    assert!(h.app.preferences.part_tickets);
++    assert!(tickets_item_shown(), "a fresh visible rail shows the Tickets item");
++    assert!(h.app.preferences.right_rail_open.is_empty(), "showing the item does not open its panel");
++    assert!(!tickets_panel_shown(), "no Tickets panel is drawn");
++}
++
++#[test]
++fn saved_preferences_without_the_tickets_key_show_tickets() {
++    // Preferences saved before the key existed, or edited by hand without it, read the default.
++    for saved in [json!({"preferences": {}}), json!({"preferences": {"right_rail": true, "status_bar": true}})] {
++        let h = loaded(&saved);
++        assert!(h.app.preferences.part_tickets, "a missing part_tickets reads as on: {saved}");
++        assert!(tickets_item_shown(), "the rail shows the Tickets item: {saved}");
++        assert!(h.app.preferences.right_rail_open.is_empty(), "the panel stays closed: {saved}");
++    }
++    // A file with no preferences object at all keeps the in-memory defaults.
++    let h = loaded(&json!({"dark": true}));
++    assert!(h.app.preferences.part_tickets, "no stored preferences: Tickets stays on");
++    // The lenient reader gives the same answer, and so does a value it cannot read.
++    assert!(ui::prefs::lenient(&json!({})).part_tickets);
++    assert!(ui::prefs::lenient(&json!({"part_tickets": "yes"})).part_tickets, "an unreadable value falls back to the default");
++}
++
++#[test]
++fn an_explicit_saved_choice_on_or_off_is_kept() {
++    for stored in [true, false] {
++        let h = loaded(&json!({"preferences": {"part_tickets": stored, "right_rail": true}}));
++        assert_eq!(h.app.preferences.part_tickets, stored, "the stored choice is kept");
++        assert_eq!(tickets_item_shown(), stored, "the rail follows the stored choice");
++        assert!(h.app.preferences.right_rail_open.is_empty());
++
++        // And it survives the app's own save and the next start.
++        let saved = h.app.prefs();
++        let next = loaded(&serde_json::from_str(&saved).unwrap());
++        assert_eq!(next.app.preferences.part_tickets, stored, "the choice survives a save and reload");
++        assert_eq!(tickets_item_shown(), stored);
++    }
++    // Known limitation: earlier builds wrote `part_tickets: false` with every preferences file,
++    // whether or not the person chose it. That file cannot be told from an explicit
++    // off and is kept as one (no migration): the item stays hidden until the Layout row turns it on.
++    let earlier = loaded(&json!({"preferences": {"part_tickets": false, "right_rail": true, "right_rail_open": "tickets"}}));
++    assert!(!earlier.app.preferences.part_tickets, "an earlier build's stored off is kept");
++    assert!(earlier.app.preferences.right_rail_open.is_empty(), "its stale Tickets panel is still forgotten");
++    assert!(!tickets_item_shown());
++}
++
++#[test]
++fn layout_defaults_turn_tickets_back_on_without_opening_its_panel() {
++    let mut h = fresh();
++    h.app.preferences.part_tickets = false;
++    h.frames(3);
++    assert!(!tickets_item_shown());
++
++    h.call("ui.prefs", json!({"open":"Layout","button":"defaults"}));
++    assert!(h.app.preferences.part_tickets, "Layout defaults turn Tickets on");
++    assert!(h.app.preferences.right_rail, "and keep the rail on");
++    assert!(h.app.preferences.right_rail_open.is_empty(), "defaults open no panel");
+     h.call("ui.prefs", json!({"button":"ok"}));
+     h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:item:tickets").is_some(), "the rail shows the Tickets item");
++    assert!(tickets_item_shown(), "the rail shows the Tickets item again");
++    assert!(!tickets_panel_shown(), "without its panel");
++}
++
++#[test]
++fn a_hidden_rail_stays_hidden_with_tickets_on() {
++    let h = loaded(&json!({"preferences": {"right_rail": false}}));
++    assert!(h.app.preferences.part_tickets, "the missing key still reads as on");
++    assert!(!h.app.preferences.right_rail, "the stored hidden rail is kept");
++    assert!(ui::scenario::handles("rail:item:").is_empty(), "no rail item is drawn");
++    assert!(!tickets_panel_shown());
++
++    let mut h = fresh();
++    h.app.preferences.right_rail = false;
++    h.frames(3);
++    assert!(h.app.preferences.part_tickets);
++    assert!(!h.app.preferences.right_rail, "Tickets being on does not bring the rail back");
++    assert!(!tickets_item_shown(), "the hidden rail shows no Tickets item");
++}
++
++#[test]
++fn prefs_tickets_row_hides_and_shows_the_rail_item_without_reopening_its_panel() {
++    let mut h = fresh();
++    assert!(tickets_item_shown(), "Tickets is on by default");
+ 
+     // With the panel open, turning the row off also closes it and forgets the stored open item.
+     h.app.preferences.right_rail_open = "tickets".into();
+     h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:panel").is_some(), "the open Tickets panel is drawn");
+-    h.call("ui.prefs", json!({"open":"Layout"}));
++    assert!(tickets_panel_shown(), "the open Tickets panel is drawn");
++    h.call("ui.prefs", json!({"language":"en","open":"Layout"}));
+     h.app.prefs_window.filter = "Show Tickets in the right rail".into();
+     h.frames(5);
+     h.step(&json!({"click":{"handle":"prefs:part_tickets"}})).unwrap();
+-    assert!(!h.app.preferences.part_tickets, "the row turns Tickets off again");
++    assert!(!h.app.preferences.part_tickets, "the Layout row turns Tickets off");
+     assert!(h.app.preferences.right_rail_open.is_empty(), "turning the row off clears the stored tickets panel");
+     h.call("ui.prefs", json!({"button":"ok"}));
+     h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:item:tickets").is_none(), "the rail hides the Tickets item");
+-    assert!(ui::scenario::handle_at("rail:panel").is_none(), "no Tickets panel stays open");
+-    h.app.preferences.part_tickets = true;
+-    h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:panel").is_none(), "re-enabling does not silently reopen Tickets");
++    assert!(!tickets_item_shown(), "the rail hides the Tickets item");
++    assert!(!tickets_panel_shown(), "no Tickets panel stays open");
+ 
+-    h.app.preferences.part_tickets = true;
+-    h.call("ui.prefs", json!({"open":"Layout","button":"defaults"}));
+-    assert!(!h.app.preferences.part_tickets, "Layout defaults turn Tickets off");
+-    assert!(h.app.preferences.right_rail_open.is_empty(), "defaults leave no stale tickets panel");
++    h.call("ui.prefs", json!({"open":"Layout"}));
++    h.app.prefs_window.filter = "Show Tickets in the right rail".into();
++    h.frames(5);
++    h.step(&json!({"click":{"handle":"prefs:part_tickets"}})).unwrap();
++    assert!(h.app.preferences.part_tickets, "the row turns Tickets on again");
+     h.call("ui.prefs", json!({"button":"ok"}));
+     h.frames(3);
+-    assert!(ui::scenario::handle_at("rail:item:tickets").is_none());
++    assert!(tickets_item_shown(), "the rail shows the Tickets item");
++    assert!(!tickets_panel_shown(), "re-enabling does not silently reopen Tickets");
++}
+ 
+-    for (language, expected, note) in [
+-        ("en", "Show Tickets in the right rail", "Adds the project's part tickets to the right rail. Off by default."),
+-        ("zh", "在右侧栏显示工单", "在右侧栏加入项目的零件工单。默认关闭。"),
++#[test]
++fn the_layout_row_says_tickets_is_on_by_default() {
++    for (language, label, note) in [
++        ("en", "Show Tickets in the right rail", "Adds the project's part tickets to the right rail. On by default."),
++        ("zh", "在右侧栏显示工单", "在右侧栏加入项目的零件工单。默认开启。"),
+     ] {
+         let _scope = ui::i18n::scope(language);
+-        assert_eq!(ui::i18n::tr("prefs.part_tickets.label"), expected);
++        assert_eq!(ui::i18n::tr("prefs.part_tickets.label"), label);
+         assert_eq!(ui::i18n::tr("prefs.part_tickets.note"), note);
+     }
++}
+ 
++#[test]
++fn the_third_result_editor_still_forces_tickets_off() {
+     let mut editor = ui::SolveApp::new(solidcraft_engine::Session::default(), ui::Services::default());
+-    editor.preferences.part_tickets = true;
++    assert!(editor.preferences.part_tickets, "the editor starts from the default, which is on");
+     editor.preferences.right_rail_open = "tickets".into();
+     editor.bind_work_item_editor("/tmp/result.sc".into());
+     assert!(!editor.preferences.part_tickets, "the third-result editor forces Tickets off");
+     assert!(editor.preferences.right_rail_open.is_empty(), "its forced-off state forgets the open panel too");
++    assert!(!editor.preferences.right_rail, "and it draws no rail");
++}
++
++/// An installed account port with nobody signed in.
++struct SignedOut;
++impl AccountPort for SignedOut {
++    fn view(&self) -> AccountView {
++        AccountView::signed_out()
++    }
++    fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
++        Ok(self.view())
++    }
++    fn delete_account_guide(&self) -> DeleteAccountGuide {
++        DeleteAccountGuide { help_url: "", steps: &[] }
++    }
++    fn own_model_view(&self) -> Option<OwnModelView> {
++        None
++    }
++    fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
++        unreachable!()
++    }
++    fn sign_in(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn sign_out(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++    fn switch_account(&mut self) -> Result<(), Refusal> {
++        unreachable!()
++    }
++}
++
++#[test]
++fn the_visible_entry_does_not_lift_the_work_items_write_rule() {
++    let mut h = fresh();
++    assert!(tickets_item_shown(), "the entry is visible");
++    assert!(!ui::save_job::panel_write_allowed(&mut h.app), "no account port: no Work Items write");
++    h.app.account = ui::account::State::with_port(Box::new(SignedOut));
++    assert!(!ui::save_job::panel_write_allowed(&mut h.app), "signed out: the visible entry still grants no Work Items write");
+ }
+diff --git a/desktop/assets/locales/pending/work-items-preferences.json b/desktop/assets/locales/pending/work-items-preferences.json
+index f7bb6350..f98e35e8 100644
+--- a/desktop/assets/locales/pending/work-items-preferences.json
++++ b/desktop/assets/locales/pending/work-items-preferences.json
+@@ -1,10 +1,10 @@
+ {
+   "en": {
+     "prefs.part_tickets.label": "Show Tickets in the right rail",
+-    "prefs.part_tickets.note": "Adds the project's part tickets to the right rail. Off by default."
++    "prefs.part_tickets.note": "Adds the project's part tickets to the right rail. On by default."
+   },
+   "zh": {
+     "prefs.part_tickets.label": "在右侧栏显示工单",
+-    "prefs.part_tickets.note": "在右侧栏加入项目的零件工单。默认关闭。"
++    "prefs.part_tickets.note": "在右侧栏加入项目的零件工单。默认开启。"
+   }
+ }
+diff --git a/desktop/crates/ui-egui/src/agent_chat/mod.rs b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+index ad8661fe..f04f57b7 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/mod.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/mod.rs
+@@ -2852,16 +2852,22 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
+ }
+ 
+ /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
+ /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
+ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
+     if review::running(&app.agent_chat) {
+         match review::route(&req.method, &req.params) {
+             Some(true) => {
++                // The copy skips `execution_guard::admit`. It runs no Client command today, but
++                // the assistant's sign-in rule for tickets, goals and Work Items holds here too.
++                if let Err(error) = crate::execution_guard::check_assistant_record_write(app, &req) {
++                    let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
++                    return;
++                }
+                 // The preview runs a real agent request on a copy, but its commit happens later
+                 // on Accept, outside any typed admission/commit path. Controlled entries are
+                 // refused here pending Task 8/9; ordinary GUI preview cad still runs.
+                 if !crate::control::free_entry(req.entry) {
+                     let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
+                     return;
+                 }
+                 if let Err(refusal) = crate::control::admit_once(app, &mut req) {
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index 2b459d30..55c20e1d 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -486,16 +486,25 @@ impl ControlRequest {
+         self.operation.as_ref()
+     }
+ 
+     #[cfg(test)]
+     pub(crate) fn trusted(&self) -> Option<&TrustedContext> {
+         self.trusted.as_ref()
+     }
+ 
++    /// The same request tied to the agent chat turn whose validity is `active`, as the chat's tool
++    /// endpoint and its bridge tie theirs (host tests). A turn only adds the chat's checks; the
++    /// host sets it, request parameters never do.
++    #[doc(hidden)]
++    pub fn in_chat_turn(mut self, active: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
++        self.chat_turn = Some(active);
++        self
++    }
++
+     pub(crate) fn refuse_cancelled_chat(&self) -> bool {
+         if chat_turn_cancelled(self.chat_turn.as_deref()) {
+             let _ = self.reply.send(cancelled_request_response(&self.method, &self.params, self.guarded.is_some()));
+             true
+         } else {
+             false
+         }
+     }
+diff --git a/desktop/crates/ui-egui/src/execution_guard.rs b/desktop/crates/ui-egui/src/execution_guard.rs
+index 6715049d..1811734a 100644
+--- a/desktop/crates/ui-egui/src/execution_guard.rs
++++ b/desktop/crates/ui-egui/src/execution_guard.rs
+@@ -1,20 +1,25 @@
+ //! Host-owned wire validation, synchronous document pinning and guarded-route policy.
+ 
+ use std::sync::{
+     Arc,
+     atomic::{AtomicBool, Ordering},
+ };
+ 
++use intcad_entitlement::RefusalCode;
+ use serde_json::{Value, json};
+ use solidcraft_engine::DocumentStamp;
+ 
+ use crate::{ControlRequest, SolveApp, control};
+ 
++/// What the assistant relays when it may not change a ticket, goal or Work Item.
++pub(crate) const SIGN_IN_TO_CHANGE: &str =
++    "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in";
++
+ pub(crate) enum GuardRefusal {
+     InvalidRequest {
+         field: String,
+         message: String,
+     },
+     Stale {
+         expected: DocumentStamp,
+         current: Option<DocumentStamp>,
+@@ -23,16 +28,20 @@ pub(crate) enum GuardRefusal {
+     ProjectUnavailable,
+     Unsupported {
+         capability: String,
+     },
+     /// A setting only the app may change, asked for by the assistant.
+     Forbidden {
+         command: String,
+     },
++    /// A ticket, goal or Work Items write asked for by the assistant while nobody is signed in.
++    SignInRequired {
++        command: String,
++    },
+     Cancelled {
+         operation: String,
+     },
+ }
+ 
+ #[derive(Clone)]
+ pub(crate) struct GuardedAdmission {
+     pub(crate) expected: DocumentStamp,
+@@ -82,16 +91,17 @@ pub(crate) fn refusal_json(error: &GuardRefusal) -> Value {
+             json!({"expected":stamp_json(expected),"current":current.as_ref().map(stamp_json)}),
+         ),
+         GuardRefusal::StaleProject => ("STALE_PROJECT", "The active project changed before this write could apply.", json!({})),
+         GuardRefusal::ProjectUnavailable => ("PROJECT_UNAVAILABLE", "The active design is not in a readable project.", json!({})),
+         GuardRefusal::Unsupported { capability } => {
+             ("UNSUPPORTED_CAPABILITY", "This execution path does not support guarded requests.", json!({"capability":capability}))
+         }
+         GuardRefusal::Forbidden { command } => ("FORBIDDEN", "This setting can only be changed in the app.", json!({"command":command})),
++        GuardRefusal::SignInRequired { command } => (RefusalCode::AuthRequired.as_str(), SIGN_IN_TO_CHANGE, json!({"command":command})),
+         GuardRefusal::Cancelled { operation } => {
+             ("CANCELLED", "not run: the agent chat turn ended or its document tab was left", json!({"operation":operation}))
+         }
+     };
+     json!({"ok":false,"error":message,"errorDetails":{"code":code,"message":message,"retry":"never","details":details}})
+ }
+ 
+ fn unsupported(capability: &str) -> GuardRefusal {
+@@ -158,16 +168,76 @@ fn scan_envelope(envelope: &Value, depth: usize) -> Option<&'static str> {
+ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
+     match method {
+         "engine.execute" | "command" => scan_envelope(envelope, 0),
+         "engine.batch" => scan_batch(envelope, 0),
+         _ => None,
+     }
+ }
+ 
++/// Ticket, goal and Work Items commands that only read: the assistant runs them signed in or not.
++const RECORD_READS: &[&str] = &[
++    "ticket.list",
++    "ticket.inspect",
++    "work_item.list",
++    "work_item.inspect",
++    "work_item.history",
++    "work_item.verify_volume",
++    "work_item.init_preview",
++    "work_item.migrate_preview",
++];
++
++/// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
++/// `goal.*` and `work_item.*` command but [`RECORD_READS`], in any spelling the Client resolves.
++fn record_write(raw: &str) -> Option<&'static str> {
++    let id = intcad_project::command::find(raw)?.id;
++    let area = id.split('.').next().unwrap_or_default();
++    (matches!(area, "ticket" | "goal" | "work_item") && !RECORD_READS.contains(&id)).then_some(id)
++}
++
++/// Deeper than this, a request's wrappers are not followed and the request counts as a write.
++const MAX_RECORD_DEPTH: usize = 32;
++
++/// The first ticket, goal or Work Items write in a request: the command itself, the steps of
++/// `engine.batch` and `engine.script`, and execute and batch wrappers nested in any spelling, as
++/// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
++/// request cannot hide one.
++fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<&'static str> {
++    if depth > MAX_RECORD_DEPTH {
++        return Some("command nesting");
++    }
++    if let Some(id) = record_write(method) {
++        return Some(id);
++    }
++    match method.trim().to_ascii_lowercase().as_str() {
++        "engine.execute" | "command" | "execute" => {
++            let id = control::execute_command(envelope)?;
++            first_record_write(id, envelope.get("params").unwrap_or(&Value::Null), depth + 1)
++        }
++        "engine.batch" | "batch" | "engine.script" | "script" => {
++            let steps = envelope.as_array().or_else(|| envelope.get("commands")?.as_array())?;
++            steps.iter().find_map(|step| first_record_write(control::batch_step_command(step)?, step.get("params").unwrap_or(&Value::Null), depth + 1))
++        }
++        _ => None,
++    }
++}
++
++/// The assistant writes tickets, goals and Work Items only while someone is signed in to Intcad,
++/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Reads and
++/// requests without a chat turn (a person's own panel actions, the control channel) pass.
++pub(crate) fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
++    if req.chat_turn.is_none() {
++        return Ok(());
++    }
++    match first_record_write(&req.method, &req.params, 0) {
++        Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command: command.into() }),
++        _ => Ok(()),
++    }
++}
++
+ fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
+     let Some(raw) = raw else { return Ok(()) };
+     // Canonical ids are for capability decisions only; dispatch receives the original spelling.
+     let Some(id) = intcad_project::command::resolve_id(raw) else {
+         return Ok(()); // Keep the engine's original unknown-command diagnostic.
+     };
+     let excluded =
+         matches!(id, "component.edit_in_place" | "component.finish_edit" | "component.update_links" | "timeline.play" | "appearance.favorite")
+@@ -301,16 +371,18 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
+         return Err(cancelled(&req.method));
+     }
+     check_nested_stamps(&req.method, &req.params)?;
+     if req.chat_turn.is_some()
+         && let Some(command) = assistant_ui_only(&req.method, &req.params)
+     {
+         return Err(GuardRefusal::Forbidden { command: command.into() });
+     }
++    // Before the unguarded return below, so a request without `expectedDocument` is held too.
++    check_assistant_record_write(app, req)?;
+     let expected = match &req.guarded {
+         Some(admission) => admission.expected.clone(),
+         None => match parse_expected_document(&req.params)? {
+             Some(expected) => expected,
+             None => return Ok(None),
+         },
+     };
+     check_supported(&req.method, &req.params)?;
+diff --git a/desktop/crates/ui-egui/src/prefs.rs b/desktop/crates/ui-egui/src/prefs.rs
+index 84577b76..09f9ef5e 100644
+--- a/desktop/crates/ui-egui/src/prefs.rs
++++ b/desktop/crates/ui-egui/src/prefs.rs
+@@ -1325,20 +1325,24 @@ preference_settings! {
+     /// (#1290). Menus, dialogs and labels use it; glyphs it lacks fall back as before.
+     ui_font: String = String::new(), PAGE_APPEARANCE;
+     /// While a dialog or a sketch is open, OK and Cancel in the view's top right corner, with the
+     /// axis view moved down below them (#6709). Off by default.
+     view_confirm_corner: bool = false, PAGE_LAYOUT;
+     /// A thin bar along the window's bottom edge: what is being edited, the open sketch's state
+     /// and the design's units (#7243). Off by default.
+     status_bar: bool = false, PAGE_LAYOUT;
+-    /// Show the project's Tickets item in the right rail (Preferences › Layout). Off by default;
+-    /// the third-result editor always forces it off. Turning it off also clears a stored
+-    /// `right_rail_open` of `tickets`, so turning it back on does not silently reopen the panel.
+-    part_tickets: bool = false, PAGE_LAYOUT;
++    /// Show the project's Tickets item in the right rail (Preferences › Layout). On by default,
++    /// so a fresh install or a preferences file without this key shows it; a stored value is kept,
++    /// including the `false` earlier builds saved with every preferences file. It neither opens
++    /// the panel nor shows a hidden rail. It is also the ticket and Work Items commands' switch;
++    /// their own write rules still apply. The third-result editor always forces it off. Turning it
++    /// off also clears a stored `right_rail_open` of `tickets`, so turning it back on does not
++    /// silently reopen the panel.
++    part_tickets: bool = true, PAGE_LAYOUT;
+     /// A rail along the window's right edge with the Assistant's button, Files, then Review,
+     /// Simulation and Autocomplete; an item opens its panel beside the rail. Off: no rail and
+     /// the Assistant's button in the application bar, as before the rail was added.
+     right_rail: bool = true, PAGE_LAYOUT;
+     /// The rail item whose panel is open (`files`, `review`, `simulation` or `autocomplete`);
+     /// empty, or anything else, for none.
+     right_rail_open: String = String::new();
+     /// That panel's width, which the user drags at its left edge.
+@@ -6231,17 +6235,17 @@ mod tests {
+             ("browser_show", json!("hover"), PAGE_LAYOUT),
+             ("dialog_place", json!("left_column"), PAGE_LAYOUT),
+             ("color_vision", json!("protan"), PAGE_APPEARANCE),
+             ("viewport_theme", json!("light"), PAGE_APPEARANCE),
+             ("viewport_background", json!([255, 255, 255]), PAGE_APPEARANCE),
+             ("view_confirm_corner", json!(true), PAGE_LAYOUT),
+             ("status_bar", json!(true), PAGE_LAYOUT),
+             ("right_rail", json!(false), PAGE_LAYOUT),
+-            ("part_tickets", json!(true), PAGE_LAYOUT),
++            ("part_tickets", json!(false), PAGE_LAYOUT),
+             ("browser_eye_left", json!(true), PAGE_LAYOUT),
+             ("browser_components_open", json!(true), PAGE_LAYOUT),
+             ("browser_rows_start_closed", json!(true), PAGE_LAYOUT),
+             ("quick_measure", json!(true), PAGE_GRAPHICS),
+             ("origin_plane_names", json!("top_front_right"), PAGE_DESIGN),
+             ("direct_interaction", json!(true), PAGE_TOOLS),
+             ("hole_snaps", json!(true), PAGE_TOOLS),
+             ("hole_moves", json!(true), PAGE_TOOLS),
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 5a03add3..ab24e8d7 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -714,31 +714,31 @@ pub fn clear_record_state(app: &mut SolveApp) {
+     {
+         app.save_record.generation = app.save_record.generation.wrapping_add(1);
+         app.save_record.queued = None;
+         app.save_record.identity_retry = None;
+     }
+     app.save_record.last = None;
+ }
+ 
+-/// The rule every new Work Items write follows: the native account port is installed and the
+-/// host carries a non-empty signed-in account and has part tickets enabled
+-/// (`workItemsCanComment`). The embedded page never supplies an identity.
+-pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
++/// The account half of the Work Items write rule: the native account port is installed and the
++/// host carries a non-empty signed-in account. The Assistant's ticket, goal and Work Items writes
++/// follow it too (`execution_guard`). The embedded page never supplies an identity.
++pub fn signed_in_writer(app: &mut SolveApp) -> bool {
+     if !app.account.is_installed() {
+         return false;
+     }
+     crate::tickets::pass_host(app);
+-    app.tickets.host.enabled
+-        && app
+-            .tickets
+-            .host
+-            .account
+-            .as_ref()
+-            .is_some_and(|person| !person.account.trim().is_empty())
++    app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty())
++}
++
++/// The rule every new Work Items write follows: [`signed_in_writer`], with part tickets enabled
++/// (`workItemsCanComment`).
++pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
++    signed_in_writer(app) && app.tickets.host.enabled
+ }
+ 
+ /// The last record state for the Work Items page, when it belongs to the open checkout and the
+ /// open design. A status from a save of another design in the same project is not shown.
+ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
+     let status = app.save_record.last.as_ref()?;
+     let root = current_root(app)?;
+     if status.root != root {

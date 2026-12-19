@@ -1,0 +1,2815 @@
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 376 ++++++++++++++++++++-
+ .../locales/pending/work-items-snapshot.json       |  64 ++++
+ desktop/crates/project/src/work_items/mod.rs       |   1 +
+ desktop/crates/project/src/work_items/panel.rs     |  95 ++++++
+ .../src/work_items/panel_history_snapshot.rs       | 361 ++++++++++++++++++++
+ .../crates/project/src/work_items/panel_preview.rs | 292 +++++++++++++---
+ .../crates/project/tests/work_items_commands.rs    | 298 +++++++++++++++-
+ desktop/crates/ui-egui/src/tickets.rs              |  53 ++-
+ desktop/crates/ui-egui/src/tickets/goal.rs         |  65 ++--
+ desktop/crates/ui-egui/src/tickets/snapshot.rs     | 322 ++++++++++++++++++
+ desktop/packages/assistant-web/dist/assistant.js   | 210 ++++++------
+ desktop/packages/assistant-web/inventory.json      |   5 +-
+ desktop/packages/assistant-web/src/host.ts         |  44 ++-
+ .../packages/assistant-web/src/tickets/View.tsx    |   2 +
+ .../src/tickets/WorkItemsHistoryView.tsx           |  60 +++-
+ .../src/tickets/WorkItemsSnapshotView.tsx          | 158 +++++++++
+ .../assistant-web/src/tickets/WorkItemsView.tsx    |  10 +-
+ .../plans/2026-12-08-work-items-panel-version.md   |  11 +
+ 18 files changed, 2215 insertions(+), 212 deletions(-)
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index b38b8e5..9582203 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -270,7 +270,7 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
+ 
+ const DELIVERY_REF: &str = "refs/heads/main";
+ 
+-fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++fn delivered_history() -> (Goal, Value) {
+     use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
+     let mut fixture = Goal::new();
+     let git = fixture.git.clone();
+@@ -301,26 +301,376 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+         assert!(Instant::now() < until, "receipt scan did not complete: {history}");
+         std::thread::yield_now();
+     };
+-    before(&mut fixture);
++    (fixture, history)
++}
++
++fn delivery_preview(fixture: &mut Goal, history: &Value) -> Value {
+     let page = fixture.state()["workItemsGoalPage"].clone();
+-    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
+-        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
+-        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
+-    fixture.post(preview);
++    let receipt = &history["receipts"][0];
++    json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
++        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"delivery-review",
++        "commit":receipt["commit"],"receiptPath":receipt["path"],"change":{"operation":"undo"}})
++}
++
++fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++    let (mut fixture, history) = delivered_history();
++    before(&mut fixture);
++    let preview = delivery_preview(&mut fixture, &history);
++    let tip = preview["tip"].as_str().unwrap().to_owned();
++    fixture.post(preview.clone());
+     assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+     fixture.settle();
+     let state = fixture.state();
+     assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+     let view = &state["workItemsDeliveryChange"]["review"];
+-    assert_eq!(view["commit"], delivery.commit);
+-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
+-    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
+-        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
+-    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    assert_eq!(view["commit"], tip);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    let confirm = delivery_confirm(&preview, view);
+     fixture.post(confirm.clone());
+     fixture.ready();
+-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
+-    (fixture, delivery.commit, confirm)
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "worker must not publish");
++    (fixture, tip, confirm)
++}
++
++fn delivery_confirm(preview: &Value, view: &Value) -> Value {
++    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
++        "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
++    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    confirm
++}
++
++fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
++    json!({"type":"ticket_work_items_snapshot_open", "page":fixture.state()["workItemsGoalPage"], "context":history["context"],
++        "item":"goal", "generation":history["generation"], "commit":history["receipts"][0]["commit"],
++        "receiptPath":history["receipts"][0]["path"], "request":request})
++}
++
++fn snapshot_model(open: &Value, inventory: &Value, path: &str, request: &str) -> Value {
++    json!({"type":"ticket_work_items_snapshot_model", "page":open["page"], "context":open["context"],
++        "snapshot":inventory["id"], "path":path, "request":request})
++}
++
++fn assert_snapshot_refusal(state: &Value, action: &Value, status: &str) {
++    let reply = state["workItemsSnapshotRefusals"].as_array().unwrap().iter()
++        .find(|reply| reply["request"] == action["request"]).expect("correlated snapshot refusal");
++    assert_eq!(reply["page"], action["page"]);
++    assert_eq!(reply["request"], action["request"]);
++    assert_eq!(reply["snapshot"], action["snapshot"]);
++    assert_eq!(reply["status"], status);
++}
++
++#[test]
++fn tickets_snapshot_host_refresh_retires_ready_or_working_snapshot_without_releasing_the_worker_or_ids() {
++    for phase in ["ready", "inventory", "model"] {
++        let (mut fixture, history) = delivered_history();
++        let open = snapshot_open(&mut fixture, &history, "inventory");
++        fixture.post(open.clone());
++        if phase == "inventory" {
++            assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
++        } else {
++            settle_snapshot(&mut fixture);
++            let ready = fixture.state();
++            assert_eq!(ready["workItemsSnapshot"]["status"], "ready");
++            if phase == "model" {
++                fixture.post(snapshot_model(&open, &ready["workItemsSnapshot"]["view"]["request"], "Box.sc", "model"));
++                assert_eq!(fixture.state()["workItemsSnapshot"]["model"]["status"], "pending");
++            }
++        }
++        fixture.post(json!({"type":"ticket_work_items_refresh","context":"obsolete","ask":1}));
++        assert!(!fixture.state()["workItemsSnapshot"].is_null(), "refused Refresh must not dismiss the snapshot");
++        fixture.post(json!({"type":"ticket_work_items_refresh","context":open["context"],"ask":2}));
++        let refreshed = fixture.state();
++        assert_eq!(refreshed["workItemsGoalPage"], open["page"]);
++        assert_eq!(refreshed["workItemsContext"], open["context"]);
++        assert_eq!(refreshed["answered"].as_array().unwrap().last().unwrap()["ok"], true);
++        assert!(refreshed["workItems"]["history"].is_null());
++        assert!(refreshed["workItemsSnapshot"].is_null(), "Refresh kept invalid ownership");
++        assert_eq!(refreshed["workItemsSnapshotBusy"], phase != "ready", "Refresh must not release a still-owned worker");
++        fixture.post(open.clone());
++        assert_eq!(fixture.state()["workItemsSnapshotRefusals"], json!([]), "Refresh allowed the retired ID to replay");
++        settle_snapshot(&mut fixture);
++        assert!(fixture.state()["workItemsSnapshot"].is_null(), "late completion revived ownership");
++        let mut obsolete = open.clone();
++        obsolete["request"] = "new-request-old-history".into();
++        fixture.post(obsolete.clone());
++        let stale = fixture.state();
++        assert_snapshot_refusal(&stale, &obsolete, "stale");
++        assert!(stale["workItemsSnapshot"].is_null());
++        let review = fixture.request("review", "after-refresh");
++        fixture.post(review);
++        fixture.settle();
++        let review = fixture.state()["workItemsGoal"].clone();
++        assert_eq!(review["status"], "ready");
++        fixture.post(json!({"type":"ticket_work_items_refresh","context":open["context"],"ask":3}));
++        assert_eq!(fixture.state()["workItemsGoal"], review, "same-context Refresh must preserve the unchanged goal review");
++    }
++}
++
++#[test]
++fn tickets_snapshot_host_late_open_cannot_take_ownership_from_a_ready_review() {
++    for delivery in [false, true] {
++        let (mut fixture, history) = delivered_history();
++        let open = snapshot_open(&mut fixture, &history, "late-open");
++        let preview = if delivery { delivery_preview(&mut fixture, &history) } else { fixture.request("review", "goal-ready") };
++        fixture.post(preview.clone());
++        fixture.settle();
++        let key = if delivery { "workItemsDeliveryChange" } else { "workItemsGoal" };
++        let ready = fixture.state()[key].clone();
++        assert_eq!(ready["status"], if delivery { "delivery_ready" } else { "ready" });
++        fixture.post(open.clone());
++        let refused = fixture.state();
++        assert_snapshot_refusal(&refused, &open, "busy");
++        assert_eq!(refused[key], ready, "late Open replaced the actionable review");
++        assert!(refused["workItemsSnapshot"].is_null(), "refusal became ownership");
++        assert_eq!(refused["workItemsSnapshotBusy"], false);
++        let confirm = if delivery { delivery_confirm(&preview, &ready["review"]) } else {
++            let mut confirm = fixture.request("confirm", "goal-confirm");
++            confirm["review"] = ready["review"]["id"].clone();
++            confirm["tree"] = ready["review"]["tree"].clone();
++            confirm
++        };
++        fixture.post(confirm);
++        assert_eq!(fixture.state()["workItemsGoalBusy"], true);
++        fixture.ready();
++        fixture.frame(vec![], false, |_| {});
++        if delivery {
++            assert_eq!(fixture.state()[key]["result"]["status"], "recorded");
++        } else {
++            assert_eq!(fixture.state()[key]["publication"]["status"], "recorded");
++        }
++    }
++}
++
++#[test]
++fn tickets_snapshot_host_capacity_refuses_both_operations_without_evicting_ids_or_ownership() {
++    let (mut fixture, history) = delivered_history();
++    let open = snapshot_open(&mut fixture, &history, "inventory");
++    fixture.post(open.clone());
++    settle_snapshot(&mut fixture);
++    let active = fixture.state()["workItemsSnapshot"].clone();
++    assert_eq!(active["status"], "ready");
++    let pin = &active["view"]["request"];
++    for i in 1..512 {
++        let invalid = snapshot_model(&open, pin, "not-listed.sc", &format!("invalid-model-{i}"));
++        fixture.post(invalid);
++    }
++    let full_open = snapshot_open(&mut fixture, &history, "inventory-over-capacity");
++    fixture.post(full_open.clone());
++    let full = fixture.state();
++    assert_snapshot_refusal(&full, &full_open, "request_limit");
++    assert_eq!(full["workItemsSnapshot"]["view"], active["view"]);
++    let full_model = snapshot_model(&open, pin, "Box.sc", "model-over-capacity");
++    fixture.post(full_model.clone());
++    let full = fixture.state();
++    assert_snapshot_refusal(&full, &full_model, "request_limit");
++    assert_eq!(full["workItemsSnapshotBusy"], false);
++    fixture.post(open.clone());
++    fixture.post(snapshot_model(&open, pin, "Box.sc", "invalid-model-1"));
++    let replay = fixture.state();
++    assert_eq!(replay["workItemsSnapshotRefusals"], full["workItemsSnapshotRefusals"], "a retained ID must remain retired at capacity");
++    assert_eq!(replay["workItemsSnapshot"], full["workItemsSnapshot"]);
++    fixture.post(json!({"type":"ready"}));
++    let fresh = snapshot_open(&mut fixture, &history, "inventory");
++    fixture.post(fresh);
++    settle_snapshot(&mut fixture);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "ready");
++}
++
++#[test]
++fn tickets_snapshot_host_replayed_capacity_refusal_cannot_displace_newer_request_in_same_inbox() {
++    let (mut fixture, history) = delivered_history();
++    let stale = snapshot_open(&mut fixture, &history, "fill");
++    for i in 0..512 {
++        let mut action = stale.clone();
++        action["request"] = format!("fill-{i}").into();
++        action["generation"] = "obsolete".into();
++        fixture.post(action);
++    }
++    let a = snapshot_open(&mut fixture, &history, "limit-a");
++    let b = snapshot_open(&mut fixture, &history, "limit-b");
++    let close_a = json!({"type":"ticket_work_items_snapshot_close","page":a["page"],"context":a["context"],"snapshot":a["request"]});
++    // All four requests reach the host before its next page_state packet.
++    fixture.web.inbox.borrow_mut().extend([a.clone(), close_a, b.clone(), a.clone()].map(|v| v.to_string()));
++    fixture.web.logic(&mut fixture.app, &fixture.ctx);
++    let state = fixture.state();
++    assert_snapshot_refusal(&state, &b, "request_limit");
++    assert_snapshot_refusal(&state, &a, "request_limit");
++    assert!(state["workItemsSnapshot"].is_null());
++    assert_eq!(state["workItemsSnapshotBusy"], false);
++
++    for i in 0..128 {
++        let mut action = b.clone();
++        action["request"] = format!("overflow-{i}").into();
++        fixture.post(action);
++    }
++    let overflow = fixture.state();
++    assert_eq!(overflow["workItemsSnapshotRefusalOverflow"], true);
++    let retained = overflow["workItemsSnapshotRefusals"].as_array().unwrap();
++    assert_eq!(retained.len(), 512 + 16);
++    assert!(retained.iter().any(|r| r["request"] == a["request"]));
++    assert!(retained.iter().any(|r| r["request"] == b["request"]));
++    fixture.post(json!({"type":"ready"}));
++    assert_eq!(fixture.state()["workItemsSnapshotRefusalOverflow"], false);
++}
++
++#[test]
++fn tickets_delivery_host_rejects_undocumented_goal_delivery_aliases() {
++    let (mut fixture, history) = delivered_history();
++    let preview = delivery_preview(&mut fixture, &history);
++    let mut alias = preview.clone();
++    alias["type"] = "ticket_work_items_goal_delivery_preview".into();
++    fixture.post(alias);
++    let result = fixture.state();
++    assert_eq!(result["workItemsGoalBusy"], false, "alias started a worker");
++    assert!(result["workItemsDeliveryChange"].is_null(), "alias changed the review");
++    fixture.post(preview.clone()); // Same ID: the alias must not have consumed it.
++    fixture.settle();
++    let ready = fixture.state()["workItemsDeliveryChange"].clone();
++    assert_eq!(ready["status"], "delivery_ready");
++    let mut close = preview.clone();
++    close["type"] = "ticket_work_items_goal_delivery_close".into();
++    fixture.post(close);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "close alias dismissed the review");
++    let confirm = delivery_confirm(&preview, &ready["review"]);
++    let mut alias = confirm.clone();
++    alias["type"] = "ticket_work_items_goal_delivery_confirm".into();
++    fixture.post(alias);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false, "confirm alias started a worker");
++    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "confirm alias consumed the review");
++    fixture.frame(vec![], false, |_| {});
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), preview["tip"]);
++    fixture.post(confirm); // Same ID and review remain usable on the documented route.
++    fixture.ready();
++    fixture.frame(vec![], false, |_| {});
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
++}
++
++#[test]
++fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
++    use ui::agent_chat::skill::{Binding, Skill, SkillSupport};
++    // Optional isolated run; the default host test needs neither a window nor
++    // a renderer. Do not install a process-wide GPU during ordinary tests.
++    let require_gpu = std::env::var_os("INTCAD_TEST_SNAPSHOT_GPU").is_some();
++    if require_gpu {
++        let renderer = solidcraft_gpu::capture::shared().expect("headless GPU capture requested");
++        eprintln!("headless snapshot capture renderer: {}", renderer.renderer());
++        solidcraft_engine::capture::install(std::sync::Arc::new(move |scene, camera, width, height| {
++            renderer.rgba(scene, camera, width, height)
++                .map(|rgba| solidcraft_engine::capture::Picture { rgba, renderer: renderer.renderer() })
++                .map_err(|error| error.to_string())
++        }));
++    }
++    let (mut fixture, history) = delivered_history();
++    let live_path = fixture.root.join("Box.sc");
++    let live_path = live_path.to_str().unwrap();
++    // Open through the real SolveApp file path, not by swapping a Panel or session.
++    fixture.app.session.path = None;
++    fixture.app.open_path(live_path);
++    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    let stamp = fixture.app.session.document_stamp();
++    let live_design = solidcraft_engine::io::write_design(&fixture.app.session.design());
++    let open_docs = ui::documents::open_sessions(&fixture.app).len();
++    let head = fixture.git.resolve("HEAD").unwrap();
++    let file_before = std::fs::read(live_path).unwrap();
++    fixture.app.agent_chat.skill_binding = Some(Binding::new(
++        Skill::Anatomy, stamp.document_id.clone(), stamp.revision, "test-model", "test-connection", vec!["sphere".into()], SkillSupport::Supported,
++    ));
++    fixture.app.agent_chat.input = "Keep this live draft".into();
++    fixture.app.account = ui::account::State::default();
++    fixture.frame(vec![], false, |_| {});
++    let state = fixture.state();
++    assert_eq!(state["workItemsCanComment"], false);
++    let page = &state["workItemsGoalPage"];
++    let context = &state["workItemsContext"];
++    let receipt = &history["receipts"][0];
++    let open = json!({"type":"ticket_work_items_snapshot_open","page":page,"context":context,"item":"goal",
++        "generation":history["generation"],"commit":receipt["commit"],"receiptPath":receipt["path"],"request":"inventory"});
++    let mut wrong = open.clone();
++    wrong["request"] = "not-a-receipt".into();
++    wrong["receiptPath"] = "Box.sc".into();
++    fixture.post(wrong.clone());
++    assert_snapshot_refusal(&fixture.state(), &wrong, "refused");
++    assert_eq!(fixture.state()["workItemsSnapshotBusy"], false);
++    fixture.post(open.clone());
++    let pending = fixture.state()["workItemsSnapshot"].clone();
++    assert_eq!(pending["status"], "pending");
++    let mut overlap = open.clone();
++    overlap["request"] = "overlap".into();
++    fixture.post(overlap.clone());
++    let overlapped = fixture.state();
++    assert_snapshot_refusal(&overlapped, &overlap, "busy");
++    assert_eq!(overlapped["workItemsSnapshot"], pending, "a second request displaced the running inventory");
++    settle_snapshot(&mut fixture);
++    let view = fixture.state()["workItemsSnapshot"]["view"].clone();
++    assert_eq!(view["definition"]["title"], "Bounded volume");
++    assert!(view["activity"].as_array().unwrap().iter().any(|entry| entry["event"]["type"] == "delivery"));
++    let pin = &view["request"];
++    assert_eq!(pin, &pending["pin"]);
++    assert_eq!(pin["commit"], receipt["commit"]);
++    assert_eq!(view["models"][0]["path"], "Box.sc");
++    let mut model = json!({"type":"ticket_work_items_snapshot_model","page":page,"context":context,
++        "snapshot":pin["id"],"path":"Box.sc","request":"model"});
++    let mut wrong_model = model.clone();
++    wrong_model["snapshot"] = "other-native-id".into();
++    fixture.post(wrong_model);
++    assert!(fixture.state()["workItemsSnapshot"]["model"].is_null());
++    fixture.post(model.clone());
++    let pending_model = fixture.state()["workItemsSnapshot"]["model"].clone();
++    assert_eq!(pending_model["status"], "pending");
++    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":"obsolete","snapshot":"inventory"}));
++    assert_eq!(fixture.state()["workItemsSnapshot"]["model"], pending_model, "obsolete context closed the live request");
++    settle_snapshot(&mut fixture);
++    let result = fixture.state()["workItemsSnapshot"]["model"].clone();
++    assert_eq!(result["pin"], pending_model["pin"]);
++    assert_eq!(result["pin"]["snapshot"], *pin);
++    assert_eq!(result["pin"]["model"], view["models"][0]);
++    if result["status"] == "ready" {
++        assert!(result["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
++        eprintln!("native owner captured a historical PNG");
++    } else {
++        assert!(!require_gpu, "GPU capture was requested: {result}");
++        assert_eq!(result["status"], "render_failed", "headless renderer failure must not be reported as unsupported: {result}");
++        eprintln!("headless native render unavailable: {}", result["error"]);
++    }
++    model["request"] = "late-model".into();
++    fixture.post(model.clone());
++    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":context,"snapshot":"inventory"}));
++    assert_eq!(fixture.state()["workItemsSnapshotBusy"], true, "close cannot release a still-owned worker");
++    settle_snapshot(&mut fixture);
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "late model reopened a closed view");
++    fixture.post(open.clone());
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "a retired open must not restart");
++    let mut next = open.clone();
++    next["request"] = "inventory-again".into();
++    fixture.post(next.clone());
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
++    fixture.post(json!({"type":"ready"}));
++    settle_snapshot(&mut fixture);
++    fixture.post(next);
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "reload retired the pending request and page");
++    assert_eq!(ui::documents::open_sessions(&fixture.app).len(), open_docs);
++    let after = fixture.app.session.document_stamp();
++    assert_eq!((after.document_id, after.revision), (stamp.document_id.clone(), stamp.revision));
++    assert_eq!(fixture.app.session.path.as_deref(), Some(live_path));
++    assert!(fixture.app.session.is_dirty());
++    assert_eq!(fixture.app.agent_chat.input, "Keep this live draft");
++    let binding = fixture.app.agent_chat.skill_binding.as_ref().unwrap();
++    assert!(!binding.is_stale(&stamp.document_id, stamp.revision));
++    assert_eq!((&*binding.model, &*binding.connection, &binding.selection[..]), ("test-model", "test-connection", &["sphere".to_owned()][..]));
++    assert_eq!(fixture.git.resolve("HEAD").unwrap(), head);
++    assert_eq!(std::fs::read(live_path).unwrap(), file_before);
++    fixture.app.run("file.save", json!({})).unwrap();
++    let saved = solidcraft_engine::io::read_design(&std::fs::read(live_path).unwrap()).unwrap();
++    assert_eq!(solidcraft_engine::io::write_design(&saved), live_design);
++}
++
++fn settle_snapshot(fixture: &mut Goal) {
++    let deadline = Instant::now() + Duration::from_secs(15);
++    while fixture.state()["workItemsSnapshotBusy"] == true {
++        fixture.frame(vec![], false, |_| {});
++        assert!(Instant::now() < deadline, "snapshot worker did not settle");
++        std::thread::yield_now();
++    }
+ }
+ 
+ #[test]
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+new file mode 100644
+index 0000000..4785a2c
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -0,0 +1,64 @@
++{
++  "en": {
++    "ui.work_items_snapshot_open": "View delivered model (read-only)",
++    "ui.work_items_snapshot_heading": "Delivered snapshot (read-only)",
++    "ui.work_items_snapshot_close": "Close delivered snapshot",
++    "ui.work_items_snapshot_scope": "Model and Work Item records from the verified delivery commit. The model is shown in a fixed isometric view. Your open design and branch do not change.",
++    "ui.work_items_snapshot_commit": "Delivery commit",
++    "ui.work_items_snapshot_model": "Model at delivery",
++    "ui.work_items_snapshot_choose": "Choose a model",
++    "ui.work_items_snapshot_path": "Model path at delivery",
++    "ui.work_items_snapshot_picture": "Fixed isometric view (read-only)",
++    "ui.work_items_snapshot_reading": "Reading the exact delivery snapshot…",
++    "ui.work_items_snapshot_building": "Preparing the selected historical model…",
++    "ui.work_items_snapshot_ready": "Fixed isometric view ready. This is not an interactive CAD view.",
++    "ui.work_items_snapshot_empty": "No model files were identified in this delivery.",
++    "ui.work_items_snapshot_stale": "This snapshot selection expired. Return to delivery history and select a verified receipt again.",
++    "ui.work_items_snapshot_busy": "Another Tickets operation is still running.",
++    "ui.work_items_snapshot_limited": "The snapshot reached its read limit.",
++    "ui.work_items_snapshot_incomplete": "The local snapshot could not be read completely.",
++    "ui.work_items_snapshot_unsupported": "This model cannot be shown in the read-only viewer.",
++    "ui.work_items_snapshot_refused": "The requested snapshot or model does not match the verified selection.",
++    "ui.work_items_snapshot_request_limit": "Snapshot request limit reached. Close and reopen Tickets to continue.",
++    "ui.work_items_snapshot_render_failed": "The native renderer could not display this model.",
++    "ui.work_items_snapshot_definition": "Work Item definition at delivery",
++    "ui.work_items_snapshot_activity": "Work Item activity at delivery",
++    "ui.work_items_snapshot_no_activity": "No activity was recorded for this Work Item at delivery.",
++    "ui.work_items_snapshot_notices": "Unselectable files",
++    "ui.work_items_snapshot_notices_overflow": "Additional notices were omitted; the model list is complete.",
++    "ui.work_items_snapshot_json_blob_size": "This JSON file exceeds the local read limit.",
++    "ui.work_items_snapshot_json_parser_limit": "This JSON file exceeds the model parser limit.",
++    "ui.work_items_snapshot_json_unreadable": "This JSON file could not be identified as a model."
++  },
++  "zh": {
++    "ui.work_items_snapshot_open": "查看交付模型（只读）",
++    "ui.work_items_snapshot_heading": "交付快照（只读）",
++    "ui.work_items_snapshot_close": "关闭交付快照",
++    "ui.work_items_snapshot_scope": "模型和工作项记录来自已验证的交付提交。模型以固定等轴测视图显示，当前打开的设计和分支不会改变。",
++    "ui.work_items_snapshot_commit": "交付提交",
++    "ui.work_items_snapshot_model": "交付时的模型",
++    "ui.work_items_snapshot_choose": "选择模型",
++    "ui.work_items_snapshot_path": "交付时的模型路径",
++    "ui.work_items_snapshot_picture": "固定等轴测视图（只读）",
++    "ui.work_items_snapshot_reading": "正在读取指定的交付快照……",
++    "ui.work_items_snapshot_building": "正在准备选定的历史模型……",
++    "ui.work_items_snapshot_ready": "固定等轴测视图已就绪。这不是可交互的 CAD 视图。",
++    "ui.work_items_snapshot_empty": "此交付中未识别到模型文件。",
++    "ui.work_items_snapshot_stale": "此快照选择已失效。请返回交付历史并重新选择已验证的回执。",
++    "ui.work_items_snapshot_busy": "另一项工作项操作仍在运行。",
++    "ui.work_items_snapshot_limited": "快照读取已达到限制。",
++    "ui.work_items_snapshot_incomplete": "无法完整读取本地快照。",
++    "ui.work_items_snapshot_unsupported": "此模型无法在只读查看器中显示。",
++    "ui.work_items_snapshot_refused": "请求的快照或模型与已验证的选择不匹配。",
++    "ui.work_items_snapshot_request_limit": "快照请求已达到次数上限。请关闭并重新打开工作项面板后继续。",
++    "ui.work_items_snapshot_render_failed": "本机渲染器无法显示此模型。",
++    "ui.work_items_snapshot_definition": "交付时的工作项定义",
++    "ui.work_items_snapshot_activity": "交付时的工作项活动",
++    "ui.work_items_snapshot_no_activity": "交付时没有此工作项的活动记录。",
++    "ui.work_items_snapshot_notices": "不可选择的文件",
++    "ui.work_items_snapshot_notices_overflow": "已省略其他提示；模型列表完整。",
++    "ui.work_items_snapshot_json_blob_size": "此 JSON 文件超出本地读取限制。",
++    "ui.work_items_snapshot_json_parser_limit": "此 JSON 文件超出模型解析限制。",
++    "ui.work_items_snapshot_json_unreadable": "无法确认此 JSON 文件是否为模型。"
++  }
++}
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 3f78e83..4d37069 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -21,6 +21,7 @@ mod panel_delivery;
+ mod panel_editor;
+ mod panel_goal;
+ mod panel_history_change;
++mod panel_history_snapshot;
+ mod panel_preview;
+ mod panel_third;
+ pub mod store;
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 91e0dde..a42a7c4 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -11,6 +11,7 @@ use super::panel_compare::{Branch, Comparison, contributions};
+ use super::panel_definition::{self, Request as DefinitionRequest};
+ use super::panel_goal;
+ use super::panel_history_change as delivery_change;
++use super::panel_history_snapshot as delivery_snapshot;
+ use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+@@ -21,6 +22,12 @@ pub use super::panel_history_change::{
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryFile,
+     DeliveryParent, DeliveryPathChange, DeliveryVersion,
+ };
++pub use super::panel_history_snapshot::{
++    DeliverySnapshotActivity, DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotGeometry,
++    DeliverySnapshotJob, DeliverySnapshotModel, DeliverySnapshotModelCompletion, DeliverySnapshotModelJob,
++    DeliverySnapshotModelRequest, DeliverySnapshotNotice, DeliverySnapshotNoticeReason, DeliverySnapshotPicture,
++    DeliverySnapshotRequest, DeliverySnapshotView,
++};
+ 
+ #[derive(Serialize)]
+ #[serde(rename_all = "camelCase")]
+@@ -275,12 +282,92 @@ pub struct Panel {
+     delivery_change_review: Option<delivery_change::Review>,
+     pending_delivery_confirmation: Option<delivery_change::Request>,
+     uncertain_delivery_targets: BTreeSet<(PathBuf, String)>,
++    delivery_snapshot: delivery_snapshot::SnapshotState,
+ }
+ 
+ // Do not evict a request that may be redelivered with the same checkout context.
+ const MAX_DEFINITION_REQUESTS: usize = 512;
+ 
+ impl Panel {
++    /// Accept an exact receipt from the displayed history, with no account or
++    /// checked-out-branch precondition. The ref may move after history loads.
++    pub fn begin_delivery_snapshot(
++        &mut self, context: &str, generation: &str, commit: &str, receipt_path: &str,
++    ) -> Result<DeliverySnapshotJob, DeliverySnapshotError> {
++        let history = self.delivery_history(context, generation).ok_or(DeliverySnapshotError::Stale)?;
++        let receipt = history_receipt(history, commit, receipt_path)
++            .ok_or_else(|| DeliverySnapshotError::refused("choose a verified receipt in the displayed local history"))?;
++        if self.delivery_snapshot.flight.upgrade().is_some() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliverySnapshotRequest {
++            id: format::new_id(), context: context.into(), generation: generation.into(),
++            item: history.request.item.clone(), commit: receipt.commit.clone(), receipt_path: receipt.path.clone(),
++        };
++        self.delivery_snapshot.clear();
++        self.delivery_snapshot.pending = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_snapshot.flight = Arc::downgrade(&flight);
++        Ok(DeliverySnapshotJob { git, request, _flight: flight })
++    }
++
++    /// On the native owner, observe the live checkout before accepting either
++    /// completion. A discarded worker must not replace the displayed view.
++    pub fn complete_delivery_snapshot(
++        &mut self, completion: DeliverySnapshotCompletion,
++    ) -> Result<DeliverySnapshotView, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_snapshot.pending.as_ref() != Some(request) || !self.delivery_snapshot_live(request) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_snapshot.pending = None;
++        let view = completion.result?;
++        self.delivery_snapshot.inventory = Some((view.request.clone(), view.models.clone()));
++        Ok(view)
++    }
++
++    /// A model selection supplies a path, never the revision, mode or blob.
++    pub fn begin_delivery_snapshot_model(
++        &mut self, context: &str, snapshot_id: &str, path: &str,
++    ) -> Result<DeliverySnapshotModelJob, DeliverySnapshotError> {
++        let (snapshot, models) = self.delivery_snapshot.inventory.as_ref()
++            .filter(|(pin, _)| pin.context == context && pin.id == snapshot_id && self.delivery_snapshot_live(pin))
++            .ok_or(DeliverySnapshotError::Stale)?;
++        let model = models.iter().find(|model| model.path == path)
++            .ok_or_else(|| DeliverySnapshotError::refused("choose a model path from the pinned delivery inventory"))?;
++        if self.delivery_snapshot.flight.upgrade().is_some() {
++            return Err(DeliverySnapshotError::Busy);
++        }
++        let git = self.store.as_ref().ok_or_else(|| DeliverySnapshotError::incomplete("the local project is unavailable"))?.git().clone();
++        let request = DeliverySnapshotModelRequest { id: format::new_id(), snapshot: snapshot.clone(), model: model.clone() };
++        self.delivery_snapshot.selected = Some(request.clone());
++        let flight = Arc::new(());
++        self.delivery_snapshot.flight = Arc::downgrade(&flight);
++        Ok(DeliverySnapshotModelJob { git, request, _flight: flight })
++    }
++
++    pub fn complete_delivery_snapshot_model(
++        &mut self, completion: DeliverySnapshotModelCompletion,
++    ) -> Result<DeliverySnapshotGeometry, DeliverySnapshotError> {
++        let request = &completion.request;
++        if self.delivery_snapshot.selected.as_ref() != Some(request) || !self.delivery_snapshot_live(&request.snapshot) {
++            return Err(DeliverySnapshotError::Stale);
++        }
++        self.delivery_snapshot.selected = None;
++        completion.result
++    }
++
++    pub fn close_delivery_snapshot(&mut self, context: &str) -> bool {
++        self.snapshot.as_ref().is_some_and(|view| view.context == context) && self.delivery_snapshot.clear()
++    }
++
++    fn delivery_snapshot_live(&self, request: &DeliverySnapshotRequest) -> bool {
++        self.delivery_history(&request.context, &request.generation).is_some_and(|history| {
++            history.request.item == request.item && history_receipt(history, &request.commit, &request.receipt_path).is_some()
++        })
++    }
++
+     /// A signed-in read-only review of an exact receipt in the displayed history.
+     /// Target, tip and item are taken from that history, never from a free-form revision.
+     pub fn begin_delivery_change_preview(
+@@ -562,6 +649,7 @@ impl Panel {
+         detail.history_targets = HistoryTargets::Pending { request: request.clone() };
+         view.history = None;
+         let job = HistoryTargetsJob { git: git.clone(), request };
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -597,6 +685,7 @@ impl Panel {
+         };
+         view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
+         let job = HistoryJob { git: git.clone(), request };
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(job)
+     }
+@@ -625,6 +714,7 @@ impl Panel {
+         if let Some(detail) = view.detail.as_mut() {
+             closed |= !matches!(std::mem::replace(&mut detail.history_targets, HistoryTargets::Idle), HistoryTargets::Idle);
+         }
++        closed |= self.delivery_snapshot.clear();
+         self.clear_delivery_change() || closed
+     }
+ 
+@@ -710,6 +800,7 @@ impl Panel {
+         let comparison = Comparison::start(store, &detail.id, branch, (&task, &target.tip), false).map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -733,6 +824,7 @@ impl Panel {
+             .map_err(|error| error.to_string())?;
+         view.comparison_error = None;
+         view.comparison = Some(comparison);
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         Ok(())
+     }
+@@ -963,6 +1055,7 @@ impl Panel {
+         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
+         view.history = None;
+         self.clear_goal_review();
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         true
+     }
+@@ -1024,11 +1117,13 @@ impl Panel {
+         view.detail = None;
+         view.history = None;
+         self.clear_goal_review();
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         true
+     }
+ 
+     fn read(&mut self, id: Option<&str>) {
++        self.delivery_snapshot.clear();
+         self.clear_delivery_change();
+         self.store = None;
+         self.discovered.clear();
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+new file mode 100644
+index 0000000..6cdd9c0
+--- /dev/null
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -0,0 +1,361 @@
++//! Immutable delivery snapshots. Jobs have no live document or publication authority.
++
++use std::{collections::BTreeSet, path::Path, sync::{Arc, Weak}};
++
++use serde::Serialize;
++use solidcraft_engine::render::{Camera, Scene};
++
++use super::{Event, Git, GitError, Item, format, panel_preview};
++
++const MAX_ENTRIES: usize = 4096;
++const MAX_MODELS: usize = 64;
++const MAX_NOTICES: usize = 64;
++const MAX_ACTIVITY: usize = 128;
++const MAX_RECORD_BYTES: u64 = 128 * 1024;
++const MAX_RECORD_TOTAL: usize = 1024 * 1024;
++// The existing bounded exact-object reader has a 1 MiB per-command output cap.
++const MAX_MODEL_BYTES: u64 = 1024 * 1024;
++
++#[derive(Debug, Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum DeliverySnapshotError {
++    Stale,
++    Busy,
++    Limited { error: String },
++    Incomplete { error: String },
++    Unsupported { error: String },
++    Refused { error: String },
++}
++
++impl DeliverySnapshotError {
++    fn limited(error: impl Into<String>) -> Self { Self::Limited { error: error.into() } }
++    pub(super) fn incomplete(error: impl Into<String>) -> Self { Self::Incomplete { error: error.into() } }
++    fn unsupported(error: impl Into<String>) -> Self { Self::Unsupported { error: error.into() } }
++    pub(super) fn refused(error: impl Into<String>) -> Self { Self::Refused { error: error.into() } }
++}
++
++impl From<GitError> for DeliverySnapshotError {
++    fn from(error: GitError) -> Self {
++        match error {
++            GitError::ReadLimited => Self::limited("the local delivery snapshot exceeded its Git read budget"),
++            _ => Self::incomplete(error.to_string()),
++        }
++    }
++}
++
++type Result<T> = std::result::Result<T, DeliverySnapshotError>;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliverySnapshotRequest {
++    pub id: String,
++    pub context: String,
++    pub generation: String,
++    pub item: String,
++    pub commit: String,
++    pub receipt_path: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct DeliverySnapshotModel {
++    pub path: String,
++    pub mode: String,
++    pub object: String,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotActivity {
++    pub path: String,
++    pub event: Event,
++}
++
++/// Findings for model-like paths whose type could not be certified. No notice
++/// ever becomes a selectable model pin.
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++pub enum DeliverySnapshotNotice {
++    Limited { path: String, reason: DeliverySnapshotNoticeReason },
++    Unclassified { path: String, reason: DeliverySnapshotNoticeReason },
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "snake_case")]
++pub enum DeliverySnapshotNoticeReason {
++    JsonBlobSize,
++    JsonParserLimit,
++    JsonUnreadable,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotView {
++    pub request: DeliverySnapshotRequest,
++    pub definition: Item,
++    pub activity: Vec<DeliverySnapshotActivity>,
++    pub models: Vec<DeliverySnapshotModel>,
++    pub notices: Vec<DeliverySnapshotNotice>,
++    /// Additional notices were omitted; the model inventory was not truncated.
++    #[serde(rename = "noticesOverflow")]
++    pub notices_overflow: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct DeliverySnapshotModelRequest {
++    pub id: String,
++    pub snapshot: DeliverySnapshotRequest,
++    pub model: DeliverySnapshotModel,
++}
++
++/// A view-owned camera and scene; no writable Engine session or document path.
++pub struct DeliverySnapshotGeometry {
++    pub request: DeliverySnapshotModelRequest,
++    pub camera: Camera,
++    pub scene: Scene,
++}
++
++#[derive(Serialize)]
++pub struct DeliverySnapshotPicture {
++    pub request: DeliverySnapshotModelRequest,
++    pub png: String,
++}
++
++impl DeliverySnapshotGeometry {
++    /// Capture using the installed renderer. Call on the renderer's owning thread.
++    pub fn picture(self) -> std::result::Result<DeliverySnapshotPicture, String> {
++        let png = panel_preview::capture_picture(&self.scene, &self.camera)?;
++        Ok(DeliverySnapshotPicture { request: self.request, png })
++    }
++}
++
++#[derive(Default)]
++pub(super) struct SnapshotState {
++    pub(super) flight: Weak<()>,
++    pub(super) pending: Option<DeliverySnapshotRequest>,
++    pub(super) inventory: Option<(DeliverySnapshotRequest, Vec<DeliverySnapshotModel>)>,
++    pub(super) selected: Option<DeliverySnapshotModelRequest>,
++}
++
++impl SnapshotState {
++    pub(super) fn clear(&mut self) -> bool {
++        let open = self.pending.take().is_some() | self.inventory.take().is_some() | self.selected.take().is_some();
++        // Closing the view revokes a completion, but does not free a still-running worker.
++        open
++    }
++}
++
++pub struct DeliverySnapshotJob {
++    pub(super) git: Git,
++    pub(super) request: DeliverySnapshotRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliverySnapshotCompletion {
++    pub(super) request: DeliverySnapshotRequest,
++    pub(super) result: Result<DeliverySnapshotView>,
++}
++
++impl DeliverySnapshotRequest {
++    pub fn unavailable(self) -> DeliverySnapshotCompletion {
++        DeliverySnapshotCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery snapshot worker is unavailable")) }
++    }
++}
++
++impl DeliverySnapshotJob {
++    pub fn request(&self) -> &DeliverySnapshotRequest { &self.request }
++
++    pub fn run(self) -> DeliverySnapshotCompletion {
++        let result = local_read(&self.git).and_then(|git| inventory(&git, &self.request));
++        DeliverySnapshotCompletion { request: self.request, result }
++    }
++}
++
++pub struct DeliverySnapshotModelJob {
++    pub(super) git: Git,
++    pub(super) request: DeliverySnapshotModelRequest,
++    pub(super) _flight: Arc<()>,
++}
++
++pub struct DeliverySnapshotModelCompletion {
++    pub(super) request: DeliverySnapshotModelRequest,
++    pub(super) result: Result<DeliverySnapshotGeometry>,
++}
++
++impl DeliverySnapshotModelRequest {
++    pub fn unavailable(self) -> DeliverySnapshotModelCompletion {
++        DeliverySnapshotModelCompletion { request: self, result: Err(DeliverySnapshotError::incomplete("the delivery model worker is unavailable")) }
++    }
++}
++
++impl DeliverySnapshotModelJob {
++    pub fn request(&self) -> &DeliverySnapshotModelRequest { &self.request }
++
++    pub fn run(self) -> DeliverySnapshotModelCompletion {
++        let result = local_read(&self.git).and_then(|git| model_geometry(&git, &self.request));
++        DeliverySnapshotModelCompletion { request: self.request, result }
++    }
++}
++
++fn local_read(git: &Git) -> Result<Git> {
++    let git = git.bounded_history(false);
++    if git.is_partial_clone()? {
++        return Err(DeliverySnapshotError::incomplete("the delivery snapshot requires a complete local object store; no fetch was attempted"));
++    }
++    Ok(git)
++}
++
++fn inventory(git: &Git, request: &DeliverySnapshotRequest) -> Result<DeliverySnapshotView> {
++    let incomplete = || DeliverySnapshotError::incomplete("could not read the pinned delivery tree");
++    let output = git.output(&["ls-tree", "-r", "-t", "-z", "--full-tree", &request.commit])?;
++    if !output.status.success() || !output.stderr.is_empty() {
++        return Err(incomplete());
++    }
++    let tree = std::str::from_utf8(&output.stdout).map_err(|_| incomplete())?;
++    if !tree.is_empty() && !tree.ends_with('\0') { return Err(incomplete()); }
++    let definition_path = Item::path(&request.item);
++    let event_dir = Item::event_dir(&request.item);
++    let event_prefix = format!("{event_dir}/");
++    let mut definition = None;
++    let mut activity = Vec::new();
++    let mut models = Vec::new();
++    let mut notices = Vec::new();
++    let mut notices_overflow = false;
++    let mut seen = BTreeSet::new();
++    let mut record_total = 0;
++    for (i, entry) in tree.split_terminator('\0').enumerate() {
++        if i == MAX_ENTRIES { return Err(DeliverySnapshotError::limited("too many entries in the pinned delivery tree")); }
++        let (metadata, path) = entry.split_once('\t').ok_or_else(incomplete)?;
++        let mut fields = metadata.split_whitespace();
++        let (Some(mode), Some(kind), Some(object), None) = (fields.next(), fields.next(), fields.next(), fields.next())
++            else { return Err(incomplete()); };
++        if path.is_empty() || !seen.insert(path) || object.len() != request.commit.len()
++            || !object.bytes().all(|byte| byte.is_ascii_hexdigit())
++        {
++            return Err(incomplete());
++        }
++        let regular = kind == "blob" && panel_preview::regular_mode(mode);
++        if path == event_dir && kind != "tree" {
++            return Err(DeliverySnapshotError::incomplete("the pinned activity directory is not a Git tree"));
++        }
++        if path == definition_path || path.starts_with(&event_prefix) {
++            if !regular { return Err(DeliverySnapshotError::incomplete("a pinned Work Item record is not a regular file")); }
++            if path != definition_path && activity.len() == MAX_ACTIVITY {
++                return Err(DeliverySnapshotError::limited("too many activity records in the pinned delivery"));
++            }
++            let bytes = read_blob(git, object, MAX_RECORD_BYTES)?;
++            record_total += bytes.len();
++            if record_total > MAX_RECORD_TOTAL { return Err(DeliverySnapshotError::limited("the pinned Work Item records exceed the total byte limit")); }
++            if path == definition_path {
++                let item = format::parse_item(&bytes).map_err(record_error)?;
++                if item.id != request.item { return Err(DeliverySnapshotError::incomplete("the pinned Work Item definition has a different identity")); }
++                if item.v != format::SCHEMA_VERSION || !format::KINDS.contains(&item.kind.as_str()) {
++                    return Err(DeliverySnapshotError::unsupported("the pinned Work Item definition uses an unsupported schema or kind"));
++                }
++                definition = Some(item);
++            } else {
++                let event_id = format::event_id(path, &request.item).ok_or_else(|| DeliverySnapshotError::incomplete("invalid pinned activity path"))?;
++                format::safe_id(&event_id).map_err(record_error)?;
++                let event = format::parse_event(&bytes).map_err(record_error)?;
++                if event.v != format::SCHEMA_VERSION { return Err(DeliverySnapshotError::unsupported("the pinned activity uses an unsupported schema")); }
++                activity.push(DeliverySnapshotActivity { path: path.into(), event });
++            }
++            continue;
++        }
++        if path == ".intcad" || path.starts_with(".intcad/") || kind == "tree" { continue; }
++        let explicit = solidcraft_io::is_design_container_path(Path::new(path)) || solidcraft_io::is_drawing_path(path);
++        let row = if explicit {
++            InventoryRow::Model
++        } else {
++            if !regular || !solidcraft_io::is_design_path(path) { continue; }
++            classify_json(git, path, object)?
++        };
++        match row {
++            InventoryRow::Ordinary => continue,
++            InventoryRow::Notice(notice) => {
++                if notices.len() == MAX_NOTICES {
++                    notices_overflow = true;
++                } else {
++                    notices.push(notice);
++                }
++            }
++            InventoryRow::Model => {
++                if models.len() == MAX_MODELS {
++                    return Err(DeliverySnapshotError::limited("too many model paths in the pinned delivery"));
++                }
++                models.push(DeliverySnapshotModel { path: path.into(), mode: mode.into(), object: object.into() });
++            }
++        }
++    }
++    let definition = definition.ok_or_else(|| DeliverySnapshotError::incomplete("the selected Work Item has no definition in the pinned delivery"))?;
++    if !activity.iter().any(|row| row.path == request.receipt_path && row.event.kind == "delivery") {
++        return Err(DeliverySnapshotError::incomplete("the selected receipt is missing from the pinned activity"));
++    }
++    Ok(DeliverySnapshotView { request: request.clone(), definition, activity, models, notices, notices_overflow })
++}
++
++enum InventoryRow {
++    Ordinary,
++    Model,
++    Notice(DeliverySnapshotNotice),
++}
++
++fn classify_json(git: &Git, path: &str, object: &str) -> Result<InventoryRow> {
++    use panel_preview::HistoricalJson;
++    use DeliverySnapshotNoticeReason::{JsonBlobSize, JsonParserLimit, JsonUnreadable};
++    let limited = |reason| InventoryRow::Notice(DeliverySnapshotNotice::Limited { path: path.into(), reason });
++    let size = blob_size(git, object)?;
++    if size > MAX_MODEL_BYTES {
++        return Ok(limited(JsonBlobSize));
++    }
++    // Only a known per-file cap becomes a notice. A Git scan budget or
++    // missing object must still fail the scan rather than imply completeness.
++    Ok(match panel_preview::classify_historical_json(&read_sized_blob(git, object, size)?) {
++        HistoricalJson::Ordinary => InventoryRow::Ordinary,
++        HistoricalJson::Native => InventoryRow::Model,
++        HistoricalJson::Limited => limited(JsonParserLimit),
++        HistoricalJson::Unclassified => InventoryRow::Notice(DeliverySnapshotNotice::Unclassified { path: path.into(), reason: JsonUnreadable }),
++    })
++}
++
++fn record_error(error: format::FormatError) -> DeliverySnapshotError {
++    match error {
++        format::FormatError::NewerVersion { .. } => DeliverySnapshotError::unsupported(error.to_string()),
++        _ => DeliverySnapshotError::incomplete(error.to_string()),
++    }
++}
++
++fn read_blob(git: &Git, object: &str, max: u64) -> Result<Vec<u8>> {
++    let size = blob_size(git, object)?;
++    if size > max { return Err(DeliverySnapshotError::limited("a pinned blob exceeds its byte limit")); }
++    read_sized_blob(git, object, size)
++}
++
++fn blob_size(git: &Git, object: &str) -> Result<u64> {
++    let output = git.output(&["cat-file", "-s", object])?;
++    let size = std::str::from_utf8(&output.stdout).ok().and_then(|s| s.trim().parse::<u64>().ok());
++    size.filter(|_| output.status.success() && output.stderr.is_empty())
++        .ok_or_else(|| DeliverySnapshotError::incomplete("a pinned blob is unavailable locally"))
++}
++
++fn read_sized_blob(git: &Git, object: &str, size: u64) -> Result<Vec<u8>> {
++    let output = git.output(&["cat-file", "blob", object])?;
++    if !output.status.success() || !output.stderr.is_empty() || output.stdout.len() as u64 != size {
++        return Err(DeliverySnapshotError::incomplete("could not read the exact pinned blob"));
++    }
++    Ok(output.stdout)
++}
++
++fn model_geometry(git: &Git, request: &DeliverySnapshotModelRequest) -> Result<DeliverySnapshotGeometry> {
++    let model = &request.model;
++    if !panel_preview::is_preview_file(&model.path, &model.mode) {
++        return Err(DeliverySnapshotError::unsupported("only regular self-contained native CAD designs can be previewed"));
++    }
++    if !panel_preview::matches_tree_entry(git, &request.snapshot.commit, &model.path, &model.mode, &model.object)? {
++        return Err(DeliverySnapshotError::incomplete("the selected model does not match its pinned tree entry"));
++    }
++    let bytes = read_blob(git, &model.object, MAX_MODEL_BYTES)?;
++    let (camera, scene) = panel_preview::historical_geometry(&bytes).map_err(|error| match error {
++        panel_preview::PreviewError::Limited(error) => DeliverySnapshotError::limited(error),
++        panel_preview::PreviewError::Unsupported(error) => DeliverySnapshotError::unsupported(error),
++    })?;
++    Ok(DeliverySnapshotGeometry { request: request.clone(), camera, scene })
++}
+diff --git a/desktop/crates/project/src/work_items/panel_preview.rs b/desktop/crates/project/src/work_items/panel_preview.rs
+index ad1f8ac..5e742e4 100644
+--- a/desktop/crates/project/src/work_items/panel_preview.rs
++++ b/desktop/crates/project/src/work_items/panel_preview.rs
+@@ -3,15 +3,16 @@
+ use std::io::{Cursor, Read};
+ 
+ use serde::Serialize;
+-use solidcraft_engine::{Session, capture, doc::{Document, FeatureKind, canvas}, render::{Camera, Scene, StandardView}, view};
++use solidcraft_engine::{Session, capture, doc::{Document, FeatureKind, Operation, canvas}, render::{Camera, Scene, StandardView}, view};
+ 
+-use super::Git;
++use super::{Git, GitError};
+ 
+ const WIDTH: u32 = 320;
+ const HEIGHT: u32 = 240;
+ pub(super) const MAX_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+ const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
+ const MAX_EDITOR_EXPANDED_BYTES: u64 = 8 * 1024 * 1024;
++const MAX_HISTORICAL_PACKAGE_ENTRIES: u16 = 256;
+ 
+ /// Geometry computed by Engine without opening or retargeting the live session.
+ pub struct ComparisonGeometry {
+@@ -44,11 +45,7 @@ impl ComparisonPreviewJob {
+     pub(super) fn geometry(&self) -> Result<ComparisonGeometry, String> {
+         let bytes = self.checked_blob()?;
+         let session = reopen_model(&bytes)?;
+-        let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
+-        let mut camera = Camera::default();
+-        camera.set_view(StandardView::Iso);
+-        camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
+-        let scene = view::scene(&session, &camera).map_err(|error| error.to_string())?;
++        let (camera, scene) = detached_scene(&session)?;
+         Ok(ComparisonGeometry { revision: self.revision.clone(), object: self.object.clone(), camera, scene })
+     }
+ 
+@@ -64,13 +61,36 @@ impl ComparisonPreviewJob {
+ 
+ impl ComparisonGeometry {
+     fn picture(self, path: &str, stage: u8) -> Result<ComparisonPicture, String> {
+-        let png = capture::png(&self.scene, &self.camera, WIDTH, HEIGHT)?.bytes;
+-        Ok(ComparisonPicture { path: path.into(), stage, revision: self.revision, object: self.object, png: canvas::base64_encode(&png) })
++        let png = capture_picture(&self.scene, &self.camera)?;
++        Ok(ComparisonPicture { path: path.into(), stage, revision: self.revision, object: self.object, png })
+     }
+ }
+ 
++fn detached_scene(session: &Session) -> Result<(Camera, Scene), String> {
++    let bounds = view::bounds(session).map_err(|error| error.to_string())?;
++    let mut camera = Camera::default();
++    camera.set_view(StandardView::Iso);
++    camera.fit_aspect(&bounds, f64::from(WIDTH) / f64::from(HEIGHT));
++    let scene = view::scene(session, &camera).map_err(|error| error.to_string())?;
++    Ok((camera, scene))
++}
++
++pub(super) fn capture_picture(scene: &Scene, camera: &Camera) -> Result<String, String> {
++    let png = capture::png(scene, camera, WIDTH, HEIGHT)?.bytes;
++    Ok(canvas::base64_encode(&png))
++}
++
++pub(super) fn regular_mode(mode: &str) -> bool {
++    matches!(mode, "100644" | "100755")
++}
++
+ pub(super) fn is_preview_file(path: &str, mode: &str) -> bool {
+-    matches!(mode, "100644" | "100755") && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
++    regular_mode(mode) && solidcraft_io::is_design_path(path) && !path.starts_with(".intcad/")
++}
++
++pub(super) fn matches_tree_entry(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<bool, GitError> {
++    Ok(regular_mode(mode) && git.tree_entry(revision, path)?
++        .is_some_and(|(found_mode, found_object)| found_mode == mode && found_object == object))
+ }
+ 
+ fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str) -> Result<Vec<u8>, String> {
+@@ -81,8 +101,7 @@ fn checked_blob(git: &Git, revision: &str, path: &str, mode: &str, object: &str)
+     if git.is_partial_clone().map_err(|error| error.to_string())? {
+         return Err("geometry preview needs a complete local repository".into());
+     }
+-    let entry = git.tree_entry(revision, path).map_err(|error| error.to_string())?;
+-    if !matches!(entry, Some((ref found_mode, ref found_object)) if found_mode == mode && found_object == object) {
++    if !matches_tree_entry(&git, revision, path, mode, object).map_err(|error| error.to_string())? {
+         return Err("the merge stage does not match the file in this pinned commit".into());
+     }
+     let size = git.text(&["cat-file", "-s", object]).map_err(|error| error.to_string())?;
+@@ -127,59 +146,238 @@ fn reopen(bytes: &[u8], native_package: bool) -> Result<Session, String> {
+                 .map_err(|error| format!("native reopen refused the pinned CAD container: {error}"))?;
+             admit_model(&doc)?;
+         }
+-        let session = Session::opened(doc, None);
+-        if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
+-            feature.error.is_some() || feature.warning.is_some() || feature.skipped || feature.stale)
+-        {
+-            return Err("the pinned CAD design did not evaluate cleanly".into());
++        evaluate(doc)
++    })
++}
++
++fn evaluate(doc: Document) -> Result<Session, String> {
++    let session = Session::opened(doc, None);
++    if !session.model.param_errors.is_empty() || session.model.results.iter().any(|feature|
++        feature.error.is_some() || feature.warning.is_some() || feature.skipped || feature.stale)
++    {
++        return Err("the pinned CAD design did not evaluate cleanly".into());
++    }
++    let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
++    if bounds.is_empty() || !bounds.diagonal().is_finite() {
++        return Err("the pinned CAD design has no visible geometry".into());
++    }
++    Ok(session)
++}
++
++pub(super) enum PreviewError {
++    Limited(String),
++    Unsupported(String),
++}
++
++impl PreviewError {
++    fn unsupported(message: &str) -> Self { Self::Unsupported(message.into()) }
++    fn limited(message: &str) -> Self { Self::Limited(message.into()) }
++
++    fn message(self) -> String {
++        match self { Self::Limited(message) | Self::Unsupported(message) => message }
++    }
++}
++
++pub(super) enum HistoricalJson {
++    Ordinary,
++    Native,
++    Limited,
++    Unclassified,
++}
++
++/// Recognize a native format without treating either ordinary JSON or a
++/// classification failure as a model. Geometry admission remains separate.
++pub(super) fn classify_historical_json(bytes: &[u8]) -> HistoricalJson {
++    use HistoricalJson::{Limited, Native, Ordinary, Unclassified};
++    fn tag(value: &serde_json::Value) -> Option<&str> { value.get("format")?.as_str() }
++    fn unreadable(error: PreviewError) -> HistoricalJson {
++        match error {
++            PreviewError::Limited(_) => Limited,
++            PreviewError::Unsupported(_) => Unclassified,
++        }
++    }
++    if solidcraft_io::is_design_container(bytes) {
++        let mut zip = match historical_zip(bytes) {
++            Ok(zip) => zip,
++            Err(error) => return unreadable(error),
++        };
++        if zip.index_for_name("container.json").is_none() { return Ordinary; }
++        let descriptor = match bounded_part(&mut zip, "container.json", 4096) {
++            Ok(bytes) => bytes,
++            Err(error) => return unreadable(error),
++        };
++        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&descriptor) else { return Unclassified };
++        return if tag(&value).is_some_and(|tag| tag.starts_with("solidcraft-container/") || tag.starts_with("solvecraft-container/")) {
++            Native
++        } else {
++            Ordinary
++        };
++    }
++    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else { return Unclassified };
++    if tag(&value).is_some_and(|tag| tag.starts_with("solidcraft/") || tag.starts_with(solidcraft_doc::format::LEGACY_FORMAT_PREFIX)
++        || tag.starts_with("solidcraft-drawing/")) {
++        return Native;
++    }
++    if value.get("format").is_none() && value["name"].is_string() && value["params"].is_array()
++        && value["features"].as_array().is_some_and(|features| !features.is_empty())
++    {
++        return match without_files(|| metadata(bytes, false, true)) {
++            Ok(_) => Native,
++            Err(PreviewError::Limited(_)) => Limited,
++            // Within the parser budget, but not a valid untagged native document.
++            Err(PreviewError::Unsupported(_)) => Ordinary,
++        };
++    }
++    Ordinary
++}
++
++fn historical_zip(bytes: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, PreviewError> {
++    // Native packages are single-disk ZIP files with no prefix. Check their
++    // directory bounds before giving a count/offset to the ZIP parser.
++    let invalid = || PreviewError::unsupported("the pinned CAD package has an invalid ZIP directory");
++    let tail = &bytes[bytes.len().saturating_sub(22 + usize::from(u16::MAX))..];
++    let end = tail.windows(4).rposition(|value| value == b"PK\x05\x06").ok_or_else(invalid)?;
++    let directory = tail.get(end..).filter(|end| end.len() >= 22).ok_or_else(invalid)?;
++    let field = |offset| u16::from_le_bytes([directory[offset], directory[offset + 1]]);
++    let size = u32::from_le_bytes(directory[12..16].try_into().map_err(|_| invalid())?);
++    let start = u32::from_le_bytes(directory[16..20].try_into().map_err(|_| invalid())?);
++    let count = field(10);
++    if count > MAX_HISTORICAL_PACKAGE_ENTRIES {
++        return Err(PreviewError::limited("the pinned CAD container has too many entries"));
++    }
++    if field(4) != 0 || field(6) != 0 || field(8) != count || directory.len() != 22 + usize::from(field(20))
++        || u64::from(start) + u64::from(size) != (bytes.len() - directory.len()) as u64
++    {
++        return Err(invalid());
++    }
++    let config = zip::read::Config { archive_offset: zip::read::ArchiveOffset::Known(0) };
++    let zip = zip::ZipArchive::with_config(config, Cursor::new(bytes)).map_err(|_| invalid())?;
++    if zip.len() != usize::from(count) { return Err(invalid()); }
++    Ok(zip)
++}
++
++/// Historical evaluation is intentionally smaller than editing: no booleans,
++/// external references, saved model caches or model sessions escape this scope.
++pub(super) fn historical_geometry(bytes: &[u8]) -> Result<(Camera, Scene), PreviewError> {
++    without_files(|| {
++        let doc = metadata(bytes, true, true)?;
++        admit_model(&doc).map_err(PreviewError::Unsupported)?;
++        if !doc.assembly.is_empty() || doc.features.iter().any(|feature| {
++            feature.component != 0 || feature.inserted || !feature.link_faces.is_empty()
++                || match &feature.kind {
++                    FeatureKind::Box { operation, .. } | FeatureKind::Sphere { operation, .. }
++                    | FeatureKind::Torus { operation, .. } | FeatureKind::Cone { operation, .. } => *operation != Operation::NewBody,
++                    FeatureKind::Cylinder { operation, references, .. } => *operation != Operation::NewBody || !references.is_empty(),
++                    _ => true,
++                }
++        }) {
++            return Err(PreviewError::unsupported("only independent self-contained primitives are supported"));
++        }
++        // Check the native package contract after rejecting the document kinds
++        // that could hydrate any parts. Evaluate from metadata, never a saved mesh.
++        if solidcraft_io::is_design_container(bytes) {
++            let native = solidcraft_io::read_design(bytes)
++                .map_err(|error| PreviewError::Unsupported(format!("the pinned CAD package was refused: {error}")))?;
++            if native != doc {
++                return Err(PreviewError::unsupported("the pinned CAD package requires hydrated content"));
++            }
+         }
+-        let bounds = view::bounds(&session).map_err(|error| error.to_string())?;
+-        if bounds.is_empty() || !bounds.diagonal().is_finite() {
+-            return Err("the pinned CAD design has no visible geometry".into());
++        let session = evaluate(doc).map_err(PreviewError::Unsupported)?;
++        let (camera, scene) = detached_scene(&session).map_err(PreviewError::Unsupported)?;
++        if scene.meshes.is_empty() {
++            return Err(PreviewError::unsupported("the pinned CAD design has no visible geometry"));
+         }
+-        Ok(session)
++        Ok((camera, scene))
+     })
+ }
+ 
++fn without_files<T>(read: impl FnOnce() -> T) -> T {
++    let scope = solidcraft_io::vfs::PathScope::new(std::iter::empty::<std::path::PathBuf>());
++    solidcraft_io::vfs::scoped(Some(scope), read)
++}
++
+ /// A preview never hydrates embedded resources or reads caches. Decode only
+ /// the document and its tiny container descriptor, with actual read limits.
+ pub(super) fn read_metadata(bytes: &[u8], native_package: bool) -> Result<Document, String> {
+-    fn decode(bytes: &[u8]) -> Result<Document, String> {
+-        let text = std::str::from_utf8(bytes).map_err(|_| "the pinned CAD metadata is not UTF-8")?;
+-        Document::from_json(text).map_err(|_| "the pinned blob is not a readable native design".into())
++    metadata(bytes, native_package, false).map_err(PreviewError::message)
++}
++
++fn metadata(bytes: &[u8], native_package: bool, historical: bool) -> Result<Document, PreviewError> {
++    fn decode(bytes: &[u8], historical: bool) -> Result<Document, PreviewError> {
++        let text = std::str::from_utf8(bytes).map_err(|_| PreviewError::unsupported("the pinned CAD metadata is not UTF-8"))?;
++        if historical {
++            // Engine parses expression strings separately from JSON. Bound the
++            // structural complexity and inputs before native migrations and evaluation.
++            let value: serde_json::Value = serde_json::from_str(text)
++                .map_err(|_| PreviewError::unsupported("the pinned blob is not a readable native design"))?;
++            fn within_budget(value: &serde_json::Value, depth: usize, nodes: &mut usize) -> bool {
++                if depth > 32 || *nodes == 0 { return false; }
++                *nodes -= 1;
++                match value {
++                    serde_json::Value::Array(items) => items.len() <= 256
++                        && items.iter().all(|child| within_budget(child, depth + 1, nodes)),
++                    serde_json::Value::Object(items) => items.len() <= 256
++                        && items.values().all(|child| within_budget(child, depth + 1, nodes)),
++                    _ => true,
++                }
++            }
++            if !within_budget(&value, 0, &mut 4096) {
++                return Err(PreviewError::limited("the pinned CAD design exceeds the historical metadata structure limit"));
++            }
++            fn long_input(value: &serde_json::Value) -> bool {
++                match value {
++                    serde_json::Value::String(s) => s.len() > 512,
++                    serde_json::Value::Array(items) => items.iter().any(long_input),
++                    serde_json::Value::Object(items) => items.iter().any(|(key, val)| key.len() > 512 || long_input(val)),
++                    _ => false,
++                }
++            }
++            for (key, max) in [("features", 32), ("params", 256)] {
++                let inputs = &value[key];
++                if inputs.as_array().is_some_and(|input| input.len() > max) || long_input(inputs) {
++                    return Err(PreviewError::limited("the pinned CAD design exceeds the historical primitive input limit"));
++                }
++            }
++        }
++        Document::from_json(text).map_err(|_| PreviewError::unsupported("the pinned blob is not a readable native design"))
+     }
+ 
+     if !solidcraft_io::is_design_container(bytes) {
+-        return decode(bytes);
++        return decode(bytes, historical);
+     }
+-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "the pinned CAD container is unreadable")?;
++    let unreadable = || PreviewError::unsupported("the pinned CAD container is unreadable");
++    let mut zip = if historical { historical_zip(bytes)? }
++        else { zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| unreadable())? };
+     if native_package {
+         let mut total = 0_u64;
+         for i in 0..zip.len() {
+-            let file = zip.by_index_raw(i).map_err(|_| "the pinned CAD container is unreadable")?;
++            let file = zip.by_index_raw(i).map_err(|_| unreadable())?;
+             total = total.saturating_add(file.size());
+             if total > MAX_EDITOR_EXPANDED_BYTES {
+-                return Err("the pinned CAD container exceeds the third editor's expanded size limit".into());
++                return Err(PreviewError::limited("the pinned CAD container exceeds the expanded size limit"));
+             }
+         }
+     }
+-    let mut part = |name, max| -> Result<Vec<u8>, String> {
+-        let file = zip.by_name(name).map_err(|_| "the pinned CAD container is missing metadata")?;
+-        let size = file.size();
+-        if size > max {
+-            return Err("the pinned CAD container exceeds the expanded metadata limit".into());
+-        }
+-        let mut bytes = Vec::new();
+-        file.take(max + 1).read_to_end(&mut bytes).map_err(|_| "could not decode pinned CAD metadata")?;
+-        if bytes.len() as u64 > max || bytes.len() as u64 != size {
+-            return Err("the pinned CAD container exceeds the expanded metadata limit or declares a wrong size".into());
+-        }
+-        Ok(bytes)
+-    };
+-    let descriptor: serde_json::Value = serde_json::from_slice(&part("container.json", 4096)?)
+-        .map_err(|_| "the pinned CAD container descriptor is unreadable")?;
+-    if descriptor["format"].as_str() != Some("solidcraft-container/1") || descriptor.get("content").is_some() {
+-        return Err("geometry preview does not support this CAD container type or version".into());
+-    }
+-    decode(&part("document.json", MAX_METADATA_BYTES)?)
++    let descriptor: serde_json::Value = serde_json::from_slice(&bounded_part(&mut zip, "container.json", 4096)?)
++        .map_err(|_| PreviewError::unsupported("the pinned CAD container descriptor is unreadable"))?;
++    let supported = descriptor["format"].as_str() == Some("solidcraft-container/1")
++        || (historical && descriptor["format"].as_str() == Some("solvecraft-container/1"));
++    if !supported || descriptor.get("content").is_some() {
++        return Err(PreviewError::unsupported("geometry preview does not support this CAD container type or version"));
++    }
++    decode(&bounded_part(&mut zip, "document.json", MAX_METADATA_BYTES)?, historical)
++}
++
++fn bounded_part(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, max: u64) -> Result<Vec<u8>, PreviewError> {
++    let file = zip.by_name(name).map_err(|_| PreviewError::unsupported("the pinned CAD container is missing metadata"))?;
++    let size = file.size();
++    if size > max {
++        return Err(PreviewError::limited("the pinned CAD container exceeds the expanded metadata limit"));
++    }
++    let mut bytes = Vec::new();
++    file.take(max + 1).read_to_end(&mut bytes).map_err(|_| PreviewError::unsupported("could not decode pinned CAD metadata"))?;
++    if bytes.len() as u64 > max || bytes.len() as u64 != size {
++        return Err(PreviewError::limited("the pinned CAD container exceeds the expanded metadata limit or declares a wrong size"));
++    }
++    Ok(bytes)
+ }
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 19e06d0..26c0d88 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1567,6 +1567,13 @@ impl DeliveryChangeFixture {
+     }
+ 
+     fn with_model(later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool) -> Self {
++        Self::with_delivered_files(later, old, delivered, executable_baseline, Vec::new())
++    }
++
++    fn with_delivered_files(
++        later: &[(&str, Option<&[u8]>)], old: &[u8], delivered: &[u8], executable_baseline: bool,
++        files: Vec<(String, Option<Vec<u8>>)>,
++    ) -> Self {
+         use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
+         let (root, git, panel, item) = history_panel();
+         std::fs::write(root.join(CHANGE_FILE), old).unwrap();
+@@ -1584,9 +1591,11 @@ impl DeliveryChangeFixture {
+         let task = format!("refs/heads/task/{item}");
+         let item_path = Item::path(&item);
+         let record = git.blob(&task, &item_path).unwrap();
+-        let tree = git.tree_from(Some(&parent), &[
++        let mut changes = vec![
+             (item_path, record), (CHANGE_FILE.into(), Some(delivered.to_vec())),
+-        ]).unwrap();
++        ];
++        changes.extend(files);
++        let tree = git.tree_from(Some(&parent), &changes).unwrap();
+         let source = git.commit_object(&tree, &[parent.clone()], "source").unwrap();
+         git.text(&["update-ref", &task, &source]).unwrap();
+         let review = integrate::Integration::start(&root, &task, "main").unwrap()
+@@ -1642,6 +1651,291 @@ impl Drop for DeliveryChangeFixture {
+     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
+ }
+ 
++fn delivered_box(size: u32, packed: bool) -> Vec<u8> {
++    let mut design = Session::new(Default::default());
++    design.execute("solid.box", &json!({"length":size,"width":size,"height":size})).unwrap();
++    if packed { solidcraft_io::write_design_container(&design.doc).unwrap() }
++    else { solidcraft_io::write_design(&design.doc) }
++}
++
++fn begin_delivery_snapshot(f: &mut DeliveryChangeFixture) -> intcad_project::work_items::panel::DeliverySnapshotJob {
++    let history = history_state(&f.panel);
++    f.panel.begin_delivery_snapshot(&f.panel.context(), history["generation"].as_str().unwrap(), &f.commit, &f.receipt).unwrap()
++}
++
++#[test]
++fn panel_delivery_snapshot_reads_old_models_and_typed_records_without_touching_live_state() {
++    use intcad_project::work_items::Item;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[("Bracket[1].sc", Some(&delivered_box(30, false)))], b"old", b"delivered", false,
++        vec![
++            ("Bracket[1].sc".into(), Some(delivered_box(3, true))),
++            ("Second.json".into(), Some(delivered_box(6, false))),
++            ("settings.json".into(), Some(br#"{"format":"custom/1","features":[]}"#.to_vec())),
++            ("tools.json".into(), Some(br#"{"name":"Options","params":[],"features":[{"id":1,"name":"Autoupdate","type":"flag"}]}"#.to_vec())),
++            ("package.json".into(), Some(br#"{"name":"example","version":"1.1.1"}"#.to_vec())),
++            ("tool.json".into(), Some(b"{not a native design}".to_vec())),
++        ],
++    );
++    let mut later_item = Item::new(f.item.clone(), "ticket", "Later title".into());
++    later_item.description = "Not delivered".into();
++    let tree = f.git.tree_from(Some(&f.tip), &[
++        (Item::path(&f.item), Some(serde_json::to_vec(&later_item).unwrap())),
++    ]).unwrap();
++    let later = f.git.commit_object(&tree, &[f.tip.clone()], "moved since history").unwrap();
++    f.git.text(&["update-ref", CHANGE_TARGET, &later, &f.tip]).unwrap();
++    std::fs::write(f.root.join("Bracket[1].sc"), delivered_box(60, false)).unwrap();
++    let mut live = Session::new(Default::default());
++    live.execute("solid.box", &json!({"length":90,"width":90,"height":90})).unwrap();
++    let live_doc = live.doc.to_json();
++    let before = |f: &DeliveryChangeFixture| (
++        f.git.resolve("HEAD").unwrap(), f.git.refs(&["refs"]).unwrap(),
++        f.git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap(),
++        f.git.text(&["worktree", "list", "--porcelain"]).unwrap(),
++        std::fs::read(f.git.git_dir().join("index")).unwrap(),
++        std::fs::read(f.root.join("Bracket[1].sc")).unwrap(),
++        f.git.git_dir().join("intcad-work-items/tmp").read_dir().ok().map(|dir| dir.map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()),
++    );
++    let unchanged = before(f);
++    let context = f.panel.context();
++    let history = history_state(&f.panel);
++    let generation = history["generation"].as_str().unwrap();
++    for (commit, path) in [(&f.parent, f.receipt.as_str()), (&f.tip, f.receipt.as_str()), (&f.commit, "bogus")] {
++        assert!(f.panel.begin_delivery_snapshot(&context, generation, commit, path).is_err());
++    }
++    let worker = begin_delivery_snapshot(f);
++    let completion = std::thread::spawn(move || worker.run()).join().unwrap();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    assert_eq!(view.request.commit, f.commit);
++    assert_eq!(serde_json::to_value(&view.request).unwrap()["receiptPath"], f.receipt);
++    assert_eq!(view.definition.title, "Read delivery history");
++    assert_eq!(view.definition.id, f.item);
++    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery" && row.event.actor == "original"));
++    assert!(!view.activity.iter().any(|row| row.event.actor == "later"));
++    // The unchanged `Bracket.sc` came from the project's base; this is a
++    // delivery snapshot inventory, not a list of changed paths.
++    assert_eq!(view.models.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Bracket[1].sc", "Second.json"]);
++    assert_eq!(serde_json::to_value(&view).unwrap()["notices"], json!([
++        {"path":"tool.json","status":"unclassified","reason":"json_unreadable"}
++    ]));
++    assert!(f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "Bracket1.sc").is_err());
++    let mut frames = Vec::new();
++    for path in ["Bracket[1].sc", "Second.json"] {
++        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path).unwrap();
++        let completion = std::thread::spawn(move || job.run()).join().unwrap();
++        let frame = f.panel.complete_delivery_snapshot_model(completion).unwrap();
++        assert_eq!(frame.request.snapshot, view.request);
++        assert_eq!(frame.request.model.path, path);
++        assert_eq!(frame.request.model.mode, "100644");
++        assert_eq!(frame.request.model.object, f.git.resolve(&format!("{}:{path}", f.commit)).unwrap());
++        assert!(!frame.scene.meshes.is_empty());
++        frames.push(frame);
++    }
++    for (frame, size) in frames.iter().zip([3.0_f64, 6.0]) {
++        assert!((frame.scene.meshes[0].mesh.bounds().diagonal() - 3.0_f64.sqrt() * size).abs() < 1e-6);
++    }
++    assert!((frames[1].camera.distance / frames[0].camera.distance - 2.0).abs() < 1e-6);
++    assert_eq!(live.doc.to_json(), live_doc);
++    assert_eq!(before(f), unchanged);
++}
++
++#[test]
++fn panel_delivery_snapshot_discards_late_close_reselect_history_and_checkout_results() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![
++            ("First.sc".into(), Some(delivered_box(3, false))),
++            ("Second.sc".into(), Some(delivered_box(6, false))),
++        ],
++    );
++    let context = f.panel.context();
++    let job = begin_delivery_snapshot(f);
++    let generation = history_state(&f.panel)["generation"].as_str().unwrap().to_owned();
++    assert!(matches!(f.panel.begin_delivery_snapshot(&context, &generation, &f.commit, &f.receipt), Err(DeliverySnapshotError::Busy)));
++    let late = job.run();
++    assert!(f.panel.close_delivery_snapshot(&context));
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++    let pending = begin_delivery_snapshot(f).run();
++    let replacement = begin_delivery_snapshot(f).run();
++    assert!(matches!(f.panel.complete_delivery_snapshot(pending), Err(DeliverySnapshotError::Stale)));
++    let view = f.panel.complete_delivery_snapshot(replacement).unwrap();
++    let id = &view.request.id;
++    let late = f.panel.begin_delivery_snapshot_model(&context, id, "First.sc").unwrap().run();
++    let selected = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    assert_eq!(f.panel.complete_delivery_snapshot_model(selected).unwrap().request.model.path, "Second.sc");
++    let late = f.panel.begin_delivery_snapshot_model(&context, id, "Second.sc").unwrap().run();
++    f.reload();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    let ready = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(ready).unwrap();
++    let late = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "First.sc").unwrap().run();
++    assert!(f.panel.close_delivery_snapshot(&context));
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(late), Err(DeliverySnapshotError::Stale)));
++    let late = begin_delivery_snapshot(f).run();
++    assert!(f.panel.open(&context, &f.item));
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++    f.reload();
++    let late = begin_delivery_snapshot(f).run();
++    let linked = f.root.join("alternate-checkout");
++    f.git.text(&["worktree", "add", "--detach", linked.to_str().unwrap(), &f.parent]).unwrap();
++    f.panel.observe(Some(&linked));
++    assert_ne!(f.panel.context(), context);
++    assert!(matches!(f.panel.complete_delivery_snapshot(late), Err(DeliverySnapshotError::Stale)));
++}
++
++#[test]
++fn panel_delivery_snapshot_reports_unsupported_and_limited_models_and_stays_offline() {
++    use intcad_project::work_items::panel::DeliverySnapshotError as Error;
++    let mut design = Session::new(Default::default());
++    design.execute("solid.box", &json!({"length":3,"width":3,"height":3})).unwrap();
++    let doc = std::sync::Arc::make_mut(&mut design.doc);
++    doc.links.insert(0, solidcraft_engine::doc::DesignLink {
++        path: "file:///does-not-exist.sc".into(), feature: doc.features[0].id,
++        inherited: Vec::new(), file_sha256: None,
++    });
++    let linked = solidcraft_io::write_design(doc);
++    doc.links.clear();
++    doc.name = "x".repeat(2 * 1024 * 1024 + 1);
++    let expanded = solidcraft_io::write_design_container(doc).unwrap();
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![
++            ("Linked.sc".into(), Some(linked)),
++            ("Draw.scdwg".into(), Some(b"drawing".to_vec())),
++            ("Future.json".into(), Some(br#"{"format":"solidcraft/100000","params":[],"features":[]}"#.to_vec())),
++            ("Huge.sc".into(), Some(vec![b'x'; 1024 * 1024 + 1])),
++            ("Expanded.sc".into(), Some(expanded)),
++            ("Valid.sc".into(), Some(delivered_box(3, false))),
++        ],
++    );
++    let context = f.panel.context();
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    let mut model = |path| {
++        let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path)?;
++        f.panel.complete_delivery_snapshot_model(job.run())
++    };
++    for path in ["Linked.sc", "Draw.scdwg", "Future.json"] {
++        assert!(matches!(model(path), Err(Error::Unsupported { .. })), "{path}");
++    }
++    for path in ["Huge.sc", "Expanded.sc"] {
++        assert!(matches!(model(path), Err(Error::Limited { .. })), "{path}");
++    }
++    let blob = f.git.resolve(&format!("{}:Valid.sc", f.commit)).unwrap();
++    let path = f.git.git_dir().join("objects").join(&blob[..2]).join(&blob[2..]);
++    std::fs::remove_file(path).unwrap();
++    assert!(matches!(model("Valid.sc"), Err(Error::Incomplete { .. })));
++    let offline = begin_delivery_snapshot(f);
++    f.git.text(&["config", "remote.absent.promisor", "true"]).unwrap();
++    assert!(matches!(f.panel.complete_delivery_snapshot(offline.run()), Err(Error::Incomplete { .. })));
++}
++
++#[test]
++fn panel_delivery_snapshot_does_not_return_a_truncated_inventory() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, (0..64).map(|i| (
++            format!("model{i}.sc"), Some(delivered_box(3, false)),
++        )).collect(),
++    );
++    let completion = begin_delivery_snapshot(f).run();
++    assert!(matches!(f.panel.complete_delivery_snapshot(completion), Err(DeliverySnapshotError::Limited { .. })));
++}
++
++fn assert_snapshot_json_limit(path: &str, bytes: Vec<u8>, reason: &str) {
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![
++            (path.into(), Some(bytes)),
++            ("Valid.sc".into(), Some(delivered_box(3, false))),
++            ("ordinary.json".into(), Some(br#"{"name":"settings","format":"vendor/1"}"#.to_vec())),
++        ],
++    );
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    assert_eq!(view.definition.id, f.item);
++    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
++    assert_eq!(view.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "Valid.sc"]);
++    let serialized = serde_json::to_value(&view).unwrap();
++    assert_eq!(serialized["notices"], json!([{"path":path,"status":"limited","reason":reason}]));
++    let context = f.panel.context();
++    assert!(f.panel.begin_delivery_snapshot_model(&context, &view.request.id, path).is_err());
++    let job = f.panel.begin_delivery_snapshot_model(&context, &view.request.id, "Valid.sc").unwrap();
++    assert!(!f.panel.complete_delivery_snapshot_model(job.run()).unwrap().scene.meshes.is_empty());
++}
++
++#[test]
++fn panel_delivery_snapshot_reports_oversized_json_without_blocking_known_models() {
++    let large_json = serde_json::to_vec(&json!({"ordinaryConfig":" ".repeat(1024 * 1024)})).unwrap();
++    assert_snapshot_json_limit("Large.json", large_json, "json_blob_size");
++}
++
++#[test]
++fn panel_delivery_snapshot_preserves_full_model_inventory_alongside_a_notice() {
++    let design = delivered_box(3, false);
++    let mut files: Vec<_> = (0..63).map(|i| (format!("Model{i:02}.sc"), Some(design.clone()))).collect();
++    let large_json = serde_json::to_vec(&json!({"ordinaryConfig":" ".repeat(1024 * 1024)})).unwrap();
++    files.push(("ZLarge.json".into(), Some(large_json)));
++    let f = &mut DeliveryChangeFixture::with_delivered_files(&[], b"old", b"delivered", false, files);
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    assert_eq!(view.definition.id, f.item);
++    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
++    assert_eq!(view.models.len(), 64); // 63 added models and the base Bracket.sc.
++    assert_eq!(view.models.last().unwrap().path, "Model62.sc");
++    let serialized = serde_json::to_value(&view).unwrap();
++    assert_eq!(serialized["notices"], json!([{"path":"ZLarge.json","status":"limited","reason":"json_blob_size"}]));
++    assert_eq!(serialized["noticesOverflow"], false);
++    let job = f.panel.begin_delivery_snapshot_model(&f.panel.context(), &view.request.id, "Model62.sc").unwrap();
++    assert!(!f.panel.complete_delivery_snapshot_model(job.run()).unwrap().scene.meshes.is_empty());
++}
++
++#[test]
++fn panel_delivery_snapshot_caps_notices_and_still_classifies_models_after_overflow() {
++    let mut files: Vec<_> = (0..65).map(|i| (format!("Config{i:02}.json"), Some(b"{unclassified}".to_vec()))).collect();
++    files.push(("ZModel.json".into(), Some(delivered_box(3, false))));
++    let f = &mut DeliveryChangeFixture::with_delivered_files(&[], b"old", b"delivered", false, files);
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    assert_eq!(view.definition.id, f.item);
++    assert!(view.activity.iter().any(|row| row.path == f.receipt && row.event.kind == "delivery"));
++    assert_eq!(view.models.iter().map(|model| model.path.as_str()).collect::<Vec<_>>(), ["Bracket.sc", "ZModel.json"]);
++    let serialized = serde_json::to_value(&view).unwrap();
++    assert_eq!(serialized["notices"].as_array().unwrap().len(), 64);
++    assert_eq!(serialized["notices"][63]["path"], "Config63.json");
++    assert_eq!(serialized["noticesOverflow"], true);
++}
++
++#[test]
++fn panel_delivery_snapshot_reports_native_json_zip_over_parser_limit() {
++    use std::io::{Cursor, Write};
++    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
++    let options = zip::write::SimpleFileOptions::default();
++    zip.start_file("container.json", options).unwrap();
++    zip.write_all(br#"{"format":"solidcraft-container/1"}"#).unwrap();
++    zip.start_file("document.json", options).unwrap();
++    zip.write_all(&delivered_box(3, false)).unwrap();
++    for i in 0..256 {
++        zip.start_file(format!("other/{i}"), options).unwrap();
++    }
++    let bytes = zip.finish().unwrap().into_inner();
++    assert!(bytes.len() < 1024 * 1024);
++    assert_snapshot_json_limit("Packed.json", bytes, "json_parser_limit");
++}
++
++#[test]
++fn panel_delivery_snapshot_bounds_native_parser_input_before_typed_validation() {
++    use intcad_project::work_items::panel::DeliverySnapshotError;
++    let mut doc: serde_json::Value = serde_json::from_slice(&delivered_box(3, false)).unwrap();
++    doc["timeline_groups"] = json!(vec![0; 257]);
++    let f = &mut DeliveryChangeFixture::with_delivered_files(
++        &[], b"old", b"delivered", false, vec![("ManyGroups.sc".into(), Some(serde_json::to_vec(&doc).unwrap()))],
++    );
++    let completion = begin_delivery_snapshot(f).run();
++    let view = f.panel.complete_delivery_snapshot(completion).unwrap();
++    let job = f.panel.begin_delivery_snapshot_model(&f.panel.context(), &view.request.id, "ManyGroups.sc").unwrap();
++    assert!(matches!(f.panel.complete_delivery_snapshot_model(job.run()), Err(DeliverySnapshotError::Limited { .. })));
++}
++
+ #[test]
+ fn panel_delivery_undo_previews_without_writing_and_preserves_later_decisions() {
+     use intcad_project::work_items::{Item, panel::{DeliveryChange, DeliveryChangeOutcome as Outcome}};
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 20ff57d..3053a41 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -27,6 +27,8 @@ use crate::i18n::{format as trf, tr};
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ mod goal;
++#[cfg(not(target_arch = "wasm32"))]
++mod snapshot;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ struct WorkItemsPicture {
+@@ -70,6 +72,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_goal: goal::State,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_snapshot: snapshot::State,
++    #[cfg(not(target_arch = "wasm32"))]
+     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+     #[cfg(not(target_arch = "wasm32"))]
+     third_retained: Option<String>,
+@@ -1265,6 +1269,9 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
+ pub fn page_state(app: &mut SolveApp) -> String {
+     let _language = crate::i18n::scope(&app.preferences.language);
+     observe_work_items(app);
++    if app.tickets.work_items_snapshot.open() {
++        goal::observe(app);
++    }
+     let third_editor = app.tickets.third_editor.as_mut()
+         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
+@@ -1286,6 +1293,10 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsGoalUncertain": goal.uncertain(&work_items),
+             "workItemsDeliveryChange": goal.reply(true),
+             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
++            "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
++            "workItemsSnapshotRefusals": app.tickets.work_items_snapshot.refusals(),
++            "workItemsSnapshotRefusalOverflow": app.tickets.work_items_snapshot.refusal_overflow(),
++            "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1565,18 +1576,22 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
+     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
++    let review = goal::Operation::from_wire(kind);
++    if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
++        return Err("unknown Tickets review action".into());
++    }
+     observe_work_items(app);
+-    if let Some(operation) = kind.strip_prefix("ticket_work_items_goal_") {
++    if let Some(operation) = review {
+         let result = goal::receive(app, ctx, operation, &action);
+         ctx.request_repaint();
+         return result;
+     }
+-    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
+-        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
++    if kind.starts_with("ticket_work_items_snapshot_") {
++        let result = snapshot::receive(app, ctx, action);
+         ctx.request_repaint();
+         return result;
+     }
+-    if app.tickets.work_items_goal.busy()
++    if (app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy())
+         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+     {
+@@ -1723,6 +1738,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+                 "ticket_work_items_refresh" => {
+                     let accepted = app.tickets.work_items.refresh(context);
+                     if accepted {
++                        snapshot::dismiss(&mut app.tickets);
+                         goal::after_refresh(&mut app.tickets);
+                     }
+                     accepted
+@@ -2280,6 +2296,35 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
++        ("workItemsSnapshotOpen", "ui.work_items_snapshot_open"),
++        ("workItemsSnapshotHeading", "ui.work_items_snapshot_heading"),
++        ("workItemsSnapshotClose", "ui.work_items_snapshot_close"),
++        ("workItemsSnapshotScope", "ui.work_items_snapshot_scope"),
++        ("workItemsSnapshotCommit", "ui.work_items_snapshot_commit"),
++        ("workItemsSnapshotModel", "ui.work_items_snapshot_model"),
++        ("workItemsSnapshotChoose", "ui.work_items_snapshot_choose"),
++        ("workItemsSnapshotPath", "ui.work_items_snapshot_path"),
++        ("workItemsSnapshotPicture", "ui.work_items_snapshot_picture"),
++        ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
++        ("workItemsSnapshotBuilding", "ui.work_items_snapshot_building"),
++        ("workItemsSnapshotReady", "ui.work_items_snapshot_ready"),
++        ("workItemsSnapshotEmpty", "ui.work_items_snapshot_empty"),
++        ("workItemsSnapshotStale", "ui.work_items_snapshot_stale"),
++        ("workItemsSnapshotBusy", "ui.work_items_snapshot_busy"),
++        ("workItemsSnapshotLimited", "ui.work_items_snapshot_limited"),
++        ("workItemsSnapshotIncomplete", "ui.work_items_snapshot_incomplete"),
++        ("workItemsSnapshotUnsupported", "ui.work_items_snapshot_unsupported"),
++        ("workItemsSnapshotRefused", "ui.work_items_snapshot_refused"),
++        ("workItemsSnapshotRequestLimit", "ui.work_items_snapshot_request_limit"),
++        ("workItemsSnapshotRenderFailed", "ui.work_items_snapshot_render_failed"),
++        ("workItemsSnapshotDefinition", "ui.work_items_snapshot_definition"),
++        ("workItemsSnapshotActivity", "ui.work_items_snapshot_activity"),
++        ("workItemsSnapshotNoActivity", "ui.work_items_snapshot_no_activity"),
++        ("workItemsSnapshotNotices", "ui.work_items_snapshot_notices"),
++        ("workItemsSnapshotNoticesOverflow", "ui.work_items_snapshot_notices_overflow"),
++        ("workItemsSnapshotJsonBlobSize", "ui.work_items_snapshot_json_blob_size"),
++        ("workItemsSnapshotJsonParserLimit", "ui.work_items_snapshot_json_parser_limit"),
++        ("workItemsSnapshotJsonUnreadable", "ui.work_items_snapshot_json_unreadable"),
+         ("workItemsChangeUndo", "ui.work_items_change_undo"),
+         ("workItemsChangeRestore", "ui.work_items_change_restore"),
+         ("workItemsChangeClose", "ui.work_items_change_close"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 99db2ee..3c25948 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -9,7 +9,7 @@ use intcad_project::work_items::panel::{
+ use serde::Serialize;
+ use serde_json::Value;
+ 
+-use super::{SolveApp, pass_host, root, tickets};
++use super::{SolveApp, pass_host, root, snapshot, tickets};
+ 
+ // An accepted ID may be replayed after its reply is gone. Never evict a live
+ // generation's IDs; a new page generation revokes their entire IPC scope.
+@@ -82,12 +82,12 @@ struct Request {
+     item: String,
+     tip: String,
+     request: String,
+-    operation: &'static str,
++    operation: Operation,
+ }
+ 
+ impl Request {
+     fn delivery(&self) -> bool {
+-        self.operation.starts_with("delivery_")
++        matches!(self.operation, Operation::DeliveryPreview | Operation::DeliveryConfirm | Operation::DeliveryClose)
+     }
+ }
+ 
+@@ -136,6 +136,7 @@ fn dismiss(state: &mut super::State) {
+ 
+ pub(super) fn invalidate(state: &mut super::State) {
+     dismiss(state);
++    snapshot::invalidate(state);
+     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
+     state.work_items_goal.accepted.clear();
+ }
+@@ -166,17 +167,17 @@ pub(super) fn after_refresh(state: &mut super::State) {
+     }
+ }
+ 
+-fn visible(app: &SolveApp) -> bool {
++pub(super) fn visible(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.visible
+         && app.tickets.web_host == Some(true)
+         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+ }
+ 
+-fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
++pub(super) fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
+     app.quit_requested || app.docs.quitting.is_some() || ctx.input(|input| input.viewport().close_requested())
+ }
+ 
+-fn observe(app: &mut SolveApp) {
++pub(super) fn observe(app: &mut SolveApp) {
+     let checkout = root(app);
+     app.tickets.work_items.observe(checkout.as_deref());
+     let actor = if app.account.is_installed() {
+@@ -233,9 +234,10 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
+     if !shown && app.tickets.work_items_goal.reply.is_some() {
+         invalidate(&mut app.tickets);
+     }
+-    if shown || app.tickets.work_items_goal.busy() {
++    if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
+         observe(app);
+     }
++    snapshot::poll(app, ctx, shown, frame_settled);
+     let goal = &mut app.tickets.work_items_goal;
+     if !goal.busy() {
+         return;
+@@ -333,17 +335,29 @@ fn spawn(
+     }
+ }
+ 
+-pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, action: &Value) -> Result<(), String> {
+-    let operation = match operation {
+-        "review" => "review",
+-        "confirm" => "confirm",
+-        "history" => "history",
+-        "close" => "close",
+-        "delivery_preview" => "delivery_preview",
+-        "delivery_confirm" => "delivery_confirm",
+-        "delivery_close" => "delivery_close",
+-        _ => return Err("unknown Tickets review action".into()),
+-    };
++#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub(super) enum Operation {
++    Review, Confirm, History, Close, DeliveryPreview, DeliveryConfirm, DeliveryClose,
++}
++
++impl Operation {
++    pub(super) fn from_wire(kind: &str) -> Option<Self> {
++        Some(match kind {
++            "ticket_work_items_goal_review" => Self::Review,
++            "ticket_work_items_goal_confirm" => Self::Confirm,
++            "ticket_work_items_goal_history" => Self::History,
++            "ticket_work_items_goal_close" => Self::Close,
++            "ticket_work_items_delivery_change_preview" => Self::DeliveryPreview,
++            "ticket_work_items_delivery_change_confirm" => Self::DeliveryConfirm,
++            "ticket_work_items_delivery_change_close" => Self::DeliveryClose,
++            _ => return None,
++        })
++    }
++}
++
++pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operation, action: &Value) -> Result<(), String> {
++    use Operation::*;
+     observe(app);
+     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+     let page = app.tickets.work_items_goal.page();
+@@ -357,7 +371,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     if request.request.is_empty() || request.request.len() > 128 {
+         return Err("invalid Tickets request ID".into());
+     }
+-    if matches!(operation, "close" | "delivery_close") {
++    if matches!(operation, Close | DeliveryClose) {
+         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+             reply.request.request == request.request && reply.request.context == request.context
+                 && reply.request.item == request.item && reply.request.tip == request.tip
+@@ -376,6 +390,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     }
+     accepted.insert(request.request.clone());
+     if state.work_items_goal.busy() || state.work_items_history.is_some()
++        || state.work_items_snapshot.busy() || state.work_items_snapshot.open()
+         || state.third_editor.is_some() || state.work_items.has_open_comparison()
+     {
+         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
+@@ -388,7 +403,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     let host = live_host(state);
+     let held = state.work_items_goal.hold(&request.item).is_some();
+     let outcome = match operation {
+-        "delivery_preview" => {
++        DeliveryPreview => {
+             let change: DeliveryChange = serde_json::from_value(action["change"].clone())
+                 .map_err(|_| "invalid delivery change")?;
+             let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
+@@ -411,7 +426,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 Err(result) => Outcome::DeliveryResult { result },
+             }
+         }
+-        "delivery_confirm" => {
++        DeliveryConfirm => {
+             if !state.work_items_goal.reply(true).is_some_and(|reply| {
+                 reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
+                     && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
+@@ -436,7 +451,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 }
+             }
+         }
+-        "review" if !held => {
++        Review if !held => {
+             dismiss(state);
+             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+                 Ok(job) => {
+@@ -446,7 +461,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 Err(error) => Outcome::Failed { error },
+             }
+         }
+-        "confirm" if !held => {
++        Confirm if !held => {
+             let stale = state.work_items_goal.reply.as_ref().and_then(|reply| match &reply.outcome {
+                 Outcome::Ready { review, stale } if review.id == field("review") && review.context == request.context
+                     && review.item == request.item && review.tip == request.tip && review.tree == field("tree")
+@@ -470,14 +485,14 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 }
+             }
+         }
+-        "history" if pin_is_selected(state, &request) => {
++        History if pin_is_selected(state, &request) => {
+             let root = state.root.clone().ok_or("the local project is unavailable")?;
+             dismiss(state);
+             let (item, tip) = (request.item.clone(), request.tip.clone());
+             spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
+             return Ok(());
+         }
+-        "history" => Outcome::Stale,
++        History => Outcome::Stale,
+         _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
+         _ => Outcome::Failed { error: "this goal action is not available".into() },
+     };
+diff --git a/desktop/crates/ui-egui/src/tickets/snapshot.rs b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+new file mode 100644
+index 0000000..7046854
+--- /dev/null
++++ b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+@@ -0,0 +1,322 @@
++//! Read-only Tickets snapshot workers. Only the native owner can render a
++//! completed scene, and only while its original page and selection are live.
++use std::{collections::BTreeSet, sync::mpsc, thread, time::Duration};
++
++use intcad_project::work_items::panel::{
++    DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotModelCompletion,
++    DeliverySnapshotModelRequest, DeliverySnapshotRequest, DeliverySnapshotView,
++};
++use serde::{Deserialize, Serialize};
++use serde_json::Value;
++
++use super::{SolveApp, goal};
++
++const MAX_REQUESTS: usize = 512;
++const MAX_CAPACITY_REFUSALS: usize = 16;
++
++#[derive(Default)]
++pub(super) struct State {
++    worker: Option<Worker>,
++    accepted: BTreeSet<String>,
++    reply: Option<Reply>,
++    refusals: Vec<Refusal>,
++    capacity_refusals: usize,
++    refusal_overflow: bool,
++}
++
++impl State {
++    pub(super) fn busy(&self) -> bool { self.worker.is_some() }
++    pub(super) fn open(&self) -> bool { self.reply.is_some() }
++    pub(super) fn reply(&self) -> Option<&Reply> { self.reply.as_ref() }
++    pub(super) fn refusals(&self) -> &[Refusal] { &self.refusals }
++    pub(super) fn refusal_overflow(&self) -> bool { self.refusal_overflow }
++
++    // Admission responses cannot replace a live view or occupy its worker slot.
++    fn refuse(&mut self, page: String, request: String, snapshot: Option<String>, reason: RefusalReason) {
++        self.refusals.push(Refusal { page, request, snapshot, reason });
++    }
++
++    fn admit(&mut self, page: &str, request: &str, snapshot: Option<&str>) -> Result<bool, String> {
++        if request.is_empty() || request.len() > 128 {
++            return Err("invalid delivery snapshot request ID".into());
++        }
++        if self.accepted.contains(request) {
++            return Ok(false);
++        }
++        if self.accepted.len() == MAX_REQUESTS {
++            // These IDs were never admitted. Keep their receipts through Close
++            // so a replay cannot displace another refusal in the same inbox.
++            if self.refusals.iter().rev().take(self.capacity_refusals).any(|reply| reply.request == request) {
++                return Ok(false);
++            }
++            if self.capacity_refusals < MAX_CAPACITY_REFUSALS {
++                self.capacity_refusals += 1;
++                self.refuse(page.into(), request.into(), snapshot.map(str::to_owned), RefusalReason::RequestLimit);
++            } else {
++                // No new request can run on this page; uncached attempts can
++                // still show recovery instead of waiting for a receipt.
++                self.refusal_overflow = true;
++            }
++            return Ok(false);
++        }
++        Ok(self.accepted.insert(request.into()))
++    }
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct Receipt {
++    item: String,
++    generation: String,
++    commit: String,
++    receipt_path: String,
++}
++
++#[derive(Deserialize)]
++struct Action {
++    page: String,
++    context: String,
++    #[serde(flatten)]
++    operation: Operation,
++}
++
++#[derive(Deserialize)]
++#[serde(tag = "type")]
++enum Operation {
++    #[serde(rename = "ticket_work_items_snapshot_open")]
++    Open { request: String, #[serde(flatten)] receipt: Receipt },
++    #[serde(rename = "ticket_work_items_snapshot_model")]
++    Model { request: String, snapshot: String, path: String },
++    #[serde(rename = "ticket_work_items_snapshot_close")]
++    Close { snapshot: String },
++}
++
++#[derive(Serialize)]
++pub(super) struct Reply {
++    page: String,
++    request: String,
++    #[serde(flatten)]
++    inventory: Inventory,
++    model: Option<ModelReply>,
++}
++
++#[derive(Serialize)]
++pub(super) struct Refusal {
++    page: String,
++    request: String,
++    // A model refusal also names the native inventory, not just the page.
++    snapshot: Option<String>,
++    #[serde(flatten)]
++    reason: RefusalReason,
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum RefusalReason {
++    RequestLimit,
++    #[serde(untagged)]
++    Native(DeliverySnapshotError),
++}
++
++#[derive(Serialize)]
++#[serde(untagged)]
++enum Inventory {
++    Read(InventoryRead),
++    Failed(DeliverySnapshotError),
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum InventoryRead {
++    Pending { pin: DeliverySnapshotRequest },
++    Ready { view: Box<DeliverySnapshotView> },
++}
++
++#[derive(Serialize)]
++struct ModelReply {
++    request: String,
++    pin: DeliverySnapshotModelRequest,
++    #[serde(flatten)]
++    outcome: ModelOutcome,
++}
++
++#[derive(Serialize)]
++#[serde(untagged)]
++enum ModelOutcome {
++    Read(ModelRead),
++    Failed(DeliverySnapshotError),
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum ModelRead {
++    Pending,
++    Ready { png: String },
++    RenderFailed { error: String },
++}
++
++enum Completion {
++    Inventory(DeliverySnapshotCompletion),
++    Model(DeliverySnapshotModelCompletion),
++}
++
++struct Worker {
++    thread: thread::JoinHandle<()>,
++    result: mpsc::Receiver<Completion>,
++    unavailable: Completion,
++    page: String,
++    request: String,
++}
++
++/// Close or Refresh revokes view ownership, not the worker slot, the page's
++/// request IDs or the recorded refusals used to answer queued IPC.
++pub(super) fn dismiss(state: &mut super::State) {
++    let context = state.work_items.context();
++    state.work_items.close_delivery_snapshot(&context);
++    state.work_items_snapshot.reply = None;
++}
++
++pub(super) fn invalidate(state: &mut super::State) {
++    dismiss(state);
++    let snapshot = &mut state.work_items_snapshot;
++    snapshot.accepted.clear();
++    snapshot.refusals.clear();
++    snapshot.capacity_refusals = 0;
++    snapshot.refusal_overflow = false;
++}
++
++pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, shown: bool, settled: bool) {
++    let state = &mut app.tickets;
++    if !shown && state.work_items_snapshot.open() {
++        dismiss(state);
++    }
++    let snapshot = &mut state.work_items_snapshot;
++    let Some(worker) = &snapshot.worker else { return };
++    if !worker.thread.is_finished() {
++        ctx.request_repaint_after(Duration::from_millis(50));
++        return;
++    }
++    // Keep even a finished worker in its slot until a visible frame drains
++    // queued close, page reload or selection messages and lays out the rail.
++    if snapshot.open() && !settled {
++        ctx.request_repaint();
++        return;
++    }
++    let worker = snapshot.worker.take().expect("observed delivery snapshot worker");
++    if snapshot.reply.as_ref().is_some_and(|reply| reply.page == worker.page && reply.request == worker.request) {
++        complete(state, worker.result.try_recv().unwrap_or(worker.unavailable));
++    }
++    ctx.request_repaint();
++}
++
++fn complete(state: &mut super::State, result: Completion) {
++    let Some(reply) = &mut state.work_items_snapshot.reply else { return };
++    match result {
++        Completion::Inventory(result) => {
++            reply.inventory = match state.work_items.complete_delivery_snapshot(result) {
++                Ok(view) => Inventory::Read(InventoryRead::Ready { view: Box::new(view) }),
++                Err(error) => Inventory::Failed(error),
++            };
++        }
++        Completion::Model(result) => {
++            let Some(model) = &mut reply.model else { return };
++            model.outcome = match state.work_items.complete_delivery_snapshot_model(result) {
++                Ok(geometry) if geometry.request == model.pin => match geometry.picture() {
++                    Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
++                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
++                },
++                Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
++                Err(error) => ModelOutcome::Failed(error),
++            };
++        }
++    }
++}
++
++fn spawn(state: &mut super::State, ctx: &egui::Context, unavailable: Completion, run: impl FnOnce() -> Completion + Send + 'static) {
++    let (send, result) = mpsc::channel();
++    let ctx = ctx.clone();
++    match thread::Builder::new().name("delivery-snapshot".into()).spawn(move || {
++        let _ = send.send(run());
++        ctx.request_repaint();
++    }) {
++        Ok(thread) => {
++            let snapshot = &mut state.work_items_snapshot;
++            let reply = snapshot.reply.as_ref().expect("delivery snapshot worker has a reply");
++            snapshot.worker = Some(Worker { thread, result, unavailable, page: reply.page.clone(), request: reply.request.clone() });
++        }
++        Err(_) => complete(state, unavailable),
++    }
++}
++
++pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) -> Result<(), String> {
++    let Action { page, context, operation } = serde_json::from_value(action).map_err(|_| "invalid delivery snapshot action")?;
++    goal::observe(app);
++    let state = &mut app.tickets;
++    if state.work_items_goal.page().as_deref() != Some(&page) || state.work_items.context() != context {
++        return Ok(());
++    }
++    if let Operation::Close { snapshot } = &operation {
++        if state.work_items_snapshot.reply.as_ref().is_some_and(|reply| reply.request == *snapshot) {
++            dismiss(state);
++        }
++        return Ok(());
++    }
++    if !goal::visible(app) || goal::closing(app, ctx) {
++        return Ok(());
++    }
++    let state = &mut app.tickets;
++    let blocked = state.work_items_goal.busy() || state.work_items_goal.reply(true).is_some()
++        || state.work_items_goal.reply(false).is_some() || state.work_items_history.is_some() || state.third_editor.is_some()
++        || state.work_items_picture.is_some() || state.work_items.has_open_comparison();
++    let snapshot = &mut state.work_items_snapshot;
++    match operation {
++        Operation::Open { request, receipt } => {
++            if !snapshot.admit(&page, &request, None)? {
++                return Ok(());
++            }
++            let result = if blocked || snapshot.busy() {
++                Err(DeliverySnapshotError::Busy)
++            } else {
++                let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok())
++                    .is_some_and(|view| view["detail"]["id"].as_str() == Some(&receipt.item));
++                if !selected {
++                    Err(DeliverySnapshotError::Stale)
++                } else {
++                    state.work_items.begin_delivery_snapshot(&context, &receipt.generation, &receipt.commit, &receipt.receipt_path)
++                }
++            };
++            match result {
++                Ok(job) => {
++                    let pin = job.request().clone();
++                    let unavailable = Completion::Inventory(pin.clone().unavailable());
++                    snapshot.reply = Some(Reply { page, request, inventory: Inventory::Read(InventoryRead::Pending { pin }), model: None });
++                    spawn(state, ctx, unavailable, || Completion::Inventory(job.run()));
++                }
++                Err(error) => snapshot.refuse(page, request, None, RefusalReason::Native(error)),
++            }
++        }
++        Operation::Model { request, snapshot: id, path } => {
++            if !snapshot.reply.as_ref().is_some_and(|reply| {
++                matches!(&reply.inventory, Inventory::Read(InventoryRead::Ready { view }) if view.request.id == id)
++            }) || !snapshot.admit(&page, &request, Some(&id))? {
++                return Ok(());
++            }
++            match if blocked || snapshot.busy() {
++                Err(DeliverySnapshotError::Busy)
++            } else {
++                state.work_items.begin_delivery_snapshot_model(&context, &id, &path)
++            } {
++                Ok(job) => {
++                    let pin = job.request().clone();
++                    let unavailable = Completion::Model(pin.clone().unavailable());
++                    let reply = snapshot.reply.as_mut().expect("live delivery snapshot");
++                    reply.model = Some(ModelReply { request, pin, outcome: ModelOutcome::Read(ModelRead::Pending) });
++                    spawn(state, ctx, unavailable, || Completion::Model(job.run()));
++                }
++                Err(error) => snapshot.refuse(page, request, Some(id), RefusalReason::Native(error)),
++            }
++        }
++        Operation::Close { .. } => unreachable!(),
++    }
++    Ok(())
++}
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index b15105f..8c4027e 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -263,6 +263,7 @@
+     "src/tickets/WorkItemsDeliveryChangeView.tsx",
+     "src/tickets/WorkItemsGoalView.tsx",
+     "src/tickets/WorkItemsHistoryView.tsx",
++    "src/tickets/WorkItemsSnapshotView.tsx",
+     "src/tickets/WorkItemsView.tsx",
+     "src/tickets/icons.tsx",
+     "src/tickets/parts.tsx",
+@@ -1539,8 +1540,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 1920365,
+-      "sha256": "384d4bc7ed2e155a91ec2f164dbabc371bc67b86ecf3b89057aa36e528d1a636"
++      "bytes": 1928924,
++      "sha256": "f86735a909010af7d4fdc963dddb3a947a91c53f14c3663bd0369c2da75061e9"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 2a3e86d..9c816a4 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -517,7 +517,12 @@ export type TicketStringKey =
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
+-  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
++  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString;
++
++type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
++  | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
++  | 'Unsupported' | 'Refused' | 'RequestLimit' | 'RenderFailed' | 'Definition' | 'Activity' | 'NoActivity' | 'Notices' | 'NoticesOverflow'
++  | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
+ 
+ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
+   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
+@@ -598,6 +603,37 @@ type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
+   | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
+   | { type: 'ticket_work_items_delivery_change_close' }
+ );
++export type DeliveredSnapshotPin = { id: string; context: string; generation: string; item: string; commit: string; receiptPath: string };
++export type DeliveredModel = { path: string; mode: string; object: string };
++type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
++  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
++export type DeliveredSnapshotRefusal = { page: string; request: string; snapshot: string | null } &
++  (DeliveredSnapshotError | { status: 'request_limit' });
++type DeliveredModelPin = { id: string; snapshot: DeliveredSnapshotPin; model: DeliveredModel };
++type DeliveredModelReply = { request: string; pin: DeliveredModelPin } & (
++  | { status: 'pending' }
++  | { status: 'ready'; png: string }
++  | { status: 'render_failed'; error: string }
++  | DeliveredSnapshotError
++);
++interface DeliveredSnapshotView {
++  request: DeliveredSnapshotPin;
++  definition: NonNullable<NonNullable<WorkItemsSnapshot['detail']>['definition']>;
++  activity: { path: string; event: { type: string; actor: string; text?: string } }[];
++  models: DeliveredModel[];
++  notices: { path: string; status: 'limited' | 'unclassified'; reason: 'json_blob_size' | 'json_parser_limit' | 'json_unreadable' }[];
++  noticesOverflow: boolean;
++}
++export type DeliveredSnapshotReply = { page: string; request: string; model?: DeliveredModelReply | null } & (
++  | { status: 'pending'; pin: DeliveredSnapshotPin }
++  | { status: 'ready'; view: DeliveredSnapshotView }
++  | DeliveredSnapshotError
++);
++type DeliveredSnapshotAction = { page: string; context: string } & (
++  | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
++  | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
++  | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
++);
+ type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+ export type WorkItemsHistoryTargets =
+   | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+@@ -690,7 +726,7 @@ export type WorkItemsComparisonOpen =
+   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+ 
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | DeliveredSnapshotAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+@@ -724,6 +760,10 @@ export interface TicketsState {
+   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
+   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
++  workItemsSnapshot?: DeliveredSnapshotReply | null;
++  workItemsSnapshotRefusals?: DeliveredSnapshotRefusal[];
++  workItemsSnapshotRefusalOverflow?: boolean;
++  workItemsSnapshotBusy?: boolean;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index b131f7e..f40f809 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -118,6 +118,8 @@ export function Tickets({ state }: { state: TicketsState }) {
+     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+     deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
++    snapshotReply={state.workItemsSnapshot} snapshotRefusals={state.workItemsSnapshotRefusals}
++    snapshotRefusalOverflow={state.workItemsSnapshotRefusalOverflow === true} snapshotBusy={state.workItemsSnapshotBusy === true}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+index 1cbf0e8..bfa7c49 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -1,9 +1,11 @@
+ import { ChevronLeft, RefreshCw } from 'lucide-react';
+ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+-import { ask, ticketAnswer } from '../host';
++import { ask, post, ticketAnswer } from '../host';
+ import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
+ import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
++import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
++import type { SnapshotAttempt } from './WorkItemsSnapshotView';
+ 
+ type Words = TicketsState['strings'];
+ type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
+@@ -11,10 +13,13 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
+   | { status: 'accepted'; generation: string }
+   | { status: 'unavailable' };
+ 
+-export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
++export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold,
++  snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy, onClose }: {
+   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
+   page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
+   nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
++  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
++  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+ }) {
+   const { context } = view;
+   const heading = useRef<HTMLHeadingElement>(null);
+@@ -25,11 +30,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+   const [review, setReview] = useState<{
+     operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
+   } | null>(null);
++  const [snapshot, setSnapshot] = useState<SnapshotAttempt | null>(null);
+   const [pinExpired, setPinExpired] = useState(false);
+   const markPinExpired = useCallback(() => setPinExpired(true), []);
+   const returnFromReview = useRef(false);
+   const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
+   const triggerKey = useRef('');
++  const snapshotButtons = useRef(new Map<string, HTMLButtonElement>());
++  const snapshotFocus = useRef<string | null>(null);
+   const loadTargets = useCallback(() => {
+     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
+     setSelected(null);
+@@ -76,6 +84,23 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
+   const active = signedIn && page && history?.status === 'receipts' && review?.page === page
+     && review.generation === history.generation ? review : null;
++  const activeSnapshot = page && history?.status === 'receipts' && snapshot?.page === page
++    && snapshot.generation === history.generation && !pinExpired
++    && history.receipts.some(receipt => receipt.commit === snapshot.commit && receipt.path === snapshot.receiptPath) ? snapshot : null;
++  useLayoutEffect(() => {
++    if (snapshot && !activeSnapshot) setSnapshot(null);
++    if (!activeSnapshot && snapshotFocus.current) {
++      const trigger = snapshotButtons.current.get(snapshotFocus.current);
++      const focused = document.activeElement;
++      // Restore the entry, or the history heading while a closed worker still
++      // owns the slot. Never steal focus once the person has moved elsewhere.
++      if (focused === document.body || focused === heading.current) {
++        if (trigger && !trigger.disabled) trigger.focus();
++        else heading.current?.focus();
++      }
++      if (!snapshotBusy) snapshotFocus.current = null;
++    }
++  }, [snapshot, activeSnapshot, snapshotBusy]);
+   useLayoutEffect(() => {
+     if (review && !active) {
+       returnFromReview.current = true;
+@@ -89,13 +114,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     }
+   }, [active, review]);
+   const start = () => {
+-    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    if (!pin || busy || reviewBusy || snapshotBusy || pinExpired || scan?.status === 'starting'
++      || history?.status === 'pending' || history?.status === 'stale') return;
+     setScan({ status: 'starting', previous: result?.generation,
+       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
+   };
+   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
+   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
+-  const locked = busy || reviewBusy || pendingTargets || pendingScan;
++  const locked = busy || reviewBusy || snapshotBusy || pendingTargets || pendingScan;
+   const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
+   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
+     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
+@@ -108,10 +134,15 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+-      <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
++      {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
+-      </header>
+-      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
++      </header>}
++      {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
++        busy={snapshotBusy} words={words} nativeReply={snapshotReply} refusals={snapshotRefusals}
++        refusalOverflow={snapshotRefusalOverflow} onClose={() => {
++          post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });
++          setSnapshot(null);
++        }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
+         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
+           returnFromReview.current = true;
+@@ -151,8 +182,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+         </div>
+         {history?.status === 'receipts' && <ul className="space-y-2">
+           {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
+-            {signedIn && page && <div className="flex flex-wrap gap-2">
+-              {(['undo', 'restore'] as const).map(operation => {
++            {page && <div className="flex flex-wrap gap-2">
++              <Button size="sm" variant="ghost" disabled={locked || pinExpired} ref={element => {
++                const key = `${receipt.commit}/${receipt.path}`;
++                if (element instanceof HTMLButtonElement) snapshotButtons.current.set(key, element);
++                else snapshotButtons.current.delete(key);
++              }} onClick={() => {
++                const attempt = { page, context, item, generation: history.generation, commit: receipt.commit,
++                  receiptPath: receipt.path, request: snapshotRequestId() };
++                snapshotFocus.current = `${receipt.commit}/${receipt.path}`;
++                setSnapshot(attempt);
++                post({ type: 'ticket_work_items_snapshot_open', ...attempt });
++              }}>{words.workItemsSnapshotOpen}</Button>
++              {signedIn && (['undo', 'restore'] as const).map(operation => {
+                 const key = `${receipt.commit}/${receipt.path}/${operation}`;
+                 return <Button key={operation} size="sm" variant="ghost"
+                   ref={element => {
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+new file mode 100644
+index 0000000..ea139d3
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -0,0 +1,158 @@
++import { ChevronLeft } from 'lucide-react';
++import { useLayoutEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type { DeliveredModel, DeliveredSnapshotPin, DeliveredSnapshotRefusal, DeliveredSnapshotReply, TicketsState } from '../host';
++
++export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { page: string; request: string };
++type Words = TicketsState['strings'];
++
++export function snapshotRequestId() {
++  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
++}
++
++const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
++
++export function WorkItemsSnapshotView({ attempt, nativeReply, refusals, refusalOverflow, words, busy, onClose }: {
++  attempt: SnapshotAttempt; nativeReply: DeliveredSnapshotReply | null | undefined; refusals: DeliveredSnapshotRefusal[] | undefined;
++  refusalOverflow: boolean; words: Words; busy: boolean; onClose: () => void;
++}) {
++  const { page, request, context, item, generation, commit, receiptPath } = attempt;
++  const heading = useRef<HTMLHeadingElement>(null);
++  const inventoryId = useRef<string>(null);
++  const modelId = useRef<string>(null);
++  const [selected, setSelected] = useState<{ request: string; model: DeliveredModel } | null>(null);
++  const liveSelection = useRef<string>(null);
++  const reply = nativeReply?.page === page && nativeReply.request === request ? nativeReply : null;
++  const inventoryPin = reply?.status === 'ready' ? reply.view.request : reply?.status === 'pending' ? reply.pin : null;
++  const pinned = (pin: DeliveredSnapshotPin | null | undefined) => !!pin?.id && pin.context === context
++    && pin.item === item && pin.generation === generation && pin.commit === commit && pin.receiptPath === receiptPath;
++  const exactInventory = pinned(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
++  const view = exactInventory && reply?.status === 'ready' ? reply.view : null;
++  const response = view && selected && reply?.model?.request === selected.request ? reply.model : null;
++  const modelPin = response?.pin;
++  const exactModel = !!modelPin?.id && pinned(modelPin.snapshot) && modelPin.snapshot.id === view?.request.id
++    && modelPin.model.path === selected?.model.path && modelPin.model.mode === selected.model.mode
++    && modelPin.model.object === selected.model.object && (!modelId.current || modelId.current === modelPin.id);
++  // Admission errors never own a model job or replace the admitted inventory.
++  const modelRefusal = view && selected && refusals?.find(refusal =>
++    refusal.page === page && refusal.snapshot === view.request.id && refusal.request === selected.request);
++  const modelReply = exactModel ? response : null;
++  const modelStatus = modelReply ?? modelRefusal;
++  // A full refusal cache reports exhaustion for requests it cannot retain.
++  // A real job/result or an exact refusal takes precedence over this fallback.
++  const modelPhase = modelStatus?.status ?? (view && selected && refusalOverflow ? 'request_limit' : null);
++  const capacity = modelPhase === 'request_limit';
++
++  useLayoutEffect(() => { heading.current?.focus(); }, []);
++  useLayoutEffect(() => {
++    if (exactInventory && inventoryPin) inventoryId.current = inventoryPin.id;
++    if (exactModel && modelPin) modelId.current = modelPin.id;
++    if (modelPhase && modelPhase !== 'pending') liveSelection.current = null;
++  }, [exactInventory, inventoryPin, exactModel, modelPin, modelPhase]);
++
++  const modelPending = !!selected && (!modelPhase || modelPhase === 'pending');
++  const choose = (path: string) => {
++    const model = view?.models.find(model => model.path === path);
++    if (!view || !model || busy || modelPending || capacity || liveSelection.current) return;
++    const request = snapshotRequestId();
++    modelId.current = null;
++    liveSelection.current = request;
++    setSelected({ request, model });
++    post({ type: 'ticket_work_items_snapshot_model', page, context, request, snapshot: view.request.id, path: model.path });
++  };
++  const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply
++    : !reply && refusals?.find(refusal => refusal.page === page && refusal.snapshot === null && refusal.request === request);
++  const status = view
++    ? modelPhase ? message(words, modelPhase) : modelPending ? words.workItemsSnapshotBuilding
++      : view.models.length ? words.workItemsSnapshotChoose : words.workItemsSnapshotEmpty
++    : inventoryError ? message(words, inventoryError.status) : !reply && refusalOverflow ? words.workItemsSnapshotRequestLimit : words.workItemsSnapshotReading;
++  const diagnosis = view && modelStatus && 'error' in modelStatus ? modelStatus.error
++    : inventoryError && 'error' in inventoryError ? inventoryError.error : null;
++  const details = view?.definition;
++  return (
++    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-items-snapshot"
++      onKeyDown={event => {
++        if (event.key === 'Escape' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)) {
++          event.stopPropagation();
++          onClose();
++        }
++      }}>
++      <h1 id="work-items-snapshot" tabIndex={-1} ref={heading} className={`text-lg font-semibold ${style}`}>{words.workItemsSnapshotHeading}</h1>
++      <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsSnapshotClose}</Button>
++      <p className="text-sm text-muted-foreground">{words.workItemsSnapshotScope}</p>
++      <dl className="space-y-2">
++        <Field label={words.workItemsSnapshotCommit} value={commit} />
++        <Field label={words.workItemsHistoryPath} value={receiptPath} />
++      </dl>
++      {view && view.models.length > 0 && <div className="space-y-1">
++        <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">{words.workItemsSnapshotModel}</label>
++        <select id="work-items-snapshot-model" value={selected?.model.path ?? ''} disabled={busy || modelPending || capacity}
++          className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
++          onChange={event => choose(event.target.value)}>
++          <option value="" disabled>{words.workItemsSnapshotChoose}</option>
++          {view.models.map(model => <option value={model.path} key={model.path}>{model.path}</option>)}
++        </select>
++      </div>}
++      <div role="status" className="space-y-1 text-sm">
++        <p>{status}</p>
++        {diagnosis && <p className="break-all text-xs text-muted-foreground">{diagnosis}</p>}
++      </div>
++      {view && selected && <>
++        <dl className="space-y-2">
++          <Field label={words.workItemsSnapshotPath} value={selected.model.path} />
++          <Field label={words.workItemsGoalBlob} value={selected.model.object} />
++        </dl>
++        {exactModel && modelReply?.status === 'ready' &&
++          <img className="w-full rounded border border-border" draggable={false}
++            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />}
++      </>}
++      {details && <section aria-labelledby="work-items-snapshot-definition" className="space-y-2 rounded-md border border-border p-3">
++        <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{words.workItemsSnapshotDefinition}</h2>
++        <p className="break-all font-mono text-xs">{[details.kind, details.key, details.id].filter(Boolean).join(' · ')}</p>
++        <p className="break-words text-sm font-medium">{details.title}</p>
++        {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
++        {!!details.links?.length && <ul className="space-y-1 text-xs">{details.links.map((link, index) =>
++          <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>}
++      </section>}
++      {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
++        <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">{words.workItemsSnapshotActivity}</h2>
++        {view.activity.length > 0 ? <ul className="space-y-2">{view.activity.map(({ path, event }) => <li key={path} className="space-y-1 border-t border-border pt-2 text-xs">
++          <p className="break-all font-mono">{path}</p>
++          <p>{event.type}</p>
++          <dl><Field label={words.workItemsHistoryActor} value={event.actor} /></dl>
++          {event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
++        </li>)}</ul> : <p className="text-sm">{words.workItemsSnapshotNoActivity}</p>}
++      </section>}
++      {view && (view.notices.length > 0 || view.noticesOverflow) &&
++        <section className="space-y-2 rounded-md border border-border p-3" aria-labelledby="work-items-snapshot-notices">
++          <h2 id="work-items-snapshot-notices" className="text-sm font-semibold">{words.workItemsSnapshotNotices}</h2>
++          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-all" key={notice.path}>
++            <p className="whitespace-pre-wrap font-mono">{notice.path}</p>
++            <p>{notice.reason === 'json_blob_size' ? words.workItemsSnapshotJsonBlobSize
++              : notice.reason === 'json_parser_limit' ? words.workItemsSnapshotJsonParserLimit : words.workItemsSnapshotJsonUnreadable}</p>
++          </li>)}</ul>
++          {view.noticesOverflow && <p className="text-sm">{words.workItemsSnapshotNoticesOverflow}</p>}
++        </section>}
++    </section>
++  );
++}
++
++function Field({ label, value }: { label: string; value: string }) {
++  return <div className="text-xs"><dt className="font-medium">{label}</dt><dd className="whitespace-pre-wrap break-all font-mono text-muted-foreground">{value}</dd></div>;
++}
++
++function message(words: Words, status: 'pending' | 'ready' | 'stale' | 'busy' | 'limited' | 'incomplete' | 'unsupported' | 'refused' | 'render_failed' | 'request_limit') {
++  switch (status) {
++    case 'pending': return words.workItemsSnapshotBuilding;
++    case 'ready': return words.workItemsSnapshotReady;
++    case 'stale': return words.workItemsSnapshotStale;
++    case 'busy': return words.workItemsSnapshotBusy;
++    case 'limited': return words.workItemsSnapshotLimited;
++    case 'incomplete': return words.workItemsSnapshotIncomplete;
++    case 'unsupported': return words.workItemsSnapshotUnsupported;
++    case 'refused': return words.workItemsSnapshotRefused;
++    case 'request_limit': return words.workItemsSnapshotRequestLimit;
++    case 'render_failed': return words.workItemsSnapshotRenderFailed;
++  }
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index a12ed5d..9515f63 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -13,8 +13,8 @@ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+-export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+-  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
++export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
++  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+@@ -22,7 +22,10 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
++  snapshotReply: TicketsState['workItemsSnapshot']; snapshotRefusals: TicketsState['workItemsSnapshotRefusals'];
++  snapshotRefusalOverflow: boolean; snapshotBusy: boolean;
+ }) {
++  const historyBusy = scanBusy || snapshotBusy;
+   const { context, detail, items } = view;
+   const byId = new Map(items.map(row => [row.id, row]));
+   const prefixCounts = new Map<string, number>();
+@@ -153,8 +156,9 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   }, [view.comparison?.id]);
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+-  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
++    snapshotReply={snapshotReply} snapshotRefusals={snapshotRefusals} snapshotRefusalOverflow={snapshotRefusalOverflow} snapshotBusy={snapshotBusy}
+     onClose={() => {
+       returnFromHistory.current = true;
+       setHistoryItem(null);
+diff --git a/docs/superpowers/plans/2026-12-08-work-items-panel-version.md b/docs/superpowers/plans/2026-12-08-work-items-panel-version.md
+new file mode 100644
+index 0000000..8ec7a6e
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-08-work-items-panel-version.md
+@@ -0,0 +1,11 @@
++# Native historical delivery snapshot implementation plan
++
++> For agentic workers: use subagent-driven development and test-driven development, with independent task and final reviews.
++
++**Goal:** Cover the historical delivery snapshot portion of #98/Case 11 against accepted Docs `c84f637`: inspect the old model and Work Item records together without changing the live document.
++
++**Design:** Resolve the exact delivery commit from the accepted native history generation and verified receipt. Expose a bounded model inventory and the selected item's same-commit definition and activity. For a supported model, build an isolated, self-contained read-only scene from the exact commit/path/mode/blob. No checkout or document tab, no writable scratch, no account requirement or history/history-write flag crossover. Keep the existing assistant, MCP, editor and save context. Start with verified delivery snapshots only; the target parent, post-undo/restore combined tree, linked designs, arbitrary revisions and conflict editor are separate.
++
++- [x] **Native:** Red/green Git/Engine regressions prove same-commit Work Item records and old geometry even when the target has moved, exact inventory correlation, no checkout/index/ref/object/scratch mutations, stale/late completion dropping, and bounded/offline/incomplete/unsupported handling. Reuse isolated primitive preview and package checks; do not reverify receipt history or read the workspace. Old results remain pinned. Independent review passed: 9 focused and 200 full project tests passed, 8 ignored. Host-level active document/save context is part of Tickets verification.
++- [x] **Tickets:** Add an account-independent **View delivered model (read-only)** route from verified history, a fixed isometric PNG with same-commit records, full commit/path labels, text status, close/focus, and no editing controls. Coordinate worker lifetime and reject late same-context replies. Restrict the shared goal and delivery-change IPC dispatcher to documented operations. Independent scoped review passed; native host tests preserve the live document, Save path, and Assistant binding. A separate headless GPU test captured a PNG; embedded real windows were not exercised.
++- [ ] **Delivery:** Independent native, Tickets and final integration reviews, full project/write holds/desktop/bundle/browser/vendor/attribution checks, draft push and #98 update. Historical inspection is not undo, formal delivery, measurement, or signed-in real-window sign-off. #99 and final Docs revision remain separate.

@@ -1,0 +1,780 @@
+# Review package: 0c62231..9661689
+
+## Commits
+9661689 Explain inaccessible desktop account storage without enabling sign-in (#164)
+
+## Files changed
+ desktop/SOURCES.tsv                               |  10 +-
+ desktop/apps/solidcraft/src/account.rs            | 122 +++++++++++++++++++---
+ desktop/assets/locales/pending/account-entry.json |   6 ++
+ desktop/crates/ui-egui/src/account/mod.rs         |   2 +
+ desktop/crates/ui-egui/src/account/panel.rs       |  36 ++++---
+ desktop/crates/ui-egui/tests/account_entry.rs     |  40 +++++++
+ 6 files changed, 178 insertions(+), 38 deletions(-)
+
+## Diff
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 7fec3c1..051b6cc 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1,15 +1,15 @@
+ path	source_sha256_70e6855	desktop_sha256	disposition	rights_basis
+ Cargo.toml	1d73c0db4f6b1451dbdc58870b3515c900fcec2d055d845f7e0833c38af2c49c	510c49571acae06f8a99a4f935949d6a4d085d0af4894f0527f7eb0279285a78	derived	Private desktop migration: workspace member/dependency edges for the frozen first-party UI and the imported agent-task crates; no Server or contract-vector payload; private native Agent configuration dependency wiring; private project and factory rule source-only members; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring; merged Platform PR #9 HTTPS pin; private production solidcraft-cli workspace member
+ apps/solidcraft/Cargo.toml	6c7bd77a3b0ce7a5e51cec5499116db11360159a38e3c995abd79ecb3fb9fc4a	8b70948e0a5a8885430405a4e7084d7d8e76e35794a2eddfcf76340df28c1521	derived	Private desktop migration: restored frozen solidcraft-ui-egui dependency; no Server or contract-vector payload; private native MCP compile and preference wiring; private DFM worker wiring
+ apps/solidcraft/build.rs	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	7d16f8ae9a22013a503537d0228ed0a8b11c2f3972862ce615e459fe520ae515	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
++apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	2aaa09983060dc8d6240c05d3d55a13c3be42c00010f81c6d445db61ab571d6d	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
+ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc54a6b9a8589c1c12de7627a3b9	locally-authored	Client #137: maps account status snapshots to credits and schedules fetches; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	30da7e4d3d704cd68124c84687a09812342a1907088645923c591e5fb71da3ee	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/device_lost.rs	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -356,22 +356,22 @@ crates/entitlement/src/budget.rs	83b7baa327afa6a78b691a4c4263e519777de067d030fc7
+ crates/entitlement/src/clock.rs	212f0ca9cebde608af893c4893e8c98fa8bb5dfcab2cc2c186259facb54f5d9b	212f0ca9cebde608af893c4893e8c98fa8bb5dfcab2cc2c186259facb54f5d9b	verbatim	Private desktop account migration: crates/engine/src/entitlement/clock.rs; no Server or contract-vector payload
+ crates/entitlement/src/gate.rs	b0a79b8a91c4af5c40064791005c7b5846c3e9c364614acf606901b6e5922bd8	57315eca71b0e745d82c8d58c59be1a8e338f3d8a7fe3449cb4a1b8f54babbfe	derived	Private desktop account migration: crates/engine/src/entitlement/gate.rs; no Server or contract-vector payload
+ crates/entitlement/src/lib.rs	ae17426b0f795346219e066c73be7fa1dbe3d7c01489245cfd086b29bc50e387	ae17426b0f795346219e066c73be7fa1dbe3d7c01489245cfd086b29bc50e387	verbatim	Private desktop account migration: crates/engine/src/entitlement/mod.rs; no Server or contract-vector payload
+ crates/entitlement/src/ports.rs	9cff2214c485d409fcef9617f769cbd28d1748541eb94041945bbb2cae6930e0	d1c57825011cddda7c9c4353029dc41809f55ff47b6f708d5e81759a51e5df9a	derived	Private desktop account migration: crates/engine/src/entitlement/ports.rs; no Server or contract-vector payload
+ crates/entitlement/src/tests.rs	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	verbatim	Private desktop account migration: crates/engine/src/entitlement/tests.rs; no Server or contract-vector payload
+ crates/entitlement/src/types.rs	fb465de8a6720800db334d9e68af699483c7730425be4a02c165cbd03a4463f8	f1784887475e92ac74ece96828c75e87fad1ae1d54cfd17ffb9dd141db9e693e	derived	Private desktop account migration: crates/engine/src/entitlement/types.rs; no Server or contract-vector payload
+ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec240300fe00fde4cc31	locally-authored	Private entitlement crate manifest; no frozen source counterpart
+ crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	1210d42c5a756349ad15b341a6968b18e97c6834e13a091eb8f5af5bf273f0b2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	7ec245ca76aedee0eccbf2c3238b2ab13d4e478abbd7982c0a1f431cbfa1be27	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	a8e8008ce2a5dc85c76f3a6a8e8c970cfaa21d21a3fb458dc529dbf8feeb5896	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	6330bd00453a428582cae6e1b7f7c58e5ae34b3f25ba21eb8d6dbd260e6a49f3	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	d2a308e7fcb501f0bc86888a2f8e21dd715d65dfb25b173452a503915d548048	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/acp.rs	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	9dd7a107ecf412c9b3733cbea39b839967b18af7d769159b65c4d17f3dbc8e81	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/agents.rs	5f54cd3438515aa97e4391016ff78ce7339dfe6160ed63b49a39149900def584	33bca39087051883c08e16b742ae3f5e0923ecb757c83b12516f68d4906d876f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/api_client.rs	c44c732380e9566bdea598eff52367156e4da491213e7690310b3c2917ee34ca	f47dd9df73cf167605315a45e04aa63399dcce814d5cc7730294f100ad0aa8f9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/ask_here.rs	9905666274850694385ce45392df14e1264bc0314343b807996974d3ad2ae2e1	8d111e29b1b78d4087bcad3b12a3f09518083a72dcee4440e0d4835e535a3ca2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/attach.rs	8db57008300beb3195ae1bc01471dbd82ce7ab753be78a268960f440b5f9c4f7	f624c18bd711b19f31959ae499ae4b7b4b29c5ea2242e5c2f9698653e18fc02d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/backend.rs	eb4a27f836ea806058eddf569e671ad14a2094fa74db67076e88e547e7b4d9ce	7dbdb73e1d3fefa8dcf05ee5ee6a96e2686188b6d50e6515a32295a81680d5c4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/connections.rs	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	952115d7648137ef694f9c6efe48a080f711400e3b2cc14d30f02047b49b4174	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/context.rs	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	f91022b1b7fe3586517047d5fff8ed8ba269538ff5fd25b30e4a6b6ad6a06273	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/dfm_runtime.rs	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	676fe00ef4c1dcaffea550c2e27393c0334ded0ed3b8495c9425494eaa9d94d6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1219,25 +1219,25 @@ crates/client-dfm/src/dfm/run.rs	-	eb38fe659080b120b88d03b949225ede1bc1afc197960
+ crates/client-dfm/src/dfm/runner.rs	-	2980726a9580671b18cef30b78e379b293f84ac26e4fc7f32cd35b5af79f653c	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 2980726a9580671b18cef30b78e379b293f84ac26e4fc7f32cd35b5af79f653c
+ crates/client-dfm/src/dfm/service.rs	-	a468f7af5e630eac0b7a5da140f244df8af892671fae48979d6886f5beccfb06	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 3baaaf28c82133dabcd064e2013e044d511b68a9cd4a232bb9a3123c09b51486; exact Review report and partial-publication evidence checks; controlled pre-port terminal evidence
+ crates/client-dfm/src/dfm/test_sync.rs	-	69e6974b60fff45cee556e0c3ea0be21f23c3f661856fd0c97ce1f5e362e266b	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 69e6974b60fff45cee556e0c3ea0be21f23c3f661856fd0c97ce1f5e362e266b
+ crates/client-dfm/src/dfm/worker.rs	-	dcc94c070c0f6a4819f841cbd0f1d9a54e66eb21868b34b83e4503ceab856881	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 dcc94c070c0f6a4819f841cbd0f1d9a54e66eb21868b34b83e4503ceab856881
+ crates/client-dfm/src/dispatch.rs	-	761c12a93ab3602ae1786644426644ab293dc8cd89d205ee3e662b64293dd024	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 761c12a93ab3602ae1786644426644ab293dc8cd89d205ee3e662b64293dd024
+ crates/client-dfm/src/schema/mod.rs	-	85fd0bef374ef28f4ae2115df23febc9a0ee417001f0f1a0b8aecc27c6206288	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 85fd0bef374ef28f4ae2115df23febc9a0ee417001f0f1a0b8aecc27c6206288
+ crates/client-dfm/src/schema/dfm.rs	-	7039dcdbbb82cd7029d2fc3ed769916b1d69dde0bd68a95c68d6d667a33dd689	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 7039dcdbbb82cd7029d2fc3ed769916b1d69dde0bd68a95c68d6d667a33dd689
+ crates/client-dfm/src/sheet_bool.rs	-	5a67b221cd1098ed365b332e8a2ac4e43be72452584adb0c73c84514eed53ad5	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 5a67b221cd1098ed365b332e8a2ac4e43be72452584adb0c73c84514eed53ad5
+ crates/client-dfm/src/sheet_dfm.rs	-	b1438c20d9f175cb6fa589d106dbcfa4bded51f3b81819f304425544586841b6	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6bc0f499ee57056fa077f851e0bcc43e6da63132de0797f31b55b6a8141d1424; removed one trailing blank line
+ crates/client-dfm/Cargo.toml	-	8b79415ea2d63743b12ab9ba6899406163b553315b45880844db57b6d7b1bc3d	locally-authored	Private manifest using the existing one Engine and project/rules crate identities
+-crates/ui-egui/tests/account_entry.rs	-	7bcf517983d9acddcb05ed492e96107e2a3e9138983cb75899fcda6ed9b798bc	locally-authored	Client #139: integration harness for the account entry, a script account port and a headless signed-out desktop window, with shared views, the host's logic tick and tests for every panel state and action; repo MIT OR Apache-2.0
++crates/ui-egui/tests/account_entry.rs	-	5efdfaa4fb82f4ae857c853f8f30d6520a8b9768eebfe9331c3e9775d9aa0408	locally-authored	Client #139: integration harness for the account entry, a script account port and a headless signed-out desktop window, with shared views, the host's logic tick and tests for every panel state and action; repo MIT OR Apache-2.0
+ crates/ui-egui/tests/dfm_review.rs	-	cb799a965d365e12c07a098aa79ee7f821e3a2d2c27bcfda40ecf4b319c29408	locally-authored	Synthetic native Review report readback; no frozen fixture; exact Review report and partial-publication evidence checks
+ PRODUCT-ATTRIBUTION.txt	-	43a6743df767d6507b20a18ae5c6f67b24dfcf843ddeccf396475d3301ed7b81	locally-authored	INT-1501 approved Client-authored attribution wording; shared statement for the About dialog, clipboard copy and both CLI licence aliases; no licence grant and no notice-rights closure
+ ATTRIBUTION.md	-	dc9fe3a0fb7d2df2a70848a311d5ad5d71ea1ab9b0cdad4cb43d5f20a91e0945	locally-authored	INT-1501 locally authored About-page summary; embedded navigation now points to the separate Assistant page notices and Web view notices sections; no terms change
+-assets/locales/pending/account-entry.json	-	51c5900bb7350892df8b64434c98c08b7f07ef3280d39f9ca99fa387ed0265d2	locally-authored	Client #139: pending locale overlay for the account button and panel in en, ar, he, ja, vi and zh; repo MIT OR Apache-2.0
++assets/locales/pending/account-entry.json	-	969cfdef7b859a7e92a67fb29bf78cad9df6273efa2dca322398706366ebfece	locally-authored	Client #139: pending locale overlay for the account button and panel in en, ar, he, ja, vi and zh; repo MIT OR Apache-2.0
+ assets/locales/pending/int1501-about-notice-headings.json	-	8e4caf79a6e2c3d6ad050d57262756cada304eed0c4a3f2dbb52d8ba3e163e22	locally-authored	INT-1501 Client-authored pending locale overlay; stable About section labels in en, ar, he, ja, vi and zh; no donor imports
+ assets/locales/pending/issue115-account-and-right-rail.json	-	35f2ebb96f5be7a6ef90f11daf277001fe569e5bfca6559dba6d65e84c151660	locally-authored	Client #115 Client-authored pending locale overlay; account, device sign-in and right-rail labels in en, ar, he, ja, vi and zh, written with an AI coding agent from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md are not restored; no donor imports
+ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04	locally-authored	Client #115 Client-authored pending locale overlay; Tickets view and host labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the page and host source and not yet reviewed by native speakers; the held part-tickets.json overlay in LOCALE-ATTRIBUTION.md is not restored; no donor imports
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	9708a847be837532dd49f1e81babcaa1928443e6dec71a9aaa0bafd4f9d4db06	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e22792dc20f04d687e8a665a5dbfb008cf70fe533cf371845739586f78c2e744	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+diff --git a/desktop/apps/solidcraft/src/account.rs b/desktop/apps/solidcraft/src/account.rs
+index 4cb2dad..84df138 100644
+--- a/desktop/apps/solidcraft/src/account.rs
++++ b/desktop/apps/solidcraft/src/account.rs
+@@ -301,29 +301,30 @@ mod legacy_device_tests {
+ }
+ 
+ /// The durable sign-out state read once before the window exists.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum StartupLogout {
+     /// No marker: ordinary signed-out or signed-in restore rules apply.
+     Clear,
+     /// A marker is readable and present. No prior identity or authority may be restored; the UI
+     /// offers a recovery action that finishes the durable cleanup.
+     ReadableTombstone,
+-    /// The marker or the secure store could not be read. Nothing is offered and every account
+-    /// action stays closed.
++    /// The marker or the secure store could not be read. Every account action stays closed.
+     Unreadable,
+ }
+ 
+ /// Account facts read once before the window exists.
+ #[derive(Clone, Debug)]
+ pub struct AccountStartup {
+-    identity_configured: bool,
++    /// Trusted build configuration exists even when the namespace lock prevented identity setup.
++    build_configured: bool,
++    identity_initialized: bool,
+     secure_store: bool,
+     /// A readable durable sign-out marker, or an unreadable safety state. Either way startup
+     /// refuses to restore or admit anything until cleanup or a reviewed sign-in clears it.
+     logout: StartupLogout,
+     candidate: Option<AuthenticatedHostScope>,
+     restart: Option<RestartBinding>,
+     restored: Option<AuthenticatedHostScope>,
+ }
+ 
+ impl AccountStartup {
+@@ -1143,21 +1144,29 @@ impl AccountRuntime {
+         // A present marker is recoverable when it is readable; an unreadable one keeps the
+         // process fully closed because revocation/safety cannot be confirmed.
+         let logout = match self.credentials.logout_pending().and_then(|pending| if pending { Ok(true) } else { self.credentials.interrupted_login() })
+         {
+             Ok(true) => StartupLogout::ReadableTombstone,
+             Ok(false) => StartupLogout::Clear,
+             Err(_) => StartupLogout::Unreadable,
+         };
+         let restart = (logout == StartupLogout::Clear).then(|| self.restart_binding(secure_store)).flatten();
+         let candidate = restart.as_ref().map(|binding| binding.scope.clone());
+-        AccountStartup { secure_store, logout, candidate, restart, restored: None, identity_configured: self.identity.is_some() }
++        AccountStartup {
++            build_configured: self.config.is_some(),
++            identity_initialized: self.identity.is_some(),
++            secure_store,
++            logout,
++            candidate,
++            restart,
++            restored: None,
++        }
+     }
+ 
+     /// Capture the complete persisted pair and its revocation generation. A missing installation
+     /// credential, a product-only login, a failed read and a store change during the read all
+     /// yield no candidate.
+     fn restart_binding(&self, secure_store: bool) -> Option<RestartBinding> {
+         if !secure_store || self.identity_root.is_none() || matches!(self.identity.as_ref()?.status(), IdentityStatus::SignedOut) {
+             return None;
+         }
+         read_restart_binding(&self.credentials)
+@@ -2508,36 +2517,35 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
+         // An authenticated account still needs an online status and a model to say chat is
+         // available; the commit-gate account service proves neither by itself. Unknown credits are
+         // neutral: no blocked tone until a snapshot names a refusal.
+         chat_available: false,
+         tool_blocked: None,
+         own_model_label: None,
+     }
+ }
+ 
+ fn current_view(startup: &AccountStartup) -> AccountView {
+-    if !startup.secure_store {
++    let setup_failed = startup.build_configured && !startup.identity_initialized;
++    if !startup.secure_store || startup.logout == StartupLogout::Unreadable || setup_failed {
++        if startup.build_configured {
++            return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
++        }
+         return AccountView::unavailable();
+     }
+-    match startup.logout {
+-        // An unreadable store or marker cannot prove that recovery is possible: no action at all.
+-        StartupLogout::Unreadable => return AccountView::unavailable(),
++    if startup.logout == StartupLogout::ReadableTombstone {
+         // A readable marker is recoverable, but the previous identity and authority stay gone.
+-        StartupLogout::ReadableTombstone => {
+-            return AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
+-        }
+-        StartupLogout::Clear => {}
++        return AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
+     }
+     if let Some(scope) = startup.restored.as_ref() {
+         return signed_in_view(scope.account().as_str().to_owned(), None);
+     }
+-    if startup.identity_configured { AccountView::signed_out() } else { AccountView::unavailable() }
++    if startup.identity_initialized { AccountView::signed_out() } else { AccountView::unavailable() }
+ }
+ 
+ /// While a provider attempt or a durable sign-out cleanup is pending, an idle window cannot rely
+ /// on unrelated input to poll the worker. Ask the host to repaint after a bounded interval so a
+ /// prompt, expiry, completion or confirmation reaches the screen; return `None` once idle.
+ pub fn poll_repaint_after(view: &AccountView) -> Option<Duration> {
+     if view.credits_refreshing || view.sign_in_state.pending() || view.sign_in_state.recovering() || view.sign_out_pending {
+         Some(Duration::from_secs(1))
+     } else {
+         view.signed_in.then_some(IDENTITY_POLL_INTERVAL)
+@@ -2699,40 +2707,43 @@ impl AccountPort for DesktopAccountPort {
+         self.open_when_ready = None;
+         let status = self.login_status.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+         self.launch_sign_in_page(status.waiting_challenge(self.login_attempt)?)?;
+         self.view.sign_in_browser_opened = true;
+         Ok(())
+     }
+ 
+     fn cancel_sign_in(&mut self) -> Result<(), Refusal> {
+         // A cancel press withdraws permission to open the browser even if promotion refuses it.
+         self.open_when_ready = None;
+-        if self.view.sign_out_pending || self.view.sign_out_error.is_some() {
++        if !self.secure_store || self.runtime.identity.is_none() {
++            return Err(account_unavailable("no secure credential store is available"));
++        }
++        if self.logout != StartupLogout::Clear || self.view.sign_out_pending || self.view.sign_out_error.is_some() {
+             return Err(account_unavailable("sign-out cleanup has not been confirmed"));
+         }
+         let gate_holder = Arc::clone(&self.persist_gate);
+         let gate = match gate_holder.try_lock() {
+             Ok(gate) => gate,
+             Err(_) => {
+                 // Promotion owns the gate from its first staged write through the commit marker.
+                 // Cancelling now is refused, not reported as success and not waited for.
+                 return Err(account_unavailable("the sign-in is completing; it can no longer be canceled"));
+             }
+         };
+         let status_slot = Arc::clone(&self.login_status);
+         let mut status = status_slot.try_lock().map_err(|_| account_unavailable("the sign-in state is unavailable"))?;
+         let completed = self.view.signed_in || status.phase == LoginPhase::Done;
+         if completed {
+             return Err(account_unavailable("the sign-in has completed; sign out instead"));
+         }
+         self.invalidate_login(Some(&mut status));
+-        self.view = if self.secure_store { AccountView::signed_out() } else { AccountView::unavailable() };
++        self.view = AccountView::signed_out();
+         drop(gate);
+         Ok(())
+     }
+ 
+     fn poll(&mut self) -> Option<AccountView> {
+         if let Some(view) = self.poll_login() {
+             return Some(self.decorated(view));
+         }
+         if self.cleanup_confirmed().is_err() {
+             return self.poll_cleanup().map(|view| self.decorated(view));
+@@ -4368,24 +4379,85 @@ mod tests {
+         assert!(opener.urls().is_empty(), "restart never opens a browser");
+         port.shutdown();
+     }
+ 
+     #[test]
+     fn desktop_does_not_open_the_keyring_without_a_reviewed_origin_or_the_lock() {
+         let open_store = |_: &str| -> Box<dyn CredentialStore + Send> { panic!("the OS keyring must not open") };
+         let lock_dir = std::env::temp_dir().join(format!("intcad-no-origin-{}", std::process::id()));
+         let no_origin = AccountRuntime::desktop_with_store(None, Some(&lock_dir), open_store);
+         assert!(!no_origin.startup().secure_store);
++        assert_eq!(current_view(&no_origin.startup()), AccountView::unavailable());
+         assert!(!lock_dir.exists(), "no reviewed origin need not reserve the keyring");
+         let config = DesktopAccountConfig::new("client_test", "https://api.example", "https://auth.example").unwrap();
+         let no_lock = AccountRuntime::desktop_with_store(Some(config), None, open_store);
+         assert!(!no_lock.startup().secure_store);
++        assert_storage_closed(no_lock);
++    }
++
++    fn assert_storage_closed(runtime: AccountRuntime) {
++        let startup = runtime.startup();
++        assert!(startup.candidate.is_none() && startup.restored.is_none());
++        let view = current_view(&startup);
++        assert_eq!(view.sign_in_state, SignInState::StorageUnavailable);
++        assert_eq!(poll_repaint_after(&view), None);
++        assert!(!view.signed_in && !view.sign_in_visible && !view.product_sign_in_required());
++        assert!(!view.sign_out_pending && !view.sign_out_recovery && view.sign_out_error.is_none());
++        assert!(!view.chat_available && view.available.is_none());
++        assert_eq!(view.tool_blocked, Some(RefusalCode::AuthUnavailable));
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        assert!(port.sign_in().is_err());
++        assert!(port.sign_in_with_browser(Instant::now()).is_err());
++        assert!(port.retry_sign_in(None).is_err());
++        assert!(port.open_sign_in_browser().is_err());
++        assert!(port.cancel_sign_in().is_err());
++        assert!(port.switch_account().is_err());
++        assert!(port.sign_out().is_err());
++        assert!(!port.startup_waiting());
++        assert!(port.take_commit_authority().is_none());
++        assert_eq!(port.view(), view);
++    }
++
++    #[test]
++    fn configured_desktop_distinguishes_unreadable_storage_from_cleanup() {
++        let root = IdentityScratch::new();
++        let store = TestStore::default();
++        let session = activate_session(&store);
++        store.fail_delete.store(true, Ordering::SeqCst);
++        assert!(session.sign_out().is_err());
++        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| Box::new(store.clone()));
++        let cleanup = runtime.startup();
++        assert_eq!(cleanup.logout, StartupLogout::ReadableTombstone);
++        assert_eq!(current_view(&cleanup), AccountView { sign_out_recovery: true, ..AccountView::unavailable() });
++        assert!(cleanup.candidate.is_none() && cleanup.restored.is_none());
++        store.fail_get.store(true, Ordering::SeqCst);
++        assert_eq!(runtime.startup().logout, StartupLogout::Unreadable);
++        assert_storage_closed(runtime);
++    }
++
++    #[test]
++    fn configured_desktop_explains_account_lock_contention_without_opening_the_store() {
++        let root = IdentityScratch::new();
++        let _owner = crate::keyring_store::try_lock_account_namespace(&root.0).unwrap().unwrap();
++        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| panic!("must respect the lock"));
++        assert!(!runtime.startup().secure_store);
++        assert_storage_closed(runtime);
++    }
++
++    #[test]
++    fn configured_desktop_explains_an_inaccessible_identity_directory() {
++        let root = IdentityScratch::new();
++        std::fs::write(root.0.join("identity"), b"not a directory").unwrap();
++        let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| Box::new(TestStore::default()));
++        assert!(runtime.startup().secure_store);
++        assert!(runtime.identity.is_none());
++        assert_storage_closed(runtime);
+     }
+ 
+     #[test]
+     fn cli_borrows_the_desktop_ledger_and_respects_its_lock() {
+         use solidcraft_account_native::AccountPaths;
+ 
+         let root = std::env::temp_dir().join(format!("intcad-desktop-cli-lock-{}", std::process::id()));
+         std::fs::create_dir(&root).unwrap();
+         let config = DesktopAccountConfig::new("client_test", "https://api.example", "https://auth.example").unwrap();
+         let desktop = AccountRuntime::desktop_with_store(Some(config), Some(&root), |_| Box::new(TestStore::default()));
+@@ -5704,33 +5776,47 @@ mod tests {
+         let entered = Arc::new(AtomicUsize::new(0));
+         let mut product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+         let worker_entered = Arc::clone(&entered);
+         let worker_gate = Arc::clone(&gate);
+         product.on_send(move || {
+             worker_entered.fetch_add(1, Ordering::SeqCst);
+             let _ = worker_gate.lock().unwrap().recv();
+         });
+         let opener = RecordingOpener::default();
+         let store = TestStore::default();
+-        let runtime = restart_runtime(activate_session(&store), product.clone(), &opener);
++        let mut runtime = restart_runtime(activate_session(&store), product.clone(), &opener);
++        // Keep the new login's credit fetch separate from the gated restart request.
++        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
+         let startup = runtime.startup();
+         let mut port = DesktopAccountPort::new(runtime, &startup);
++        (port.runner, _) = test_runner(ScriptedDeviceTransport::default(), ScriptedExchange::accepting());
+ 
+         wait_for_counter(&entered, 1);
+         assert!(!port.view().signed_in);
+         port.switch_account().unwrap();
+         wait_for_cleanup(&port);
++        wait_for_login(&mut port, true);
++        let next = port.runtime.authenticated_scope().unwrap();
++        assert_ne!(Some(&next), startup.candidate.as_ref());
+         gate_tx.send(()).unwrap();
+-        port.shutdown();
++        wait_until("the retired restart reply", || {
++            port.reap_workers();
++            port.workers.is_empty()
++        });
++        let _ = port.poll();
++        assert_eq!(port.view().account_label.as_deref(), Some(next.account().as_str()));
++        assert_eq!(port.runtime.authenticated_scope().as_ref(), Some(&next));
++        assert_eq!(port.take_commit_authority().map(|authority| authority.0), Some(next));
+         assert!(port.verified_restart_account().is_none(), "a reply for the switched-away pair is discarded");
+         assert_eq!(product.requests().len(), 1, "the in-flight request is never replayed");
+         assert!(opener.urls().is_empty());
++        port.shutdown();
+     }
+ 
+     #[test]
+     fn retiring_a_restart_check_marks_done_immediately_and_drops_the_late_reply() {
+         let (gate_tx, gate_rx) = channel();
+         let gate = Arc::new(Mutex::new(gate_rx));
+         let entered = Arc::new(AtomicUsize::new(0));
+         let mut product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(200, status_body_for("acct_desktop_0001").to_string().into_bytes()))]);
+         let worker_entered = Arc::clone(&entered);
+         let worker_gate = Arc::clone(&gate);
+@@ -5806,20 +5892,22 @@ mod tests {
+         let runtime = AccountRuntime::with_session(CredentialSession::new(Box::new(store)));
+         let startup = runtime.startup();
+         assert!(startup.logout_pending(), "an unreadable safety marker is treated as unsafe");
+         assert_eq!(startup.logout, StartupLogout::Unreadable);
+         assert!(startup.restored.is_none());
+         let mut port = DesktopAccountPort::new(runtime, &startup);
+         let view = port.view();
+         assert!(!view.sign_out_recovery, "unreadable storage must not expose recovery");
+         assert!(!view.sign_in_visible, "unreadable storage must stay closed");
+         assert!(port.sign_out().is_err(), "no write may be attempted when storage is unreadable");
++        assert!(port.cancel_sign_in().is_err(), "a stray cancellation must not reveal sign-in");
++        assert_eq!(port.view(), view);
+     }
+ 
+     #[test]
+     fn a_failed_store_probe_refuses_sign_out_and_switch_without_mutating_storage() {
+         let store = TestStore::default();
+         let session = activate_session(&store);
+         store.fail_delete.store(true, Ordering::SeqCst);
+         assert_eq!(session.sign_out().unwrap_err().code, CredentialErrorCode::Unavailable);
+         assert!(session.logout_pending().unwrap(), "a readable marker remains");
+         store.fail_delete.store(false, Ordering::SeqCst);
+diff --git a/desktop/assets/locales/pending/account-entry.json b/desktop/assets/locales/pending/account-entry.json
+index 1352140..57fe486 100644
+--- a/desktop/assets/locales/pending/account-entry.json
++++ b/desktop/assets/locales/pending/account-entry.json
+@@ -1,15 +1,16 @@
+ {
+   "en": {
+     "account.checking": "Checking…",
+     "account.panel_title": "Intcad account",
+     "account.panel_signed_out": "Chat and Review need an Intcad account. Modeling works without one.",
++    "account.storage_unavailable": "Intcad can’t access secure account storage. Unlock your system’s credential store or close other Intcad windows, then restart Intcad.",
+     "account.steps_browser": "Browser",
+     "account.steps_confirm": "Confirm",
+     "account.steps_done": "Done",
+     "account.steps_a11y": "Sign-in steps: step {step} of 3, {name}",
+     "account.sign_in_with_browser": "Sign in with browser",
+     "account.show_sign_in": "Show sign-in",
+     "account.chat_prompt": "Sign in to use Chat.",
+     "account.review_prompt": "Sign in to use Review.",
+     "account.prompt_sign_in": "Sign in",
+     "account.prompt_sign_in_pending": "Sign-in in progress",
+@@ -43,20 +44,21 @@
+     "account.a11y_attention": "Account: Needs attention",
+     "account.checked_just_now": "just now",
+     "account.checked_minutes_ago": "{count} min ago",
+     "account.checked_hours_ago": "{count} h ago",
+     "account.checked_days_ago": "{count} days ago"
+   },
+   "ar": {
+     "account.checking": "جارٍ التحقق…",
+     "account.panel_title": "حساب Intcad",
+     "account.panel_signed_out": "تحتاج الدردشة والمراجعة إلى حساب Intcad. تعمل النمذجة بدون حساب.",
++    "account.storage_unavailable": "يتعذر على Intcad الوصول إلى مخزن الحساب الآمن. افتح قفل مخزن بيانات الاعتماد في نظامك أو أغلق نوافذ Intcad الأخرى، ثم أعد تشغيل Intcad.",
+     "account.steps_browser": "المتصفح",
+     "account.steps_confirm": "التأكيد",
+     "account.steps_done": "تم",
+     "account.steps_a11y": "خطوات تسجيل الدخول: الخطوة {step} من 3، {name}",
+     "account.sign_in_with_browser": "تسجيل الدخول باستخدام المتصفح",
+     "account.show_sign_in": "عرض الدخول",
+     "account.chat_prompt": "دخول للدردشة",
+     "account.review_prompt": "دخول للمراجعة",
+     "account.prompt_sign_in": "دخول",
+     "account.prompt_sign_in_pending": "جارٍ الدخول",
+@@ -90,20 +92,21 @@
+     "account.a11y_attention": "الحساب: يحتاج إلى انتباه",
+     "account.checked_just_now": "الآن",
+     "account.checked_minutes_ago": "قبل {count} دقيقة",
+     "account.checked_hours_ago": "قبل {count} ساعة",
+     "account.checked_days_ago": "قبل {count} يوم"
+   },
+   "he": {
+     "account.checking": "בודק…",
+     "account.panel_title": "חשבון Intcad",
+     "account.panel_signed_out": "צ׳אט וסקירה דורשים חשבון Intcad. מודלינג פועל ללא חשבון.",
++    "account.storage_unavailable": "אין ל־Intcad גישה לאחסון המאובטח של החשבון. יש לבטל את נעילת מאגר פרטי הכניסה של המערכת או לסגור חלונות אחרים של Intcad, ואז להפעיל מחדש את Intcad.",
+     "account.steps_browser": "דפדפן",
+     "account.steps_confirm": "אישור",
+     "account.steps_done": "הושלם",
+     "account.steps_a11y": "שלבי הכניסה: שלב {step} מתוך 3, {name}",
+     "account.sign_in_with_browser": "התחברות באמצעות הדפדפן",
+     "account.show_sign_in": "הצגת כניסה",
+     "account.chat_prompt": "יש להיכנס לצ׳אט",
+     "account.review_prompt": "יש להיכנס לסקירה",
+     "account.prompt_sign_in": "כניסה",
+     "account.prompt_sign_in_pending": "מתחברים…",
+@@ -137,20 +140,21 @@
+     "account.a11y_attention": "חשבון: דורש תשומת לב",
+     "account.checked_just_now": "ממש עכשיו",
+     "account.checked_minutes_ago": "לפני {count} דקות",
+     "account.checked_hours_ago": "לפני {count} שעות",
+     "account.checked_days_ago": "לפני {count} ימים"
+   },
+   "ja": {
+     "account.checking": "確認中…",
+     "account.panel_title": "Intcad アカウント",
+     "account.panel_signed_out": "チャットとレビューには Intcad アカウントが必要です。モデリングはアカウントなしで使用できます。",
++    "account.storage_unavailable": "Intcad がアカウントの安全な保存領域にアクセスできません。システムの資格情報ストアのロックを解除するか、他の Intcad ウィンドウを閉じてから、Intcad を再起動してください。",
+     "account.steps_browser": "ブラウザー",
+     "account.steps_confirm": "確認",
+     "account.steps_done": "完了",
+     "account.steps_a11y": "サインインの手順: ステップ {step}/3、{name}",
+     "account.sign_in_with_browser": "ブラウザでサインイン",
+     "account.show_sign_in": "サインインを表示",
+     "account.chat_prompt": "チャットにはサインインを",
+     "account.review_prompt": "レビューにはサインインを",
+     "account.prompt_sign_in": "サインイン",
+     "account.prompt_sign_in_pending": "サインイン中",
+@@ -184,20 +188,21 @@
+     "account.a11y_attention": "アカウント: 確認が必要です",
+     "account.checked_just_now": "たった今",
+     "account.checked_minutes_ago": "{count} 分前",
+     "account.checked_hours_ago": "{count} 時間前",
+     "account.checked_days_ago": "{count} 日前"
+   },
+   "vi": {
+     "account.checking": "Đang kiểm tra…",
+     "account.panel_title": "Tài khoản Intcad",
+     "account.panel_signed_out": "Chat và Review cần tài khoản Intcad. Việc dựng mô hình vẫn hoạt động khi không có tài khoản.",
++    "account.storage_unavailable": "Intcad không thể truy cập kho lưu trữ tài khoản bảo mật. Hãy mở khóa kho thông tin đăng nhập của hệ thống hoặc đóng các cửa sổ Intcad khác, rồi khởi động lại Intcad.",
+     "account.steps_browser": "Trình duyệt",
+     "account.steps_confirm": "Xác nhận",
+     "account.steps_done": "Hoàn tất",
+     "account.steps_a11y": "Các bước đăng nhập: bước {step}/3, {name}",
+     "account.sign_in_with_browser": "Đăng nhập bằng trình duyệt",
+     "account.show_sign_in": "Hiện đăng nhập",
+     "account.chat_prompt": "Đăng nhập để trò chuyện.",
+     "account.review_prompt": "Đăng nhập để dùng Đánh giá.",
+     "account.prompt_sign_in": "Đăng nhập",
+     "account.prompt_sign_in_pending": "Đang đăng nhập",
+@@ -231,20 +236,21 @@
+     "account.a11y_attention": "Tài khoản: Cần chú ý",
+     "account.checked_just_now": "vừa xong",
+     "account.checked_minutes_ago": "{count} phút trước",
+     "account.checked_hours_ago": "{count} giờ trước",
+     "account.checked_days_ago": "{count} ngày trước"
+   },
+   "zh": {
+     "account.checking": "正在检查…",
+     "account.panel_title": "Intcad 账号",
+     "account.panel_signed_out": "聊天和审查需要 Intcad 账号。建模无需登录。",
++    "account.storage_unavailable": "Intcad 无法访问账号的安全存储。请解锁系统凭据库或关闭其他 Intcad 窗口，然后重启 Intcad。",
+     "account.steps_browser": "浏览器",
+     "account.steps_confirm": "确认",
+     "account.steps_done": "完成",
+     "account.steps_a11y": "登录步骤：第 {step} 步，共 3 步，{name}",
+     "account.sign_in_with_browser": "使用浏览器登录",
+     "account.show_sign_in": "显示登录",
+     "account.chat_prompt": "登录后即可使用聊天。",
+     "account.review_prompt": "登录后即可使用审查。",
+     "account.prompt_sign_in": "登录",
+     "account.prompt_sign_in_pending": "正在登录",
+diff --git a/desktop/crates/ui-egui/src/account/mod.rs b/desktop/crates/ui-egui/src/account/mod.rs
+index 8f4cc26..32971be 100644
+--- a/desktop/crates/ui-egui/src/account/mod.rs
++++ b/desktop/crates/ui-egui/src/account/mod.rs
+@@ -71,20 +71,22 @@ pub enum Action {
+ pub enum SignInState {
+     #[default]
+     Idle,
+     Starting,
+     Waiting,
+     Expired,
+     Failed,
+     Recovering,
+     PendingVerification,
+     IdentityExpired,
++    /// Configured desktop account storage is inaccessible. Explain it without offering actions.
++    StorageUnavailable,
+ }
+ 
+ impl SignInState {
+     /// A worker is starting or polling: one gesture is still in progress.
+     pub fn pending(self) -> bool {
+         matches!(self, Self::Starting | Self::Waiting)
+     }
+ 
+     /// A persisted identity is being checked, not an explicit device-code attempt.
+     pub fn recovering(self) -> bool {
+diff --git a/desktop/crates/ui-egui/src/account/panel.rs b/desktop/crates/ui-egui/src/account/panel.rs
+index 523a22e..538aeee 100644
+--- a/desktop/crates/ui-egui/src/account/panel.rs
++++ b/desktop/crates/ui-egui/src/account/panel.rs
+@@ -104,50 +104,47 @@ const ACCOUNT_COMPACT_WIDTH: f32 = 32.0;
+ const ACCOUNT_MARK: f32 = 22.0;
+ const ACCOUNT_ICON: f32 = 20.0;
+ const ACCOUNT_GAP: f32 = 6.0;
+ const ACCOUNT_PADDING: f32 = 8.0;
+ 
+ /// Whether a queued action starts an explicit device sign-in.
+ fn starts_sign_in(action: Option<Action>) -> bool {
+     matches!(action, Some(Action::SignIn | Action::SignInWithBrowser { .. } | Action::RetrySignIn { .. }))
+ }
+ 
+-/// The state the permanent account entry is in, or `None` when this build offers no entry (no
+-/// installed port, or no sign-in action to offer).
++/// The permanent account entry also explains why a configured account cannot be used.
+ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
+-    // The entry exists only where this build offers an account: an installed port and either a
+-    // signed-in account, an explicit sign-in action or sign-out cleanup.
+-    if !app.account.is_installed()
+-        || !(view.signed_in
+-            || view.sign_in_visible
+-            || view.sign_in_state.recovering()
+-            || needs_sign_out_attention(view)
+-            || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)))
+-    {
++    if !app.account.is_installed() {
+         return None;
+     }
+     if view.sign_in_state.recovering() {
+         return Some(AccountButton::Checking);
+     }
+-    if needs_sign_out_attention(view) || upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
++    if view.sign_in_state == SignInState::StorageUnavailable
++        || needs_sign_out_attention(view)
++        || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
++    {
+         return Some(AccountButton::Attention);
+     }
+     if view.signed_in {
+         return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available, stale: view.credits_stale });
+     }
++    if !view.sign_in_visible {
++        return None;
++    }
+     if matches!(view.sign_in_state, SignInState::Starting | SignInState::Waiting | SignInState::Expired | SignInState::Failed)
+         || starts_sign_in(app.account.pending_action())
+         || app.account.pending_action() == Some(Action::OpenSignInBrowser)
+     {
+         return Some(AccountButton::SigningIn);
+     }
+-    view.sign_in_visible.then_some(AccountButton::SignIn)
++    Some(AccountButton::SignIn)
+ }
+ 
+ fn account_email(state: &AccountButton) -> Option<&str> {
+     match state {
+         AccountButton::Credits { email, .. } => email.as_deref(),
+         _ => None,
+     }
+ }
+ 
+ /// The button's short visible text: the sign-in action, its progress, or the available number.
+@@ -313,21 +310,23 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
+             });
+         }
+         crate::ui_kit::scope(ui, |ui| account_panel(app, ui, request));
+         if let Some(request) = request {
+             finish_panel_focus(ui, request);
+         }
+     });
+     if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+         if !was_open {
+             ui.data_mut(|data| data.insert_temp(reported, true));
+-            app.account.request(Action::PanelOpened);
++            if app.account.view().sign_in_state != SignInState::StorageUnavailable {
++                app.account.request(Action::PanelOpened);
++            }
+         }
+         return;
+     }
+     app.account.confirmation_frame = ConfirmationFrame::NotShown;
+     let origin = ui.data_mut(|data| {
+         data.remove_temp::<bool>(reported);
+         data.remove::<FocusRequest>(enter_focus);
+         data.remove_temp::<(SignInState, bool, bool)>(Id::new(PANEL_SIGN_IN_STATE));
+         data.remove_temp::<PromptContext>(Id::new(PANEL_ORIGIN))
+     });
+@@ -435,20 +434,25 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
+     let pending = app.account.pending_action();
+     // Opening the panel and a credit refresh have their own quiet pending states; the generic
+     // "waiting for the action" line is for sign-in, sign-out and account switching only.
+     let busy = pending.filter(|action| !matches!(action, Action::PanelOpened | Action::RefreshCredits));
+     ui.set_width((ACCOUNT_PANEL_WIDTH - t.space_16 * 2.0).max(t.space_24 * 4.0));
+     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+     let mut action = false;
+     let focus_on_open = focus.is_some();
+     let title = app.tr("account.panel_title").to_string();
+     text(ui, &title, Text::Heading("account_panel_title"));
++    if view.sign_in_state == SignInState::StorageUnavailable {
++        ui.add_space(t.space_16);
++        panel_paragraph(ui, crate::i18n::tr_reading("account.storage_unavailable"), Text::Hint("account_panel_storage_unavailable"));
++        return false;
++    }
+     if upgrade_required {
+         ui.add_space(t.space_16);
+         upgrade_controls(app, ui, focus_on_open);
+     } else if view.sign_in_state.recovering() {
+         ui.add_space(t.space_16);
+         let (retry, sign_out) = identity_recovery_controls(app, ui, &view, focus_on_open);
+         if retry {
+             app.account.request(Action::RefreshStatus);
+         }
+         if sign_out {
+@@ -1149,30 +1153,30 @@ fn device_code_expired(code: &super::DeviceCode) -> bool {
+ }
+ 
+ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus: Option<FocusRequest>) -> bool {
+     let pending = app.account.pending_action();
+     let t = Tokens::get();
+     let step = match view.sign_in_state {
+         SignInState::Waiting => Some(1),
+         SignInState::Expired | SignInState::Failed => Some(usize::from(view.sign_in_challenge_received)),
+         SignInState::Starting | SignInState::IdentityExpired => Some(0),
+         SignInState::Idle if starts_sign_in(pending) => Some(0),
+-        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification => None,
++        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => None,
+     };
+     if let Some(step) = step {
+         sign_in_steps(app, ui, step);
+         ui.add_space(t.space_8);
+     }
+     let mut described = false;
+     let mut retry = false;
+     let label = match view.sign_in_state {
+-        SignInState::Recovering | SignInState::PendingVerification => return false,
++        SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => return false,
+         SignInState::IdentityExpired => {
+             panel_detail(ui, crate::i18n::tr_reading("account.identity_expired"));
+             described = true;
+             "account.sign_in"
+         }
+         SignInState::Starting => {
+             panel_detail(ui, crate::i18n::tr_reading("account.sign_in_starting"));
+             return waiting_sign_in_controls(app, ui, view, focus);
+         }
+         SignInState::Waiting => {
+diff --git a/desktop/crates/ui-egui/tests/account_entry.rs b/desktop/crates/ui-egui/tests/account_entry.rs
+index acff105..44da823 100644
+--- a/desktop/crates/ui-egui/tests/account_entry.rs
++++ b/desktop/crates/ui-egui/tests/account_entry.rs
+@@ -371,20 +371,60 @@ fn open_review(h: &mut Harness) {
+ }
+ 
+ /// The rect of the last frame's painted `text`, when it is a single painter galley.
+ fn painted_rect(h: &Harness, text: &str) -> Option<egui::Rect> {
+     h.shapes.iter().find_map(|shape| match &shape.shape {
+         egui::Shape::Text(drawn) if drawn.galley.text() == text => Some(drawn.galley.rect.translate(drawn.pos.to_vec2())),
+         _ => None,
+     })
+ }
+ 
++#[test]
++fn inaccessible_storage_keeps_a_read_only_account_entry() {
++    for language in ["en", "zh", "ar", "he", "ja", "vi"] {
++        let view = AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
++        let (mut h, _, calls) = harness(view, 700.0);
++        h.app.preferences.language = language.into();
++        tick(&mut h, 3);
++        open_panel(&mut h);
++        let locale = Locale::for_language(language);
++        let message = locale.reading("account.storage_unavailable");
++        assert_ne!(message, "account.storage_unavailable");
++        match language {
++            "en" => assert!(message.contains("Unlock") && message.contains("other Intcad") && message.contains("restart")),
++            "zh" => assert!(message.contains("解锁") && message.contains("其他 Intcad") && message.contains("重启")),
++            _ => assert_ne!(message, Locale::for_language("en").reading("account.storage_unavailable")),
++        }
++        assert!(h.widget(message).is_some(), "{language}: the panel explains how to restore access");
++        if matches!(language, "en" | "zh") {
++            assert!(painted(&h, message), "{language}: the recovery guidance is visible");
++        }
++        assert!(!painted(&h, locale.text("account.unavailable")));
++        assert!(scenario::handles("account:").is_empty(), "{language}: no account controls");
++        assert!(calls.lock().unwrap().is_empty(), "opening the explanation must not request account work");
++    }
++}
++
++#[test]
++fn unconfigured_and_unfinished_sign_out_remain_distinct_from_inaccessible_storage() {
++    let (mut h, _, _) = harness(AccountView::unavailable(), 800.0);
++    tick(&mut h, 3);
++    assert!(scenario::handle_at("titlebar:account").is_none());
++
++    let view = AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
++    let (mut h, _, _) = harness(view, 800.0);
++    open_panel(&mut h);
++    assert!(scenario::handle_at("account:finish_sign_out").is_some());
++    assert!(scenario::handle_at("account:sign_in").is_none());
++    assert!(painted(&h, Locale::for_language("en").text("account.sign_out_recovery")));
++}
++
+ #[test]
+ fn panel_opening_is_reported_once() {
+     let (mut h, _view, calls) = harness(AccountView::signed_out(), 800.0);
+     click(&mut h, "titlebar:account");
+     tick(&mut h, 3);
+     let recorded = calls.lock().unwrap().clone();
+     assert_eq!(
+         recorded.iter().filter(|call| **call == "panel_opened").count(),
+         1,
+         "opening the panel once reports it once, not on every frame: {recorded:?}"

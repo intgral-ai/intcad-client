@@ -1,0 +1,360 @@
+diff --git a/desktop/crates/project/src/work_items/panel_history_snapshot.rs b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+index 25bdb7b..78ee718 100644
+--- a/desktop/crates/project/src/work_items/panel_history_snapshot.rs
++++ b/desktop/crates/project/src/work_items/panel_history_snapshot.rs
+@@ -18,6 +18,23 @@ const MAX_RESULT_EVIDENCE: usize = 32;
+ // for the whole result view.
+ const EVIDENCE_ROW_COMMANDS: usize = 256;
+ const EVIDENCE_ROW_SECONDS: u64 = 5;
++const EVIDENCE_WORK_ROWS: usize = 48;
++const EVIDENCE_TOTAL_SECONDS: u64 = 30;
++
++#[derive(Clone, Copy)]
++struct EvidenceLimits {
++    max_rows: usize,
++    until: Instant,
++}
++
++impl Default for EvidenceLimits {
++    fn default() -> Self {
++        Self {
++            max_rows: EVIDENCE_WORK_ROWS,
++            until: Instant::now() + Duration::from_secs(EVIDENCE_TOTAL_SECONDS),
++        }
++    }
++}
+ const MAX_RECORD_BYTES: u64 = 128 * 1024;
+ const MAX_RECORD_TOTAL: usize = 1024 * 1024;
+ // The existing bounded exact-object reader has a 1 MiB per-command output cap.
+@@ -550,11 +567,30 @@ fn unverified(reason: impl Into<String>) -> check::VolumeVerification {
+ /// Each evidence row gets a fresh bounded read budget. A row that exhausts it
+ /// becomes reported_unverified for that row; the inventory and header keep
+ /// their strict whole-view limits.
+-fn evidence_row_git(git: &Git) -> Git {
+-    git.bounded_reads(
+-        Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS),
+-        EVIDENCE_ROW_COMMANDS,
+-    )
++fn evidence_row_git(git: &Git, limits: &EvidenceLimits) -> Git {
++    let until = (Instant::now() + Duration::from_secs(EVIDENCE_ROW_SECONDS)).min(limits.until);
++    git.bounded_reads(until, EVIDENCE_ROW_COMMANDS)
++}
++
++fn evidence_slot(verified: &mut usize, limits: &EvidenceLimits) -> bool {
++    if *verified >= limits.max_rows || Instant::now() >= limits.until {
++        false
++    } else {
++        *verified += 1;
++        true
++    }
++}
++
++fn enforce_evidence_deadline(
++    mut evidence: DeliveryResultEvidence, limits: &EvidenceLimits, overflow: &mut bool,
++) -> DeliveryResultEvidence {
++    if matches!(evidence.applicability, check::VolumeVerification::LocallyRecomputed { .. })
++        && Instant::now() >= limits.until
++    {
++        evidence.applicability = unverified("evidence time budget exhausted");
++        *overflow = true;
++    }
++    evidence
+ }
+ 
+ fn evidence_row(
+@@ -577,59 +613,112 @@ fn claimed_check(event: &Event) -> Option<String> {
+ /// Interpret only recorded portable volume checks and goal closures. Other
+ /// activity is displayed by the shared inventory and never scored here.
+ ///
+-/// The shared inventory caps activity at `MAX_ACTIVITY`, so this pass has a
+-/// hard upper bound on Engine and Git work. It then returns at most
+-/// `MAX_RESULT_EVIDENCE` rows and reports the rest with `evidenceOverflow`.
+-/// Order is verified closures, checks, then unverified closures; within each
+-/// group `locally_recomputed` rows come first so a limit never hides one in
+-/// favor of an unverified row. A closure suppresses its check only when the
+-/// closure itself is `locally_recomputed`.
++/// Work is bounded independently of `MAX_ACTIVITY`: at most
++/// `EVIDENCE_WORK_ROWS` candidates are verified, all within
++/// `EVIDENCE_TOTAL_SECONDS`, and each keeps its own per-row budget. Candidates
++/// are deterministic: closures naming a check by path, then checks by path,
++/// then other closures. Work or deadline truncation sets `evidenceOverflow`;
++/// a row that finishes after the deadline is downgraded to
++/// `reported_unverified`, never `locally_recomputed`. The returned list is at
++/// most `MAX_RESULT_EVIDENCE` rows. Order is every locally recomputed row
++/// first (closures, then checks), then stale closures, reported-unverified
++/// closures, stale checks, and reported-unverified checks. A closure
++/// suppresses its check only when the closure itself is locally recomputed.
+ fn result_evidence(
+     git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
+ ) -> Result<(Vec<DeliveryResultEvidence>, bool)> {
+-    let mut closure_rows = Vec::new();
++    result_evidence_with_limits(git, request, activity, EvidenceLimits::default())
++}
++
++fn result_evidence_with_limits(
++    git: &Git, request: &DeliveryResultRequest, activity: &[DeliverySnapshotActivity],
++    limits: EvidenceLimits,
++) -> Result<(Vec<DeliveryResultEvidence>, bool)> {
++    let mut closures: Vec<_> = activity.iter()
++        .filter(|row| row.event.kind == "goal_closure").collect();
++    closures.sort_by(|left, right| left.path.cmp(&right.path));
++    let (referencing, other): (Vec<_>, Vec<_>) = closures.into_iter()
++        .partition(|row| claimed_check(&row.event).is_some());
++    let mut checks: Vec<_> = activity.iter()
++        .filter(|row| row.event.kind == "check_measurement").collect();
++    checks.sort_by(|left, right| left.path.cmp(&right.path));
++
++    let mut rows = Vec::new();
+     let mut claimed = BTreeSet::new();
+-    for row in activity.iter().filter(|row| row.event.kind == "goal_closure") {
+-        let row_git = evidence_row_git(git);
+-        let (evidence, verified) = goal_evidence(&row_git, request, row)?;
+-        if verified
+-            && matches!(&evidence.applicability, check::VolumeVerification::LocallyRecomputed { .. })
++    let mut verified = 0;
++    let mut overflow = false;
++    let mut stopped = false;
++    for row in referencing {
++        if !evidence_slot(&mut verified, &limits) {
++            overflow = true;
++            stopped = true;
++            break;
++        }
++        let row_git = evidence_row_git(git, &limits);
++        let evidence = goal_evidence(&row_git, request, row)?;
++        let evidence = enforce_evidence_deadline(evidence, &limits, &mut overflow);
++        if matches!(evidence.applicability, check::VolumeVerification::LocallyRecomputed { .. })
+             && let Some(check_id) = claimed_check(&row.event)
+         {
+             claimed.insert(check_id);
+         }
+-        closure_rows.push((verified, evidence));
+-    }
+-    let mut check_rows = Vec::new();
+-    for row in activity.iter().filter(|row| {
+-        row.event.kind == "check_measurement"
+-            && format::event_id(&row.path, &request.item).is_some_and(|id| !claimed.contains(&id))
+-    }) {
+-        let Some(event_id) = format::event_id(&row.path, &request.item) else { continue };
+-        let row_git = evidence_row_git(git);
+-        check_rows.push(measurement_evidence(&row_git, request, row, &event_id)?);
+-    }
+-    let mut rows = Vec::with_capacity(closure_rows.len() + check_rows.len());
+-    for (verified, evidence) in closure_rows {
+-        let group = match (&evidence.applicability, verified) {
+-            (check::VolumeVerification::LocallyRecomputed { .. }, true) => 0,
+-            (_, true) => 1,
+-            (_, false) => 4,
+-        };
+-        rows.push((group, evidence));
++        rows.push((true, evidence));
+     }
+-    for evidence in check_rows {
+-        let group = match &evidence.applicability {
+-            check::VolumeVerification::LocallyRecomputed { .. } => 2,
+-            _ => 3,
+-        };
+-        rows.push((group, evidence));
++    if !stopped {
++        for row in checks {
++            let Some(event_id) = format::event_id(&row.path, &request.item) else { continue };
++            if claimed.contains(&event_id) {
++                continue;
++            }
++            if !evidence_slot(&mut verified, &limits) {
++                overflow = true;
++                stopped = true;
++                break;
++            }
++            let row_git = evidence_row_git(git, &limits);
++            let evidence = measurement_evidence(&row_git, request, row, &event_id)?;
++            let evidence = enforce_evidence_deadline(evidence, &limits, &mut overflow);
++            rows.push((false, evidence));
++        }
++    }
++    if !stopped {
++        for row in other {
++            if !evidence_slot(&mut verified, &limits) {
++                overflow = true;
++                break;
++            }
++            let row_git = evidence_row_git(git, &limits);
++            let evidence = goal_evidence(&row_git, request, row)?;
++            let evidence = enforce_evidence_deadline(evidence, &limits, &mut overflow);
++            rows.push((true, evidence));
++        }
++    }
++    let (bounded, rows_overflow) = bounded_evidence(rows);
++    Ok((bounded, overflow || rows_overflow))
++}
++
++fn evidence_group(closure: bool, applicability: &check::VolumeVerification) -> u8 {
++    match (applicability, closure) {
++        (check::VolumeVerification::LocallyRecomputed { .. }, true) => 0,
++        (check::VolumeVerification::LocallyRecomputed { .. }, false) => 1,
++        (check::VolumeVerification::Stale { .. }, true) => 2,
++        (check::VolumeVerification::ReportedUnverified { .. }, true) => 3,
++        (check::VolumeVerification::Stale { .. }, false) => 4,
++        (check::VolumeVerification::ReportedUnverified { .. }, false) => 5,
+     }
++}
++
++fn bounded_evidence(
++    rows: Vec<(bool, DeliveryResultEvidence)>,
++) -> (Vec<DeliveryResultEvidence>, bool) {
++    let mut rows: Vec<(u8, DeliveryResultEvidence)> = rows.into_iter()
++        .map(|(closure, evidence)| (evidence_group(closure, &evidence.applicability), evidence))
++        .collect();
+     rows.sort_by_key(|(group, _)| *group);
+     let overflow = rows.len() > MAX_RESULT_EVIDENCE;
+     let bounded = rows.into_iter().take(MAX_RESULT_EVIDENCE)
+         .map(|(_, evidence)| evidence).collect();
+-    Ok((bounded, overflow))
++    (bounded, overflow)
+ }
+ 
+ fn measurement_evidence(
+@@ -693,7 +782,7 @@ fn measurement_evidence(
+ 
+ fn goal_evidence(
+     git: &Git, request: &DeliveryResultRequest, row: &DeliverySnapshotActivity,
+-) -> Result<(DeliveryResultEvidence, bool)> {
++) -> Result<DeliveryResultEvidence> {
+     let candidate = row.event.extra.get("candidate").and_then(|value| value.as_str()).map(str::to_owned);
+     let requirement = row.event.extra.get("review").cloned()
+         .and_then(|value| serde_json::from_value::<check::Review>(value).ok())
+@@ -707,32 +796,30 @@ fn goal_evidence(
+     ) {
+         Ok(commit) => commit,
+         Err(check::CheckError::Git(GitError::ReadLimited)) => {
+-            return Ok((evidence_row(
++            return Ok(evidence_row(
+                 row, candidate, requirement,
+                 unverified("this goal closure exceeded its row read budget"),
+-            ), false));
++            ));
+         }
+         Err(error) => return Err(result_check_error(error)),
+     };
+     let Some(commit) = commit else {
+-        return Ok((evidence_row(
++        return Ok(evidence_row(
+             row, candidate, requirement,
+             unverified("the goal closure does not have an exact verified addition commit"),
+-        ), false));
++        ));
+     };
+     match panel_goal::verify_closure_claim_at(
+         git, &request.commit, &request.item, &commit, &row.path, row.event.clone(),
+     ) {
+-        Ok((verified, applicability)) => {
+-            Ok((evidence_row(row, candidate, requirement, applicability), verified))
+-        }
++        Ok((_, applicability)) => Ok(evidence_row(row, candidate, requirement, applicability)),
+         Err(check::CheckError::Missing(reason) | check::CheckError::Format(reason)) => {
+-            Ok((evidence_row(row, candidate, requirement, unverified(reason)), false))
++            Ok(evidence_row(row, candidate, requirement, unverified(reason)))
+         }
+-        Err(check::CheckError::Git(GitError::ReadLimited)) => Ok((evidence_row(
++        Err(check::CheckError::Git(GitError::ReadLimited)) => Ok(evidence_row(
+             row, candidate, requirement,
+             unverified("this goal closure exceeded its row read budget"),
+-        ), false)),
++        )),
+         Err(error) => Err(result_check_error(error)),
+     }
+ }
+@@ -835,6 +922,93 @@ mod tests {
+         std::fs::remove_dir_all(root).unwrap();
+     }
+ 
++    #[test]
++    fn panel_delivery_result_bound_prefers_a_local_check_over_stale_closures() {
++        let mut rows = Vec::new();
++        for index in 0..32 {
++            rows.push((true, DeliveryResultEvidence {
++                path: format!("closure-{index}"), kind: "goal_closure".into(), actor: "alice".into(),
++                actor_provenance: "reported_unverified", candidate: None, requirement: None,
++                applicability: check::VolumeVerification::Stale { reasons: vec!["stale".into()] },
++            }));
++        }
++        rows.push((false, DeliveryResultEvidence {
++            path: "check".into(), kind: "check_measurement".into(), actor: "intcad.engine".into(),
++            actor_provenance: "reported_unverified", candidate: None, requirement: None,
++            applicability: check::VolumeVerification::LocallyRecomputed {
++                check: check::Check {
++                    inputs: check::Inputs {
++                        paths: Vec::new(), requirements: Vec::new(),
++                        selection: serde_json::Value::Null, method: "m".into(), version: "1".into(),
++                        units: "mm3".into(),
++                    },
++                    measured: Some(1.0), uncovered: Vec::new(), result: check::CheckResult::Pass,
++                },
++            },
++        }));
++        let (bounded, overflow) = bounded_evidence(rows);
++        assert!(overflow);
++        assert_eq!(bounded.len(), 32);
++        assert!(matches!(bounded[0].applicability, check::VolumeVerification::LocallyRecomputed { .. }));
++        assert_eq!(bounded.iter().filter(|row| matches!(
++            row.applicability, check::VolumeVerification::LocallyRecomputed { .. })).count(), 1);
++    }
++
++    #[test]
++    fn panel_delivery_result_bound_stops_work_before_the_deadline() {
++        use std::time::{Duration, Instant};
++        let root = super::super::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let head = git.resolve("HEAD").unwrap();
++        let mut design = solidcraft_engine::Session::default();
++        design.execute("solid.box", &serde_json::json!({"length":2,"width":3,"height":4})).unwrap();
++        let mut item = Item::new("item".into(), "ticket", "Check".into());
++        item.links.push(super::super::Link {
++            rel: "requires".into(), id: "requirement".into(), extra: Default::default(),
++        });
++        let mut rule = Item::new("requirement".into(), "requirement", "Limit".into());
++        rule.extra.insert("volume_limit".into(), serde_json::json!({"path":"Bracket.sc","max_mm3":20.0}));
++        let tree = git.tree_from(Some(&head), &[
++            (Item::path("item"), Some(format::item_bytes(&item).unwrap())),
++            (Item::path("requirement"), Some(format::item_bytes(&rule).unwrap())),
++            ("Bracket.sc".into(), Some(solidcraft_io::write_design(&design.doc))),
++        ]).unwrap();
++        let candidate = git.commit_object(&tree, &[head], "candidate").unwrap();
++        let mut activity = Vec::new();
++        let mut changes = Vec::new();
++        for _ in 0..2 {
++            let run = check::measure_volume(&root, &candidate, "item", "requirement").unwrap();
++            let bytes = git.blob(&run.evidence_commit, &run.event_path).unwrap().unwrap();
++            activity.push(DeliverySnapshotActivity {
++                path: run.event_path.clone(), event: format::parse_event(&bytes).unwrap(),
++            });
++            changes.push((run.event_path, Some(bytes)));
++        }
++        let tree = git.tree_from(Some(&candidate), &changes).unwrap();
++        let result = git.commit_object(&tree, &[candidate.clone()], "result").unwrap();
++        let request = DeliveryResultRequest {
++            id: "id".into(), context: "1".into(), generation: "1".into(), item: "item".into(),
++            target: "refs/heads/main".into(), receipt_path: "r".into(), operation: DeliveryChange::Undo,
++            parent: candidate, commit: result,
++        };
++        let bounded = EvidenceLimits { max_rows: 1, until: Instant::now() + Duration::from_secs(5) };
++        let (evidence, overflow) = result_evidence_with_limits(
++            &git.bounded_history(false), &request, &activity, bounded,
++        ).unwrap();
++        assert_eq!(evidence.len(), 1);
++        assert!(matches!(evidence[0].applicability, check::VolumeVerification::LocallyRecomputed { .. }));
++        assert!(overflow);
++        let expired = EvidenceLimits {
++            max_rows: EVIDENCE_WORK_ROWS, until: Instant::now() - Duration::from_secs(1),
++        };
++        let (evidence, overflow) = result_evidence_with_limits(
++            &git.bounded_history(false), &request, &activity, expired,
++        ).unwrap();
++        assert!(evidence.is_empty(), "no row may be verified past the evidence deadline");
++        assert!(overflow);
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn panel_delivery_result_edge_row_read_limit_reports_unverified() {
+         use std::time::{Duration, Instant};

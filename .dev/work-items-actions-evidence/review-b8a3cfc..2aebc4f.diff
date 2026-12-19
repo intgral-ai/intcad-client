@@ -1,0 +1,1910 @@
+2aebc4f Compile the bounded workers without test support and expose queued reloads to production
+5064de9 Key reloads and late worker results by admitted checkout and bound background reads
+005af15 Test r16d late workers on the always-run logic path
+899562a Test r16d root-keyed reloads, late worker results and bounded reads
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 143 +++++++++++
+ .../src/assistant_web/work_items_record_tests.rs   | 136 ++++++++++
+ desktop/crates/project/src/work_items/action.rs    |  46 +++-
+ desktop/crates/project/src/work_items/mod.rs       |   2 +-
+ desktop/crates/project/src/work_items/store.rs     |   8 +
+ desktop/crates/ui-egui/src/file_tree.rs            |  32 ++-
+ desktop/crates/ui-egui/src/tickets.rs              | 219 +++++++++++++---
+ desktop/crates/ui-egui/src/tickets/goal.rs         |  13 +-
+ .../ui-egui/src/tickets/work_items_record.rs       | 286 +++++++++++++++++----
+ 9 files changed, 779 insertions(+), 106 deletions(-)
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index a75b391..07521eb 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -540,20 +540,138 @@ fn the_always_run_path_never_admits_a_hidden_preparation() {
+         std::thread::yield_now();
+     }
+     // The worker is finished but unadmitted: the always-run path must leave it alone.
+     ui::tickets::poll_background(&mut goal.app, &goal.ctx);
+     assert!(ui::tickets::goal_busy(&goal.app),
+         "the always-run path admitted or dropped a hidden preparation");
+     goal.web.page = super::Page::Tickets;
+     goal.settle();
+ }
+ 
++#[test]
++fn a_checked_out_publication_reloads_only_its_own_root_after_a_switch() {
++    let (mut fixture, history) = delivered_history();
++    fixture.git.text(&["checkout", "--quiet", "main"]).unwrap();
++    let preview = delivery_preview(&mut fixture, &history);
++    fixture.post(preview.clone());
++    fixture.settle();
++    let view = fixture.state()["workItemsDeliveryChange"]["review"].clone();
++    let confirm = delivery_confirm(&preview, &view);
++    fixture.post(confirm);
++    fixture.ready();
++    let publish = ui::tickets::test_stall_next_tickets_worker();
++    let deadline = Instant::now() + Duration::from_secs(15);
++    while !ui::tickets::goal_publishing(&fixture.app) {
++        fixture.web.logic(&mut fixture.app, &fixture.ctx);
++        fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
++        assert!(Instant::now() < deadline, "the checked-out publication was not admitted");
++        std::thread::yield_now();
++    }
++    let root_a = fixture.root.clone();
++    let (root_b, uid_b) = open_second_project(&mut fixture.app);
++    ui::tickets::tick(&mut fixture.app);
++    publish.send(()).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::goal_busy(&fixture.app) {
++        ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
++        assert!(Instant::now() < deadline, "the publication did not reconcile");
++        std::thread::yield_now();
++    }
++    let published = std::fs::read(root_a.join("Box.sc")).unwrap();
++    assert!(ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a),
++        "A's reconciled publication did not keep a reload for its own checkout");
++    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_b),
++        "B inherited A's pending reload");
++    let uid_b_after = fixture.app.session.uid;
++    assert_eq!(uid_b_after, uid_b, "the completed publication reloaded B's tab");
++    assert!(!ui::save_job::start(&mut fixture.app, "file.save_as",
++        json!({"path": root_a.join("Box.sc").to_string_lossy(), "overwrite": true})),
++        "Save As wrote into A while its reload was pending and B was active");
++    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
++    // Return to A: the queued reload must now run, guarded by the pending-reload save gate.
++    ui::documents::switch(&mut fixture.app, 0);
++    assert_eq!(fixture.app.session.path.as_deref(), Some(root_a.join("Box.sc").to_string_lossy().as_ref()));
++    ui::tickets::tick(&mut fixture.app);
++    assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})),
++        "a save ran onto A's stale model during its queued reload");
++    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
++    let until = Instant::now() + Duration::from_secs(20);
++    while !fixture.app.file_load.idle() || ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a) {
++        fixture.app.logic(&fixture.ctx);
++        assert!(Instant::now() < until, "A's queued reload did not finish and settle");
++        std::thread::yield_now();
++    }
++    let a_index = ui::documents::open_sessions(&fixture.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(root_a.join("Box.sc").to_string_lossy().as_ref()))
++        .expect("A's reloaded design is open");
++    ui::documents::switch(&mut fixture.app, a_index);
++    assert!(!fixture.app.session.is_dirty() && !fixture.app.session.disk_changed(),
++        "A's open model does not match the installed bytes after its reload");
++    assert_eq!(std::fs::read(root_a.join("Box.sc")).unwrap(), published);
++    assert!(!ui::tickets::test_pending_reload_roots(&fixture.app).contains(&root_a));
++    assert!(ui::save_job::start(&mut fixture.app, "file.save", json!({})),
++        "a save after A's reload was still refused");
++    ui::save_job::tick(&mut fixture.app, true);
++    std::fs::remove_dir_all(root_b).unwrap();
++}
++
++#[test]
++fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
++    let mut goal = Goal::with_branches(&[]);
++    let root_a = goal.root.clone();
++    let path_a = root_a.join("Box.sc").to_string_lossy().into_owned();
++    ui::tickets::test_apply_recovery(&mut goal.app, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec![path_a.clone()] },
++    ]);
++    let (root_b, _) = open_second_project(&mut goal.app);
++    let gate = ui::tickets::test_stall_next_recovery_worker();
++    ui::tickets::test_start_recovery_worker(&mut goal.app, &goal.ctx).unwrap();
++    assert!(ui::tickets::work_items_recovery_busy(&goal.app));
++    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": path_a, "overwrite": true})),
++        "an owner in B masked A's pending reload and let Save As overwrite A");
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a));
++    gate.send(()).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_recovery_busy(&goal.app) {
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < deadline, "the recovery worker did not finish");
++        std::thread::yield_now();
++    }
++    std::fs::remove_dir_all(root_b).unwrap();
++}
++
++#[test]
++fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guard() {
++    let mut goal = Goal::with_branches(&[]);
++    let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
++    goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    assert!(goal.app.session.is_dirty());
++    ui::tickets::test_apply_recovery(&mut goal.app, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "dirty-reload".into(), paths: vec![path.clone()],
++        },
++    ]);
++    ui::tickets::tick(&mut goal.app);
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "a dirty design's pending reload was dropped without an answer");
++    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "the discard question is shown");
++    ui::tickets::test_answer_reload(&mut goal.app, false);
++    goal.app.logic(&goal.ctx);
++    assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
++        "an explicit keep did not release the pending-reload guard");
++    assert!(goal.app.session.is_dirty(), "the kept edits remain unsaved");
++    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
++        "an explicit keep left the design unsavable");
++    ui::save_job::tick(&mut goal.app, true);
++}
++
+ #[test]
+ fn a_real_file_save_handler_waits_for_a_publication() {
+     let mut goal = Goal::new();
+     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+     let publish = goal.start_publication();
+     let before = std::fs::read(goal.root.join("Box.sc")).unwrap();
+     ui::toolbar::save(&mut goal.app);
+     assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("recording")),
+         "the real Save handler did not refuse while a publication owned the design");
+     assert_eq!(std::fs::read(goal.root.join("Box.sc")).unwrap(), before,
+@@ -918,20 +1036,45 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+     (fixture, tip, confirm)
+ }
+ 
+ fn delivery_confirm(preview: &Value, view: &Value) -> Value {
+     let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
+         "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
+     if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
+     confirm
+ }
+ 
++/// Open a second real project with `Box.sc` and make it the active tab.
++fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
++    let root = std::env::temp_dir().join(format!("intcad-goal-second-{}", format::new_id()));
++    std::fs::create_dir(&root).unwrap();
++    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
++    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
++    let git = Git::open(&root).unwrap();
++    git.text(&["config", "user.name", "Second Project"]).unwrap();
++    git.text(&["config", "user.email", "second@example.invalid"]).unwrap();
++    let path = root.join("Box.sc");
++    let mut session = Session::default();
++    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
++    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
++    intcad_project::project::attach(&path).unwrap();
++    git.text(&["add", "-A"]).unwrap();
++    git.text(&["commit", "-qm", "second"]).unwrap();
++    session.path = Some(path.to_string_lossy().into_owned());
++    session.mark_saved();
++    let uid = session.uid;
++    ui::documents::open_tab(app, session).unwrap();
++    let index = ui::documents::open_sessions(app).len() - 1;
++    ui::documents::switch(app, index);
++    (root, uid)
++}
++
+ fn snapshot_open(fixture: &mut Goal, history: &Value, request: &str) -> Value {
+     json!({"type":"ticket_work_items_snapshot_open", "page":fixture.state()["workItemsGoalPage"], "context":history["context"],
+         "item":"goal", "generation":history["generation"], "commit":history["receipts"][0]["commit"],
+         "receiptPath":history["receipts"][0]["path"], "request":request})
+ }
+ 
+ fn snapshot_model(open: &Value, inventory: &Value, path: &str, request: &str) -> Value {
+     json!({"type":"ticket_work_items_snapshot_model", "page":open["page"], "context":open["context"],
+         "snapshot":inventory["id"], "path":path, "request":request})
+ }
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index c2e8f67..90d7fe2 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -245,20 +245,156 @@ fn a_hidden_tickets_view_still_completes_a_recovery_on_the_always_run_logic_path
+     let deadline = Instant::now() + Duration::from_secs(15);
+     while ui::tickets::work_items_recovery_busy(&host.app) {
+         host.app.logic(&host.ctx);
+         assert!(Instant::now() < deadline,
+             "a hidden view never reconciled the recovery from the always-run frame path");
+         std::thread::yield_now();
+     }
+     assert!(!ui::tickets::work_items_recovery_busy(&host.app));
+ }
+ 
++/// Open a second real project with `Box.sc` and make it the active tab.
++fn open_second_project(app: &mut SolveApp) -> (PathBuf, u64) {
++    let root = std::env::temp_dir().join(format!(
++        "intcad-record-second-{}-{}",
++        std::process::id(),
++        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
++    ));
++    std::fs::create_dir(&root).unwrap();
++    let out = std::process::Command::new("git").current_dir(&root).args(["init", "-qb", "main"]).output().unwrap();
++    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
++    let git = |args: &[&str]| {
++        let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
++        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
++    };
++    git(&["config", "user.name", "Second Project"]);
++    git(&["config", "user.email", "second@example.invalid"]);
++    let path = root.join("Box.sc");
++    let mut session = Session::default();
++    session.execute("solid.box", &json!({"length": 2, "width": 3, "height": 4})).unwrap();
++    std::fs::write(&path, solidcraft_engine::io::write_design(&session.doc)).unwrap();
++    intcad_project::project::attach(&path).unwrap();
++    git(&["add", "-A"]);
++    git(&["commit", "-qm", "second"]);
++    session.path = Some(path.to_string_lossy().into_owned());
++    session.mark_saved();
++    let uid = session.uid;
++    ui::documents::open_tab(app, session).unwrap();
++    let index = ui::documents::open_sessions(app).len() - 1;
++    ui::documents::switch(app, index);
++    (root, uid)
++}
++
++#[test]
++fn a_late_inspect_does_not_clobber_another_projects_banner() {
++    let mut host = Host::new("inspect-stale");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    ui::tickets::tick(&mut host.app);
++    let context = host.context();
++    let gate = ui::tickets::test_stall_next_inspect_worker();
++    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
++    assert!(ui::tickets::work_items_inspect_busy(&host.app));
++    let (root_b, _) = open_second_project(&mut host.app);
++    ui::tickets::tick(&mut host.app);
++    ui::tickets::test_set_record_error(&mut host.app,
++        intcad_project::work_items::PageError::refused(
++            intcad_project::work_items::RefusalReason::TryAgain, "B banner error marker"));
++    gate.send(()).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_inspect_busy(&host.app) {
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the late inspect did not finish");
++        std::thread::yield_now();
++    }
++    let state = host.state();
++    assert_eq!(state["workItemsUnrecorded"]["error"]["details"], "B banner error marker", "{state}");
++    assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(),
++        "A's inspected rows clobbered B's banner: {state}");
++    assert!(state["workItemsUnrecorded"]["inspect"].is_null(), "{state}");
++    std::fs::remove_dir_all(root_b).unwrap();
++}
++
++#[test]
++fn an_inspect_worker_past_its_deadline_is_released_with_a_typed_error() {
++    let mut host = Host::new("inspect-deadline");
++    host.change_design();
++    std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
++    ui::tickets::tick(&mut host.app);
++    let context = host.context();
++    let gate = ui::tickets::test_stall_next_inspect_worker();
++    host.send(json!({"type":"ticket_work_items_record_inspect","context":context})).unwrap();
++    assert!(ui::tickets::work_items_inspect_busy(&host.app));
++    ui::tickets::test_age_inspect_worker(&mut host.app);
++    host.app.logic(&host.ctx);
++    assert!(!ui::tickets::work_items_inspect_busy(&host.app),
++        "a hung Inspect kept owner_operation_busy forever");
++    let state = host.state();
++    let details = state["workItemsUnrecorded"]["error"]["details"].as_str().unwrap_or_default();
++    assert!(details.contains("Inspect") || details.contains("inspect") || details.contains("too long"),
++        "the released Inspect did not leave a typed error: {details}");
++    drop(gate);
++}
++
++#[test]
++fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
++    let mut host = Host::new("recovery-late-root");
++    let root_a = host.root.clone();
++    ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "late-a".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    let gate = ui::tickets::test_stall_next_recovery_worker();
++    ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
++    let (root_b, _) = open_second_project(&mut host.app);
++    ui::tickets::tick(&mut host.app);
++    gate.send(()).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_recovery_busy(&host.app) {
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the late recovery did not finish");
++        std::thread::yield_now();
++    }
++    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
++        "A's recovery reload was discarded when B was current");
++    assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
++    let state = host.state();
++    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
++    std::fs::remove_dir_all(root_b).unwrap();
++}
++
++#[test]
++fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
++    let mut host = Host::new("lock-late-root");
++    let root_a = host.root.clone();
++    ui::tickets::test_set_lock_worker_outcomes(&root_a, vec![
++        intcad_project::work_items::Recovery::PublicationRestored {
++            action: "late-lock".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    ui::tickets::test_start_lock_worker(&mut host.app, &host.ctx).unwrap();
++    let (root_b, _) = open_second_project(&mut host.app);
++    ui::tickets::tick(&mut host.app);
++    let deadline = Instant::now() + Duration::from_secs(20);
++    while ui::tickets::work_items_lock_busy(&host.app) {
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the late lock recovery did not finish");
++        std::thread::yield_now();
++    }
++    assert!(ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a),
++        "A's lock-recovery path install was discarded when B was current");
++    let state = host.state();
++    assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
++    std::fs::remove_dir_all(root_b).unwrap();
++}
++
+ #[test]
+ fn inspect_reads_the_reported_blobs_on_a_worker() {
+     let mut host = Host::new("inspect-worker");
+     host.change_design();
+     std::fs::write(&host.design, solidcraft_engine::io::write_design(&host.app.session.doc)).unwrap();
+     ui::tickets::tick(&mut host.app);
+     let context = host.context();
+     assert!(!ui::tickets::work_items_unrecorded(&host.app).is_empty(),
+         "the fixture did not report an unrecorded change");
+     let gate = ui::tickets::test_stall_next_inspect_worker();
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 331a209..01a6d24 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1685,64 +1685,69 @@ pub fn record_saved(git: &Git, snapshot: &SavedSnapshot, message: &str) -> Recor
+ /// Saved changes left in the work tree with no unfinished adoption journal.
+ ///
+ /// Only a tracked regular native-design file with an unstaged work-tree modification (` M`) is
+ /// offered. A tracked `credentials.json`, cache path, symlink, submodule or other non-regular
+ /// HEAD entry is never listed. A brand-new design is recorded through the save path
+ /// ([`snapshot_saved`] + [`record_saved`]) with the saved path, never through "Record now": that
+ /// route cannot tell a saved design from an arbitrary untracked file. An active journal means
+ /// explicit recovery is needed instead. This only reads metadata and containment; it never opens
+ /// or reads the files, so a large or special file cannot slow the Tickets refresh.
+ pub fn unrecorded_changes(git: &Git) -> Vec<String> {
++    try_unrecorded_changes(git).unwrap_or_default()
++}
++
++/// The same saved-modification list, but a failed status or HEAD read is reported instead of
++/// silently becoming an empty banner. Read-only callers use this.
++pub fn try_unrecorded_changes(git: &Git) -> Result<Vec<String>, GitError> {
++    unrecorded_changes_inner(git)
++}
++
++fn unrecorded_changes_inner(git: &Git) -> Result<Vec<String>, GitError> {
+     if active_journal_exists(git) {
+-        return Vec::new();
++        return Ok(Vec::new());
+     }
+-    let Ok(entries) = git.blocking_status() else {
+-        return Vec::new();
+-    };
+-    let Ok(head) = git.resolve("HEAD") else {
+-        return Vec::new();
+-    };
++    let entries = git.blocking_status()?;
++    let head = git.resolve("HEAD")?;
+     let manifest_json = head_manifest_json_designs(git, &head);
+     let limit = solidcraft_io::limits::Kind::Design.limit();
+     let mut paths = std::collections::BTreeSet::new();
+     for entry in entries {
+         if entry.code != " M" || git.runtime_only(&entry.path) || safe_path(&entry.path).is_err() {
+             continue;
+         }
+         let is_json_design = entry
+             .path
+             .rsplit_once('.')
+             .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("json"))
+             && manifest_json.contains(&entry.path);
+         if !solidcraft_io::is_design_container_path(Path::new(&entry.path)) && !is_json_design {
+             continue;
+         }
+-        let regular = match git.tree_entry(&head, &entry.path) {
+-            Ok(Some((mode, _))) => matches!(mode.as_str(), "100644" | "100755"),
+-            Ok(None) => false,
+-            Err(_) => false,
++        let regular = match git.tree_entry(&head, &entry.path)? {
++            Some((mode, _)) => matches!(mode.as_str(), "100644" | "100755"),
++            None => false,
+         };
+         if !regular {
+             continue;
+         }
+         let candidate = git.root().join(&entry.path);
+         let Ok(metadata) = std::fs::symlink_metadata(&candidate) else { continue };
+         if !metadata.is_file() || metadata.len() > limit {
+             continue;
+         }
+         let Ok(canonical) = std::fs::canonicalize(&candidate) else { continue };
+         let Ok(canonical) = crate::path::plain_path(&canonical) else { continue };
+         if canonical.starts_with(git.root()) {
+             paths.insert(entry.path);
+         }
+     }
+-    paths.into_iter().collect()
++    Ok(paths.into_iter().collect())
+ }
+ 
+ /// JSON design paths declared by `.intcad/project.toml` at `head`. The work-tree manifest is
+ /// never read here: what Record now offers is what the committed project declared.
+ fn head_manifest_json_designs(git: &Git, head: &str) -> std::collections::BTreeSet<String> {
+     const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+     // Check the object size before loading it. The manifest only decides which tracked JSON
+     // designs Record now may list; an oversized one lists nothing.
+     let spec = format!("{head}:.intcad/project.toml");
+     let size = git.output(&["cat-file", "-s", &spec]).ok().filter(|output| output.status.success())
+@@ -5285,20 +5290,37 @@ pub(super) mod tests {
+         assert!(matches!(outcomes.as_slice(), [Recovery::Cleaned(_)]), "{outcomes:?}");
+         assert!(!journal_path.exists());
+         assert_eq!(git.resolve("HEAD").unwrap(), commit);
+         assert_eq!(git.parents(&commit).unwrap(), [base.clone()]);
+         assert_eq!(git.text(&["rev-list", "--count", "HEAD"]).unwrap(), "2");
+         assert_eq!(std::fs::read(&design).unwrap(), b"saved after the ref update\n");
+         assert!(recover(&git).unwrap().is_empty());
+         std::fs::remove_dir_all(parent).unwrap();
+     }
+ 
++    #[test]
++    fn a_failed_status_or_head_read_is_a_typed_error_not_an_empty_banner() {
++        let root = super::super::test_support::scratch_repo();
++        std::fs::write(root.join("Box.sc"), b"design\n").unwrap();
++        let git = Git::open(&root).unwrap();
++        git.text(&["add", "Box.sc"]).unwrap();
++        git.text(&["commit", "-qm", "base"]).unwrap();
++        let head = git.git_dir().join("HEAD");
++        let saved = git.git_dir().join("HEAD.r16d");
++        std::fs::rename(&head, &saved).unwrap();
++        let result = try_unrecorded_changes(&git);
++        std::fs::rename(&saved, &head).unwrap();
++        let error = result.expect_err("a failed HEAD read became an empty saved-changes list");
++        assert!(!error.to_string().is_empty(), "{error}");
++        std::fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn unrecorded_changes_lists_saved_designs_and_record_current_commits_them_together() {
+         let (parent, root, design) = scratch_project("adopt-record-current");
+         let git = Git::open(&root).unwrap();
+         let container = std::fs::read(&design).unwrap();
+         let base = commit_project_file(&git, &root, "Frame.sc", b"frame baseline\n", "frame baseline");
+         std::fs::write(&design, b"box edited\n").unwrap();
+         std::fs::write(root.join("Frame.sc"), b"frame edited\n").unwrap();
+         std::fs::write(root.join("New.sc"), &container).unwrap();
+         std::fs::write(root.join("notes.txt"), b"not a design\n").unwrap();
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 07bbfd9..02aa9ad 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -35,21 +35,21 @@ pub(crate) mod test_support;
+ /// Save adoption: snapshot a design just written by the Engine, then record its bytes as one
+ /// local commit without installing or rewriting the work-tree file. `unrecorded_changes` and
+ /// `record_current` expose the "saved changes not recorded" recovery route to the desktop.
+ #[cfg(feature = "test-support")]
+ pub use action::{set_test_publication_failure, set_test_replace_failure};
+ pub use action::{
+     ActionError, ActionResult, DiscardConfirmation, DiscardOutcome, RecordOutcome, Recovery,
+     RecoveryArchive, RecoveryArchiveFile, RestoreConflict, RestoreOutcome, SavedSnapshot, Writer,
+     discard_publication_archive, keep_recovery_archive, record_current, record_saved, recover,
+     recovery_archives, restore_recovery_archive, snapshot_saved, unfinished_action,
+-    unrecorded_changes,
++    unrecorded_changes, try_unrecorded_changes,
+ };
+ pub use check::{Check, CheckResult, Inputs, Mass, MassOutcome};
+ pub use contribution::{
+     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+     start_contribution,
+ };
+ pub use deliver::{Confirm, Delivery, History};
+ pub use format::{Event, FormatError, Item, Link};
+ pub use git::{Git, GitError};
+ pub use integrate::{Candidate, Choice, Integration, IntegrationError};
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 8e19496..6aa7214 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -240,20 +240,28 @@ pub struct WorkItems {
+ impl WorkItems {
+     /// Open a project that has `.intcad/` and whose root is the repository root.
+     pub fn open(root: &Path) -> Result<Self, StoreError> {
+         let project = crate::project::Project::open(root)
+             .map_err(|error| StoreError::NotAProject(error.to_string()))?;
+         let root = project.root();
+         let git = Git::open(root)?;
+         Ok(Self { git })
+     }
+ 
++    /// Open a project and give every later read one bounded Git handle. Background readers use
++    /// this so a hung command ends with a typed error instead of holding the owner slot forever.
++    pub fn open_bounded(root: &Path, until: std::time::Instant, commands: usize) -> Result<Self, StoreError> {
++        let store = Self::open(root)?;
++        let git = store.git.bounded_reads(until, commands);
++        Ok(Self { git })
++    }
++
+     /// The repository this store reads.
+     pub fn git(&self) -> &Git {
+         &self.git
+     }
+ 
+     pub(super) fn exact_local_reads(self) -> Result<Self, StoreError> {
+         let git = self.git.exact_local_objects();
+         if git.is_partial_clone()? {
+             return Err(StoreError::NotAProject("read-only discovery requires a complete local repository, not a partial clone".into()));
+         }
+diff --git a/desktop/crates/ui-egui/src/file_tree.rs b/desktop/crates/ui-egui/src/file_tree.rs
+index a20ed71..76aeb42 100644
+--- a/desktop/crates/ui-egui/src/file_tree.rs
++++ b/desktop/crates/ui-egui/src/file_tree.rs
+@@ -314,20 +314,22 @@ pub(crate) struct FileTree {
+     pub(crate) expanded: BTreeSet<PathBuf>,
+     pub(crate) selection: BTreeSet<PathBuf>,
+     pub(crate) anchor: Option<PathBuf>,
+     pub(crate) focus: Option<PathBuf>,
+     pub(crate) show_hidden: bool,
+     pub(crate) editing: Option<Edit>,
+     pub(crate) clip: Option<Clip>,
+     pub(crate) modal: Option<Modal>,
+     /// Designs waiting for the discard-and-reload question, oldest first.
+     pub(crate) reloads: VecDeque<ReloadRequest>,
++    /// Designs whose person chose to keep their edits when asked about a reload.
++    pub(crate) reload_kept: BTreeSet<String>,
+     pub(crate) report: Option<Report>,
+     /// A line under the tree: what just happened, or why something could not be done.
+     pub(crate) notice: Option<(String, bool)>,
+     /// A file the notice is about, with the entry that shows it in the system file manager.
+     pub(crate) notice_reveal: Option<PathBuf>,
+     pub(crate) drag: Option<Vec<PathBuf>>,
+     pub(crate) drop_target: Option<PathBuf>,
+     pub(crate) scroll_to: Option<PathBuf>,
+     pub(crate) busy: bool,
+     pub(crate) external: Vec<External>,
+@@ -501,20 +503,21 @@ impl FileTree {
+             dirs: BTreeMap::new(),
+             expanded: BTreeSet::new(),
+             selection: BTreeSet::new(),
+             anchor: None,
+             focus: None,
+             show_hidden: false,
+             editing: None,
+             clip: None,
+             modal: None,
+             reloads: VecDeque::new(),
++            reload_kept: BTreeSet::new(),
+             report: None,
+             notice: None,
+             notice_reveal: None,
+             drag: None,
+             drop_target: None,
+             scroll_to: None,
+             busy: false,
+             external: Vec::new(),
+             dismissed: BTreeSet::new(),
+             find: None,
+@@ -568,24 +571,23 @@ impl FileTree {
+                 previous,
+                 RootMemory {
+                     expanded: std::mem::take(&mut self.expanded),
+                     selection: std::mem::take(&mut self.selection),
+                     anchor: self.anchor.take(),
+                     focus: self.focus.take(),
+                 },
+             );
+         }
+         self.root = root;
+-        self.reloads.clear();
+-        if matches!(self.modal, Some(Modal::DiscardReload)) {
+-            self.modal = None;
+-        }
++        // Pending reload questions belong to their designs, not to the folder now browsed: a
++        // project switch must not discard them.
++
+         self.root_started = self.root.as_ref().map(|_| std::time::Instant::now());
+         self.root_ms = None;
+         self.dirs.clear();
+         self.expanded.clear();
+         self.selection.clear();
+         self.anchor = None;
+         self.focus = None;
+         self.focused = false;
+         self.context = None;
+         self.editing = None;
+@@ -1763,54 +1765,76 @@ pub(crate) fn reload_removed(app: &mut SolveApp, path: &str, dirty: bool) {
+ }
+ 
+ fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
+     if app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path)) {
+         return;
+     }
+     app.file_tree.reloads.push_back(ReloadRequest { path: path.to_string(), missing });
+     show_next_reload(app);
+ }
+ 
++/// Whether this design already waits for its reload question.
++pub(crate) fn reload_queued(app: &SolveApp, path: &str) -> bool {
++    app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path))
++}
++
++/// Whether the person explicitly kept this design's edits instead of reloading.
++pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
++    app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
++}
++
++fn mark_reload_kept(app: &mut SolveApp, path: &str) {
++    if !reload_kept(app, path) {
++        app.file_tree.reload_kept.insert(path.to_string());
++    }
++}
++
+ fn show_next_reload(app: &mut SolveApp) {
+     if app.file_tree.modal.is_none() && !app.file_tree.reloads.is_empty() {
+         app.file_tree.modal = Some(Modal::DiscardReload);
+     }
+ }
+ 
+ /// Answer the shown reload question: discard reloads (or closes a removed design) and moves to
+ /// the next queued design; keeping leaves it as it is and moves on.
+ pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
+     let Some(request) = app.file_tree.reloads.pop_front() else { return };
+     app.file_tree.modal = None;
+     let open = crate::documents::open_sessions(app).iter().any(|session| {
+         session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
+     });
+     if discard && open {
++        app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, &request.path));
+         reload_now(app, &request.path);
++    } else if open {
++        // An explicit keep: the pending-reload guard ends here, with the person's decision.
++        mark_reload_kept(app, &request.path);
+     }
+     show_next_reload(app);
+ }
+ 
+ /// A tab closed: its queued reload must not reopen it, and its question must go.
+ pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
+     app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
++    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
+     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
+         app.file_tree.modal = None;
+     }
+ }
+ 
+ /// The designs waiting for the reload question, for host tests.
+ #[cfg(feature = "test-support")]
+ pub(crate) fn reload_queue(app: &SolveApp) -> Vec<ReloadRequest> {
+     app.file_tree.reloads.iter().cloned().collect()
+ }
+ 
+ pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
++    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
+     if let Some(index) = crate::documents::index_at(app, path) {
+         crate::documents::close(app, index, true);
+     }
+     app.file_tree.dismiss_path(path);
+     app.file_tree.external.retain(|e| e.path != path);
+     if Path::new(path).exists() {
+         crate::file_load::begin(app, path, false);
+     }
+ }
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index bd76ef5..fc61c53 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -182,23 +182,24 @@ pub struct State {
+     pub goal: Option<String>,
+     pub goal_record: Vec<Event>,
+     /// Every line of the project's record, as last read: who finished each ticket, who opened
+     /// each round.
+     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+     events: Vec<Event>,
+     /// Why the tickets could not be read or a button's step was refused.
+     pub error: Option<String>,
+     /// Why the last version-history setup attempt failed, kept beside the setup banner.
+     work_items_setup_error: Option<intcad_project::work_items::PageError>,
+-    /// Files a checked-out delivery or undo installed; the open session reloads on the next tick.
++    /// Files a checked-out delivery or undo installed, keyed by the checkout that admitted the
++    /// write. An unseen checkout keeps its entry until its design reload is complete.
+     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+-    reload_paths: Option<Vec<String>>,
++    pending_reloads: BTreeMap<PathBuf, PendingReload>,
+     /// A refusal the page says in the person's words (`{kind, …}`), alongside the store's `error`.
+     pub refusal: Option<serde_json::Value>,
+     /// The project folder the tickets were read from.
+     root: Option<PathBuf>,
+     /// The design file that folder was found from.
+     path: Option<String>,
+     /// The store's write count when the tickets were read.
+     seen: Option<u64>,
+     /// The view's latest requests and how each went: the host's count of requests, the page's own
+     /// number for it, and whether the step was taken (a refusal's reason is `error`). Several, as
+@@ -471,20 +472,21 @@ pub fn goal_busy(app: &SolveApp) -> bool {
+ /// Whether an owner-admitted publication worker is running, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn goal_publishing(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.publishing()
+ }
+ 
+ /// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn poll_record_background(app: &mut SolveApp) {
+     work_items_record::poll_background(app);
++    settle_pending_reloads(app);
+ }
+ 
+ /// Whether the page's Recover action is running on a worker, for the host and tests.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
+     app.tickets.work_items_record.recovering.is_some()
+ }
+ 
+ /// The checkout a recovery or lock-recovery worker owns, if one is running.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -495,57 +497,112 @@ pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::Path
+ /// The checkout of a running publication or recovery worker.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_running_owner(app: &SolveApp) -> Option<std::path::PathBuf> {
+     if let Some(root) = work_items_recovery_root(app) {
+         Some(root)
+     } else {
+         app.tickets.work_items_goal.publishing_root()
+     }
+ }
+ 
++/// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
++#[cfg(not(target_arch = "wasm32"))]
++fn canonical_root(root: &std::path::Path) -> PathBuf {
++    std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
++}
++
++/// Whether two roots name the same checkout, tolerating a resolved or unresolved spelling.
++#[cfg(not(target_arch = "wasm32"))]
++fn roots_match(a: &std::path::Path, b: &std::path::Path) -> bool {
++    intcad_project::path::relative_within(a, b).is_some()
++        || intcad_project::path::relative_within(b, a).is_some()
++}
++
++/// A checkout's installed files and the session identities that must reload before a save may
++/// trust those designs again.
++#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
++pub(crate) struct PendingReload {
++    pub(crate) paths: Vec<String>,
++    /// Path to the open session's uid when the write was admitted.
++    pub(crate) sessions: BTreeMap<String, u64>,
++}
++
++impl State {
++    /// Queue a checkout's installed files for a reload, coalescing with an earlier delivery.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn queue_reload_paths(
++        &mut self, root: &std::path::Path, paths: Vec<String>, sessions: BTreeMap<String, u64>,
++    ) {
++        let root = canonical_root(root);
++        let entry = self.pending_reloads.entry(root).or_insert_with(|| PendingReload {
++            paths: Vec::new(),
++            sessions,
++        });
++        for path in paths {
++            if !entry.paths.contains(&path) {
++                entry.paths.push(path);
++            }
++        }
++    }
++}
++
++/// Queue installed design paths for the checkout that admitted the write, remembering which
++/// open sessions predate the install.
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, paths: Vec<String>) {
++    if paths.is_empty() {
++        return;
++    }
++    let sessions = crate::documents::open_sessions(app).into_iter().filter_map(|session| {
++        let path = session.path.clone()?;
++        intcad_project::path::relative_within(std::path::Path::new(&path), root)
++            .map(|_| (path, session.uid))
++    }).collect();
++    app.tickets.queue_reload_paths(root, paths, sessions);
++}
++
+ /// Whether a save would write a design that a publication, recovery or its queued reload owns.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
+     let target = if command == "file.save_as" {
+         params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+     } else {
+         app.session.path.as_deref().map(std::path::PathBuf::from)
+     };
+-    if let Some(root) = work_items_running_owner(app) {
+-        return match &target {
++    // The two conditions are independent: another checkout's writer must not mask a reload that
++    // still owns this save's destination.
++    if let Some(root) = work_items_running_owner(app)
++        && match &target {
+             Some(path) => intcad_project::path::relative_within(path, &root).is_some(),
+             // An unsaved design in this project would be written into the same checkout.
+-            None => app.tickets.root.as_ref().is_some_and(|project| {
+-                intcad_project::path::relative_within(project, &root).is_some()
+-                    || intcad_project::path::relative_within(&root, project).is_some()
+-            }),
+-        };
++            None => app.tickets.root.as_ref().is_some_and(|project| roots_match(project, &root)),
++        }
++    {
++        return true;
+     }
+-    // A reconciled publication has installed bytes but the design is still the stale model until
+-    // its queued reload runs. A save must not write that model back over the published bytes.
+     pending_reload_owns(app, target.as_deref())
+ }
+ 
+ /// Whether a queued design reload covers the project this save would write.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+-    let Some(paths) = app.tickets.reload_paths.as_ref() else { return false };
++    if app.tickets.pending_reloads.is_empty() {
++        return false;
++    }
+     let project = |path: &std::path::Path| {
+         intcad_project::project::Project::locate(path)
+             .or_else(|| path.parent().map(std::path::Path::to_path_buf))
+     };
+     let target_project = target.and_then(project).or_else(|| app.tickets.root.clone());
+     let Some(target_project) = target_project else { return false };
+-    paths.iter().filter_map(|path| project(std::path::Path::new(path))).any(|root| {
+-        intcad_project::path::relative_within(&target_project, &root).is_some()
+-            || intcad_project::path::relative_within(&root, &target_project).is_some()
+-    })
++    let target_project = canonical_root(&target_project);
++    app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
+ }
+ 
+ /// Whether a direct UI model edit would change a design that a running publication or recovery
+ /// owns. Background navigation and discard actions are never blocked by this.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+     let Some(root) = work_items_running_owner(app) else { return false };
+     app.session.path.as_deref().is_some_and(|path| {
+         intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+     })
+@@ -565,20 +622,56 @@ pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
+ pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
+     work_items_record::test_gate()
+ }
+ 
+ /// Start the page's recovery worker directly, for a host test of final admission.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_start_recovery_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+     work_items_record::test_start_recovery(app, ctx)
+ }
+ 
++/// Start the page's lock-recovery worker directly.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_start_lock_worker(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
++    work_items_record::test_start_lock(app, ctx)
++}
++
++/// Make the next recovery worker return these outcomes for its checkout.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_set_recovery_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
++    work_items_record::test_set_recovery_outcomes(root, outcomes);
++}
++
++/// Make the next lock-recovery worker return these outcomes for its checkout.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_set_lock_worker_outcomes(root: &std::path::Path, outcomes: Vec<intcad_project::work_items::Recovery>) {
++    work_items_record::test_set_lock_outcomes(root, outcomes);
++}
++
++/// Set the saved-changes banner's error for a host test.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_set_record_error(app: &mut SolveApp, error: intcad_project::work_items::PageError) {
++    app.tickets.work_items_record.error = Some(error);
++}
++
++/// Make the running Inspect job look older than its deadline, for a host test.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_age_inspect_worker(app: &mut SolveApp) {
++    work_items_record::test_age_inspect(app);
++}
++
++/// The checkouts with a reconciled publication whose design reload is still pending.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_pending_reload_roots(app: &SolveApp) -> Vec<std::path::PathBuf> {
++    app.tickets.pending_reloads.keys().cloned().collect()
++}
++
+ /// Make the next recovery worker stop with an error, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_fail_next_recovery_worker() {
+     work_items_record::test_fail_next();
+ }
+ 
+ /// Stall the next Inspect worker before it runs, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_stall_next_inspect_worker() -> std::sync::mpsc::Sender<()> {
+     work_items_record::test_inspect_gate()
+@@ -641,21 +734,21 @@ pub fn test_force_next_goal_publication_uncertain(root: &std::path::Path) {
+ /// Make the next admitted publication worker stop without a result, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_panic_next_publication_worker(root: &std::path::Path) {
+     let root = root.to_owned();
+     goal::test_panic_next_publication(&root);
+ }
+ 
+ /// Whether a reconciled publication is waiting for its queued design reload.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_reload_pending(app: &SolveApp) -> bool {
+-    app.tickets.reload_paths.is_some()
++    !app.tickets.pending_reloads.is_empty()
+ }
+ 
+ /// Run the file tree's direct dirty-design copy route, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_file_tree_save_copies(app: &mut SolveApp, paths: &[std::path::PathBuf]) -> Result<usize, String> {
+     crate::file_tree::save_copies(app, paths)
+ }
+ 
+ /// Stall the next Tickets goal or publication worker before it runs, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+@@ -1712,58 +1805,108 @@ pub(crate) fn session_update_blocker_error(
+         let Some(relative) = intcad_project::path::relative_within(std::path::Path::new(path), root) else { continue };
+         if session.is_dirty() {
+             let path = relative.display().to_string();
+             let detail = trf("ui.work_items_session_dirty", &[("path", &format!("\u{2068}{path}\u{2069}"))]);
+             return Some(PageError::refused_file(RefusalReason::SaveOrDiscardChanges, &path, detail));
+         }
+     }
+     None
+ }
+ 
+-/// Reload open designs whose files a checked-out delivery installed. A design that the
+-/// delivery removed is closed; a renamed design keeps its new file for the Files panel.
++/// Reload open designs whose files a checked-out delivery installed, for the checkout that
++/// admitted the write. A design that the delivery removed is closed; a dirty design asks first.
+ #[cfg(not(target_arch = "wasm32"))]
+-fn reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+-    if paths.is_empty() {
+-        return;
+-    }
+-    let Some(root) = root(app) else { return };
++fn reload_after_delivery_for_root(app: &mut SolveApp, root: &std::path::Path, _paths: &[String]) {
+     let edit_pending = edit_in_flight(app);
+     let editing = app.session.path.clone();
+     let open: Vec<(String, bool)> = crate::documents::open_sessions(app)
+         .into_iter()
+         .filter_map(|session| session.path.clone().map(|path| {
+             let pending_edit = edit_pending && editing.as_deref()
+                 .is_some_and(|editing| crate::documents::same_path(editing, &path));
+             (path, session.is_dirty() || pending_edit)
+         }))
+         .collect();
+     for (path, dirty) in open {
+-        if intcad_project::path::relative_within(std::path::Path::new(&path), &root).is_none() {
++        if intcad_project::path::relative_within(std::path::Path::new(&path), root).is_none() {
++            continue;
++        }
++        if crate::file_tree::reload_kept(app, &path)
++            || crate::file_tree::reload_queued(app, &path)
++            || app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, &path))
++        {
+             continue;
+         }
+-        // A checked-out publication can change a design another tab references, not only the
+-        // design whose own path is in `paths`; reload every open design in that checkout.
+         if std::path::Path::new(&path).is_file() {
+             crate::file_tree::reload(app, &path, dirty);
+         } else if dirty {
+             crate::file_tree::reload_removed(app, &path, true);
+         } else {
+             crate::documents::close_paths(app, std::slice::from_ref(&path));
+         }
+     }
+ }
+ 
+-/// Queue the same guarded reload for the host tests.
++/// Whether every open design in `root` already reflects the installed bytes, or its person
++/// explicitly kept their edits. A reload prompt, a load in flight or a differing file keeps it.
++#[cfg(not(target_arch = "wasm32"))]
++fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &PendingReload) -> bool {
++    if app.file_load.busy_paths().any(|busy| {
++        intcad_project::path::relative_within(std::path::Path::new(busy), root).is_some()
++    }) {
++        return false;
++    }
++    crate::documents::open_sessions(app).into_iter().all(|session| {
++        let Some(path) = session.path.as_deref() else { return true };
++        if intcad_project::path::relative_within(std::path::Path::new(path), root).is_none() {
++            return true;
++        }
++        if crate::file_tree::reload_kept(app, path) {
++            return true;
++        }
++        let Some(admitted_uid) = entry.sessions.get(path) else {
++            // Opened after the install, so its bytes already came from the installed file.
++            return true;
++        };
++        if session.uid == *admitted_uid {
++            // The model that existed when the install was admitted has not reloaded yet.
++            return false;
++        }
++        std::path::Path::new(path).is_file()
++            && !crate::file_tree::reload_queued(app, path)
++            && !app.file_load.busy_paths().any(|busy| crate::documents::same_path(busy, path))
++    })
++}
++
++/// Drop pending reloads that no longer guard a stale open design. A checkout with no open design
++/// needs no reload, and a kept dirty design was a person's explicit decision.
++#[cfg(not(target_arch = "wasm32"))]
++fn settle_pending_reloads(app: &mut SolveApp) {
++    let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
++        .map(|(root, entry)| (root.clone(), PendingReload {
++            paths: entry.paths.clone(), sessions: entry.sessions.clone(),
++        }))
++        .collect();
++    for (root, entry) in roots {
++        if reload_settled_for_root(app, &root, &entry) {
++            app.tickets.pending_reloads.remove(&root);
++        }
++    }
++}
++
++/// Queue the same guarded reload for the host tests (for the active checkout).
+ #[cfg(feature = "test-support")]
+ pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+-    reload_after_delivery(app, paths);
++    if let Some(root) = root(app) {
++        queue_reload_paths(app, &root, paths.to_vec());
++        reload_after_delivery_for_root(app, &root, paths);
++    }
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub fn test_reload_queue(app: &SolveApp) -> Vec<(String, bool)> {
+     crate::file_tree::reload_queue(app).into_iter().map(|request| (request.path, request.missing)).collect()
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub fn test_answer_reload(app: &mut SolveApp, discard: bool) {
+     crate::file_tree::answer_reload(app, discard);
+@@ -1834,32 +1977,38 @@ pub fn test_age_recovery_wait(app: &mut SolveApp) {
+ 
+ #[cfg(feature = "test-support")]
+ pub fn test_recovery_page(app: &SolveApp) -> serde_json::Value {
+     work_items_record::page(app)
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub fn test_apply_recovery(app: &mut SolveApp, outcomes: Vec<intcad_project::work_items::Recovery>) {
+     let (notice, paths) = work_items_record::apply_recovery(&mut app.tickets.work_items_record, outcomes);
+     app.tickets.work_items_record.recovered = notice;
+-    if !paths.is_empty() {
+-        app.tickets.reload_paths = Some(paths);
++    if !paths.is_empty()
++        && let Some(root) = root(app)
++    {
++        queue_reload_paths(app, &root, paths);
+     }
+ }
+ 
+ /// Each frame: the tickets read again when the store was written, and the pictures of the 3D view
+ /// the agent asked for taken.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn tick(app: &mut SolveApp) {
+-    if let Some(paths) = app.tickets.reload_paths.take() {
+-        reload_after_delivery(app, &paths);
++    if let Some(root) = root(app) {
++        let key = canonical_root(&root);
++        if let Some(paths) = app.tickets.pending_reloads.get(&key).map(|entry| entry.paths.clone()) {
++            reload_after_delivery_for_root(app, &key, &paths);
++        }
+     }
++    settle_pending_reloads(app);
+     observe_work_items(app);
+     if app.tickets.work_items.snapshot().is_some() {
+         return; // Do not run legacy automation for the read-only Work Items view.
+     }
+     let Some(root) = root(app) else { return };
+     refresh(app);
+     // Moves are looked for only when the store was read again.
+     if app.tickets.followed != Some(app.tickets.reads) {
+         app.tickets.followed = Some(app.tickets.reads);
+         follow_moves(app, &root);
+@@ -2419,21 +2568,23 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+                 }
+             }
+             if !opening && result.is_err() {
+                 // A failed publication may already have written its journal; rescan so the
+                 // recovery banner appears without a manual Refresh.
+                 work_items_record::changed(app);
+             }
+             if result.is_ok() && !opening
+                 && let Some(paths) = app.tickets.work_items.delivered_paths_in_window(context, id)
+             {
+-                app.tickets.reload_paths = Some(paths);
++                if let Some(root) = root(app) {
++                    queue_reload_paths(app, &root, paths);
++                }
+                 work_items_record::changed(app);
+             }
+             result
+         }
+         "ticket_work_items_third_open" | "ticket_work_items_third_import" | "ticket_work_items_third_cancel" => {
+             let field = |key| action.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+             let context = field("context");
+             let id = field("comparison");
+             let result = if kind == "ticket_work_items_third_open" {
+                 let stage = action.get("stage").and_then(serde_json::Value::as_u64)
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 48c3198..549b5f0 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -513,56 +513,63 @@ fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
+     let completion = worker.result.try_recv().ok()
+         .or_else(|| worker.unavailable.take())
+         .expect("an admitted publication always has an unavailable result");
+     apply_publication(app, worker.request, completion);
+ }
+ 
+ /// The owner takes one admitted publication result. `request` is the page's corroborating
+ /// request; reconciliation does not depend on the view still showing it.
+ fn apply_publication(app: &mut SolveApp, request: Request, completion: Completion) {
+     let state = &mut app.tickets;
++    let mut reload = None;
+     let outcome = match completion {
+         Completion::Publish(result) => {
+             let root = result.root().to_owned();
+             let publication = state.work_items.complete_goal_publication(result);
+             record_goal_publication(state, &request.item, &publication, &root);
+             Outcome::Publication { publication }
+         }
+         Completion::DeliveryPublish(result) => {
+             let root = result.root().to_owned();
+             let result = state.work_items.complete_delivery_change_publication(result);
++            if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
++                && !paths.is_empty()
++            {
++                reload = Some((root.clone(), paths.clone()));
++            }
+             record_delivery_publication(state, &result, &root);
+             Outcome::DeliveryResult { result }
+         }
+         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
+         | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
+     };
+     if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+         state.work_items_goal.reply = Some(Reply { request, outcome });
+     }
++    if let Some((root, paths)) = reload {
++        crate::tickets::queue_reload_paths(app, &root, paths);
++    }
+     // A revoked page reply loses only its text; the hold and reload above remain recorded.
+     super::work_items_record::changed(app);
+ }
+ 
+ fn record_goal_publication(state: &mut super::State, item: &str, publication: &GoalPublication, root: &std::path::Path) {
+     if let GoalPublication::Uncertain { receipt, error } = publication {
+         state.work_items_goal.uncertain.insert((root.to_owned(), item.to_owned()), Uncertain {
+             receipt: receipt.clone(), error: error.clone(),
+         });
+     }
+ }
+ 
+ fn record_delivery_publication(state: &mut super::State, result: &DeliveryChangeOutcome, root: &std::path::Path) {
+     match result {
+-        DeliveryChangeOutcome::Recorded { paths, .. } if !paths.is_empty() => {
+-            state.reload_paths = Some(paths.clone());
+-        }
++        DeliveryChangeOutcome::Recorded { .. } => {}
+         DeliveryChangeOutcome::Uncertain { target, .. }
+         | DeliveryChangeOutcome::RecordedNeedsRecovery { target, .. } => {
+             state.work_items_goal.delivery_holds.insert((root.to_owned(), target.clone()), result.clone());
+         }
+         _ => {}
+     }
+ }
+ 
+ fn spawn(
+     state: &mut super::State, request: Request, ctx: &egui::Context,
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index ef48066..b2064e1 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -1,28 +1,29 @@
+ //! Saved changes that are not recorded yet, and the Work Items record status (#93).
+ //!
+ //! On a project open or an explicit panel refresh this calls `recover` for an interrupted
+ //! journal, then lists the tracked saved modifications `record_current` can adopt. A new design
+ //! file never committed is not listed: it records only through the save path. The banner is
+ //! read-only until the person clicks **Record now**; the record worker re-reads the list right
+ //! before recording, so no path is accepted from the page or from an older refresh.
+ 
++use std::collections::BTreeMap;
+ use std::path::PathBuf;
+ 
+ use serde::Serialize;
+ use serde_json::{Value, json};
+ 
+ use intcad_project::work_items::{RefusalReason,
+     DiscardConfirmation, DiscardOutcome, Git, Lock, PageError, Presence, Recovery, RecoveryArchive,
+     RestoreConflict, RestoreOutcome, Situation, WorkItems, discard_publication_archive,
+     keep_recovery_archive, recovery_archives, restore_recovery_archive, snapshot_saved,
+-    unrecorded_changes,
++    try_unrecorded_changes,
+ };
+ 
+ use crate::SolveApp;
+ 
+ /// One file in **Inspect**: its committed blob and the blob of the bytes in the checkout now.
+ #[derive(Clone, Debug, Serialize)]
+ pub struct InspectEntry {
+     pub path: String,
+     pub base: Option<String>,
+     pub current: Option<String>,
+@@ -58,44 +59,76 @@ pub struct RecoveryRun {
+ }
+ 
+ struct RecoveryReply {
+     root: PathBuf,
+     result: Result<Vec<Recovery>, PageError>,
+ }
+ 
+ /// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
+ pub struct InspectRun {
+     root: PathBuf,
++    started: std::time::Instant,
++    ctx: egui::Context,
+     result: std::sync::mpsc::Receiver<InspectReply>,
+ }
+ 
+ struct InspectReply {
+     root: PathBuf,
+     paths: Vec<String>,
+     result: Result<Vec<InspectEntry>, PageError>,
+ }
+ 
+ /// The lock Recover action proving and retiring a writer marker on a worker.
+ pub struct LockRun {
+     root: PathBuf,
+     result: std::sync::mpsc::Receiver<LockReply>,
+ }
+ 
+ struct LockReply {
+     root: PathBuf,
+-    result: Result<(), PageError>,
++    result: Result<Vec<Recovery>, PageError>,
+ }
+ 
+ #[cfg(feature = "test-support")]
+ static TEST_RECOVERY_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+     std::sync::Mutex::new(Vec::new());
+ 
++/// Host tests: outcomes a recovery worker returns for a checkout instead of reading a journal.
++#[cfg(feature = "test-support")]
++static TEST_RECOVERY_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
++    std::sync::Mutex::new(std::collections::BTreeMap::new());
++
++#[cfg(feature = "test-support")]
++pub(super) fn test_set_recovery_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
++    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").insert(root.to_owned(), outcomes);
++}
++
++#[cfg(feature = "test-support")]
++fn take_test_recovery_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
++    TEST_RECOVERY_OUTCOMES.lock().expect("test recovery outcomes").remove(root)
++}
++
++/// Host tests: outcomes a lock-recovery worker returns for a checkout.
++#[cfg(feature = "test-support")]
++static TEST_LOCK_OUTCOMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<Recovery>>> =
++    std::sync::Mutex::new(std::collections::BTreeMap::new());
++
++#[cfg(feature = "test-support")]
++pub(super) fn test_set_lock_outcomes(root: &std::path::Path, outcomes: Vec<Recovery>) {
++    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").insert(root.to_owned(), outcomes);
++}
++
++#[cfg(feature = "test-support")]
++fn take_test_lock_outcomes(root: &std::path::Path) -> Option<Vec<Recovery>> {
++    TEST_LOCK_OUTCOMES.lock().expect("test lock outcomes").remove(root)
++}
++
+ #[cfg(feature = "test-support")]
+ static TEST_INSPECT_GATES: std::sync::Mutex<Vec<std::sync::mpsc::Receiver<()>>> =
+     std::sync::Mutex::new(Vec::new());
+ 
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_inspect_gate() -> std::sync::mpsc::Sender<()> {
+     let (send, receive) = std::sync::mpsc::channel();
+     TEST_INSPECT_GATES.lock().expect("test inspect gates").push(receive);
+     send
+ }
+@@ -139,20 +172,22 @@ pub struct State {
+     /// Directories `recover` preserved because neither the old nor the new state could be proven.
+     pub manual: Vec<String>,
+     /// Adoption archives a person can restore or keep from the banner.
+     pub archives: Vec<RecoveryArchive>,
+     /// A differing current file waiting for the person's explicit replacement confirmation.
+     pub restore_confirm: Option<Vec<RestoreConflict>>,
+     /// An unfinished delivery waiting for the person's explicit discard confirmation.
+     pub discard_confirm: Option<DiscardConfirmation>,
+     pub inspect: Option<Vec<InspectEntry>>,
+     pub error: Option<PageError>,
++    /// Late worker errors kept with the checkout that admitted the work, never shown on another.
++    pub(crate) owner_errors: BTreeMap<PathBuf, PageError>,
+     /// A live or interrupted writer lock the page must show with its **Recover** action.
+     pub lock: Option<LockNotice>,
+     /// A checked-out publication this scan finished or restored.
+     pub recovered: Option<RecoveryNotice>,
+     /// When a scan first found a save or load still writing.
+     pub(crate) deferred_since: Option<std::time::Instant>,
+     /// The root the wait belongs to; a project change resets it.
+     pub(crate) deferred_root: Option<PathBuf>,
+     /// The page's visible wait, or `None` when no scan is deferred.
+     pub wait: Option<RecoveryWait>,
+@@ -197,20 +232,32 @@ pub fn tick(app: &mut SolveApp) {
+         let state = &mut app.tickets.work_items_record;
+         if state.deferred_root.as_deref() != Some(root.as_path()) {
+             state.deferred_since = None;
+             state.deferred_root = Some(root.clone());
+         }
+         // A normal save on the already-scanned checkout must not show a wait at all.
+         if state.scanned.as_deref() == Some(key.as_str()) && !state.force_recovery {
+             state.wait = None;
+             return;
+         }
++        // A banner scan must not run beside an Inspect or recovery worker that is replacing or
++        // reading the same files. Its completion clears `scanned` and the next frame reads again.
++        let same_root = |worker_root: &std::path::Path| {
++            intcad_project::path::relative_within(worker_root, root.as_path()).is_some()
++                || intcad_project::path::relative_within(root.as_path(), worker_root).is_some()
++        };
++        if state.recovering.as_ref().is_some_and(|run| same_root(&run.root))
++            || state.inspecting.as_ref().is_some_and(|run| same_root(&run.root))
++            || state.locking.as_ref().is_some_and(|run| same_root(&run.root))
++        {
++            return;
++        }
+     }
+     // A save, record job or file load in this checkout may still write the files recovery would
+     // replace. Defer the due scan; the next frame retries once the writer settles.
+     let blocked = crate::save_job::save_in_progress_within(app, &root)
+         // RecordState is one job per window and runs for the active project; its busy flag is
+         // deliberately conservative for the current root.
+         || app.save_record.busy()
+         || app.file_load.busy_paths().any(|path| {
+             intcad_project::path::relative_within(std::path::Path::new(path), &root).is_some()
+         });
+@@ -311,23 +358,30 @@ pub fn tick(app: &mut SolveApp) {
+     if state.restore_confirm.as_ref().is_some_and(|files| {
+         files.iter().any(|file| !state.archives.iter().any(|archive| archive.action == file.action))
+     }) {
+         state.restore_confirm = None;
+     }
+     if state.discard_confirm.as_ref().is_some_and(|confirm| {
+         !state.archives.iter().any(|archive| archive.action == confirm.action)
+     }) {
+         state.discard_confirm = None;
+     }
+-    state.paths = unrecorded_changes(git);
++    state.paths = match try_unrecorded_changes(git) {
++        Ok(paths) => paths,
++        Err(error) => {
++            // A failed status or HEAD read is a typed read failure, never an empty banner.
++            state.error.get_or_insert_with(|| PageError::of_git_read(&error));
++            Vec::new()
++        }
++    };
+     if !reload_paths.is_empty() {
+-        app.tickets.reload_paths = Some(reload_paths);
++        crate::tickets::queue_reload_paths(app, &root, reload_paths);
+     }
+ }
+ 
+ /// Whether an unfinished action journal waits for recovery. Reading it must not create the
+ /// private state directories (a plain project open stays read-only).
+ fn journal_exists(git: &Git) -> bool {
+     let directory = git.git_dir().join("intcad-work-items").join("journal");
+     match std::fs::read_dir(directory) {
+         Ok(entries) => entries.filter_map(Result::ok).any(|entry| {
+             entry.path().extension().is_some_and(|extension| extension == "json")
+@@ -353,33 +407,48 @@ pub(crate) fn apply_recovery(state: &mut State, outcomes: Vec<Recovery>) -> (Opt
+             Recovery::PublicationRestored { paths, .. } => {
+                 notice.undone = true;
+                 reload_paths.extend(paths);
+             }
+             _ => {}
+         }
+     }
+     ((notice.completed || notice.undone).then_some(notice), reload_paths)
+ }
+ 
++/// The installed design paths in recovery outcomes, so a late recovery for another checkout can
++/// still queue its reload without touching the current banner.
++pub(crate) fn recovery_reload_paths(outcomes: &[Recovery]) -> Vec<String> {
++    let mut paths = Vec::new();
++    for outcome in outcomes {
++        match outcome {
++            Recovery::PublicationCompleted { paths: installed, .. }
++            | Recovery::PublicationRestored { paths: installed, .. } => paths.extend(installed.clone()),
++            _ => {}
++        }
++    }
++    paths
++}
++
+ fn clear(state: &mut State) {
+     state.scanned = None;
+     state.recovered = None;
+     state.deferred_since = None;
+     state.wait = None;
+     state.force_recovery = false;
+     state.paths.clear();
+     state.manual.clear();
+     state.archives.clear();
+     state.restore_confirm = None;
+     state.discard_confirm = None;
+     state.inspect = None;
+     state.error = None;
++    state.owner_errors.clear();
+     state.lock = None;
+ }
+ 
+ /// Directories under the private recovery area. `recover` moves only ambiguous journals there,
+ /// so each is shown read-only with neither Record now nor Retry.
+ fn recovery_directories(git: &Git) -> Vec<String> {
+     let directory = git.git_dir().join("intcad-work-items").join("recovery");
+     let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
+     let mut found: Vec<String> = entries
+         .filter_map(Result::ok)
+@@ -387,25 +456,28 @@ fn recovery_directories(git: &Git) -> Vec<String> {
+         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+         .map(|entry| entry.path().display().to_string())
+         .collect();
+     found.sort();
+     found
+ }
+ 
+ /// The banner and the last record status, as `TicketsState` in host.ts reads them.
+ pub fn page(app: &SolveApp) -> Value {
+     let state = &app.tickets.work_items_record;
++    let active_error = state.error.clone().or_else(|| {
++        app.tickets.root.as_ref().and_then(|root| state.owner_errors.get(root).cloned())
++    });
+     json!({
+         "paths": state.paths,
+         "manual": state.manual,
+         "inspect": state.inspect,
+-        "error": state.error,
++        "error": active_error,
+         "lock": state.lock,
+         "recovered": state.recovered,
+         "recoveryWait": state.wait,
+         "recoveryRunning": state.recovering.is_some() || state.inspecting.is_some() || state.locking.is_some(),
+         "recoveryArchives": state.archives,
+         "restoreConfirm": state.restore_confirm,
+         "discardConfirm": state.discard_confirm,
+     })
+ }
+ 
+@@ -581,23 +653,32 @@ fn recovery_now(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), intcad_pr
+         let root = root.clone();
+         move || {
+             #[cfg(feature = "test-support")]
+             if let Some(gate) = gate { let _ = gate.recv(); }
+             #[cfg(feature = "test-support")]
+             if take_test_failure() {
+                 let _ = send.send(RecoveryReply { root, result: Err(PageError::incomplete("the recovery worker stopped")) });
+                 repaint.request_repaint();
+                 return;
+             }
+-            let result = Git::open(&root)
+-                .map_err(|error| PageError::of_git(&error))
+-                .and_then(|git| intcad_project::work_items::recover(&git).map_err(|error| PageError::of_action(&error)));
++            #[cfg(feature = "test-support")]
++            let injected = take_test_recovery_outcomes(&root);
++            #[cfg(not(feature = "test-support"))]
++            let injected: Option<Vec<Recovery>> = None;
++            let result = if let Some(outcomes) = injected {
++                Ok(outcomes)
++            } else {
++                WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
++                    .map_err(|error| PageError::of_store(&error))
++                    .and_then(|store| intcad_project::work_items::recover(store.git())
++                        .map_err(|error| PageError::of_action(&error)))
++            };
+             let _ = send.send(RecoveryReply { root, result });
+             repaint.request_repaint();
+         }
+     });
+     match spawned {
+         Ok(_) => {
+             app.tickets.work_items_record.recovering = Some(RecoveryRun { root, result });
+             app.tickets.work_items_record.error = None;
+             changed(app);
+             Ok(())
+@@ -618,48 +699,72 @@ pub(crate) fn poll_recovery(app: &mut SolveApp) {
+             root: run.root.clone(),
+             result: Err(PageError::incomplete("the recovery worker stopped")),
+         },
+     };
+     app.tickets.work_items_record.recovering = None;
+     let current = crate::tickets::root(app);
+     match reply.result {
+         Ok(outcomes) => {
+             // Proven success: only this checkout's holds may be released.
+             app.tickets.work_items.clear_recovery_holds(&reply.root);
++            // Installed paths belong to the checkout that admitted the recovery, even when the
++            // page has moved to another project.
++            let reload_paths = recovery_reload_paths(&outcomes);
++            if !reload_paths.is_empty() {
++                crate::tickets::queue_reload_paths(app, &reply.root, reload_paths);
++            }
+             if current.as_deref() != Some(reply.root.as_path()) {
+-                changed(app);
++                // Do not reread or rewrite the current project's banner for another checkout.
+                 return;
+             }
+             let state = &mut app.tickets.work_items_record;
+             state.error = None;
+-            let (notice, reload_paths) = apply_recovery(state, outcomes);
++            let (notice, _) = apply_recovery(state, outcomes);
+             state.recovered = notice;
+-            if !reload_paths.is_empty() {
+-                app.tickets.reload_paths = Some(reload_paths);
+-            }
+             changed(app);
+         }
+         Err(error) => {
+-            // A failed or stopped recovery proves nothing: keep every hold and say the result is
+-            // uncertain, even if the page has moved to another checkout. Do not invalidate the
+-            // banner scan, or the next frame would erase this notice.
+-            app.tickets.work_items_record.error = Some(error);
++            // A failed or stopped recovery proves nothing: keep every hold. A late error belongs
++            // to its checkout, never to the project now on screen. Keep the failure visible
++            // instead of letting the next scan erase it.
++            if current.as_deref() == Some(reply.root.as_path()) {
++                let key = scanned_key(app, &reply.root);
++                let state = &mut app.tickets.work_items_record;
++                state.error = Some(error);
++                state.scanned = Some(key);
++            } else {
++                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
++            }
+         }
+     }
+ }
+ 
+ /// Host test: start the page's recovery worker directly, without the page's dispatch invalidation.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub(crate) fn test_start_recovery(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
+     recovery_now(app, ctx).map_err(|error| error.details().to_string())
+ }
+ 
++/// Host test: start the page's lock-recovery worker directly.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub(crate) fn test_start_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), String> {
++    recover_lock(app, ctx).map_err(|error| error.details().to_string())
++}
++
++/// Host test: age the running Inspect job past its deadline.
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub(crate) fn test_age_inspect(app: &mut SolveApp) {
++    if let Some(run) = app.tickets.work_items_record.inspecting.as_mut() {
++        run.started = std::time::Instant::now() - std::time::Duration::from_secs(61);
++    }
++}
++
+ /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
+ fn force_recovery(app: &mut SolveApp) -> Result<(), PageError> {
+     let root = crate::tickets::root(app)
+         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+     let waited = app.tickets.work_items_record.deferred_since
+         .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30));
+     if !waited {
+         return Err(PageError::refused(RefusalReason::WaitForSave, "Recovery has not waited 30 seconds for the save or file load"));
+     }
+     if crate::save_job::save_in_progress_within(app, &root)
+@@ -681,23 +786,32 @@ fn recover_lock(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError
+     let root = crate::tickets::root(app)
+         .ok_or_else(|| PageError::refused(RefusalReason::ProjectUnavailable, "the open design is not in a project"))?;
+     if app.tickets.work_items_record.locking.is_some() {
+         return Err(owner_wait());
+     }
+     let (send, result) = std::sync::mpsc::channel();
+     let repaint = ctx.clone();
+     let spawned = std::thread::Builder::new().name("work-item-lock-recovery".into()).spawn({
+         let root = root.clone();
+         move || {
+-            let result = WorkItems::open(&root)
+-                .map_err(|error| PageError::of_store(&error))
+-                .and_then(|store| store.recover().map(|_| ()).map_err(|error| PageError::of_store(&error)));
++            #[cfg(feature = "test-support")]
++            let injected = take_test_lock_outcomes(&root);
++            #[cfg(not(feature = "test-support"))]
++            let injected: Option<Vec<Recovery>> = None;
++            let result = if let Some(outcomes) = injected {
++                Ok(outcomes)
++            } else {
++                WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
++                    .map_err(|error| PageError::of_store(&error))
++                    .and_then(|store| intcad_project::work_items::recover(store.git())
++                        .map_err(|error| PageError::of_action(&error)))
++            };
+             let _ = send.send(LockReply { root, result });
+             repaint.request_repaint();
+         }
+     });
+     match spawned {
+         Ok(_) => {
+             app.tickets.work_items_record.locking = Some(LockRun { root, result });
+             app.tickets.work_items_record.error = None;
+             Ok(())
+         }
+@@ -711,30 +825,51 @@ fn poll_lock(app: &mut SolveApp) {
+     let Some(run) = app.tickets.work_items_record.locking.as_ref() else { return };
+     let reply = match run.result.try_recv() {
+         Ok(reply) => reply,
+         Err(TryRecvError::Empty) => return,
+         Err(TryRecvError::Disconnected) => LockReply {
+             root: run.root.clone(),
+             result: Err(PageError::incomplete("the lock recovery worker stopped")),
+         },
+     };
+     app.tickets.work_items_record.locking = None;
++    let current = crate::tickets::root(app);
+     match reply.result {
+-        Ok(()) => {
+-            // A retired marker changes the banner; the next frame rereads it.
+-            if crate::tickets::root(app).as_deref() == Some(reply.root.as_path()) {
+-                changed(app);
++        Ok(outcomes) => {
++            if current.as_deref() != Some(reply.root.as_path()) {
++                // A proven recovery for another checkout releases only its holds and keeps its
++                // installed files queued there; the current banner is untouched.
++                app.tickets.work_items.clear_recovery_holds(&reply.root);
++                let paths = recovery_reload_paths(&outcomes);
++                if !paths.is_empty() {
++                    crate::tickets::queue_reload_paths(app, &reply.root, paths);
++                }
++                return;
++            }
++            app.tickets.work_items.clear_recovery_holds(&reply.root);
++            let state = &mut app.tickets.work_items_record;
++            state.error = None;
++            let (notice, paths) = apply_recovery(state, outcomes);
++            state.recovered = notice;
++            if !paths.is_empty() {
++                crate::tickets::queue_reload_paths(app, &reply.root, paths);
+             }
++            changed(app);
+         }
+         Err(error) => {
+-            if crate::tickets::root(app).as_deref() == Some(reply.root.as_path()) {
+-                app.tickets.work_items_record.error = Some(error);
++            if current.as_deref() == Some(reply.root.as_path()) {
++                let key = scanned_key(app, &reply.root);
++                let state = &mut app.tickets.work_items_record;
++                state.error = Some(error);
++                state.scanned = Some(key);
++            } else {
++                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+             }
+         }
+     }
+ }
+ 
+ /// The page's recovery action for a non-retryable record refusal: resolve an unfinished journal,
+ /// reread the banner, then show each path's committed and current blob. No object is written: the
+ /// current bytes are hashed without `-w`. All of it runs on a worker.
+ fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+     let root = crate::tickets::root(app)
+@@ -755,93 +890,135 @@ fn inspect(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+         move || {
+             #[cfg(feature = "test-support")]
+             if let Some(gate) = gate { let _ = gate.recv(); }
+             let reply = inspect_paths(&root, paths);
+             let _ = send.send(reply);
+             repaint.request_repaint();
+         }
+     });
+     match spawned {
+         Ok(_) => {
+-            app.tickets.work_items_record.inspecting = Some(InspectRun { root, result });
++            app.tickets.work_items_record.inspecting = Some(InspectRun {
++                root, started: std::time::Instant::now(), ctx: ctx.clone(), result,
++            });
+             app.tickets.work_items_record.error = None;
+             Ok(())
+         }
+         Err(error) => Err(PageError::unknown(format!("the inspect worker could not start: {error}"))),
+     }
+ }
+ 
+-/// One worker's Inspect read: recover a journal first, then list what is still unrecorded and
+-/// show each path's base and current blob. Every Git command runs off the window thread.
+-fn inspect_paths(root: &std::path::Path, paths: Vec<String>) -> InspectReply {
++/// How long a read-only Inspect may hold the owner before its slot is released with a typed error.
++const INSPECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
++/// The bounded handle for the worker's read-only store opening and Git reads.
++const BACKGROUND_READ_COMMANDS: usize = 2048;
++const BACKGROUND_READ_SECONDS: u64 = 60;
++
++/// One worker's read-only Inspect: list what is still unrecorded and show each path's base and
++/// current blob. An unfinished journal is refused, never resolved by this read-only action.
++fn inspect_paths(root: &std::path::Path, _paths: Vec<String>) -> InspectReply {
+     let work = || -> Result<(Vec<String>, Vec<InspectEntry>), PageError> {
+-        let store = WorkItems::open(root).map_err(|error| PageError::of_store(&error))?;
++        let store = WorkItems::open_bounded(
++            root,
++            std::time::Instant::now() + std::time::Duration::from_secs(BACKGROUND_READ_SECONDS),
++            BACKGROUND_READ_COMMANDS,
++        )
++        .map_err(|error| PageError::of_store(&error))?;
+         let git = store.git();
+-        // Recovery may turn an unfinished journal into "saved changes not recorded"; read the
+-        // path list after it, or Inspect would act on a stale, empty banner.
+         if journal_exists(git) {
+-            store.recover().map_err(|error| PageError::of_store(&error))?;
++            return Err(PageError::refused(
++                RefusalReason::TryAgain,
++                "recover the unfinished saved change before inspecting the saved changes",
++            ));
+         }
+-        let paths = unrecorded_changes(git);
++        let paths = try_unrecorded_changes(git).map_err(|error| PageError::of_git_read(&error))?;
+         if paths.is_empty() {
+             return Ok((paths, Vec::new()));
+         }
+         let branch = git.branch().map_err(|error| PageError::of_git_read(&error))?;
+         let base = git
+             .resolve(&format!("refs/heads/{branch}"))
+             .map_err(|error| PageError::of_git_read(&error))?;
+         let mut entries = Vec::with_capacity(paths.len());
+         for path in &paths {
+-            let base = git.blob(&base, path).ok().flatten().and_then(|bytes| hash_bytes(git, &bytes));
+-            let current = std::fs::read(root.join(path)).ok().and_then(|bytes| hash_bytes(git, &bytes));
++            let base = match git.blob(&base, path).map_err(|error| PageError::of_git_read(&error))? {
++                Some(bytes) => Some(hash_bytes(git, &bytes)?),
++                None => None,
++            };
++            let current = match std::fs::read(root.join(path)) {
++                Ok(bytes) => Some(hash_bytes(git, &bytes)?),
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
++                Err(error) => return Err(PageError::new(
++                    intcad_project::work_items::Situation::Slow,
++                    format!("the saved file {path} could not be read: {error}"),
++                )),
++            };
+             entries.push(InspectEntry { path: path.clone(), base, current });
+         }
+         Ok((paths, entries))
+     };
+     match work() {
+         Ok((paths, entries)) => InspectReply { root: root.to_owned(), paths, result: Ok(entries) },
+-        Err(error) => InspectReply { root: root.to_owned(), paths, result: Err(error) },
++        Err(error) => InspectReply { root: root.to_owned(), paths: Vec::new(), result: Err(error) },
+     }
+ }
+ 
+ /// Take a finished Inspect result on the owner, keyed by the checkout that asked.
+ fn poll_inspect(app: &mut SolveApp) {
+     use std::sync::mpsc::TryRecvError;
+     let Some(run) = app.tickets.work_items_record.inspecting.as_ref() else { return };
++    let root = run.root.clone();
++    if run.started.elapsed() >= INSPECT_DEADLINE {
++        app.tickets.work_items_record.inspecting = None;
++        let error = PageError::new(
++            intcad_project::work_items::Situation::Slow,
++            "reading the saved changes took too long; try again",
++        );
++        if crate::tickets::root(app).as_deref() == Some(root.as_path()) {
++            app.tickets.work_items_record.error = Some(error);
++        } else {
++            app.tickets.work_items_record.owner_errors.insert(root, error);
++        }
++        return;
++    }
+     let reply = match run.result.try_recv() {
+         Ok(reply) => reply,
+-        Err(TryRecvError::Empty) => return,
++        Err(TryRecvError::Empty) => {
++            run.ctx.request_repaint_after(std::time::Duration::from_millis(100));
++            return;
++        }
+         Err(TryRecvError::Disconnected) => InspectReply {
+-            root: run.root.clone(),
++            root,
+             paths: Vec::new(),
+             result: Err(PageError::incomplete("the inspect worker stopped")),
+         },
+     };
+     app.tickets.work_items_record.inspecting = None;
+     let current = crate::tickets::root(app);
++    let same_checkout = current.as_deref() == Some(reply.root.as_path());
+     match reply.result {
+-        Ok(entries) => {
++        Ok(entries) if same_checkout => {
+             let shown = (!entries.is_empty()).then_some(entries);
+-            let same_checkout = current.as_deref() == Some(reply.root.as_path());
+             let key = scanned_key(app, &reply.root);
+             let state = &mut app.tickets.work_items_record;
+             state.error = None;
+             state.paths = reply.paths;
+             state.inspect = shown;
+-            if same_checkout {
+-                // The worker already reread this checkout; do not rescan it on the next frame.
+-                state.scanned = Some(key);
+-            }
++            // The worker already reread this checkout; do not rescan it on the next frame.
++            state.scanned = Some(key);
+         }
++        Ok(_) => {}
+         Err(error) => {
+-            if current.as_deref() == Some(reply.root.as_path()) {
++            if same_checkout {
+                 app.tickets.work_items_record.error = Some(error);
++            } else {
++                app.tickets.work_items_record.owner_errors.insert(reply.root, error);
+             }
+         }
+     }
+ }
+ 
+ /// The key `tick` uses to decide whether the banner for a checkout was already read.
+ fn scanned_key(app: &SolveApp, root: &std::path::Path) -> String {
+     format!("{}|{}", root.display(), app.session.path.as_deref().unwrap_or_default())
+ }
+ 
+@@ -895,27 +1072,32 @@ pub(crate) fn save_or_edit_busy(app: &SolveApp, root: &std::path::Path) -> Optio
+         return Some(PageError::refused(RefusalReason::WaitForSave, crate::i18n::format_reading("ui.work_items_session_busy", &[])));
+     }
+     #[cfg(not(target_arch = "wasm32"))]
+     if super::edit_in_flight(app) {
+         return Some(PageError::refused(RefusalReason::FinishEditing, crate::i18n::format_reading("ui.work_items_session_edit_busy", &[])));
+     }
+     None
+ }
+ 
+ /// A Git blob id for bytes already read, computed without writing an object.
+-fn hash_bytes(git: &Git, bytes: &[u8]) -> Option<String> {
+-    let output = git.output_stdin(&["hash-object", "--stdin"], bytes).ok()?;
++fn hash_bytes(git: &Git, bytes: &[u8]) -> Result<String, PageError> {
++    let output = git.output_stdin(&["hash-object", "--stdin"], bytes)
++        .map_err(|error| PageError::of_git_read(&error))?;
++    let invalid = || PageError::new(
++        intcad_project::work_items::Situation::Slow,
++        "the saved blob could not be read; try again",
++    );
+     if !output.status.success() {
+-        return None;
++        return Err(invalid());
+     }
+-    let object = String::from_utf8(output.stdout).ok()?.trim().to_string();
+-    (!object.is_empty()).then_some(object)
++    let object = String::from_utf8(output.stdout).map_err(|_| invalid())?.trim().to_string();
++    (!object.is_empty()).then_some(object).ok_or_else(invalid)
+ }
+ 
+ /// The directory shape a recovery keeps, for host tests and diagnostics.
+ pub fn manual_directories(app: &SolveApp) -> &[String] {
+     &app.tickets.work_items_record.manual
+ }
+ 
+ /// The paths the last scan listed, for host tests and diagnostics.
+ pub fn unrecorded(app: &SolveApp) -> &[String] {
+     &app.tickets.work_items_record.paths

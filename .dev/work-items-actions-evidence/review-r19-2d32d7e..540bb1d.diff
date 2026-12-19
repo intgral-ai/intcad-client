@@ -1,0 +1,251 @@
+540bb1d Update r19 fix1 indexed working hashes
+b4093f2 Clear a close marker where an open session comes to hold a path (#172)
+ee43bde Test the open_tab reopen route and a Save As marker lifetime (#172)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index db7d301..c1aa80a 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -470,21 +470,21 @@ crates/ui-egui/src/dialogs_plastic.rs	bc0d22e974c559d12f659c30f004a08dea0c158704
+ crates/ui-egui/src/dialogs_save_mesh.rs	8272217e8d83b160e6489c84f67abf64a6ba01f0fbb05ad06072eea2d616a9cf	8272217e8d83b160e6489c84f67abf64a6ba01f0fbb05ad06072eea2d616a9cf	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_sheet.rs	236393070e59f196a10edbbe80de508de2a223b173a4cb03ff1f91e969803fb5	236393070e59f196a10edbbe80de508de2a223b173a4cb03ff1f91e969803fb5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_surface.rs	a0f460bad04d5717c69612d2105a52eb5c43a52d88999ecc5f62b4ce7ec3bb84	a0f460bad04d5717c69612d2105a52eb5c43a52d88999ecc5f62b4ce7ec3bb84	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_sweep.rs	a0849b91d500daa832cc27108f6850945c5963efcfba2741374fedbd314e533c	a0849b91d500daa832cc27108f6850945c5963efcfba2741374fedbd314e533c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_thread.rs	9025ee3e309a43272cfc9c4b9dff5aa0dd03fd6156f8dc95798ab11e30845663	9025ee3e309a43272cfc9c4b9dff5aa0dd03fd6156f8dc95798ab11e30845663	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_trace.rs	35402b96a76e7a0f37d1df8acd1b5256395416570aae5cbeff1cc01852534375	35402b96a76e7a0f37d1df8acd1b5256395416570aae5cbeff1cc01852534375	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dialogs_view_dxf.rs	71ad6e80a356d8c4b29887a7d29531bee50e80405f7e6a7653444b356e4465e7	71ad6e80a356d8c4b29887a7d29531bee50e80405f7e6a7653444b356e4465e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dim_view.rs	bbd39932b828e71eed24e56b1fbbe0880f55b6dcbb8f3de9251b9a0d1bda529b	bbd39932b828e71eed24e56b1fbbe0880f55b6dcbb8f3de9251b9a0d1bda529b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/dim_view/window.rs	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	b33293bf54b284a7803d455d06802ecf31cdc548bf8689e534f0dd3406e8845c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/display_lod.rs	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	1dd5bc5ea7d2cd31189da4c21d23d22740cf5f821f859f6ea6860ce2f4753d12	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	0dd27f648462e756a7c79290e2995facd2398e0f6abd24d7d94138260e1224d0	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
++crates/ui-egui/src/documents.rs	fb9a58c0fb0171a7769e8758d53dafb6e3a9323346bf7ec1b0c8cc3575076f7f	cdbeafd7923c112f83f5e120da47acda47e360dc48c47fc100cd8bc12246ac89	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	b3c1277408971a2d00266bcc1ed8084367d0f9d58995cd72f28b246e3401f547	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	a5be37bb999b05cd643f6e5e586faa15bb26c62ac3ff74bb8acc1ff322cb1a61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	ee448d8fc79725d16b0458097325d3a7b609d150402e1e28851921e03adc7825	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+@@ -592,21 +592,21 @@ crates/ui-egui/src/render_workspace_ribbon.rs	d5d789a1917e5c099bb7258a4d47349bb1
+ crates/ui-egui/src/render_workspace_setups.rs	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	c72ad2be8dbddffe5903e88791d6f3c1173cf55eba5898c42fe86c132a748e67	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	bb58a778ebbc1efd9bb4f50cb0c027fa249446db65e4e9d45318ac2b57bb8885	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch3d.rs	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch_attachment_ui.rs	41c7ebff0acf5cd63a1c6910f284ca1ed5ba871f0cb6c34bca047784253f2d8d	95f408229234af4bd6d55d6d6f0498ef50c5e046d19df00c220ad3900c56fd00	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index e159138..89bb5fb 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -674,26 +674,38 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
+     }
+     std::fs::remove_dir_all(root_b).unwrap();
+ }
+ 
+ #[test]
+ fn a_dialog_reopened_design_still_reloads_after_a_write_while_another_project_is_shown() {
+     let mut goal = Goal::with_branches(&[]);
+     let root_a = goal.root.clone();
+     let path_a = root_a.join("Box.sc");
+     let rel_a = path_a.to_string_lossy().into_owned();
+-    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
+-    let installed = write_changed_box(&goal, 20, 25, 45);
++    // The observed route: another design's tab is open when A's tab is closed and reopened,
++    // so the dialog installs A through `documents::open_tab`, not `adopt`.
+     let (root_b, uid_b) = open_second_project(&mut goal.app);
+     let path_b = root_b.join("Box.sc");
++    let rel_b = path_b.to_string_lossy().into_owned();
+     let bytes_b = std::fs::read(&path_b).unwrap();
+     let main_b = Git::open(&root_b).unwrap().resolve("refs/heads/main").unwrap();
++    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()), "B is the shown tab");
++    let reopened_uid = close_and_reopen_by_dialog(&mut goal, &path_a);
++    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel_a),
++        "the close marker outlived the reopen through open_tab");
++    // B stays open and shown for the write that completes in A.
++    let b_index = ui::documents::open_sessions(&goal.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(rel_b.as_str()))
++        .expect("B's tab is still open after A's reopen");
++    ui::documents::switch(&mut goal.app, b_index);
++    assert_eq!(goal.app.session.path.as_deref(), Some(rel_b.as_str()));
++    let installed = write_changed_box(&goal, 20, 25, 45);
+     // The write completes in A while B is the shown tab.
+     ui::tickets::test_apply_recovery_for_root(&mut goal.app, &root_a, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted {
+             action: "dialog-reopen".into(), paths: vec!["Box.sc".into()],
+         },
+     ]);
+     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+         "a write in A queued no reload for its checkout");
+     for frame in 0..3 {
+         // The real frame order: the always-run path (which settles), then the Tickets tick.
+@@ -870,20 +882,68 @@ fn a_tab_closed_while_its_reload_is_pending_stays_closed_and_reopens_with_instal
+         "the reopened design is not the installed bytes");
+     assert!(!ui::tickets::test_pending_reload_roots(&goal.app).contains(&root_a),
+         "the reopened design left a reload guard");
+     assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
+         "the explicit-close marker outlived the reopen");
+     assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
+         "the reopened design cannot be saved");
+     ui::save_job::tick(&mut goal.app, true);
+ }
+ 
++#[test]
++fn a_save_as_onto_a_closed_designs_path_clears_the_close_marker_and_still_reloads() {
++    let mut goal = Goal::with_branches(&[]);
++    let root = goal.root.clone();
++    let path = root.join("Box.sc");
++    let rel = path.to_string_lossy().into_owned();
++    let index = ui::documents::open_sessions(&goal.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(rel.as_str()))
++        .expect("Box starts open");
++    ui::documents::close(&mut goal.app, index, true);
++    assert!(ui::tickets::test_reload_closed(&goal.app, &rel), "closing Box set the close marker");
++    // Another design is saved onto Box's now-unowned path: the open session comes to hold it.
++    open_project_tab(&mut goal, "Other.sc");
++    assert!(ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": rel, "overwrite": true})), "Save As onto Box's path was refused");
++    ui::save_job::tick(&mut goal.app, true);
++    assert_eq!(goal.app.session.path.as_deref(), Some(rel.as_str()),
++        "Save As did not give the design Box's path");
++    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel),
++        "the close marker outlived the Save As that gave this tab Box's path");
++    // A write to Box's project reaches this tab like any admitted session.
++    let before_uid = goal.app.session.uid;
++    let installed = write_changed_box(&goal, 20, 25, 45);
++    ui::tickets::test_apply_recovery(&mut goal.app, vec![
++        intcad_project::work_items::Recovery::PublicationCompleted {
++            action: "save-as-onto".into(), paths: vec!["Box.sc".into()],
++        },
++    ]);
++    let until = Instant::now() + Duration::from_secs(20);
++    loop {
++        goal.app.logic(&goal.ctx);
++        ui::tickets::tick(&mut goal.app);
++        if goal.app.file_load.idle() && !ui::tickets::test_pending_reload_roots(&goal.app).contains(&root) {
++            break;
++        }
++        assert!(Instant::now() < until, "the saved-as design did not reload the written file");
++        std::thread::yield_now();
++    }
++    assert_ne!(goal.app.session.uid, before_uid,
++        "a write to the saved-as design's project did not reload it");
++    assert_eq!(solidcraft_engine::io::write_design(&goal.app.session.doc), installed,
++        "the saved-as tab kept the bytes it had before the write");
++    assert!(!ui::tickets::test_reload_closed(&goal.app, &rel), "the marker outlived its reload");
++    assert!(ui::save_job::start(&mut goal.app, "file.save", json!({})),
++        "the reloaded saved-as design cannot be saved");
++    ui::save_job::tick(&mut goal.app, true);
++}
++
+ #[test]
+ fn an_open_admitted_session_is_not_settled_by_an_explicit_close_marker() {
+     let mut goal = Goal::with_branches(&[]);
+     let path = goal.root.join("Box.sc");
+     let rel = path.to_string_lossy().into_owned();
+     let before_uid = goal.app.session.uid;
+     let installed = write_changed_box(&goal, 20, 25, 45);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted {
+             action: "marker-rule".into(), paths: vec!["Box.sc".into()],
+diff --git a/desktop/crates/ui-egui/src/documents.rs b/desktop/crates/ui-egui/src/documents.rs
+index 54bb73b..bf2cdfc 100644
+--- a/desktop/crates/ui-egui/src/documents.rs
++++ b/desktop/crates/ui-egui/src/documents.rs
+@@ -468,32 +468,39 @@ pub(crate) fn index_at(app: &SolveApp, path: &str) -> Option<usize> {
+ /// edits stay unsaved. Answers how many designs moved.
+ pub(crate) fn retarget_paths(app: &mut SolveApp, from: &std::path::Path, to: &std::path::Path) -> usize {
+     let moved = |path: &str| -> Option<String> {
+         let path = std::path::Path::new(path);
+         if path == from {
+             return Some(to.to_string_lossy().into_owned());
+         }
+         path.strip_prefix(from).ok().map(|rest| to.join(rest).to_string_lossy().into_owned())
+     };
+     let mut moved_count = 0;
++    let mut opened = Vec::new();
+     let mut rewrite = |session: &mut Session| {
+         let Some(path) = session.path.clone() else { return };
+         let Some(new_path) = moved(&path) else { return };
+         // The engine owns the design's name and its file: a borrowed name follows the file, a
+         // name the person chose stays. The unsaved edits are kept.
+         session.follow_file_move(&path, &new_path);
++        opened.push(new_path);
+         moved_count += 1;
+     };
+     rewrite(&mut app.session);
+     for slot in app.docs.slots.iter_mut().flatten() {
+         rewrite(&mut slot.session);
+     }
++    // An open tab now holds these paths: a close marker left on a destination path was for a
++    // pending reload of an absent tab, not for this design.
++    for path in &opened {
++        crate::file_tree::reload_opened(app, path);
++    }
+     for path in &mut app.preferences.open_designs {
+         if let Some(new_path) = moved(path) {
+             *path = new_path;
+         }
+     }
+     moved_count
+ }
+ 
+ /// Close every tab whose file is one of `paths` (or inside one of them), as after a delete.
+ pub(crate) fn close_paths(app: &mut SolveApp, paths: &[String]) {
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 3302ed9..3b1a20b 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -249,24 +249,31 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
+         // A delivery or file reload closed the design while the save worker was still writing.
+         // Its result belongs to the closed design, never to the replacement.
+         app.finish_command(command, &Err("the save belonged to a design that was replaced".into()));
+         return;
+     }
+     let (r, capture, copy) = match outcome {
+         Some((copy, Ok(v), capture)) => (Ok(v), capture, Some(copy)),
+         Some((_, Err(e), _)) => (Err(e), None, None),
+         None => (Err(format!("{command}: the save stopped")), None, None),
+     };
+-    if let Some(copy) = &copy
+-        && let Some(session) = crate::documents::session_by_uid_mut(app, session_uid)
+-    {
+-        session.adopt_save(copy);
++    if let Some(copy) = &copy {
++        let mut opened = None;
++        if let Some(session) = crate::documents::session_by_uid_mut(app, session_uid) {
++            session.adopt_save(copy);
++            opened = session.path.clone();
++        }
++        // The save gave this open session a path, perhaps one whose tab was closed earlier: the
++        // close marker was for that absence, not for this design now holding the file.
++        if let Some(path) = opened {
++            crate::file_tree::reload_opened(app, &path);
++        }
+     }
+     if session_uid == app.session.uid {
+         app.finish_command(command, &r);
+         crate::documents::saved_for_close(app);
+     } else {
+         finish_background_save(app, session_uid, command, &r);
+     }
+     if r.is_ok() {
+         after_save(app, capture);
+     }

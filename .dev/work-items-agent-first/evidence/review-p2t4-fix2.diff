@@ -1,0 +1,383 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 7fee749d..d2f0e125 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -440,8 +440,8 @@ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93e
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	980432a20b45c550859bcb730465ebec12275257b5a06734514f360a7d120f0b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+-crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	e7d4bdd2c3d4bb4726779bafc0d767ff36cb62909525c4d8c67dbf1bf8979281	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	29cadbc7dbdfdfcb915b51ef063fc03d4d3e5b1f41fc510288231c395dd84cd4	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	467b19fee5199647f6a501f3d885c81d9cb294e8f185cdc01eb27b2dfb0e2345	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/delete.rs	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -516,7 +516,7 @@ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	c9ffb2c19a096f9300a826300b9b7d2ad4f134a3b0af2d7b5efa091ed7090caf	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	0f49de1705d95b5827089b10badb953a5317cfdad95f3b43a08fb0794629eec2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -599,7 +599,7 @@ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae59
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	d8e64b0ce94c742b4b02c394ab014281c11385b8ab86edcc8970ff28580c1ed8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	ab38ecb5914000642edb900076434664040089357c7bb6146c67c98309bd254d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	cceeab76b9aa73b353d358c77320c3024f482f5131f07583a719b4fc04bc0b5b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	f09699b967bea9f9289c9d6dd0405d1982fadb72f9fe9fc80762665d7d42c23b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1323,4 +1323,4 @@ skills/solidcraft-checking/scripts/tests/test_run.py	0e0e1e3753af5f725ab15f70396
+ skills/solidcraft-checking/scripts/tests/test_scb.py	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ skills/solidcraft-checking/templates/test_design.py	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ crates/ui-egui/tests/billing_log.rs	-	b94695bfd44c45c0018d5683a7b1a147e6927ec26e09b65eec5aa05e53310fd3	locally-authored	v0.1.4 billing log lines: the fixed app-log line for each Direct Control admission, settlement, release and deferral; synthetic operation IDs only; no frozen fixture; repo MIT OR Apache-2.0
+-assets/locales/pending/window-work-save.json	-	b5f306e81390cf35e9362050831f64b4ab1709385b2cae85ba6c6f3c9cd4be51	locally-authored	Client #158: pending English and Chinese copy for window-owned Assistant save and recording outcomes; repo MIT OR Apache-2.0
++assets/locales/pending/window-work-save.json	-	3ba92437ca9b652f9e8bbbe5d9c954ec2976398624dec0998640e92a7a29ff69	locally-authored	Client #158: pending English and Chinese copy for window-owned Assistant save and recording outcomes; repo MIT OR Apache-2.0
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 95ff2da4..91ba3cf9 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4235,34 +4235,75 @@ fn assert_window_save_actor_and_bytes(host: &Host, admitted_actor: &Actor) {
+ }
+ 
+ #[test]
+-fn window_work_save_export_rejects_obj_material_sidecar_symlink() {
+-    #[cfg(unix)]
+-    assert_protected_export_sidecar("obj", "model.mesh", "model.mtl");
++#[cfg(unix)]
++fn window_work_save_export_checks_obj_material_destination() {
++    assert_export_sidecar_destination("obj", "model.mesh", "model.mtl");
+ }
+ 
+ #[test]
+-fn window_work_save_export_rejects_urdf_mesh_sidecar_symlink() {
+-    #[cfg(unix)]
+-    assert_protected_export_sidecar("urdf", "my model.urdf", "my_model-base.stl");
++#[cfg(unix)]
++fn window_work_save_export_checks_urdf_mesh_destination() {
++    assert_export_sidecar_destination("urdf", "my model.urdf", "my_model-base.stl");
+ }
+ 
+ #[cfg(unix)]
+-fn assert_protected_export_sidecar(format: &str, primary: &str, sidecar: &str) {
++fn assert_export_sidecar_destination(format: &str, primary: &str, sidecar: &str) {
+     let mut host = Host::new(format);
+     if format == "obj" {
+         let body = host.app.session.model.state().bodies[0].name.clone();
+         host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
+     }
+     let destination = host.root.join(primary);
+-    let target = host.root.join(".intcad/project.toml");
+-    let expected = std::fs::read(&target).unwrap();
+-    std::os::unix::fs::symlink(&target, host.root.join(sidecar)).unwrap();
+-    let response = host.app.run("file.export", json!({"path":destination,"format":format}));
+-    assert!(std::fs::read(&target).unwrap() == expected, "{format} wrote through its sidecar");
+-    assert!(response.is_err() && !destination.exists(), "{response:?}");
+-    std::fs::remove_file(host.root.join(sidecar)).unwrap();
+-    assert!(host.app.run("file.export", json!({"path":destination,"format":format})).is_ok());
+-    assert!(host.root.join(sidecar).is_file());
++    let link = host.root.join(sidecar);
++    let params = json!({"path":destination,"format":format});
++    for target in [".intcad/project.toml", ".git/new-sidecar"] {
++        let before = std::fs::read(host.root.join(target)).ok();
++        std::os::unix::fs::symlink(target, &link).unwrap();
++        let error = host.app.run("file.export", params.clone()).unwrap_err();
++        assert!(error.contains("holds the project's own records"), "{error}");
++        assert!(std::fs::read(host.root.join(target)).ok() == before, "{format} wrote protected data");
++        assert!(!destination.exists(), "the export wrote its primary file");
++        std::fs::remove_file(&link).unwrap();
++    }
++    std::os::unix::fs::symlink("ordinary-output", &link).unwrap();
++    std::fs::write(host.root.join("ordinary-output"), b"old sidecar").unwrap();
++    host.app.run("file.export", params).unwrap();
++    assert!(destination.is_file());
++    assert_ne!(std::fs::read(host.root.join("ordinary-output")).unwrap(), b"old sidecar");
++}
++
++#[test]
++#[cfg(unix)]
++fn window_work_save_export_ignores_unrelated_urdf_link() {
++    let mut host = Host::new("urdf-unrelated-link");
++    std::os::unix::fs::symlink("untouched.stl", host.root.join("robot-other.stl")).unwrap();
++    std::os::unix::fs::symlink(".git/unused-mesh", host.root.join("robot-unused.stl")).unwrap();
++    host.app.run("file.export_urdf", json!({"path":host.root.join("robot.urdf")})).unwrap();
++    assert!(host.root.join("robot-base.stl").is_file());
++    assert!(!host.root.join("untouched.stl").exists());
++    assert!(!host.root.join(".git/unused-mesh").exists());
++}
++
++#[test]
++#[cfg(unix)]
++fn window_work_save_export_ignores_mtl_when_no_material_is_written() {
++    let mut host = Host::new("obj-no-material");
++    std::os::unix::fs::symlink(".git/new-material", host.root.join("plain.mtl")).unwrap();
++    host.app.run("file.export_obj", json!({"path":host.root.join("plain.obj")})).unwrap();
++    assert!(host.root.join("plain.obj").is_file());
++    assert!(!host.root.join(".git/new-material").exists());
++}
++
++#[test]
++#[cfg(unix)]
++fn window_work_save_export_reports_an_unresolvable_destination() {
++    let mut host = Host::new("obj-loop");
++    let body = host.app.session.model.state().bodies[0].name.clone();
++    host.app.run("appearance.assign", json!({"bodies":[body],"color":"#ff0000"})).unwrap();
++    std::os::unix::fs::symlink("loop.mtl", host.root.join("loop.mtl")).unwrap();
++    let error = host.app.run("file.export_obj", json!({"path":host.root.join("loop.obj")})).unwrap_err();
++    assert!(error.contains("Could not check the export destination"), "{error}");
++    assert!(!host.root.join("loop.obj").exists());
+ }
+ 
+ #[test]
+diff --git a/desktop/assets/locales/pending/window-work-save.json b/desktop/assets/locales/pending/window-work-save.json
+index bdd286b6..e6a7b88a 100644
+--- a/desktop/assets/locales/pending/window-work-save.json
++++ b/desktop/assets/locales/pending/window-work-save.json
+@@ -1,5 +1,6 @@
+ {
+   "en": {
++    "ui.window_work_export_destination_unchecked": "Could not check the export destination. Check the folder or choose another one.",
+     "ui.window_work_save_unbound": "The assistant did not save this design. Save it in the window.",
+     "ui.window_work_save_active_only": "The assistant can save only the design open in this window.",
+     "ui.window_work_save_context_changed": "The design was not saved because the window changed. Reopen the design and start a new approved session.",
+@@ -15,6 +16,7 @@
+     "ui.window_work_save_earlier_recorded": "The earlier saved version was recorded. Check the open design for changes that still need saving."
+   },
+   "zh": {
++    "ui.window_work_export_destination_unchecked": "无法检查导出位置。请检查文件夹，或选择其他位置。",
+     "ui.window_work_save_unbound": "助手未保存此设计。请在窗口中保存。",
+     "ui.window_work_save_active_only": "助手只能保存此窗口中打开的设计。",
+     "ui.window_work_save_context_changed": "窗口已发生变化，设计未保存。请重新打开设计并启动新的获准会话。",
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index 0e1e9c46..e063fc3c 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -3217,8 +3217,8 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value, gu
+             let downstream = previous.clone();
+             app.session.set_command_check(Some(Arc::new(move |id, params, session| {
+                 crate::execution_guard::RequestedCommand(id).checked().map_err(|error| crate::execution_guard::refusal_message(&error))?;
+-                if crate::save_job::protected_destination(session, id, params) {
+-                    return Err(crate::i18n::format("ui.work_items_save_project_records", &[]));
++                if let Some(reason) = crate::save_job::destination_refusal(session, id, params) {
++                    return Err(crate::i18n::format(reason, &[]));
+                 }
+                 downstream.as_ref().map_or(Ok(()), |check| check(id, params, session))
+             })));
+diff --git a/desktop/crates/ui-egui/src/control_job.rs b/desktop/crates/ui-egui/src/control_job.rs
+index ecd07d05..8d302da7 100644
+--- a/desktop/crates/ui-egui/src/control_job.rs
++++ b/desktop/crates/ui-egui/src/control_job.rs
+@@ -571,10 +571,10 @@ impl SolveApp {
+         // The copy has no history and no file (#9624): an inspection reports the design's own.
+         let s = &self.session;
+         let own = (id == "document.inspect").then(|| (s.undo.len(), s.redo.len(), s.path.clone()));
+-        let protected = crate::i18n::Locale::for_language(&self.preferences.language).format("ui.work_items_save_project_records", &[]);
++        let locale = crate::i18n::Locale::for_language(&self.preferences.language);
+         let rx = spawn(scope, move || {
+-            if crate::save_job::protected_destination(&copy, id, &params) {
+-                return Some(json!({"ok":false,"error":protected}));
++            if let Some(reason) = crate::save_job::destination_refusal(&copy, id, &params) {
++                return Some(json!({"ok":false,"error":locale.format(reason, &[])}));
+             }
+             let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
+                 Ok(mut v) => {
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index ba42973c..0dd511bc 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1551,8 +1551,8 @@ impl SolveApp {
+         }
+         let save = matches!(id, "file.save" | "file.save_as");
+         let navigation = matches!(id, "doc.open" | "doc.close");
+-        if !save && save_job::protected_destination(&self.session, id, &params) {
+-            return Err(crate::i18n::format("ui.work_items_save_project_records", &[]));
++        if !save && let Some(reason) = save_job::destination_refusal(&self.session, id, &params) {
++            return Err(crate::i18n::format(reason, &[]));
+         }
+         if save {
+             if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 2de1040f..959daa46 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -24,48 +24,64 @@ pub(crate) fn assigned_editor_save(path: &str, session: &Session, command: &str,
+ }
+ 
+ /// Shared destination check for app saves and exports, including copies used by workers.
+-pub(crate) fn protected_destination(session: &Session, command: &str, params: &Value) -> bool {
++pub(crate) fn destination_refusal(session: &Session, command: &str, params: &Value) -> Option<&'static str> {
+     #[cfg(target_arch = "wasm32")]
+-    { let _ = (session, command, params); false }
++    { let _ = (session, command, params); None }
+     #[cfg(not(target_arch = "wasm32"))]
+     {
+         if !matches!(command, "file.save" | "file.save_as" | "file.save_mesh")
+             && !command.starts_with("file.export")
+             && !matches!(command, "view.export_dxf" | "sketch.export_dxf" | "library.export")
+         {
+-            return false;
++            return None;
+         }
+         let explicit = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
+-        let Some(path) = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None }) else {
+-            return false;
+-        };
+-        intcad_project::work_items::action::is_protected_file_destination(Path::new(path))
+-            || protected_export_sidecar(session, command, path, params)
++        let path = explicit.or_else(|| if command == "file.save" { session.path.as_deref() } else { None })?;
++        if intcad_project::work_items::action::is_protected_file_destination(Path::new(path)) {
++            return Some("ui.work_items_save_project_records");
++        }
++        match protected_export_sidecar(session, command, path, params) {
++            Ok(true) => Some("ui.work_items_save_project_records"),
++            Ok(false) => None,
++            Err(()) => Some("ui.window_work_export_destination_unchecked"),
++        }
+     }
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+-fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> bool {
++fn protected_export_sidecar(session: &Session, command: &str, path: &str, params: &Value) -> Result<bool, ()> {
+     use solidcraft_engine::io::Format;
+     let format = match command {
+         "file.export_obj" => Format::Obj,
+         "file.export_urdf" => Format::Urdf,
+         "file.export" => match Format::from_name(params.get("format").and_then(Value::as_str).unwrap_or(path)) {
+             Ok(format) => format,
+-            Err(_) => return false, // The Engine refuses unsupported formats before writing.
++            Err(_) => return Ok(false), // The Engine refuses unsupported formats before writing.
+         },
+-        _ => return false,
++        _ => return Ok(false),
+     };
+     let path = Path::new(path);
+-    let unsafe_sidecar = |path: &Path| {
+-        intcad_project::work_items::action::is_protected_file_destination(path)
+-            || match std::fs::symlink_metadata(path) {
+-                Ok(metadata) => metadata.is_symlink(),
+-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+-            }
+-    };
+     match format {
+-        Format::Obj => unsafe_sidecar(&path.with_extension("mtl")),
++        Format::Obj => {
++            let protected = protected_sidecar_target(&path.with_extension("mtl"));
++            if protected == Ok(false) {
++                return protected;
++            }
++            // OBJ only writes a material library if a selected body has a color.
++            let Ok(bodies) = solidcraft_engine::params::string_list(command, params, "bodies") else {
++                return Ok(false);
++            };
++            if session.model.is_stale() {
++                return Err(());
++            }
++            let world = session.world_state().map_err(|_| ())?;
++            let painted = session.doc.painted(&world);
++            if painted.bodies.iter().any(|body| (bodies.is_empty() || bodies.contains(&body.name)) && body.body.color().is_some()) {
++                protected
++            } else {
++                Ok(false)
++            }
++        }
+         Format::Urdf => {
+             // The pinned exporter sanitizes `{stem}-{label}` (with optional
+             // collision and uniqueness suffixes). Check every existing name
+@@ -79,17 +95,51 @@ fn protected_export_sidecar(session: &Session, command: &str, path: &str, params
+             }).collect();
+             prefix.push('-');
+             let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+-            match std::fs::read_dir(dir) {
+-                Ok(mut entries) => entries.any(|entry| {
+-                    let Ok(entry) = entry else { return true };
+-                    let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+-                    name.starts_with(&prefix) && name.ends_with(".stl") && unsafe_sidecar(&entry.path())
+-                }),
+-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
++            let entries = match std::fs::read_dir(dir) {
++                Ok(entries) => entries,
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
++                Err(_) => return Err(()),
++            };
++            for entry in entries {
++                let entry = entry.map_err(|_| ())?;
++                let name = entry.file_name().to_string_lossy().trim_end_matches(['.', ' ']).to_ascii_lowercase();
++                let Some(label) = name.strip_prefix(&prefix).and_then(|name| name.strip_suffix(".stl")) else {
++                    continue;
++                };
++                // With no instances there are no other components or name collisions.
++                if session.doc.occurrences.is_empty() && !matches!(label, "base" | "base-collision") {
++                    continue;
++                }
++                if protected_sidecar_target(&entry.path())? {
++                    return Ok(true);
++                }
++            }
++            Ok(false)
++        }
++        _ => Ok(false),
++    }
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn protected_sidecar_target(path: &Path) -> Result<bool, ()> {
++    let mut target = std::path::absolute(path).map_err(|_| ())?;
++    // canonicalize alone cannot follow a dangling final link. Resolve that
++    // name explicitly first, including chains of relative links.
++    for _ in 0..40 {
++        match std::fs::symlink_metadata(&target) {
++            Ok(metadata) if metadata.is_symlink() => {
++                let link = std::fs::read_link(&target).map_err(|_| ())?;
++                target = target.parent().ok_or(())?.join(link);
++                continue;
+             }
++            Ok(_) => {}
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++            Err(_) => return Err(()),
+         }
+-        _ => false,
++        let resolved = intcad_project::path::canonical_with_missing(&target).ok_or(())?;
++        return Ok(intcad_project::work_items::action::is_protected_file_destination(&resolved));
+     }
++    Err(())
+ }
+ 
+ /// What a finished save captured for Work Items adoption: a snapshot, why one could not be
+@@ -404,7 +454,7 @@ fn start_with_writer(
+             }
+             let r = solidcraft_engine::io::vfs::scoped(scope, || {
+                 let assigned_editor = editor.as_deref().is_some_and(|path| assigned_editor_save(path, &copy, command, &given));
+-                if !assigned_editor && protected_destination(&copy, command, &given) {
++                if !assigned_editor && destination_refusal(&copy, command, &given).is_some() {
+                     return Err(SaveError::ProtectedDestination);
+                 }
+                 if target.as_ref().is_some_and(|target| {
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 7faeed0b..0d459549 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -823,8 +823,8 @@ pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params
+     let assigned_editor = app.work_item_editor.as_deref().is_some_and(|path| {
+         crate::save_job::assigned_editor_save(path, &app.session, command, params)
+     });
+-    if !assigned_editor && crate::save_job::protected_destination(&app.session, command, params) {
+-        return Some("ui.work_items_save_project_records");
++    if !assigned_editor && let Some(reason) = crate::save_job::destination_refusal(&app.session, command, params) {
++        return Some(reason);
+     }
+     // The two conditions are independent: another checkout's writer must not mask a reload that
+     // still owns this save's destination.

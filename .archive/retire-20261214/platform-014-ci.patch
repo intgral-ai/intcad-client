@@ -1,0 +1,237 @@
+diff --git a/crates/doc/src/project.rs b/crates/doc/src/project.rs
+index 6e6a5f1..aa9d345 100644
+--- a/crates/doc/src/project.rs
++++ b/crates/doc/src/project.rs
+@@ -230,9 +230,7 @@ fn resolve_uncached(
+             let (ba, fa) = crate::project3d::part_of(st, a).ok_or_else(|| lost(&a.describe()))?;
+             let (bb, fb) = crate::project3d::part_of(st, b).ok_or_else(|| lost(&b.describe()))?;
+             let chord = (ba.body.size().max(bb.body.size()) * 1e-3).max(1e-3);
+-            for e in
+-                crate::kernel::meeting_edges(&ba.body, fa.as_ref().map(std::slice::from_ref), &bb.body, fb.as_ref().map(std::slice::from_ref), chord)?
+-            {
++            for e in crate::kernel::meeting_edges(&ba.body, fa.as_deref(), &bb.body, fb.as_deref(), chord)? {
+                 wires.push(e.points);
+                 exact.push(vec![WireCurve { curve: e.curve, interval: e.interval }]);
+             }
+diff --git a/crates/doc/src/project3d.rs b/crates/doc/src/project3d.rs
+index cf3b0fb..9be91fb 100644
+--- a/crates/doc/src/project3d.rs
++++ b/crates/doc/src/project3d.rs
+@@ -8,15 +8,126 @@ use solidcraft_sketch::LinkSource;
+ 
+ use crate::eval::ModelState;
+ 
+-/// The body of a body or face reference, and the face (its index in the body's face order) for a
+-/// face reference: the face nearest its point, on the named body or else the nearest body.
+-pub(crate) fn part_of<'a>(st: &'a ModelState, src: &LinkSource) -> Option<(&'a crate::ModelBody, Option<usize>)> {
++/// A whole body or the exact surface patch containing the picked face.
++pub(crate) fn part_of<'a>(st: &'a ModelState, src: &LinkSource) -> Option<(&'a crate::ModelBody, Option<Vec<usize>>)> {
+     match src {
+         LinkSource::Body { body } => Some((st.body(body)?, None)),
+         LinkSource::Face { body, at } => {
+             let b = st.body(body).or_else(|| st.bodies.iter().min_by(|x, y| dist_to(&x.mesh(), *at).total_cmp(&dist_to(&y.mesh(), *at))))?;
+             let (f, _, _) = crate::project::nearest_face(&b.mesh(), *at)?;
+-            Some((b, usize::try_from(f).ok()))
++            Some((b, Some(smooth_patch(&b.body, usize::try_from(f).ok()?))))
++        }
++        _ => None,
++    }
++}
++
++/// A fitted spline's wall can have a face per span. Join those spans for intersection
++/// only when both exact surfaces meet tangentially; display seam flags do not decide.
++fn smooth_patch(body: &crate::kernel::Body, face: usize) -> Vec<usize> {
++    use crate::kernel::{ContinuityTolerances, MIN_SAMPLES, SeamVerdict, seam_diagnostics};
++    use std::collections::{BTreeMap, BTreeSet};
++
++    let record = body.record();
++    let rulings: Vec<_> = record.faces.iter().map(|f| spline_ruling(&f.surface)).collect();
++    if rulings.get(face).is_none_or(Option::is_none) {
++        return vec![face];
++    }
++    let sides: BTreeMap<_, _> = record
++        .edges
++        .iter()
++        .enumerate()
++        .filter_map(|(i, edge)| {
++            let along = line_direction(&edge.curve)?;
++            let pair: BTreeSet<_> = edge.uses.iter().map(|u| u.face as usize).collect();
++            let [a, b] = pair.into_iter().collect::<Vec<_>>().try_into().ok()?;
++            // Across a straight extrusion ruling the normals are constant along the seam.
++            // A few continuity samples cannot establish that for a general spline surface.
++            let along_ruling = |f: usize| rulings.get(f).copied().flatten().is_some_and(|r| r.cross(along) == Vec3::ZERO);
++            (along_ruling(a) && along_ruling(b)).then_some((i, [a, b]))
++        })
++        .collect();
++    if sides.is_empty() {
++        return vec![face];
++    }
++    let edges: Vec<_> = sides.keys().copied().collect();
++    let Ok(report) = seam_diagnostics(body, &edges, MIN_SAMPLES, ContinuityTolerances::default()) else { return vec![face] };
++    let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
++    for seam in
++        report.seams.iter().filter(|s| s.stations.len() == MIN_SAMPLES && matches!(s.verdict, SeamVerdict::Smooth | SeamVerdict::CurvatureJump))
++    {
++        if let Some([a, b]) = sides.get(&seam.edge) {
++            adjacent.entry(*a).or_default().push(*b);
++            adjacent.entry(*b).or_default().push(*a);
++        }
++    }
++    let mut patch = BTreeSet::from([face]);
++    let mut pending = vec![face];
++    while let Some(current) = pending.pop() {
++        for &next in adjacent.get(&current).into_iter().flatten() {
++            if patch.insert(next) {
++                pending.push(next);
++            }
++        }
++    }
++    patch.into_iter().collect()
++}
++
++fn vec3([x, y, z]: [f64; 3]) -> Vec3 {
++    Vec3::new(x, y, z)
++}
++
++fn linear_pair(n: usize, knots: &[f64]) -> bool {
++    n == 2 && matches!(*knots, [a, b, c, d] if a == b && c == d && b < c)
++}
++
++fn line_direction(curve: &solidcore_record::brep::Curve) -> Option<Vec3> {
++    use solidcore_record::brep::Curve;
++    let (a, b) = match curve {
++        Curve::Line { start, end } => (vec3(*start), vec3(*end)),
++        Curve::Spline { knots, points } if linear_pair(points.len(), knots) => {
++            let [a, b] = points.as_slice() else { return None };
++            (vec3(*a), vec3(*b))
++        }
++        Curve::RationalSpline { knots, homogeneous } if linear_pair(homogeneous.len(), knots) => {
++            let [a, b] = homogeneous.as_slice() else { return None };
++            let point = |[x, y, z, w]: [f64; 4]| (w.is_finite() && w > 0.0).then(|| Vec3::new(x / w, y / w, z / w));
++            (point(*a)?, point(*b)?)
++        }
++        _ => return None,
++    };
++    (b - a).normalized()
++}
++
++/// A clamped degree-one direction with the same translation across all control
++/// pairs is a straight extrusion, not a general ruled or lofted surface.
++pub(crate) fn spline_ruling(surface: &solidcore_record::brep::Surface) -> Option<Vec3> {
++    use solidcore_record::brep::Surface;
++    fn direction((nu, nv): (usize, usize), u: &[f64], v: &[f64], pair: impl Fn((usize, usize), (usize, usize)) -> Option<Vec3>) -> Option<Vec3> {
++        let along_u = linear_pair(nu, u);
++        let n = if along_u {
++            nv
++        } else if linear_pair(nv, v) {
++            nu
++        } else {
++            return None;
++        };
++        let delta = |i| if along_u { pair((0, i), (1, i)) } else { pair((i, 0), (i, 1)) };
++        let translation = delta(0)?;
++        let same = (1..n).all(|i| delta(i) == Some(translation));
++        same.then(|| translation.normalized()).flatten()
++    }
++    match surface {
++        Surface::Spline { u_knots, v_knots, points } => {
++            let point = |(u, v): (usize, usize)| Some(vec3(*points.get(u)?.get(v)?));
++            direction((points.len(), points.first()?.len()), u_knots, v_knots, |a, b| Some(point(b)? - point(a)?))
++        }
++        Surface::RationalSpline { u_knots, v_knots, homogeneous } => {
++            let point = |(u, v): (usize, usize)| homogeneous.get(u)?.get(v);
++            direction((homogeneous.len(), homogeneous.first()?.len()), u_knots, v_knots, |a, b| {
++                let [ax, ay, az, w] = *point(a)?;
++                let [bx, by, bz, v] = *point(b)?;
++                (w == v && w.is_finite() && w > 0.0).then(|| Vec3::new((bx - ax) / w, (by - ay) / w, (bz - az) / w))
++            })
+         }
+         _ => None,
+     }
+diff --git a/crates/doc/src/tests.rs b/crates/doc/src/tests.rs
+index dca6b1f..66c6d47 100644
+--- a/crates/doc/src/tests.rs
++++ b/crates/doc/src/tests.rs
+@@ -1150,3 +1150,24 @@ fn an_extruded_ellipse_or_spline_is_one_wall_named_by_its_curve() {
+         assert_eq!(names(&Document::from_json(&doc.to_json()).unwrap()), first, "reopened");
+     }
+ }
++
++#[test]
++fn a_spline_with_varying_normals_is_not_a_straight_extrusion_ruling() {
++    use solidcore_record::brep::Surface;
++
++    let knots = vec![0., 0., 0., 0., 1., 1., 1., 1.];
++    // Along u = 0 the edge is straight, but the first transversal differences
++    // vary as v(1-v)(1-2v). Endpoints and midpoint alone miss the varying normal.
++    let points = (0..4).map(|u| (0..4).map(|v| [u as f64, v as f64, if u == 1 { [0.0, 1.0, -1.0, 0.0][v] } else { 0.0 }]).collect()).collect();
++    let surface = Surface::Spline { u_knots: knots.clone(), v_knots: knots, points };
++    assert!(crate::project3d::spline_ruling(&surface).is_none());
++
++    // A tiny twist does not become a translation even on a much longer patch.
++    let linear = vec![0., 0., 1., 1.];
++    let twisted = Surface::Spline {
++        u_knots: linear.clone(),
++        v_knots: linear,
++        points: vec![vec![[0., 0., 0.], [0., 1_000., 0.]], vec![[1., 0., 0.], [1., 1_000., 1e-12]]],
++    };
++    assert!(crate::project3d::spline_ruling(&twisted).is_none());
++}
+diff --git a/crates/engine/src/cmd/sketch_project_tests.rs b/crates/engine/src/cmd/sketch_project_tests.rs
+index b5bbcfa..53b8a38 100644
+--- a/crates/engine/src/cmd/sketch_project_tests.rs
++++ b/crates/engine/src/cmd/sketch_project_tests.rs
+@@ -519,7 +519,7 @@ fn three_d_sketch_curves() {
+ }
+ 
+ /// #9009: picked faces intersect as the viewport picks them, the whole surface patch, not just the
+-/// B-rep piece under the pick; a fit-point spline's wall is one face per span joined by hidden seams.
++/// B-rep piece under the pick; a fit-point spline wall has one face per span meeting along rulings.
+ #[test]
+ fn intersection_curve_of_picked_faces_spans_the_whole_surface() {
+     use solidcore_record::Plane;
+@@ -546,7 +546,25 @@ fn intersection_curve_of_picked_faces_spans_the_whole_surface() {
+     let wall = st.body("Wall").unwrap();
+     let m = wall.mesh();
+     assert!(wall.body.face_count() > 1, "premise of #9009: one face per spline span");
+-    assert_eq!(m.surface_patch(m.tri_face[0] as usize).len(), wall.body.face_count(), "premise: the spans are one surface patch (hidden seams)");
++    let seams: Vec<_> = wall
++        .body
++        .record()
++        .edges
++        .iter()
++        .enumerate()
++        .filter_map(|(i, e)| matches!(e.uses.as_slice(), [a, b] if a.face != b.face).then_some(i))
++        .collect();
++    assert_eq!(seams.len() + 1, wall.body.face_count(), "premise: the spans share exact edges");
++    let continuity = solidcraft_kernel::seam_diagnostics(&wall.body, &seams, 5, solidcraft_kernel::ContinuityTolerances::default()).unwrap();
++    let measured: Vec<_> = continuity.seams.iter().map(|s| s.edge).collect();
++    assert_eq!(measured, seams, "every shared edge was measured");
++    for seam in &continuity.seams {
++        assert_eq!(seam.stations.len(), 5, "every station was measured");
++        assert!(
++            matches!(seam.verdict, solidcraft_kernel::SeamVerdict::Smooth | solidcraft_kernel::SeamVerdict::CurvatureJump),
++            "premise: the spans meet tangentially: {seam:?}"
++        );
++    }
+     // A pick on the middle span, away from the joins at x = 9.5 and x = 30.5.
+     let pick =
+         *m.positions.iter().min_by(|a, b| ((a.x - 20.).abs() + (a.z - 10.).abs()).total_cmp(&((b.x - 20.).abs() + (b.z - 10.).abs()))).unwrap();
+diff --git a/crates/io/src/files_tests.rs b/crates/io/src/files_tests.rs
+index eb589a7..1b1d7db 100644
+--- a/crates/io/src/files_tests.rs
++++ b/crates/io/src/files_tests.rs
+@@ -1337,12 +1337,7 @@ fn edit_with_restored_mtime(file: &Path, before: &fs::Metadata) -> fs::Metadata
+     let modified = before.modified().unwrap();
+     across_change_time_tick(|| {
+         fs::write(file, "abcdefghij").unwrap();
+-        fs::OpenOptions::new()
+-            .write(true)
+-            .open(file)
+-            .unwrap()
+-            .set_times(fs::FileTimes::new().set_modified(modified))
+-            .unwrap();
++        fs::OpenOptions::new().write(true).open(file).unwrap().set_times(fs::FileTimes::new().set_modified(modified)).unwrap();
+         let after = fs::metadata(file).unwrap();
+         (change_time(&after) != change_time(before)).then_some(after)
+     })

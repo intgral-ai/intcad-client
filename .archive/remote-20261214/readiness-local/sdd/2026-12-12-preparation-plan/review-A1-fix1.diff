@@ -1,0 +1,274 @@
+# Review package: 9661689..f54e4c2
+
+## Commits
+f54e4c2 Distinguish invalid desktop identity configuration from storage failures (#164)
+
+## Files changed
+ desktop/SOURCES.tsv                    |  2 +-
+ desktop/apps/solidcraft/src/account.rs | 59 ++++++++++++++++++++++++----------
+ 2 files changed, 43 insertions(+), 18 deletions(-)
+
+## Diff
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 051b6cc..65964aa 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -1,15 +1,15 @@
+ path	source_sha256_70e6855	desktop_sha256	disposition	rights_basis
+ Cargo.toml	1d73c0db4f6b1451dbdc58870b3515c900fcec2d055d845f7e0833c38af2c49c	510c49571acae06f8a99a4f935949d6a4d085d0af4894f0527f7eb0279285a78	derived	Private desktop migration: workspace member/dependency edges for the frozen first-party UI and the imported agent-task crates; no Server or contract-vector payload; private native Agent configuration dependency wiring; private project and factory rule source-only members; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring; merged Platform PR #9 HTTPS pin; private production solidcraft-cli workspace member
+ apps/solidcraft/Cargo.toml	6c7bd77a3b0ce7a5e51cec5499116db11360159a38e3c995abd79ecb3fb9fc4a	8b70948e0a5a8885430405a4e7084d7d8e76e35794a2eddfcf76340df28c1521	derived	Private desktop migration: restored frozen solidcraft-ui-egui dependency; no Server or contract-vector payload; private native MCP compile and preference wiring; private DFM worker wiring
+ apps/solidcraft/build.rs	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	2aaa09983060dc8d6240c05d3d55a13c3be42c00010f81c6d445db61ab571d6d	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
++apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	d6fc032641c35f8782a20de1a8f3a2af9e1cc5d0ecea7a7a0be0f00cc1ec01a1	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
+ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc54a6b9a8589c1c12de7627a3b9	locally-authored	Client #137: maps account status snapshots to credits and schedules fetches; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web.rs	4239e283450d331c0e4ae4e187acf4df8c788282324dd64f64e731b1a9a7ec49	30da7e4d3d704cd68124c84687a09812342a1907088645923c591e5fb71da3ee	derived	first-party production source; repo MIT OR Apache-2.0; Client #128 GTK started once per process for both web views; Client #122 page told its language and direction before its state
+ apps/solidcraft/src/come_forward.rs	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	2c625e0e5bec048084667c50e48c28970b28329aaac1e6d323ed11dd1bb030c5	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/control_server.rs	210bceec49d47bbf2b826634b13033a07b75bf35fea086ab2344241e7add8ced	3db48411cf66d2e7dcd0bd674307037837d75106275b049122740f3c534cf22a	derived	Private desktop account migration: apps/solidcraft/src/control_server.rs; no Server or contract-vector payload; private native MCP compile and preference wiring
+ apps/solidcraft/src/desktop_chooser.rs	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	9375336621fdd29f3688b3134e1db7a4d5144b4c9039f161de822a9cbc6e5699	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_theme.rs	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	68d8a66d5c6aec95be3756ea7609914b7a3cbd60a5ffcfec8046ba948c4f89fb	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/desktop_transparency.rs	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	d1361bd9d3e9d1212c34c11bcba98b06b9f09816202af372af2f554039ecb285	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/device_lost.rs	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	b89db0eef9fb8401ca6d6daba89879df8a4dbb6cc230d94ba40a65ffdb4f2288	verbatim	first-party production source; repo MIT OR Apache-2.0
+diff --git a/desktop/apps/solidcraft/src/account.rs b/desktop/apps/solidcraft/src/account.rs
+index 84df138..647a873 100644
+--- a/desktop/apps/solidcraft/src/account.rs
++++ b/desktop/apps/solidcraft/src/account.rs
+@@ -308,22 +308,21 @@ enum StartupLogout {
+     /// A marker is readable and present. No prior identity or authority may be restored; the UI
+     /// offers a recovery action that finishes the durable cleanup.
+     ReadableTombstone,
+     /// The marker or the secure store could not be read. Every account action stays closed.
+     Unreadable,
+ }
+ 
+ /// Account facts read once before the window exists.
+ #[derive(Clone, Debug)]
+ pub struct AccountStartup {
+-    /// Trusted build configuration exists even when the namespace lock prevented identity setup.
+-    build_configured: bool,
++    identity_setup_error: Option<IdentityError>,
+     identity_initialized: bool,
+     secure_store: bool,
+     /// A readable durable sign-out marker, or an unreadable safety state. Either way startup
+     /// refuses to restore or admit anything until cleanup or a reviewed sign-in clears it.
+     logout: StartupLogout,
+     candidate: Option<AuthenticatedHostScope>,
+     restart: Option<RestartBinding>,
+     restored: Option<AuthenticatedHostScope>,
+ }
+ 
+@@ -935,20 +934,22 @@ fn desktop_budget() -> BudgetTable {
+     // Unknown stays unverified: unclassified entries are refused by design.
+     budget
+ }
+ 
+ /// The host-owned account runtime. `service` stays `None` until a completed sign-in or the
+ /// bounded online restart check proves the current session's scope; a local persisted pair alone
+ /// never installs it.
+ pub struct AccountRuntime {
+     credentials: CredentialSession,
+     identity: Option<IdentityLifecycle>,
++    /// A rejected domain and an inaccessible identity journal both leave `identity` absent.
++    identity_setup_error: Option<IdentityError>,
+     identity_root: Option<std::path::PathBuf>,
+     /// Admission gate for services that have already been handed to the host. Pausing new work
+     /// does not revoke the stable scope or retire an operation that still has a valid grant.
+     identity_ready: Arc<AtomicBool>,
+     ledger: Option<FileOperationStore>,
+     ledger_root: Option<std::path::PathBuf>,
+     /// Measured safe-stop bounds for desktop controlled entries.
+     budget: BudgetTable,
+     clock: Option<Arc<dyn MonotonicClock + Send + Sync>>,
+     service: Option<Box<dyn AccountService + Send + Sync>>,
+@@ -1007,40 +1008,46 @@ impl AccountRuntime {
+         let credentials = match (&config, &ledger) {
+             (Some(config), Some(_)) => CredentialSession::new(open_store(&crate::keyring_store::account_keyring_service(&config.product))),
+             (config, _) => {
+                 if config.is_some() {
+                     solidcraft_engine::note!("account: another desktop holds the secure store, or its lock is unavailable");
+                 }
+                 CredentialSession::without_persistence()
+             }
+         };
+         let mut runtime = Self::new(credentials, ledger, config);
+-        if let Some((config, directory)) = runtime.config.as_ref().zip(keyring_lock.as_ref().and(directory)) {
+-            runtime.identity_root = Some(directory.to_owned());
+-            runtime.identity = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url()).and_then(|domain| {
++        if let Some(config) = &runtime.config {
++            let domain = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url());
++            let identity = domain.ok_or(IdentityError::NotConfigured).and_then(|domain| {
++                let directory = keyring_lock.as_ref().and(directory).ok_or(IdentityError::Storage)?;
++                runtime.identity_root = Some(directory.to_owned());
+                 IdentityLifecycle::new(
+                     domain,
+                     open_store(&crate::keyring_store::account_keyring_service(&config.product)),
+                     config.product.clone(),
+                     Box::new(StatusSessionVerifier::new(
+                         UreqTransport::with_limits(PRODUCT_REQUEST_TIMEOUT, RESTART_STATUS_CONNECT_TIMEOUT),
+                         config.product.clone(),
+                     )),
+                     Box::new(SystemIdentityClock::new()),
+                     directory.to_owned(),
+                 )
+-                .ok()
+             });
+-            if let Some(identity) = runtime.identity.as_mut() {
+-                identity.set_refresh_preserves_binding(true);
+-            } else {
+-                solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
++            match identity {
++                Ok(mut identity) => {
++                    identity.set_refresh_preserves_binding(true);
++                    runtime.identity = Some(identity);
++                }
++                Err(error) => {
++                    runtime.identity_setup_error = Some(error);
++                    solidcraft_engine::note!("account: the identity lifecycle could not be opened; sign-in and controlled work stay unavailable");
++                }
+             }
+         }
+         runtime._keyring_lock = keyring_lock;
+         #[cfg(target_os = "linux")]
+         if let Some(config) = &runtime.config {
+             // This installs transport and timing only. Without controlled admission
+             // authority there is no grant and no worker or HTTPS request starts.
+             runtime.control_renewal_source = Some(ControlRenewalSource {
+                 connection: config.product.clone(),
+                 transport: Arc::new(|| Box::new(UreqTransport::with_limits(Duration::from_secs(5), Duration::from_secs(3)))),
+@@ -1065,20 +1072,21 @@ impl AccountRuntime {
+     pub fn with_session(credentials: CredentialSession) -> Self {
+         Self::new(credentials, None, None)
+     }
+ 
+     fn new(credentials: CredentialSession, ledger: Option<FileOperationStore>, config: Option<DesktopAccountConfig>) -> Self {
+         let ledger_root = ledger.as_ref().map(|store| store.root().to_owned());
+         let (settled, settlement_receipts) = SettlementReporter::channel();
+         Self {
+             credentials,
+             identity: None,
++            identity_setup_error: None,
+             identity_root: None,
+             identity_ready: Arc::new(AtomicBool::new(false)),
+             ledger,
+             ledger_root,
+             budget: desktop_budget(),
+             clock: Some(Arc::new(SystemMonotonicClock::new())),
+             service: None,
+             settled,
+             settlement_receipts: Mutex::new(settlement_receipts),
+             service_version_unsupported: None,
+@@ -1145,21 +1153,21 @@ impl AccountRuntime {
+         // process fully closed because revocation/safety cannot be confirmed.
+         let logout = match self.credentials.logout_pending().and_then(|pending| if pending { Ok(true) } else { self.credentials.interrupted_login() })
+         {
+             Ok(true) => StartupLogout::ReadableTombstone,
+             Ok(false) => StartupLogout::Clear,
+             Err(_) => StartupLogout::Unreadable,
+         };
+         let restart = (logout == StartupLogout::Clear).then(|| self.restart_binding(secure_store)).flatten();
+         let candidate = restart.as_ref().map(|binding| binding.scope.clone());
+         AccountStartup {
+-            build_configured: self.config.is_some(),
++            identity_setup_error: self.identity_setup_error,
+             identity_initialized: self.identity.is_some(),
+             secure_store,
+             logout,
+             candidate,
+             restart,
+             restored: None,
+         }
+     }
+ 
+     /// Capture the complete persisted pair and its revocation generation. A missing installation
+@@ -2517,25 +2525,25 @@ fn signed_in_view(account: String, email: Option<String>) -> AccountView {
+         // An authenticated account still needs an online status and a model to say chat is
+         // available; the commit-gate account service proves neither by itself. Unknown credits are
+         // neutral: no blocked tone until a snapshot names a refusal.
+         chat_available: false,
+         tool_blocked: None,
+         own_model_label: None,
+     }
+ }
+ 
+ fn current_view(startup: &AccountStartup) -> AccountView {
+-    let setup_failed = startup.build_configured && !startup.identity_initialized;
+-    if !startup.secure_store || startup.logout == StartupLogout::Unreadable || setup_failed {
+-        if startup.build_configured {
+-            return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
+-        }
++    let store_unreadable = !startup.secure_store || startup.logout == StartupLogout::Unreadable;
++    if startup.identity_setup_error == Some(IdentityError::Storage) || (startup.identity_initialized && store_unreadable) {
++        return AccountView { sign_in_state: SignInState::StorageUnavailable, ..AccountView::unavailable() };
++    }
++    if startup.identity_setup_error.is_some() || store_unreadable {
+         return AccountView::unavailable();
+     }
+     if startup.logout == StartupLogout::ReadableTombstone {
+         // A readable marker is recoverable, but the previous identity and authority stay gone.
+         return AccountView { sign_out_recovery: true, ..AccountView::unavailable() };
+     }
+     if let Some(scope) = startup.restored.as_ref() {
+         return signed_in_view(scope.account().as_str().to_owned(), None);
+     }
+     if startup.identity_initialized { AccountView::signed_out() } else { AccountView::unavailable() }
+@@ -4389,41 +4397,58 @@ mod tests {
+         assert_eq!(current_view(&no_origin.startup()), AccountView::unavailable());
+         assert!(!lock_dir.exists(), "no reviewed origin need not reserve the keyring");
+         let config = DesktopAccountConfig::new("client_test", "https://api.example", "https://auth.example").unwrap();
+         let no_lock = AccountRuntime::desktop_with_store(Some(config), None, open_store);
+         assert!(!no_lock.startup().secure_store);
+         assert_storage_closed(no_lock);
+     }
+ 
+     fn assert_storage_closed(runtime: AccountRuntime) {
+         let startup = runtime.startup();
++        assert_eq!(current_view(&startup).sign_in_state, SignInState::StorageUnavailable);
++        assert_account_closed(runtime, startup);
++    }
++
++    fn assert_account_closed(runtime: AccountRuntime, startup: AccountStartup) {
+         assert!(startup.candidate.is_none() && startup.restored.is_none());
+         let view = current_view(&startup);
+-        assert_eq!(view.sign_in_state, SignInState::StorageUnavailable);
+         assert_eq!(poll_repaint_after(&view), None);
+         assert!(!view.signed_in && !view.sign_in_visible && !view.product_sign_in_required());
+         assert!(!view.sign_out_pending && !view.sign_out_recovery && view.sign_out_error.is_none());
+         assert!(!view.chat_available && view.available.is_none());
+         assert_eq!(view.tool_blocked, Some(RefusalCode::AuthUnavailable));
+         let mut port = DesktopAccountPort::new(runtime, &startup);
+         assert!(port.sign_in().is_err());
+         assert!(port.sign_in_with_browser(Instant::now()).is_err());
+         assert!(port.retry_sign_in(None).is_err());
+         assert!(port.open_sign_in_browser().is_err());
+         assert!(port.cancel_sign_in().is_err());
+         assert!(port.switch_account().is_err());
+         assert!(port.sign_out().is_err());
+         assert!(!port.startup_waiting());
+         assert!(port.take_commit_authority().is_none());
+         assert_eq!(port.view(), view);
+     }
+ 
++    #[test]
++    fn rejected_identity_domain_does_not_suggest_unlocking_a_readable_store() {
++        let root = IdentityScratch::new();
++        let config = DesktopAccountConfig::new("client\u{a0}test", "https://api.example", "https://auth.example").unwrap();
++        let runtime = AccountRuntime::desktop_with_store(Some(config), Some(&root.0), |_| Box::new(TestStore::default()));
++        let startup = runtime.startup();
++        assert!(startup.secure_store);
++        assert_eq!(startup.logout, StartupLogout::Clear);
++        assert!(runtime.identity.is_none());
++        assert_eq!(current_view(&startup), AccountView::unavailable(), "a rejected domain has no account entry or storage advice");
++        assert_account_closed(runtime, startup);
++    }
++
+     #[test]
+     fn configured_desktop_distinguishes_unreadable_storage_from_cleanup() {
+         let root = IdentityScratch::new();
+         let store = TestStore::default();
+         let session = activate_session(&store);
+         store.fail_delete.store(true, Ordering::SeqCst);
+         assert!(session.sign_out().is_err());
+         let runtime = AccountRuntime::desktop_with_store(Some(test_config()), Some(&root.0), |_| Box::new(store.clone()));
+         let cleanup = runtime.startup();
+         assert_eq!(cleanup.logout, StartupLogout::ReadableTombstone);

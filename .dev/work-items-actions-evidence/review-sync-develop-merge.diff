@@ -1,0 +1,237 @@
+remerge-diff of the merge commit (conflict resolutions only):
+11d9d686a66ac61beac8f0d1fc3878ca969c8c19 43c57e2e8b30dd3007279ad133f1fb4aef076d83 da21c3d6ec48fa7df0d5f8b4957cf386e3d18236
+Merge #101 sync with develop c85706d into #145
+
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+remerge CONFLICT (content): Merge conflict in desktop/SOURCES.tsv
+index cb4091c7..4c3a7d86 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -363,13 +363,8 @@ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec24
+ crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	b1cfca26854bfad059dc87b03260fe3d0b279a7d58cd78e07144bdb806598e18	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-<<<<<<< 43c57e2e (chore(desktop): refresh F7 source hashes)
+-crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	198172c30b652b671d5c3bdeeb39621b10fde1f5478ec3051843ba34d530946f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	5d705fbb830db29e97a0b8745e31f54f7dcabd1ded6ac37c408d2dfa8c9db240	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-=======
+-crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	fb681960a787bfad330ca8752ed687886bd381b99092eb3a11219ab43b9623b6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	6b506347b290de48e7f04c72d3632af82cf794fa99df48ce4e29dc0498e56ea5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+->>>>>>> da21c3d6 (Merge develop c85706d into Work Items)
++crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	aa438b9d1b7371dfe63c1de31a70995e2e3a236aaca569307d862781b170b0f7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	096a5975288aa6762d630b44981d0e904b5a25036a17d759c26a42296b2c3b15	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/acp.rs	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	9dd7a107ecf412c9b3733cbea39b839967b18af7d769159b65c4d17f3dbc8e81	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/agents.rs	5f54cd3438515aa97e4391016ff78ce7339dfe6160ed63b49a39149900def584	33bca39087051883c08e16b742ae3f5e0923ecb757c83b12516f68d4906d876f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -444,15 +439,9 @@ crates/ui-egui/src/cli_link.rs	ab438c89b84d863e50cc0a31b7a437264ad81711462c6cffd
+ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	9852adec656df6b082850fd660b336b86c51333e5a93efaf07af3ea048b3b9db	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-<<<<<<< 43c57e2e (chore(desktop): refresh F7 source hashes)
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	d713247cd0ca39be4f4e2ffc98d5974e01754f146d26aa215eac4e0a9b679fac	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	481b15472e35f85baf8214f84163609389c117afafd53b6b956d7fcd421858e9	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	23af292f37e64dc859a78edbb99cac48aa83f641953bf79db836d724ba5ad17f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+-=======
+-crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	ae65151e7486e3bc06963a8696c52959f0fd54fefbf252257d2cc2f8c0bbe59e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+-crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	c9e79f32e74af4409697965a725693ef8abe58088721728ccc68a73e9b076aa2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+->>>>>>> da21c3d6 (Merge develop c85706d into Work Items)
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/delete.rs	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	60b756fcfe25900accfc9748213e28a5da80d8c667533f9fb891afbb25892deb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1238,7 +1227,6 @@ crates/client-dfm/src/sheet_bool.rs	-	5a67b221cd1098ed365b332e8a2ac4e43be7245258
+ crates/client-dfm/src/sheet_dfm.rs	-	b1438c20d9f175cb6fa589d106dbcfa4bded51f3b81819f304425544586841b6	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6bc0f499ee57056fa077f851e0bcc43e6da63132de0797f31b55b6a8141d1424; removed one trailing blank line
+ crates/client-dfm/Cargo.toml	-	8b79415ea2d63743b12ab9ba6899406163b553315b45880844db57b6d7b1bc3d	locally-authored	Private manifest using the existing one Engine and project/rules crate identities
+ crates/ui-egui/tests/account_entry.rs	-	fa3324e4482ba8cf99fa89ab6433e69fa88e162796675fdb4259a75c53bdcafa	locally-authored	Client #139: integration harness for the account entry, a script account port and a headless signed-out desktop window, with shared views, the host's logic tick and tests for every panel state and action; repo MIT OR Apache-2.0
+-crates/ui-egui/tests/billing_log.rs	-	b94695bfd44c45c0018d5683a7b1a147e6927ec26e09b65eec5aa05e53310fd3	locally-authored	v0.1.4 billing log lines: the fixed app-log line for each Direct Control admission, settlement, release and deferral; synthetic operation IDs only; no frozen fixture; repo MIT OR Apache-2.0
+ crates/ui-egui/tests/dfm_review.rs	-	cb799a965d365e12c07a098aa79ee7f821e3a2d2c27bcfda40ecf4b319c29408	locally-authored	Synthetic native Review report readback; no frozen fixture; exact Review report and partial-publication evidence checks
+ PRODUCT-ATTRIBUTION.txt	-	43a6743df767d6507b20a18ae5c6f67b24dfcf843ddeccf396475d3301ed7b81	locally-authored	INT-1501 approved Client-authored attribution wording; shared statement for the About dialog, clipboard copy and both CLI licence aliases; no licence grant and no notice-rights closure
+ ATTRIBUTION.md	-	dc9fe3a0fb7d2df2a70848a311d5ad5d71ea1ab9b0cdad4cb43d5f20a91e0945	locally-authored	INT-1501 locally authored About-page summary; embedded navigation now points to the separate Assistant page notices and Web view notices sections; no terms change
+@@ -1264,13 +1252,8 @@ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b507976
+ assets/locales/pending/work-items-signed-out.json	-	7207ace9442c3863e09d0a2515ddd013c3b33201b504044ae1fd5fb9bafa5fd0	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	3b5c071be8210eeaefff40b50c9ec2f0adc210d6a0ac3c126f3c8441dc6c3b2f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-<<<<<<< 43c57e2e (chore(desktop): refresh F7 source hashes)
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-crates/ui-egui/tests/locale_ids.rs	-	5c2e741a18f10ddef10dc294a69ed53045e618901abc9a4732194506d90cac06	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+-=======
+-assets/locales/pending/issue123-panels.json	-	9708a847be837532dd49f1e81babcaa1928443e6dec71a9aaa0bafd4f9d4db06	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-crates/ui-egui/tests/locale_ids.rs	-	1e190f93b21d3b83385dafcda469600cebf322ec5e966be98b759b074c4abfd7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+->>>>>>> da21c3d6 (Merge develop c85706d into Work Items)
++crates/ui-egui/tests/locale_ids.rs	-	ae1b2493f8df0d47eb58b6c4ea74872eb3ff6c8cf1629da8fdcb69e588661ba5	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	dfafebd2373b1c74b204d6ba6bef52a7cc8b958afbe226d4ef47bbe96972c59f	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	78fa081a0839e9c43128ec39f7ceb188f9977f45073e3a7dd6a8c5f639d985f9	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+@@ -1339,3 +1322,4 @@ skills/solidcraft-checking/scripts/tests/test_facts.py	257c24566d32a7a76f671d3ff
+ skills/solidcraft-checking/scripts/tests/test_run.py	0e0e1e3753af5f725ab15f70396935f27649f70116f3a16a9cdaaf55dd67a4e8	0e0e1e3753af5f725ab15f70396935f27649f70116f3a16a9cdaaf55dd67a4e8	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ skills/solidcraft-checking/scripts/tests/test_scb.py	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	f15826c8b8abaa7f1dfece4cca3b1f416523e29aa9d09f1d38a864a75dc17f26	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
+ skills/solidcraft-checking/templates/test_design.py	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	4395c5602ab375cc4d4bd3ce6ec30db939a2150e6b18f7219a6938d33f0310f5	verbatim	INT-1501 approved private Agent skill source intake only; see packaging/mastra/AGENT-SKILLS-INTAKE.md
++crates/ui-egui/tests/billing_log.rs	-	b94695bfd44c45c0018d5683a7b1a147e6927ec26e09b65eec5aa05e53310fd3	locally-authored	v0.1.4 billing log lines: the fixed app-log line for each Direct Control admission, settlement, release and deferral; synthetic operation IDs only; no frozen fixture; repo MIT OR Apache-2.0
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+remerge CONFLICT (content): Merge conflict in desktop/crates/ui-egui/src/control.rs
+index 82d51d54..f0946011 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -801,8 +801,13 @@ fn same_billing_authority(app: &SolveApp, scope: Option<&AuthenticatedHostScope>
+         && source.zip(app.billing_source_identity()).is_some_and(|(original, installed)| Arc::ptr_eq(original, installed))
+ }
+ 
+-fn log_unsettled_release(operation: &OperationId) {
+-    log::warn!("control: release for operation {} is unsettled; its admitting billing authority is no longer available", operation.as_str());
++fn log_unavailable_release(app: &SolveApp, operation: &OperationId, capability: &str) {
++    let (event, outcome) = if app.billing_source_identity().is_some() {
++        (BillingEvent::Deferred, "AuthUnavailable")
++    } else {
++        (BillingEvent::Unreleased, "no_source")
++    };
++    solidcraft_engine::note!("{}", billing_log_line(event, operation, capability, outcome));
+ }
+ 
+ fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission: &Admission) {
+@@ -819,7 +824,6 @@ fn register_control_renewal(app: &mut SolveApp, req: &ControlRequest, admission:
+ /// Release a just-taken, never-dispatched admission. Only call this when there is positive
+ /// evidence that no effect occurred (for example, admission itself refused before any step).
+ /// A release transport failure is kept as recovery work instead of silently discarded.
+-<<<<<<< 43c57e2e (chore(desktop): refresh F7 source hashes)
+ fn release_admission(
+     app: &mut SolveApp,
+     admission: Admission,
+@@ -827,39 +831,20 @@ fn release_admission(
+     source: Option<Arc<()>>,
+     reason: RefusalCode,
+ ) {
+-    let Some(operation) = release_operation(app, admission, scope, source) else { return };
++    let Some((operation, capability)) = release_operation(app, admission, scope, source) else { return };
+     let Some(mut billing) = app.billing_source() else {
+-        log_unsettled_release(&operation);
++        solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, &operation, capability, "no_source"));
+         return;
+     };
+-    if let Err(refusal) = billing.port().release(&operation, reason) {
+-        app.pending_settlements.push(SettlementNotice {
+-            operation,
+-            kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
+-        });
+-=======
+-fn release_admission(app: &mut SolveApp, admission: &Admission, reason: RefusalCode) {
+-    if let Admission::NewlyAdmitted { operation, .. } = admission {
+-        app.account.control_finished(operation);
+-    }
+-    if let Admission::NewlyAdmitted { operation, grant } = admission {
+-        let capability = grant.capability().wire();
+-        let Some(mut source) = app.billing_source() else {
+-            // No billing source: nothing is released here and the server expires the hold.
+-            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, operation, capability, "no_source"));
+-            return;
+-        };
+-        match source.port().release(operation, reason) {
+-            Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, operation, capability, &format!("{reason:?}"))),
+-            Err(refusal) => {
+-                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, operation, capability, &format!("{:?}", refusal.code)));
+-                app.pending_settlements.push(SettlementNotice {
+-                    operation: operation.clone(),
+-                    kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
+-                });
+-            }
++    match billing.port().release(&operation, reason) {
++        Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, &operation, capability, &format!("{reason:?}"))),
++        Err(refusal) => {
++            solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, &operation, capability, &format!("{:?}", refusal.code)));
++            app.pending_settlements.push(SettlementNotice {
++                operation,
++                kind: SettlementNoticeKind::TransportFailed { action: SettlementAction::Release(reason), code: refusal.code },
++            });
+         }
+->>>>>>> da21c3d6 (Merge develop c85706d into Work Items)
+     }
+ }
+ 
+@@ -869,14 +854,15 @@ fn release_operation(
+     admission: Admission,
+     scope: Option<AuthenticatedHostScope>,
+     source: Option<Arc<()>>,
+-) -> Option<OperationId> {
+-    let Admission::NewlyAdmitted { operation, .. } = admission else { return None };
++) -> Option<(OperationId, &'static str)> {
++    let Admission::NewlyAdmitted { operation, grant } = admission else { return None };
++    let capability = grant.capability().wire();
+     app.account.control_finished(&operation);
+     if !same_billing_authority(app, scope.as_ref(), source.as_ref()) {
+-        log_unsettled_release(&operation);
++        log_unavailable_release(app, &operation, capability);
+         return None;
+     }
+-    Some(operation)
++    Some((operation, capability))
+ }
+ 
+ struct UnstartedAdmission {
+@@ -988,8 +974,8 @@ pub(crate) fn release_on_exit(app: &mut SolveApp) {
+         let Some((scope, mut account, clock)) =
+             app.commit_scope.clone().zip(app.commit_account.take()).zip(app.commit_clock.take()).map(|((scope, account), clock)| (scope, account, clock))
+         else {
+-            for operation in remaining {
+-                log_unsettled_release(&operation);
++            for (operation, capability) in remaining {
++                solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Unreleased, &operation, capability, "no_source"));
+             }
+             return;
+         };
+@@ -1002,11 +988,15 @@ pub(crate) fn release_on_exit(app: &mut SolveApp) {
+     let queued = remaining.clone();
+     let (done, results) = std::sync::mpsc::channel();
+     let started = std::thread::Builder::new().name("control-exit-release".into()).spawn(move || {
+-        for operation in queued {
++        for (operation, capability) in queued {
+             if std::time::Instant::now() >= deadline {
+                 break;
+             }
+-            if done.send(release(&operation)).is_err() {
++            match release(&operation) {
++                Ok(()) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Released, &operation, capability, "UnsafeToStart")),
++                Err(refusal) => solidcraft_engine::note!("{}", billing_log_line(BillingEvent::Deferred, &operation, capability, &format!("{:?}", refusal.code))),
++            }
++            if done.send(()).is_err() {
+                 break;
+             }
+         }
+@@ -1014,16 +1004,13 @@ pub(crate) fn release_on_exit(app: &mut SolveApp) {
+     if started.is_ok() {
+         while !remaining.is_empty() {
+             let wait = deadline.saturating_duration_since(std::time::Instant::now());
+-            let Ok(result) = results.recv_timeout(wait) else { break };
+-            let operation = remaining.pop_front().expect("each reply removes one queued release");
+-            if let Err(refusal) = result {
+-                log::warn!("control: exit release for operation {} failed ({})", operation.as_str(), refusal.code.as_str());
+-            }
++            let Ok(()) = results.recv_timeout(wait) else { break };
++            remaining.pop_front().expect("each reply removes one queued release");
+         }
+     }
+     // The in-flight call may finish later with its original credentials, but cannot keep this
+     // window waiting or start another call after the deadline.
+-    for operation in remaining {
++    for (operation, _) in remaining {
+         log::warn!("control: exit release for operation {} was not confirmed within the shutdown bound", operation.as_str());
+     }
+ }
+@@ -1880,17 +1867,13 @@ fn settle_result(
+     let capability = grant.capability().wire();
+     let evidence = result_evidence(out, host_no_effect, host_unknown);
+     let action = settlement_for(evidence);
+-<<<<<<< 43c57e2e (chore(desktop): refresh F7 source hashes)
+     if matches!(action, SettlementAction::Release(_))
+         && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref())
+     {
+-        log_unsettled_release(operation);
++        log_unavailable_release(app, operation, capability);
+         return Some(SettlementNotice { operation: operation.clone(), kind: SettlementNoticeKind::Deferred { evidence } });
+     }
+-    if !decision.allowed()
+-=======
+     if let CommitDecision::Drop { code } = decision
+->>>>>>> da21c3d6 (Merge develop c85706d into Work Items)
+         && let SettlementAction::Commit(_) = action
+     {
+         if let CommitDecision::Drop { code: RefusalCode::OperationFinalized } = decision {

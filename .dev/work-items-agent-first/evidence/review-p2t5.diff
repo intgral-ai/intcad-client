@@ -1,0 +1,1222 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index d2f0e125..ab72c8ff 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -414,7 +414,7 @@ crates/ui-egui/src/agent_chat/settings.rs	17650ee16fe424a16d557e6bfeb03d358ee45a
+ crates/ui-egui/src/agent_chat/skill.rs	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	3d25675e348c4bd48168c8ff0d42ddc52eb741f915d33eaa32a4c7add22b6065	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/summary.rs	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	b392f3be8edc331430caad80858337e1fc174a804be8bba278a07b65584896a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/task_runtime.rs	5b9bb9a3c6d38572ef1b003f999ac5ae90308a367b1cf691b4f15d0bbf957d57	3ae0a9f6f1ec6cdc267124a889b25f7b253aa4440e53b34bfa1549be9b2dd0ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	902875d1532b095b528bb1e46a0bf5844700c71bf41479949e5bcae8936afa8f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/agent_chat/web.rs	c5a62e3b412ac9c1dc51cadc620532d72398eb83c362b2828815f76fe5229aed	774d09bf14912d19e1d2de6037723b530a4a009102bc4506235d6586819a6e22	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/words.rs	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	5135d0f09fa174b93a9c201e13f2988b206f9a2f731b8d3c08326bf9593691e0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_cursor.rs	d86963de4bfb0b83a0c7da278997777817749a876b6722bd836bc06b880248cb	d9a0c1ab5fc018cea8e0d608ca7d5d44f9aa08164a31f00020ab343d841404b1	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/ai_connect.rs	15d0fb1b67a3a6ace94c0b48825c26818f3ab2f72d18793bee6b1db2e5160ab8	4f9e5cbcee09b09664ec3f25d491c73bbac9252841c24dd63d318b031acef238	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	f09699b967bea9f9289c9d6dd0405d1982fadb72f9fe9fc80762665d7d42c23b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	4151ef42ef2887cfd0e3817e7e6615f9f1e39106930c019c603df02e16101316	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1210,7 +1210,7 @@ skills/solidcraft-mechanisms/SKILL.md	cc7320809f96c9a8094529b61a87f1e6802141684d
+ skills/solidcraft-mechanisms/reference.md	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	bdb4c59efa6e3f3bf4c9a2ef110c782615c27cf90f02e260420c3d0d266fb943	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/SKILL.md	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+ skills/solidcraft-modeling/reference.md	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	e604f098819476154d1519582e1176976205b8628a1afb7b52bc4799ba9f18c6	verbatim	Owner-approved frozen private native MCP source and embedded documentation; no script or data
+-crates/mcp/tests/ticket_write_hold.rs	-	4c82d08cfae16fd5a501d0ae91a72668419759db49f2200159bc37e7f7c1ef27	locally-authored	Synthetic no-forward regression for held native ticket writes
++crates/mcp/tests/ticket_write_hold.rs	-	47168afdc1b96f2840300e3b4fbc0e1ee0731397d145ad5050a88124c205e433	locally-authored	Synthetic no-forward regression for held native ticket writes
+ crates/client-dfm/src/lib.rs	-	502584b91d3409d7a2c4c8239601fd758dacf4580dae4a37157dd607fd605ef3	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 06df3a419a2fcda0b39b17807a222e0edb7a82e58d207e808113b6c98849b957
+ crates/client-dfm/src/dfm.rs	-	c5f6a5b7d7dcd0ac65d04d208c38369b1ef6f9750e7fe18ed1bc25f1e6769615	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6563d665ed862f59311e1eda34105403d08829737e3fdfbc145a92b0f69020d7; removed one trailing blank line
+ crates/client-dfm/src/dfm/compile.rs	-	05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 05ed2721e19e3d3b8986ac44a769548576a3e3368e3d4d7ddea01ed278679ce6
+@@ -1240,6 +1240,7 @@ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb52205
+ assets/locales/pending/work-items-definition.json	-	02984ec932597ef02bce0d0ddafee5d175c3395fc4366909d6f8ed6b268cff6e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	83dc6c5f8e7a2390d665796ba419812f521f27a2dcc034cae4e9665c83fa714e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-inbox.json	-	b816a34d2279dd017dda4a672d0727fe1d32cb07032caab5ce5596c1ca93c6ec	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	aa4415d4ce6ff54df382b373d27d3e8e19b2a7abfdfeae8a7c1624cf7dc0c0e5	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 91ba3cf9..30c5ca2e 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -4512,6 +4512,147 @@ mod save_bridge_fixture {
+ 
+ use save_bridge_fixture::SaveBridgeAccount;
+ 
++#[test]
++fn window_work_inbox_shared_revision() {
++    let mut host = Host::new("shared-inbox");
++    let (goal, requirements, decision) = inbox_records(&host);
++    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
++    let deadline = Instant::now() + Duration::from_secs(5);
++    loop {
++        ui::tickets::poll_background(&mut host.app, &host.ctx);
++        let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
++        let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
++        let (sidebar, chat) = (&sidebar["workItemsInbox"], &chat["workItemsInbox"]);
++        assert!(sidebar.is_object() && chat.is_object(), "the two pages have no shared goal inbox");
++        if let Some(requests) = sidebar["requests"].as_array().filter(|requests| requests.len() >= 3) {
++            assert_eq!(chat["requests"], sidebar["requests"]);
++            assert_eq!(chat["generation"], sidebar["generation"]);
++            for id in requirements.iter().chain([&decision]) {
++                assert!(requests.iter().any(|request| request["item"] == *id && request["seen"].is_string()));
++            }
++            assert_eq!(sidebar["humanControlsReady"], false);
++            return;
++        }
++        assert!(Instant::now() < deadline, "the inbox did not load: {sidebar}");
++        std::thread::yield_now();
++    }
++}
++
++#[test]
++fn window_work_requires_human() {
++    use ui::control::{ControlRequest, Outcome};
++    let mut host = Host::new("human-inbox");
++    let (goal, requirements, decision) = inbox_records(&host);
++    let before = host.git_text(&["for-each-ref", "refs/heads"]);
++    let action = json!({"type":"ticket_work_items_human_response","item":requirements[0],"goal":goal});
++    assert!(host.send(action.clone()).is_err(), "Tickets wire message invoked the native response");
++    assert!(ui::agent_chat::web::act(&mut host.app, &host.ctx, &action.to_string()).is_err(), "Assistant wire message invoked the native response");
++    let store = WorkItems::open(&host.root).unwrap();
++    let seen = store.load(&decision).unwrap().tip;
++    let params = json!({"command":"work_item.choose_decision","params":{"id":decision,"seen":seen,"alternative":"one","reason":"reviewed"}});
++    let turn = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
++    for chat in [true, false] {
++        let (req, _) = ControlRequest::trusted_gui("engine.execute", params.clone());
++        let mut req = if chat { req.in_chat_turn(turn.clone()) } else { req };
++        let Outcome::Done(reply) = ui::control::handle(&mut host.app, &host.ctx, &mut req) else { panic!("expected a refusal") };
++        assert_eq!(reply["ok"], false, "{reply}");
++    }
++    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
++
++    host.set_account(None);
++    let state: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
++    assert_eq!(state["workItemsInbox"]["readOnly"], true, "signed-out windows need a read-only inbox");
++}
++
++fn inbox_records(host: &Host) -> (String, Vec<String>, String) {
++    use intcad_project::work_items::format::Link;
++    let store = WorkItems::open(&host.root).unwrap();
++    let person = Actor::human("alice").unwrap();
++    let requirements: Vec<String> = ["Opening width", "Fastener access"].into_iter().map(|title| {
++        store.create_as(&person, CreateDraft { kind: "requirement".into(), title: title.into(),
++            extra: serde_json::from_value(json!({"state":"pending"})).unwrap(), ..Default::default() }).unwrap().item.id
++    }).collect();
++    let goal = store.create_as(&person, CreateDraft { kind: "goal".into(), title: "Fit the cover".into(),
++        links: requirements.iter().map(|id| Link { rel: "requires".into(), id: id.clone(), extra: Default::default() }).collect(),
++        ..Default::default() }).unwrap().item.id;
++    let decision = store.open_decision(&person, "Choose a handle", "", &[goal.clone()],
++        serde_json::from_value(json!([{"id":"one","title":"Straight","note":"A straight handle"}])).unwrap(),
++    ).unwrap().item.id;
++    (goal, requirements, decision)
++}
++
++#[test]
++fn window_work_inbox_native_responses() {
++    use ui::tickets::work_items_inbox::{HumanAction, HumanResponse, ResponseError, apply_human};
++
++    fn snapshot(host: &mut Host, ready: impl Fn(&Value) -> bool) -> Value {
++        let deadline = Instant::now() + Duration::from_secs(10);
++        loop {
++            ui::tickets::poll_background(&mut host.app, &host.ctx);
++            let sidebar: Value = serde_json::from_str(&ui::tickets::page_state(&mut host.app)).unwrap();
++            let inbox = &sidebar["workItemsInbox"];
++            if inbox["loaded"] == true && ready(inbox) {
++                let chat: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut host.app)).unwrap();
++                assert_eq!(chat["workItemsInbox"], *inbox);
++                return inbox.clone();
++            }
++            assert!(Instant::now() < deadline, "the inbox did not settle: {inbox}");
++            std::thread::sleep(Duration::from_millis(10));
++        }
++    }
++
++    fn response(inbox: &Value, id: &str, action: HumanAction) -> HumanResponse {
++        let request = inbox["requests"].as_array().unwrap().iter()
++            .find(|request| request["item"] == id)
++            .or_else(|| inbox["goals"].as_array()?.iter().find(|goal| goal["goal"] == id))
++            .unwrap();
++        HumanResponse {
++            generation: inbox["generation"].as_u64().unwrap(),
++            item: id.into(),
++            seen: request["seen"].as_str().unwrap().into(),
++            goal: request["goal"].as_str().unwrap().into(),
++            action,
++        }
++    }
++
++    let mut host = Host::new("native-inbox");
++    let (goal, requirements, decision) = inbox_records(&host);
++    host.git_text(&["branch", "next"]);
++    let first = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 3));
++    apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).unwrap();
++    assert!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)).is_err());
++    let confirmed = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 2));
++    assert_eq!(confirmed["lastResponse"]["error"], Value::Null);
++    assert!(confirmed["requests"].as_array().unwrap().iter().any(|row| row["item"] == requirements[1]));
++    assert_eq!(apply_human(&mut host.app, response(&first, &requirements[0], HumanAction::Confirm)), Err(ResponseError::Changed));
++
++    let set_target = || HumanAction::SetTarget { name: "next".into() };
++    host.git_text(&["branch", "-f", "next", &format!("task/{goal}")]);
++    let before = host.git_text(&["for-each-ref", "refs/heads"]);
++    apply_human(&mut host.app, response(&confirmed, &goal, set_target())).unwrap();
++    let moved = snapshot(&mut host, |inbox| inbox["lastResponse"]["error"] == "changed");
++    assert_eq!(host.git_text(&["for-each-ref", "refs/heads"]), before);
++    apply_human(&mut host.app, response(&moved, &goal, set_target())).unwrap();
++    let targeted = snapshot(&mut host, |inbox| inbox["goals"][0]["target"]["name"] == "next");
++
++    let choose = || HumanAction::Choose { alternative: "one".into(), reason: "Reviewed by a person".into(), waive: None };
++    host.set_account(Some("another"));
++    assert_eq!(apply_human(&mut host.app, response(&targeted, &decision, choose())), Err(ResponseError::Changed));
++    let another = snapshot(&mut host, |inbox| inbox["generation"] != targeted["generation"]);
++    host.set_account(None);
++    assert_eq!(apply_human(&mut host.app, response(&another, &decision, choose())), Err(ResponseError::SignIn));
++    let signed_out = snapshot(&mut host, |inbox| inbox["readOnly"] == true);
++    assert!(signed_out["requests"].as_array().unwrap().iter().any(|row| row["item"] == decision));
++
++    host.set_account(Some("reviewer"));
++    let signed_in = snapshot(&mut host, |inbox| inbox["readOnly"] == false);
++    apply_human(&mut host.app, response(&signed_in, &decision, choose())).unwrap();
++    let chosen = snapshot(&mut host, |inbox| inbox["requests"].as_array().is_some_and(|items| items.len() == 1));
++    assert_eq!(chosen["requests"][0]["item"], requirements[1]);
++    assert_eq!(chosen["lastResponse"]["error"], Value::Null);
++    assert_eq!(apply_human(&mut host.app, response(&signed_in, &decision, choose())), Err(ResponseError::Changed));
++}
++
+ #[test]
+ fn window_work_one_session() {
+     let mut host = Host::new("window-one-session");
+diff --git a/desktop/assets/locales/pending/work-items-inbox.json b/desktop/assets/locales/pending/work-items-inbox.json
+new file mode 100644
+index 00000000..ca35afab
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-inbox.json
+@@ -0,0 +1,14 @@
++{
++  "en": {
++    "ui.work_items_inbox_changed": "This request changed. Review it again before responding.",
++    "ui.work_items_inbox_busy": "Another change is in progress. Try again when it finishes.",
++    "ui.work_items_inbox_unavailable": "The response could not be verified. Check the latest progress before trying again.",
++    "ui.work_items_inbox_refused": "This response is no longer available."
++  },
++  "zh": {
++    "ui.work_items_inbox_changed": "请求已更改。请重新查看后再回应。",
++    "ui.work_items_inbox_busy": "正在处理另一项更改，请稍后重试。",
++    "ui.work_items_inbox_unavailable": "无法确认回应是否已记录。请先查看最新进度，再重试。",
++    "ui.work_items_inbox_refused": "目前无法提交此回应。"
++  }
++}
+diff --git a/desktop/crates/mcp/tests/ticket_write_hold.rs b/desktop/crates/mcp/tests/ticket_write_hold.rs
+index 9b36dc4a..48ab3a64 100644
+--- a/desktop/crates/mcp/tests/ticket_write_hold.rs
++++ b/desktop/crates/mcp/tests/ticket_write_hold.rs
+@@ -7,6 +7,18 @@ use solidcraft_mcp::{Auto, Backend, GuardedCallError, Headless, Remote};
+ 
+ const NAMED_WRITES: &[&str] = &["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
+ 
++#[test]
++fn window_work_requires_human_over_mcp() {
++    let mut server = solidcraft_mcp::Server::new(Box::new(Headless::default()));
++    for name in ["work_item.confirm_requirement", "work_item.choose_decision", "work_item.set_delivery_target", "ticket_work_items_human_response"] {
++        let reply = server.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
++            "params":{"name":name,"arguments":{}}})).unwrap();
++        assert!(reply.get("error").is_some() || reply["result"]["isError"] == true, "{reply}");
++    }
++    let mut backend = Headless::default();
++    assert!(backend.call("command", json!({"id":"work_item.choose_decision","params":{}})).is_err());
++}
++
+ #[test]
+ fn only_named_record_reads_are_free() {
+     let free_writes: Vec<_> = NAMED_WRITES.iter().copied().filter(|name| solidcraft_mcp::tool_is_free(name)).collect();
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index d6f92a3b..8f4e4ce5 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -1456,6 +1456,7 @@ pub fn commit_on_ref_expecting(
+         changes,
+         message,
+         expect_absent,
++        &[],
+     )
+ }
+ 
+@@ -1471,6 +1472,7 @@ pub(super) fn commit_on_ref_expecting_held(
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
+     expect_absent: bool,
++    pins: &[(&str, &str)],
+ ) -> Result<ActionResult, ActionError> {
+     for (path, _) in changes {
+         safe_path(path)?;
+@@ -1534,7 +1536,12 @@ pub(super) fn commit_on_ref_expecting_held(
+         new: commit.clone(),
+         old: base.unwrap_or_else(|| "0".repeat(40)),
+     };
+-    if let Err(error) = git.update_ref(&update) {
++    let publication = if pins.is_empty() {
++        git.update_ref(&update)
++    } else {
++        git.update_refs_guarded(&[update], pins)
++    };
++    if let Err(error) = publication {
+         if let Some(expected) = expected
+             && let Ok(refs) = git.final_probe().refs(&[ref_name])
+         {
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index 88ad019f..8fe07cee 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -154,6 +154,8 @@ pub struct Receipt {
+     pub present: bool,
+     /// A recorded undo is still in effect, regardless of whether the receipt file was restored.
+     pub undone: bool,
++    /// The commit that last changed the receipt's undo state.
++    pub undo_change: Option<String>,
+ }
+ 
+ /// Read a delivery receipt and its containing commit.
+@@ -661,6 +663,19 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
+     history_at(&git, item, target_ref, &tip)
+ }
+ 
++/// Read delivery receipts at a captured target revision within the caller's evidence budget.
++pub fn history_for_tip(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
++    format::safe_id(item).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
++    if !kinds::valid_delivery_target(target_ref)
++        || !matches!(tip.len(), 40 | 64) || !tip.bytes().all(|byte| byte.is_ascii_hexdigit())
++    {
++        return Err(DeliveryError::Invalid("expected a pinned delivery target".into()));
++    }
++    let git = git.evidence_reads();
++    prepare_history_scan(&git, tip)?;
++    history_at(&git, item, target_ref, tip)
++}
++
+ pub(super) enum PanelHistoryResult {
+     Verified(History),
+     Stale,
+@@ -777,6 +792,7 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+                 commit: commit.to_string(),
+                 present,
+                 undone: false,
++                undo_change: None,
+             });
+         }
+     }
+@@ -806,6 +822,7 @@ fn read_undo_history(git: &Git, tip: &str, receipts: &mut [Receipt]) -> Result<(
+             continue;
+         }
+         receipts[index].undone = !prior;
++        receipts[index].undo_change = Some(commit.to_owned());
+         effects.insert(commit.to_string(), (index, !prior));
+     }
+     Ok(())
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index d48da8b2..76585474 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -832,7 +832,7 @@ impl Git {
+ 
+     /// Only real branch names, not symbolic aliases or peeled revisions. Run
+     /// off-thread with a history budget; `--count` also caps picker result rows.
+-    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
++    pub fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
+         const MAX_PICKER_REFS: usize = 1024;
+         debug_assert!(self.has_history_budget());
+         let count = format!("--count={}", MAX_PICKER_REFS + 1);
+diff --git a/desktop/crates/project/src/work_items/kinds.rs b/desktop/crates/project/src/work_items/kinds.rs
+index dea3239c..1cff4e78 100644
+--- a/desktop/crates/project/src/work_items/kinds.rs
++++ b/desktop/crates/project/src/work_items/kinds.rs
+@@ -466,7 +466,7 @@ fn is_commit_id(value: &str) -> bool {
+     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+ }
+ 
+-pub(super) fn valid_delivery_target(target: &str) -> bool {
++pub fn valid_delivery_target(target: &str) -> bool {
+     let Some(rest) = target.strip_prefix("refs/heads/") else {
+         return false;
+     };
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index f830b741..fa345287 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -25,6 +25,7 @@ pub use super::panel_definition::{
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+ pub use super::panel_goal::{GoalClosed, GoalClosure, GoalConfirmCompletion, GoalConfirmJob, GoalPublication, GoalPublicationCompletion, GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewJob, GoalReviewView, ClosureEvidence, ClosureEvidenceStatus, ClosureVerdict, close_goal, read_closure_evidence, read_goal_history};
++pub use super::panel_goal::read_goal_history_for_tip;
+ pub use super::panel_history_change::{
+     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeConfirmJob, DeliveryChangeOutcome,
+     DeliveryChangePreview, DeliveryChangePreviewCompletion, DeliveryChangePreviewJob, DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, DeliveryFile,
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index 5f95293b..e4d838f0 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -1251,9 +1251,15 @@ pub fn close_goal(
+ /// Read goal history from an exact local commit, without changing anything.
+ /// Use off the render thread and correlate the result with the requested tip.
+ pub fn read_goal_history(root: &Path, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
++    let git = Git::open(root).map_err(|error| super::PageError::of_check_read(&error.into()))?;
++    read_goal_history_for_tip(&git, item, tip)
++}
++
++/// Read verified closure records within the caller's existing evidence budget.
++pub fn read_goal_history_for_tip(git: &Git, item: &str, tip: &str) -> Result<Vec<GoalClosure>, super::PageError> {
+     let read = || -> Result<Vec<GoalClosure>, CheckError> {
+         format::safe_id(item).map_err(|error| invalid(error.to_string()))?;
+-        let git = Git::open(root)?.bounded_history(false);
++        let git = git.evidence_reads();
+         complete_local(&git)?;
+         let tip = check::exact_commit(&git, tip)?;
+         let mut receipts = Vec::new();
+diff --git a/desktop/crates/project/src/work_items/store.rs b/desktop/crates/project/src/work_items/store.rs
+index 666cd4bc..150d3a41 100644
+--- a/desktop/crates/project/src/work_items/store.rs
++++ b/desktop/crates/project/src/work_items/store.rs
+@@ -330,11 +330,16 @@ impl WorkItems {
+         Ok(Self { git })
+     }
+ 
+-    pub(crate) fn open_evidence_read(root: &Path) -> Result<Self, StoreError> {
++    pub fn open_evidence_read(root: &Path) -> Result<Self, StoreError> {
+         Self::open_bounded(root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)?
+             .exact_local_reads()
+     }
+ 
++    /// Open a writer for a response to exact local evidence, never replacement objects.
++    pub fn open_exact_writer(root: &Path) -> Result<Self, StoreError> {
++        Self::open(root)?.exact_local_reads()
++    }
++
+     /// The repository this store reads.
+     pub fn git(&self) -> &Git {
+         &self.git
+@@ -1032,6 +1037,24 @@ impl WorkItems {
+         self.discover_from(&["refs/heads/task", "refs/remotes"])
+     }
+ 
++    /// Local task definitions for read-only window projections.
++    pub fn discover_local(&self) -> Result<Vec<Discovery>, StoreError> {
++        self.discover_from(&["refs/heads/task"])
++    }
++
++    /// Read the regular definition file at the exact revision returned by discovery.
++    pub fn definition_bytes(&self, found: &Found) -> Result<Option<Vec<u8>>, StoreError> {
++        let Some(item) = &found.item else { return Ok(None) };
++        let path = Item::path(&item.id);
++        let regular = self.git.tree_entry(&found.tip, &path)?
++            .is_some_and(|(mode, _)| matches!(mode.as_str(), "100644" | "100755"));
++        if regular {
++            Ok(self.git.blob(&found.tip, &path)?)
++        } else {
++            Ok(None)
++        }
++    }
++
+     fn discover_from(&self, patterns: &[&str]) -> Result<Vec<Discovery>, StoreError> {
+         let refs = self.git.refs(patterns)?;
+         let mut by_id: BTreeMap<String, Vec<Found>> = BTreeMap::new();
+@@ -1410,6 +1433,13 @@ impl WorkItems {
+         goal: &str,
+         seen: &str,
+         target_ref: &str,
++    ) -> Result<Commit, StoreError> {
++        self.set_delivery_target_pinned(actor, goal, seen, target_ref, &[])
++    }
++
++    /// Change the destination only while all the displayed refs still match.
++    pub fn set_delivery_target_pinned(
++        &self, actor: &Actor, goal: &str, seen: &str, target_ref: &str, pins: &[(&str, &str)],
+     ) -> Result<Commit, StoreError> {
+         format::safe_id(goal)?;
+         let ref_name = task_ref(goal);
+@@ -1452,6 +1482,9 @@ impl WorkItems {
+                 "`{target_ref}` is not a local branch"
+             )));
+         }
++        if spec.delivery_target.as_deref() == Some(target_ref) && !pins.is_empty() {
++            return Err(StoreError::Refused("the destination is already selected".into()));
++        }
+         spec.delivery_target = Some(target_ref.into());
+         kinds::set_goal(&mut item, &spec);
+         let after_bytes = format::item_bytes(&item)?;
+@@ -1470,7 +1503,7 @@ impl WorkItems {
+         let message = format!("Work Items: set delivery target\n\n{}", actor.trailers());
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+-        self.commit_on_reviewed_tip(&ref_name, &tip, &[(path, Some(after_bytes))], &message)
++        commit_reviewed_pinned(&self.git, &ref_name, &tip, &[(path, Some(after_bytes))], &message, pins)
+     }
+ 
+     /// Record a person's choice in one open decision, optionally waiving named requirements for
+@@ -1487,6 +1520,15 @@ impl WorkItems {
+         alternative: &str,
+         reason: &str,
+         waive: Option<kinds::Waiver>,
++    ) -> Result<Commit, StoreError> {
++        self.choose_decision_pinned(actor, id, seen, alternative, reason, waive, None)
++    }
++
++    /// Record a native reviewed response, atomically checking context and frozen review refs.
++    #[allow(clippy::too_many_arguments)]
++    pub fn choose_decision_pinned(
++        &self, actor: &Actor, id: &str, seen: &str, alternative: &str, reason: &str,
++        waive: Option<kinds::Waiver>, reviewed: Option<&[(&str, &str)]>,
+     ) -> Result<Commit, StoreError> {
+         format::safe_id(id)?;
+         let ref_name = task_ref(id);
+@@ -1574,6 +1616,8 @@ impl WorkItems {
+                 ));
+             }
+         }
++        let mut pins: Vec<(String, String)> = reviewed.unwrap_or_default().iter()
++            .map(|(reference, tip)| ((*reference).into(), (*tip).into())).collect();
+         if let Some(review_id) = &chosen.review {
+             format::safe_id(review_id)?;
+             let review = super::deliver::read_review_record(&exact_git, review_id)
+@@ -1601,6 +1645,13 @@ impl WorkItems {
+                         .into(),
+                 ));
+             }
++            if reviewed.is_some() {
++                pins.extend([
++                    (review.source_ref, review.source),
++                    (review.target_ref, review.target),
++                    (format!("refs/intcad/candidates/{review_id}"), review.commit),
++                ]);
++            }
+         }
+         if waive.is_some()
+             && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
+@@ -1684,7 +1735,8 @@ impl WorkItems {
+         let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+         #[cfg(test)]
+         test_hooks::before_checked_commit();
+-        commit_reviewed(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message)
++        let pins: Vec<_> = pins.iter().map(|(reference, tip)| (reference.as_str(), tip.as_str())).collect();
++        commit_reviewed_pinned(&exact_git, &ref_name, &tip, &[(path, Some(after_bytes))], &message, &pins)
+     }
+ 
+     /// Whether a waiver on this chosen alternative needs the app's reviewed alternative.
+@@ -1797,6 +1849,13 @@ impl WorkItems {
+         actor: &Actor,
+         id: &str,
+         seen: &str,
++    ) -> Result<Confirmed, StoreError> {
++        self.confirm_requirement_pinned(actor, id, seen, &[])
++    }
++
++    /// Confirm a requirement while the goal whose request was shown is still current.
++    pub fn confirm_requirement_pinned(
++        &self, actor: &Actor, id: &str, seen: &str, pins: &[(&str, &str)],
+     ) -> Result<Confirmed, StoreError> {
+         format::safe_id(id)?;
+         let ref_name = task_ref(id);
+@@ -1852,11 +1911,13 @@ impl WorkItems {
+             ));
+         }
+         let message = format!("Work Items: confirm requirement\n\n{}", actor.trailers());
+-        let requirement = self.commit_on_reviewed_tip(
++        let requirement = commit_reviewed_pinned(
++            &self.git,
+             &ref_name,
+             &tip,
+             &[(path.clone(), Some(after_bytes))],
+             &message,
++            pins,
+         )?;
+         #[cfg(test)]
+         test_hooks::after_confirmation_commit();
+@@ -2206,9 +2267,28 @@ pub(super) fn commit_reviewed(
+     reviewed_tip: &str,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
++) -> Result<Commit, StoreError> {
++    commit_reviewed_pinned(git, ref_name, reviewed_tip, changes, message, &[])
++}
++
++fn commit_reviewed_pinned(
++    git: &Git, ref_name: &str, reviewed_tip: &str, changes: &[(String, Option<Vec<u8>>)],
++    message: &str, pins: &[(&str, &str)],
+ ) -> Result<Commit, StoreError> {
+     let lock = super::lock::Lock::acquire(git)?;
+-    commit_reviewed_locked(git, &lock, ref_name, reviewed_tip, changes, message)
++    let mut distinct = BTreeMap::new();
++    for &(reference, expected) in pins {
++        let found = git.ref_target(reference)?;
++        if found.as_deref() != Some(expected) || reference == ref_name && expected != reviewed_tip {
++            return Err(StoreError::Conflict {
++                ref_name: reference.into(), expected: expected.into(), found: found.unwrap_or_default(),
++            });
++        }
++        if reference != ref_name {
++            distinct.insert(reference, expected);
++        }
++    }
++    commit_reviewed_with_lock(git, &lock, ref_name, reviewed_tip, changes, message, &distinct.into_iter().collect::<Vec<_>>())
+ }
+ 
+ /// The same reviewed-tip commit while the caller already holds the project writer lock.
+@@ -2219,6 +2299,13 @@ pub(super) fn commit_reviewed_locked(
+     reviewed_tip: &str,
+     changes: &[(String, Option<Vec<u8>>)],
+     message: &str,
++) -> Result<Commit, StoreError> {
++    commit_reviewed_with_lock(git, lock, ref_name, reviewed_tip, changes, message, &[])
++}
++
++fn commit_reviewed_with_lock(
++    git: &Git, lock: &super::lock::Lock, ref_name: &str, reviewed_tip: &str,
++    changes: &[(String, Option<Vec<u8>>)], message: &str, pins: &[(&str, &str)],
+ ) -> Result<Commit, StoreError> {
+     let result = match action::commit_on_ref_expecting_held(
+         git,
+@@ -2229,6 +2316,7 @@ pub(super) fn commit_reviewed_locked(
+         changes,
+         message,
+         false,
++        pins,
+     ) {
+         Ok(result) => result,
+         Err(ActionError::RefMoved {
+diff --git a/desktop/crates/ui-egui/src/agent_chat/web.rs b/desktop/crates/ui-egui/src/agent_chat/web.rs
+index f0b0c8cd..52b135ef 100644
+--- a/desktop/crates/ui-egui/src/agent_chat/web.rs
++++ b/desktop/crates/ui-egui/src/agent_chat/web.rs
+@@ -263,6 +263,8 @@ pub fn state(app: &mut SolveApp) -> String {
+     // The page is a web view, which orders right-to-left text itself; so is everything this words
+     // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
+     let _words = crate::i18n::reading_order();
++    #[cfg(not(target_arch = "wasm32"))]
++    let inbox = crate::tickets::inbox_page(app);
+     let selected = selected_count(app);
+     let stamp = app.session.document_stamp();
+     let custom_models = custom_models_accepted(app);
+@@ -740,6 +742,8 @@ pub fn state(app: &mut SolveApp) -> String {
+         // A next-step suggestion, for the line over the message box.
+         fields.insert("suggestion".into(), super::predict::page(app));
+     }
++    #[cfg(not(target_arch = "wasm32"))]
++    { page["workItemsInbox"] = json!(inbox); }
+     page.to_string()
+ }
+ 
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 0d459549..f45ccee5 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -39,6 +39,8 @@ mod snapshot;
+ mod work_items_record;
+ #[cfg(not(target_arch = "wasm32"))]
+ mod work_items_read;
++#[cfg(not(target_arch = "wasm32"))]
++pub mod work_items_inbox;
+ 
+ /// The exact desktop process and arguments that open a started contribution copy. The design path
+ /// is the only argument: a normal desktop window, not the restricted third-result editor.
+@@ -170,6 +172,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_goal: goal::State,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_inbox: work_items_inbox::State,
++    #[cfg(not(target_arch = "wasm32"))]
+     work_items_contribution: contribution::State,
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_snapshot: snapshot::State,
+@@ -1112,6 +1116,7 @@ pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
+     // The contribution/header read also finishes while Tickets is hidden.
+     work_items_record::poll_identities(app, Some(ctx));
+     work_items_read::poll(app, ctx);
++    work_items_inbox::poll(app, ctx);
+     // An owner-admitted publication is reaped here even on the Assistant or Home page.
+     goal::poll_protected(app, ctx);
+     if app.tickets.third_editor.is_none() && app.tickets.work_items_history.is_none()
+@@ -1137,6 +1142,19 @@ pub fn poll_background(app: &mut SolveApp, ctx: &egui::Context) {
+     }
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot {
++    work_items_inbox::page(app)
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++fn open_inbox_item(app: &mut SolveApp, item: &str) -> Result<(), work_items_inbox::ResponseError> {
++    observe_work_items(app);
++    let context = app.tickets.work_items.context();
++    app.tickets.work_items.open(&context, item).then_some(())
++        .ok_or(work_items_inbox::ResponseError::Changed)
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn start_work_items_history(state: &mut State, context: &str, item: &str, pin: Option<(&str, &str)>) -> Result<(), String> {
+     if state.work_items_history.is_some() || state.work_items.has_open_comparison() {
+@@ -2642,6 +2660,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
+     let _words = crate::i18n::reading_order();
+     let read_only = !crate::save_job::signed_in_writer(app);
++    let inbox = inbox_page(app);
+     let account_entry = crate::account::account_entry_shown(app);
+     if !read_only && app.tickets.refusal.as_ref().is_some_and(|refusal| refusal["kind"] == "sign_in_to_make_changes") {
+         app.tickets.refusal = None;
+@@ -2710,6 +2729,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+         localize_page_errors(&mut state, &app.preferences.language);
+         // Record actions depend on the open design as well as the error classification.
+         state["workItemsRecord"] = serde_json::json!(crate::save_job::record_page(app));
++        state["workItemsInbox"] = serde_json::json!(inbox);
+         return state.to_string();
+     }
+     let project = root(app).is_some();
+@@ -2745,6 +2765,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
+     let names = Names::of(&tickets.events);
+     let state = serde_json::json!({
+         "view": "tickets",
++        "workItemsInbox": inbox,
+         "ticketPanelReadOnly": read_only,
+         "ticketActivation": tickets.page_activation.to_string(),
+         "workItemsAccountEntry": account_entry,
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+new file mode 100644
+index 00000000..1d95da3a
+--- /dev/null
++++ b/desktop/crates/ui-egui/src/tickets/work_items_inbox.rs
+@@ -0,0 +1,503 @@
++//! One window-owned projection. The two views get the same snapshot; neither wire
++//! handler is a caller of the native response contract.
++
++use std::{collections::BTreeMap, path::Path, sync::{atomic::{AtomicU64, Ordering}, mpsc}, time::{Duration, Instant}};
++
++use intcad_project::work_items::{Actor, Found, Git, Item, StoreError, WorkItems, deliver, gate, kinds, panel};
++use serde::Serialize;
++
++use crate::{SolveApp, account::RecordWriter, work_items_session::{self, WindowContext}};
++
++const RECHECK: Duration = Duration::from_secs(2);
++
++#[derive(Clone, Debug, Default, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct InboxSnapshot {
++    pub generation: u64,
++    pub goals: Vec<GoalProgress>,
++    pub requests: Vec<HumanRequest>,
++    pub read_only: bool,
++    pub human_controls_ready: bool,
++    pub loaded: bool,
++    pub unknown: bool,
++    pub last_response: Option<ResponseOutcome>,
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct GoalProgress {
++    pub goal: String,
++    pub seen: String,
++    pub title: String,
++    pub description: String,
++    pub session: Option<u64>,
++    pub current_ticket: Option<String>,
++    pub requirements: Vec<RequirementProgress>,
++    pub open_tickets: Vec<String>,
++    pub satisfied: bool,
++    pub unknown: bool,
++    pub candidate_tree: Option<String>,
++    pub target: Option<DeliveryTarget>,
++    pub target_choices: Vec<DeliveryTarget>,
++    pub outcome: Option<RecordedOutcome>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct DeliveryTarget {
++    pub name: String,
++    #[serde(skip)]
++    reference: String,
++    #[serde(skip)]
++    tip: String,
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++pub struct RequirementProgress {
++    pub item: String,
++    pub title: String,
++    pub description: String,
++    pub verdict: Verdict,
++    pub measured: Option<f64>,
++    pub extents_mm: Option<[f64; 3]>,
++    pub waiver: Option<String>,
++    pub source: Option<kinds::Source>,
++    pub confirmed: Option<bool>,
++    pub constraint: Option<Constraint>,
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(tag = "kind", rename_all = "camelCase")]
++pub enum Constraint {
++    Manual,
++    Volume { design: String, max_mm3: f64 },
++    Envelope { design: String, max_mm: [f64; 3] },
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub enum Verdict { Pending, Pass, Miss, Waived, Unknown }
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++pub struct RecordedOutcome {
++    pub kind: OutcomeKind,
++    pub actor: Option<String>,
++    pub at: Option<String>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub enum OutcomeKind { Closed, Delivered, Undone }
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++pub struct HumanRequest {
++    pub item: String,
++    pub seen: String,
++    pub goal: String,
++    pub title: String,
++    pub kind: RequestKind,
++    pub alternatives: Vec<kinds::Alternative>,
++    pub answerable: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub enum RequestKind { Confirm, Choose, SetTarget }
++
++/// Native only. There is no serde decoder or command registration for responses.
++pub struct HumanResponse {
++    pub generation: u64,
++    pub item: String,
++    pub seen: String,
++    pub goal: String,
++    pub action: HumanAction,
++}
++
++pub enum HumanAction {
++    Confirm,
++    Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
++    SetTarget { name: String },
++    OpenItem,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub enum ResponseError { SignIn, Changed, Busy, Unavailable, Refused }
++
++impl ResponseError {
++    pub fn message_key(self) -> &'static str {
++        match self {
++            Self::SignIn => "ui.tickets_sign_in_to_change",
++            Self::Changed => "ui.work_items_inbox_changed",
++            Self::Busy => "ui.work_items_inbox_busy",
++            Self::Unavailable => "ui.work_items_inbox_unavailable",
++            Self::Refused => "ui.work_items_inbox_refused",
++        }
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize)]
++#[serde(rename_all = "camelCase")]
++pub struct ResponseOutcome {
++    pub item: String,
++    pub error: Option<ResponseError>,
++    pub skipped_goals: Vec<String>,
++}
++
++#[derive(Clone, PartialEq)]
++struct Scope {
++    live: WindowContext,
++    session: Option<(String, u64)>,
++    writer: Option<RecordWriter>,
++}
++
++#[derive(Default)]
++pub(super) struct State {
++    requested: bool,
++    scope: Option<Scope>,
++    snapshot: InboxSnapshot,
++    refs: Option<Refs>,
++    next: Option<Instant>,
++    reading: Option<(u64, mpsc::Receiver<Result<Option<Projection>, StoreError>>)>,
++    writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
++}
++
++impl State {
++    pub(super) fn writing_checkout(&self) -> Option<&super::WorkItemsRootKey> {
++        self.writing.as_ref().map(|(_, checkout, _)| checkout)
++    }
++}
++
++type Refs = Vec<(String, String)>;
++
++struct Projection {
++    refs: Refs,
++    goals: Vec<GoalProgress>,
++    requests: Vec<HumanRequest>,
++    unknown: bool,
++}
++
++fn scope(app: &mut SolveApp) -> Scope {
++    let live = work_items_session::context(app);
++    let session = app.work_items_session.inbox_session(&live);
++    let writer = app.account.record_writer();
++    Scope { live, session, writer }
++}
++
++fn generation() -> u64 {
++    static NEXT: AtomicU64 = AtomicU64::new(1);
++    NEXT.fetch_add(1, Ordering::Relaxed)
++}
++
++fn observe(app: &mut SolveApp) {
++    let live = scope(app);
++    let state = &mut app.tickets.work_items_inbox;
++    if state.scope.as_ref() != Some(&live) {
++        state.snapshot = InboxSnapshot { generation: generation(), read_only: live.writer.is_none(), ..Default::default() };
++        state.refs = None;
++        state.next = None;
++        state.scope = Some(live);
++    }
++}
++
++/// Ask for the shared projection and return only the last owner-reconciled snapshot.
++pub(super) fn page(app: &mut SolveApp) -> InboxSnapshot {
++    observe(app);
++    app.tickets.work_items_inbox.requested = true;
++    app.tickets.work_items_inbox.snapshot.clone()
++}
++
++pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
++    if !app.tickets.work_items_inbox.requested {
++        return;
++    }
++    observe(app);
++    let state = &mut app.tickets.work_items_inbox;
++    if let Some((owner, _, reader)) = &state.writing {
++        match reader.try_recv() {
++            Err(mpsc::TryRecvError::Empty) => {
++                ctx.request_repaint_after(Duration::from_millis(50));
++                return;
++            }
++            result => {
++                if state.scope.as_ref() == Some(owner) {
++                    state.snapshot.last_response = Some(result.unwrap_or_else(|_| ResponseOutcome {
++                        item: String::new(), error: Some(ResponseError::Unavailable), skipped_goals: Vec::new(),
++                    }));
++                }
++                state.writing = None;
++                state.refs = None;
++                state.next = None;
++                super::work_items_record::read_again(app);
++                ctx.request_repaint();
++                return;
++            }
++        }
++    }
++    if let Some((requested, reader)) = &state.reading {
++        let result = reader.try_recv();
++        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
++            ctx.request_repaint_after(Duration::from_millis(50));
++            return;
++        }
++        if *requested == state.snapshot.generation {
++            match result {
++                Ok(Ok(Some(data))) => {
++                    state.snapshot.generation = generation();
++                    state.snapshot.goals = data.goals;
++                    state.snapshot.requests = data.requests;
++                    state.snapshot.unknown = data.unknown;
++                    state.snapshot.loaded = true;
++                    state.refs = Some(data.refs);
++                }
++                Ok(Ok(None)) => {}
++                _ => {
++                    state.snapshot.generation = generation();
++                    state.snapshot.goals.clear();
++                    state.snapshot.requests.clear();
++                    state.snapshot.unknown = true;
++                    state.snapshot.loaded = true;
++                    state.refs = None;
++                }
++            }
++        }
++        state.reading = None;
++    }
++    let Some(scope) = state.scope.clone().filter(|scope| scope.live.copy().is_some()) else { return };
++    let now = Instant::now();
++    if state.next.is_none_or(|next| next <= now) {
++        let (send, read) = mpsc::channel();
++        let known = state.refs.clone();
++        state.next = Some(now + RECHECK);
++        if std::thread::Builder::new().name("work-items-inbox".into()).spawn(move || {
++            let _ = send.send(load(&scope, known.as_ref()));
++        }).is_ok() {
++            state.reading = Some((state.snapshot.generation, read));
++        } else {
++            state.snapshot.generation = generation();
++            state.snapshot.goals.clear();
++            state.snapshot.requests.clear();
++            state.snapshot.loaded = true;
++            state.snapshot.unknown = true;
++            state.refs = None;
++        }
++    }
++    ctx.request_repaint_after(if state.reading.is_some() { Duration::from_millis(50) } else { RECHECK });
++}
++
++fn load(scope: &Scope, known: Option<&Refs>) -> Result<Option<Projection>, StoreError> {
++    let copy = scope.live.copy().expect("inbox read has a copy");
++    let store = WorkItems::open_evidence_read(copy.root())?;
++    let git = store.git();
++    let patterns = ["refs/heads", "refs/intcad/candidates"];
++    let refs = git.refs(&patterns)?;
++    if known == Some(&refs) {
++        return Ok(None);
++    }
++    let targets: Vec<_> = git.direct_history_branches("refs/heads")?.into_iter()
++        .filter(|(reference, _)| kinds::valid_delivery_target(reference))
++        .map(|(reference, tip)| DeliveryTarget {
++            name: reference.trim_start_matches("refs/heads/").into(), reference, tip,
++        }).collect();
++    let items: BTreeMap<_, _> = store.discover_local()?.into_iter().flat_map(|item| item.found)
++        .filter_map(|found| found.item.as_ref().map(|item| (item.id.clone(), found.clone()))).collect();
++    let mut goals = Vec::new();
++    let mut requests = Vec::new();
++    let mut unknown = false;
++    for found in items.values().filter(|found| found.item.as_ref().is_some_and(|item| item.kind == "goal")) {
++        let item = found.item.as_ref().expect("local goal");
++        let goal_spec = store.definition_bytes(found)?.and_then(|bytes| kinds::goal(&bytes).ok());
++        let target = goal_spec.as_ref().and_then(|spec| spec.delivery_target.as_deref())
++            .and_then(|reference| targets.iter().find(|target| target.reference == reference)).cloned();
++        let gate = gate::evaluate(git, &item.id, &found.tip).ok();
++        let mut goal_unknown = goal_spec.is_none() || gate.as_ref().is_none_or(|gate| !gate.current || !gate.unreadable_items.is_empty());
++        let mut outstanding = false;
++        let linked: Vec<_> = items.values().filter_map(|found| found.item.as_ref())
++            .filter(|child| child.kind == "ticket" && child.links.iter().any(|link| link.rel == "parent" && link.id == item.id))
++            .map(|child| child.id.clone()).collect();
++        let mut related = linked.clone();
++        related.push(item.id.clone());
++        let mut requirements = Vec::new();
++        for link in item.links.iter().filter(|link| link.rel == "requires") {
++            related.push(link.id.clone());
++            let definition = items.get(&link.id).and_then(|found| {
++                let item = found.item.as_ref()?;
++                if item.kind != "requirement" { return None }
++                let spec = kinds::requirement(&store.definition_bytes(found).ok()??).ok()?;
++                Some((found, item, spec))
++            });
++            let evidence = gate.as_ref().and_then(|gate| gate.requirements.iter().find(|(id, _, _)| id == &link.id));
++            let (mut verdict, mut waiver) = match evidence.map(|(_, verdict, _)| verdict) {
++                Some(gate::RequirementVerdict::Pass) => (Verdict::Pass, None),
++                Some(gate::RequirementVerdict::Miss) => (Verdict::Miss, None),
++                Some(gate::RequirementVerdict::Waived { decision }) => (Verdict::Waived, Some(decision.clone())),
++                Some(gate::RequirementVerdict::Pending) => (Verdict::Pending, None),
++                _ => (Verdict::Unknown, None),
++            };
++            if let Some((found, req, spec)) = &definition
++                && spec.state == kinds::RequirementState::Pending
++            {
++                outstanding = true;
++                verdict = Verdict::Pending;
++                waiver = None;
++                requests.push(request(item, found, req, RequestKind::Confirm, Vec::new()));
++            }
++            goal_unknown |= definition.is_none() || verdict == Verdict::Unknown;
++            let measurement = evidence.and_then(|(_, _, check)| check.as_ref());
++            let confirmed = definition.as_ref().map(|(_, _, spec)| spec.state == kinds::RequirementState::Confirmed);
++            let constraint = definition.as_ref().map(|(_, _, spec)| match &spec.constraint {
++                kinds::Constraint::Manual => Constraint::Manual,
++                kinds::Constraint::VolumeLimit { path, max_mm3 } => Constraint::Volume { design: path.clone(), max_mm3: *max_mm3 },
++                kinds::Constraint::Envelope { path, max_mm } => Constraint::Envelope { design: path.clone(), max_mm: *max_mm },
++            });
++            requirements.push(RequirementProgress {
++                item: link.id.clone(), title: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.title.clone()),
++                description: definition.as_ref().map_or_else(String::new, |(_, item, _)| item.description.clone()),
++                verdict, waiver, measured: measurement.and_then(|check| check.measured),
++                extents_mm: measurement.and_then(|check| check.extents_mm), source: definition.and_then(|(_, _, spec)| spec.source),
++                confirmed, constraint,
++            });
++        }
++        for decision in store.open_decisions_for(&related)? {
++            outstanding = true;
++            if let Some(decision_item) = &decision.item
++                && let Some(spec) = store.definition_bytes(&decision)?.and_then(|bytes| kinds::decision(&bytes).ok())
++            {
++                requests.push(request(item, &decision, decision_item, RequestKind::Choose, spec.alternatives));
++            } else {
++                goal_unknown = true;
++            }
++        }
++        if goal_spec.is_some() && target.is_none() {
++            requests.push(request(item, found, item, RequestKind::SetTarget, Vec::new()));
++        }
++        let outcome = match recorded_outcome(git, &item.id, &found.tip, target.as_ref()) {
++            Ok(outcome) => outcome,
++            Err(()) => { goal_unknown = true; None }
++        };
++        let session = scope.session.as_ref().filter(|(goal, _)| goal == &item.id).map(|(_, session)| *session);
++        let current_ticket = session.and_then(|_| copy.branch())
++            .and_then(|branch| branch.strip_prefix("work/").or_else(|| branch.strip_prefix("task/")))
++            .and_then(|part| part.split('/').next())
++            .filter(|id| linked.iter().any(|ticket| ticket == id)).map(str::to_owned);
++        let satisfied = !outstanding && !goal_unknown && target.is_some() && gate.as_ref().is_some_and(|gate| gate.satisfied);
++        let candidate_tree = gate.as_ref().filter(|gate| gate.current).map(|gate| gate.candidate_tree.clone());
++        unknown |= goal_unknown;
++        goals.push(GoalProgress {
++            goal: item.id.clone(), seen: found.tip.clone(), title: item.title.clone(), description: item.description.clone(),
++            session, current_ticket, requirements, open_tickets: gate.map_or(linked, |gate| gate.unintegrated_tickets),
++            satisfied, unknown: goal_unknown, candidate_tree, target, target_choices: targets.clone(), outcome,
++        });
++    }
++    if git.refs(&patterns)? != refs {
++        return Err(StoreError::Refused("the inbox records changed while being read".into()));
++    }
++    Ok(Some(Projection { refs, goals, requests, unknown }))
++}
++
++fn request(goal: &Item, found: &Found, item: &Item, kind: RequestKind, alternatives: Vec<kinds::Alternative>) -> HumanRequest {
++    HumanRequest {
++        item: item.id.clone(), seen: found.tip.clone(), goal: goal.id.clone(), title: item.title.clone(),
++        kind, alternatives, answerable: false,
++    }
++}
++
++fn recorded_outcome(git: &Git, goal: &str, tip: &str, target: Option<&DeliveryTarget>) -> Result<Option<RecordedOutcome>, ()> {
++    let at = |commit: &str| git.text(&["log", "-1", "--format=%cI", commit]).ok();
++    if let Some(target) = target {
++        let history = deliver::history_for_tip(git, goal, &target.reference, &target.tip).map_err(|_| ())?;
++        if let Some(receipt) = history.receipts.into_iter().rev().find(|receipt| receipt.present || receipt.undone) {
++            if receipt.undone {
++                let commit = receipt.undo_change.as_deref().ok_or(())?;
++                let message = git.text(&["log", "-1", "--format=%B", commit]).map_err(|_| ())?;
++                let actor = intcad_project::work_items::actor::actor_of_commit(&message).map(|actor| actor.account);
++                return Ok(Some(RecordedOutcome { kind: OutcomeKind::Undone, actor, at: at(commit) }));
++            }
++            return Ok(Some(RecordedOutcome {
++                kind: OutcomeKind::Delivered, actor: Some(receipt.event.actor), at: at(&receipt.commit),
++            }));
++        }
++    }
++    let history = panel::read_goal_history_for_tip(git, goal, tip).map_err(|_| ())?;
++    Ok(history.into_iter().find(|closure| closure.present && closure.applicable).map(|closure| RecordedOutcome {
++        kind: OutcomeKind::Closed, actor: Some(closure.actor), at: at(&closure.commit),
++    }))
++}
++
++/// Accept a response from a trusted native panel. Success means the response was
++/// queued; the owner publishes its recorded outcome only after the worker returns.
++pub fn apply_human(app: &mut SolveApp, response: HumanResponse) -> Result<(), ResponseError> {
++    observe(app);
++    let state = &mut app.tickets.work_items_inbox;
++    let scope = state.scope.clone().ok_or(ResponseError::Unavailable)?;
++    let open = matches!(response.action, HumanAction::OpenItem);
++    if !open && scope.writer.is_none() { return Err(ResponseError::SignIn) }
++    if state.writing.is_some() { return Err(ResponseError::Busy) }
++    if state.snapshot.generation != response.generation { return Err(ResponseError::Changed) }
++    let goal = state.snapshot.goals.iter().find(|goal| goal.goal == response.goal).ok_or(ResponseError::Changed)?.clone();
++    let request = state.snapshot.requests.iter().find(|request| {
++        request.item == response.item && request.seen == response.seen && request.goal == response.goal
++    }).cloned();
++    if open {
++        if request.is_none() && (response.item != goal.goal || response.seen != goal.seen) {
++            return Err(ResponseError::Changed);
++        }
++        return super::open_inbox_item(app, &response.item);
++    }
++    let selected = match (&response.action, request.as_ref()) {
++        (HumanAction::Confirm, Some(request)) if request.kind == RequestKind::Confirm => None,
++        (HumanAction::Choose { alternative, waive, .. }, Some(request)) if request.kind == RequestKind::Choose => {
++            let choice = request.alternatives.iter().find(|choice| &choice.id == alternative).ok_or(ResponseError::Changed)?;
++            if waive.is_some() && choice.review.is_none() { return Err(ResponseError::Refused) }
++            goal.target.clone()
++        }
++        (HumanAction::SetTarget { name }, _) if response.item == goal.goal && response.seen == goal.seen =>
++            Some(goal.target_choices.iter().find(|target| &target.name == name).ok_or(ResponseError::Changed)?.clone()),
++        _ => return Err(ResponseError::Changed),
++    };
++    let root = scope.live.copy().ok_or(ResponseError::Unavailable)?.root().to_owned();
++    let checkout = super::WorkItemsRootKey::new(&root);
++    if super::work_items_checkout_owner_reason(app, &checkout).is_some() { return Err(ResponseError::Busy) }
++    let writer = scope.writer.clone().ok_or(ResponseError::SignIn)?;
++    let actor = Actor::human(scope.live.account().ok_or(ResponseError::SignIn)?).map_err(|_| ResponseError::SignIn)?;
++    let (send, receive) = mpsc::channel();
++    let worker_checkout = checkout.clone();
++    std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
++        let result = write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref());
++        let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
++        let _ = send.send(ResponseOutcome { item: response.item, error, skipped_goals });
++    }).map_err(|_| ResponseError::Unavailable)?;
++    let state = &mut app.tickets.work_items_inbox;
++    state.writing = Some((scope, checkout, receive));
++    state.snapshot.generation = generation();
++    state.snapshot.requests.clear();
++    state.snapshot.loaded = false;
++    for goal in &mut state.snapshot.goals { goal.satisfied = false; }
++    state.snapshot.last_response = None;
++    Ok(())
++}
++
++fn write(
++    root: &Path, checkout: &super::WorkItemsRootKey, writer: &RecordWriter, actor: &Actor,
++    response: &HumanResponse, goal: &GoalProgress, target: Option<&DeliveryTarget>,
++) -> Result<Vec<String>, ResponseError> {
++    let store = WorkItems::open_exact_writer(root).map_err(|_| ResponseError::Unavailable)?;
++    if !checkout.verifies_opened(store.git().root()) { return Err(ResponseError::Changed) }
++    if !writer.may_start() { return Err(ResponseError::SignIn) }
++    let goal_ref = WorkItems::task_ref_for(&goal.goal);
++    let mut pins = vec![(goal_ref.as_str(), goal.seen.as_str())];
++    if let Some(target) = target { pins.push((&target.reference, &target.tip)); }
++    let result = match &response.action {
++        HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
++            .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),
++        HumanAction::Choose { alternative, reason, waive } =>
++            store.choose_decision_pinned(actor, &response.item, &response.seen, alternative, reason, waive.clone(), Some(&pins)).map(|_| Vec::new()),
++        HumanAction::SetTarget { .. } =>
++            store.set_delivery_target_pinned(actor, &response.goal, &response.seen, &target.expect("target was selected").reference, &pins).map(|_| Vec::new()),
++        HumanAction::OpenItem => unreachable!("read handled on the owner"),
++    };
++    result.map_err(|error| match error {
++        StoreError::Conflict { .. } | StoreError::Missing(_) => ResponseError::Changed,
++        StoreError::Git(_) | StoreError::Action(_) => ResponseError::Unavailable,
++        _ => ResponseError::Refused,
++    })
++}
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index 98a576f0..70ec6de8 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -2142,6 +2142,7 @@ pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey
+         .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
+         .map(|(report, _)| (&report.root, WriteOwner::Report(report.operation)));
+     app.tickets.work_items_goal.unsettled_checkouts().map(|(checkout, operation)| (checkout, WriteOwner::Publication(operation)))
++        .chain(app.tickets.work_items_inbox.writing_checkout().map(|checkout| (checkout, WriteOwner::Publication(OwnerOperation::Record))))
+         .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
+         .chain(reports)
+         .filter(|(checkout, _)| {
+diff --git a/desktop/crates/ui-egui/src/work_items_session.rs b/desktop/crates/ui-egui/src/work_items_session.rs
+index c17ae15a..fa306812 100644
+--- a/desktop/crates/ui-egui/src/work_items_session.rs
++++ b/desktop/crates/ui-egui/src/work_items_session.rs
+@@ -281,6 +281,14 @@ impl WindowWork {
+         self.active.is_some()
+     }
+ 
++    #[cfg(not(target_arch = "wasm32"))]
++    pub(crate) fn inbox_session(&self, live: &WindowContext) -> Option<(String, u64)> {
++        self.active.as_ref().filter(|binding| {
++            binding.window == live.window && binding.generation == live.generation
++                && binding.identity == live.identity
++        }).map(|binding| (binding.goal.clone(), binding.session))
++    }
++
+     fn observe(&mut self, identity: Identity) -> u64 {
+         if self.observed.as_ref() != Some(&identity) {
+             // The window token already separates a fresh window; every later identity change

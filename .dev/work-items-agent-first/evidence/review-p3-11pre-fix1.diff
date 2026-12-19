@@ -1,0 +1,1036 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 7cc6e20c..b94024ae 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -1970,17 +1970,51 @@ fn settle_work_reply(fixture: &mut Goal, reply: std::sync::mpsc::Receiver<Value>
+     }
+ }
+ 
+-/// Replace one typed member on the goal's branch, keeping the definition parseable as an item.
+-fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
+-    let tip = fixture.git.resolve(GOAL_REF).unwrap();
+-    let path = Item::path("goal");
++/// Replace one typed member on an item's branch, keeping the definition parseable as an item.
++fn set_item_member(fixture: &mut Goal, id: &str, member: &str, value: serde_json::Value) {
++    let reference = format!("refs/heads/task/{id}");
++    let tip = fixture.git.resolve(&reference).unwrap();
++    let path = Item::path(id);
+     let bytes = fixture.git.blob(&tip, &path).unwrap().unwrap();
+     let mut definition: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+     definition[member] = value;
+     let bytes = serde_json::to_vec_pretty(&definition).unwrap();
+     let tree = fixture.git.tree_from(Some(&tip), &[(path, Some(bytes))]).unwrap();
+-    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed goal member").unwrap();
+-    fixture.git.text(&["update-ref", GOAL_REF, &changed, &tip]).unwrap();
++    let changed = fixture.git.commit_object(&tree, &[tip.clone()], "malformed item member").unwrap();
++    fixture.git.text(&["update-ref", &reference, &changed, &tip]).unwrap();
++}
++
++fn set_goal_member(fixture: &mut Goal, member: &str, value: serde_json::Value) {
++    set_item_member(fixture, "goal", member, value);
++}
++
++#[test]
++fn window_work_open_decisions_refuses_a_malformed_decision() {
++    use intcad_project::work_items::{Actor, WorkItems, kinds::Alternative};
++    let mut fixture = Goal::new();
++    let store = WorkItems::open(&fixture.root).unwrap();
++    let decision = store
++        .open_decision(
++            &Actor::human("alice").unwrap(),
++            "Choose the handle",
++            "",
++            &["goal".into()],
++            vec![Alternative {
++                id: "straight".into(),
++                title: "Straight".into(),
++                candidate: None,
++                review: None,
++                note: String::new(),
++            }],
++        )
++        .unwrap();
++    bind_window_goal(&mut fixture);
++    set_item_member(&mut fixture, &decision.item.id, "alternatives", json!(7));
++    let run = ui::agent_chat::test_run_work_command;
++    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.open_decisions", json!({}));
++    assert_eq!(refused["ok"], false, "{refused}");
++    assert_eq!(refused["errorDetails"]["code"], "INCOMPLETE_PROJECT", "{refused}");
++    assert!(refused.get("decisions").is_none(), "a malformed Decision leaked: {refused}");
+ }
+ 
+ fn bind_window_goal(fixture: &mut Goal) {
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 88c804e4..34d27ef3 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -5394,6 +5394,8 @@ fn window_work_inbox_records_outcome_after_redirect() {
+     panel::close_goal(&host.root, &actor, &goal, &review.review).unwrap();
+     let closed = inbox_snapshot(&mut host, |inbox| inbox["loaded"] == true);
+     let seen = store.load(&goal).unwrap().tip;
++    // The fixture's route is the Assistant's admitted evidence writer, not a person without
++    // acceptance pins.
+     let delivery = deliver::deliver_goal_checked(&host.root, &actor, &goal, &review.review, &main, || true).unwrap();
+     assert_eq!(host.git_text(&["rev-parse", "main"]), delivery.commit);
+     let receipts = deliver::history(&host.root, &goal, "refs/heads/main", &delivery.commit).unwrap();
+diff --git a/desktop/crates/project/src/command/mod.rs b/desktop/crates/project/src/command/mod.rs
+index 45024674..532d66e0 100644
+--- a/desktop/crates/project/src/command/mod.rs
++++ b/desktop/crates/project/src/command/mod.rs
+@@ -166,35 +166,45 @@ pub fn execute_window_record_read(session: &mut Session, host: &Host, id: &str,
+     crate::work_items::Git::with_window_evidence(|| execute(session, host, id, params))
+ }
+ 
+-/// Create a Work Item under the goal supplied by the native window, not the tool.
++/// Create a Work Item under the goal supplied by the native window, not the tool. The admitted
++/// writer travels with the call; the shared record boundary rechecks it before it writes.
+ pub fn execute_window_create(
+     session: &Session, host: &Host, params: &Value, enclosing: &str, destination: Option<&str>,
+-    admit: &dyn Fn() -> bool,
++    admit: &crate::work_items::action::WriteAdmission,
+ ) -> Result<Value> {
+-    work_items::create_in_scope(session, host, params, Some(enclosing), destination, admit)
++    crate::work_items::action::with_write_admission(admit, || {
++        work_items::create_in_scope(session, host, params, Some(enclosing), destination)
++    })
+ }
+ 
+ /// Keep the native assistant's edit restrictions out of the ordinary project command.
+ pub fn execute_window_edit(
+-    session: &Session, host: &Host, params: &Value, admit: &dyn Fn() -> bool,
++    session: &Session, host: &Host, params: &Value, admit: &crate::work_items::action::WriteAdmission,
+ ) -> Result<Value> {
+-    work_items::edit_in_scope(session, host, params, true, admit)
++    crate::work_items::action::with_write_admission(admit, || {
++        work_items::edit_in_scope(session, host, params, true)
++    })
+ }
+ 
+-/// The window's generic record writes, each rechecking the admitted writer before it records.
+-/// `None` leaves dispatch to another route.
++/// The window's generic record writes. Each runs under its admitted writer; the shared record
++/// boundary rechecks it before it writes. `None` leaves the id to another route.
+ pub fn execute_window_write(
+-    session: &Session, host: &Host, id: &str, params: &Value, admit: &dyn Fn() -> bool,
++    session: &Session, host: &Host, id: &str, params: &Value,
++    admit: &crate::work_items::action::WriteAdmission,
+ ) -> Option<Result<Value>> {
+-    match resolve_id(id)? {
+-        "work_item.check" => Some(work_items::check_in_scope(session, host, params, admit)),
+-        "work_item.comment" => Some(work_items::comment_in_scope(session, host, params, admit)),
+-        "work_item.integrate" => Some(work_items::integrate_in_scope(session, host, params, admit)),
++    let command = resolve_id(id)?;
++    let with = |write: &dyn Fn() -> Result<Value>| {
++        Some(crate::work_items::action::with_write_admission(admit, write))
++    };
++    match command {
++        "work_item.check" => with(&|| work_items::check_in_scope(session, host, params)),
++        "work_item.comment" => with(&|| work_items::comment_in_scope(session, host, params)),
++        "work_item.integrate" => with(&|| work_items::integrate_in_scope(session, host, params)),
+         "work_item.link_requirement" => {
+-            Some(work_items::link_requirement_in_scope(session, host, params, admit))
++            with(&|| work_items::link_requirement_in_scope(session, host, params))
+         }
+         "work_item.open_decision" => {
+-            Some(work_items::open_decision_in_scope(session, host, params, admit))
++            with(&|| work_items::open_decision_in_scope(session, host, params))
+         }
+         _ => None,
+     }
+diff --git a/desktop/crates/project/src/command/work_items.rs b/desktop/crates/project/src/command/work_items.rs
+index 4081219f..82afcdf1 100644
+--- a/desktop/crates/project/src/command/work_items.rs
++++ b/desktop/crates/project/src/command/work_items.rs
+@@ -569,22 +569,12 @@ fn inspect(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     reply(value, "work_item.inspect")
+ }
+ 
+-/// A write admitted for a native writer rechecks that writer just before it records.
+-fn admit_or_refuse(admit: &dyn Fn() -> bool, command: &str) -> Result<()> {
+-    if admit() {
+-        Ok(())
+-    } else {
+-        Err(bad(command, "the original writer is no longer authorized"))
+-    }
+-}
+-
+ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    create_in_scope(s, host, p, None, None, &|| true)
++    create_in_scope(s, host, p, None, None)
+ }
+ 
+ pub(super) fn create_in_scope(
+     s: &Session, host: &Host, p: &Value, enclosing: Option<&str>, destination: Option<&str>,
+-    admit: &dyn Fn() -> bool,
+ ) -> Result<Value> {
+     const ID: &str = "work_item.create";
+     let root = root(s, host, p, ID)?;
+@@ -628,7 +618,6 @@ pub(super) fn create_in_scope(
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+     #[cfg(any(test, feature = "test-support"))]
+     work_items::store::test_hooks::before_create();
+-    admit_or_refuse(admit, ID)?;
+     let created = match enclosing.filter(|_| draft.kind == "goal") {
+         Some(enclosing) => store.create_phase_goal(&actor, draft, enclosing,
+             destination.ok_or_else(|| bad(ID, "review the enclosing goal's destination first"))?),
+@@ -668,12 +657,10 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
+ }
+ 
+ fn comment(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    comment_in_scope(s, host, p, &|| true)
++    comment_in_scope(s, host, p)
+ }
+ 
+-pub(super) fn comment_in_scope(
+-    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn comment_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.comment";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["id", "actor", "text", "action", "path"])?;
+@@ -682,7 +669,6 @@ pub(super) fn comment_in_scope(
+     let text = str_(p, "text").ok_or_else(|| bad(ID, "missing `text`"))?;
+     let action = str_(p, "action");
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+-    admit_or_refuse(admit, ID)?;
+     let commit = store
+         .comment(id, &actor, text, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -702,12 +688,10 @@ pub(super) fn comment_in_scope(
+ }
+ 
+ fn edit(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    edit_in_scope(s, host, p, false, &|| true)
++    edit_in_scope(s, host, p, false)
+ }
+ 
+-pub(super) fn edit_in_scope(
+-    s: &Session, host: &Host, p: &Value, protect: bool, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn edit_in_scope(s: &Session, host: &Host, p: &Value, protect: bool) -> Result<Value> {
+     const ID: &str = "work_item.edit";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -782,7 +766,6 @@ pub(super) fn edit_in_scope(
+         return Err(bad(ID, "the definition changed before this edit"));
+     }
+     let why = str_(p, "why");
+-    admit_or_refuse(admit, ID)?;
+     let edited = store
+         .edit_as(&actor, &item, Some(seen), why)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -871,12 +854,10 @@ fn verify_volume(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn check(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    check_in_scope(s, host, p, &|| true)
++    check_in_scope(s, host, p)
+ }
+ 
+-pub(super) fn check_in_scope(
+-    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.check";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -952,7 +933,6 @@ pub(super) fn check_in_scope(
+             .map_err(|error| bad("work_item.check", error.to_string()))?,
+     };
+     let action = str_(p, "action");
+-    admit_or_refuse(admit, ID)?;
+     let commit = work_items::check::record_report(&root, item, &actor, &check, action)
+         .map_err(|error| bad(ID, error.to_string()))?;
+     let label = if commit.recorded {
+@@ -999,12 +979,10 @@ fn confirm_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn link_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    link_requirement_in_scope(s, host, p, &|| true)
++    link_requirement_in_scope(s, host, p)
+ }
+ 
+-pub(super) fn link_requirement_in_scope(
+-    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn link_requirement_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.link_requirement";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["goal", "requirement", "seen", "path"])?;
+@@ -1013,7 +991,6 @@ pub(super) fn link_requirement_in_scope(
+         str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+     };
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+-    admit_or_refuse(admit, ID)?;
+     let commit = store
+         .link_requirement(
+             &actor,
+@@ -1046,12 +1023,10 @@ fn carry_requirement(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn open_decision(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    open_decision_in_scope(s, host, p, &|| true)
++    open_decision_in_scope(s, host, p)
+ }
+ 
+-pub(super) fn open_decision_in_scope(
+-    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn open_decision_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.open_decision";
+     let root = root(s, host, p, ID)?;
+     only(
+@@ -1081,7 +1056,6 @@ pub(super) fn open_decision_in_scope(
+     )
+     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
+     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
+-    admit_or_refuse(admit, ID)?;
+     let created = store
+         .open_decision(&actor, title, description, &resolves, alternatives)
+         .map_err(|error| bad(ID, error.to_string()))?;
+@@ -1229,24 +1203,15 @@ fn deliver_goal(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     reply(value, ID)
+ }
+ 
+-/// The native window needs the installed paths, which the command response omits.
++/// The held command entry has no acceptance pins and no admitted Writer. A goal leaves only
++/// through the acceptance page or the Assistant's admitted evidence writer, so this entry
++/// refuses before it reads or writes.
+ pub(super) fn native_delivery(s: &Session, host: &Host, p: &Value) -> Result<(work_items::Delivery, Actor)> {
+     const ID: &str = "work_item.deliver_goal";
+-    let root = root(s, host, p, ID)?;
++    root(s, host, p, ID)?;
+     only(p, ID, &["goal", "review", "expectedTarget", "path"])?;
+-    let actor = actor_for(host, ID)?;
+-    let required = |name: &str| {
+-        str_(p, name).ok_or_else(|| bad(ID, format!("missing `{name}`")))
+-    };
+-    let delivery = work_items::deliver_goal(
+-        &root,
+-        &actor,
+-        required("goal")?,
+-        required("review")?,
+-        required("expectedTarget")?,
+-    )
+-    .map_err(|error| bad(ID, error.to_string()))?;
+-    Ok((delivery, actor))
++    actor_for(host, ID)?;
++    Err(bad(ID, "open the goal's acceptance review to deliver it"))
+ }
+ 
+ fn migrate_preview(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+@@ -1276,12 +1241,10 @@ fn migrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+ }
+ 
+ fn integrate(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+-    integrate_in_scope(s, host, p, &|| true)
++    integrate_in_scope(s, host, p)
+ }
+ 
+-pub(super) fn integrate_in_scope(
+-    s: &Session, host: &Host, p: &Value, admit: &dyn Fn() -> bool,
+-) -> Result<Value> {
++pub(super) fn integrate_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Value> {
+     const ID: &str = "work_item.integrate";
+     let root = root(s, host, p, ID)?;
+     only(p, ID, &["source", "target", "integrationId", "item", "resolutions", "path"])?;
+@@ -1324,7 +1287,6 @@ pub(super) fn integrate_in_scope(
+             return Err(bad(ID, format!("duplicate resolution for `{path}`")));
+         }
+     }
+-    admit_or_refuse(admit, ID)?;
+     let mut integration = if let Some(id) = optional_text("integrationId")? {
+         if p.get("source").is_some() || p.get("target").is_some() {
+             return Err(bad(ID, "resume with `integrationId` instead of `source` and `target`"));
+@@ -1362,11 +1324,10 @@ pub(super) fn integrate_in_scope(
+         );
+     }
+     let candidate = integration
+-        .finish_review_authorized(
++        .finish_review(
+             None,
+             &actor,
+             &format!("Work Items: integrate {} into {}\n", integration.source_tip(), integration.target()),
+-            admit,
+         )
+         .map_err(|error| bad("work_item.integrate", error.to_string()))?;
+     reply(
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index ed954e85..a96a2086 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -41,6 +41,44 @@ use super::format::{self, FormatError};
+ use super::git::{Git, GitError, RefUpdate, StatusEntry, UNSAFE_CHECKOUT_CONFIG};
+ use super::lock::{Lock, LockError, Presence};
+ 
++/// The live writer predicate an admitted window write carries to the shared record boundary.
++/// The window builds it from the writer it captured at admission; the boundary calls it just
++/// before the first object is created.
++pub type WriteAdmission = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
++
++thread_local! {
++    static WRITE_ADMISSION: std::cell::RefCell<Option<WriteAdmission>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Refuse a record write when the admitted writer was revoked after admission. Callers outside
++/// the window carry no admission and keep their own evidence checks.
++pub(crate) fn require_write_admission() -> Result<(), ActionError> {
++    let admit = WRITE_ADMISSION.with(|slot| slot.borrow().clone());
++    if let Some(admit) = admit
++        && !admit()
++    {
++        return Err(ActionError::Verification(
++            "the original writer is no longer authorized".into(),
++        ));
++    }
++    Ok(())
++}
++
++/// Run one window record write with its admitted writer. Nested scopes restore the previous
++/// admission, so the boundary never sees a stale predicate.
++pub fn with_write_admission<T>(admit: &WriteAdmission, run: impl FnOnce() -> T) -> T {
++    let previous = WRITE_ADMISSION.with(|slot| slot.replace(Some(admit.clone())));
++    struct Restore(Option<WriteAdmission>);
++    impl Drop for Restore {
++        fn drop(&mut self) {
++            WRITE_ADMISSION.with(|slot| slot.replace(self.0.take()));
++        }
++    }
++    let _restore = Restore(previous);
++    run()
++}
++
+ /// Why an action was not recorded.
+ #[derive(Debug)]
+ pub enum ActionError {
+@@ -1525,6 +1563,9 @@ pub(super) fn commit_on_ref_expecting_held(
+         (None, Some(base)) => Some(git.resolve(base)?),
+         (None, None) => None,
+     };
++    #[cfg(any(test, feature = "test-support"))]
++    before_shared_commit();
++    require_write_admission()?;
+     let tree = git.tree_from(parent.as_deref(), changes)?;
+     if let Some(base) = &parent
+         && base
+@@ -4107,6 +4148,26 @@ fn current_worktree_bytes(git: &Git, path: &str) -> Result<Option<Vec<u8>>, Acti
+     Ok(Some(bytes))
+ }
+ 
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    static BEFORE_SHARED_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Run once, immediately before the shared record writer creates its first object. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_shared_commit(hook: Box<dyn FnOnce()>) {
++    BEFORE_SHARED_COMMIT.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_shared_commit() {
++    let hook = BEFORE_SHARED_COMMIT.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
+ #[cfg(feature = "test-support")]
+ thread_local! {
+     static TEST_FAIL_PUBLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index e3ee7dac..84cd2284 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -579,20 +579,41 @@ fn delivery_goal_write(
+ /// flow records on the goal branch is accepted as the source tip). An agent additionally needs
+ /// that closure for this exact candidate tree and its receipt says `evidence`; a person says
+ /// `approved`.
+-pub fn deliver_goal(
++/// Who may deliver a goal. A person delivers only through acceptance pins; the Assistant
++/// delivers only through the native writer admitted for its window. There is no third caller.
++pub(crate) enum DeliveryCaller<'a> {
++    HumanAcceptance {
++        checked: &'a [String],
++        shown: Option<&'a FrozenReview>,
++        authorized: &'a dyn Fn() -> bool,
++    },
++    AssistantEvidence {
++        authorized: &'a dyn Fn() -> bool,
++    },
++}
++
++pub(crate) fn deliver_goal(
+     root: &Path,
+     actor: &Actor,
+     goal: &str,
+     review: &str,
+     expected_target: &str,
++    caller: DeliveryCaller<'_>,
+ ) -> Result<Delivery, DeliveryError> {
+-    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, None, |_| {})
++    deliver_goal_with_writer(root, actor, goal, review, expected_target, caller, |_| {})
+ }
+ 
+ pub fn deliver_goal_checked(
+     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: impl Fn() -> bool,
+ ) -> Result<Delivery, DeliveryError> {
+-    deliver_goal_with_writer(root, actor, goal, review, expected_target, Some(&authorized), None, |_| {})
++    deliver_goal(
++        root,
++        actor,
++        goal,
++        review,
++        expected_target,
++        DeliveryCaller::AssistantEvidence { authorized: &authorized },
++    )
+ }
+ 
+ /// Publish the exact candidate reviewed by a person. Only genuinely manual rows can be
+@@ -600,7 +621,14 @@ pub fn deliver_goal_checked(
+ pub fn accept_and_deliver_goal(
+     root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, checked: &[String],
+ ) -> Result<Delivery, DeliveryError> {
+-    deliver_goal_with_writer(root, actor, goal, review, expected_target, None, Some((checked, None)), |_| {})
++    deliver_goal(
++        root,
++        actor,
++        goal,
++        review,
++        expected_target,
++        DeliveryCaller::HumanAcceptance { checked, shown: None, authorized: &|| true },
++    )
+ }
+ 
+ /// The panel uses the same writer with a live admission check and reconciles the exact
+@@ -611,8 +639,15 @@ pub(super) fn publish_acceptance(
+ ) -> (super::panel::DeliveryChangeOutcome, String) {
+     use super::panel::{ComparisonFailure, DeliveryChangeOutcome};
+     let mut proposal = None;
+-    let result = deliver_goal_with_writer(root, actor, goal, review, &shown.target, Some(authorized),
+-        Some((checked, Some(shown))), |attempt| proposal = Some(attempt));
++    let result = deliver_goal_with_writer(
++        root,
++        actor,
++        goal,
++        review,
++        &shown.target,
++        DeliveryCaller::HumanAcceptance { checked, shown: Some(shown), authorized },
++        |attempt| proposal = Some(attempt),
++    );
+     let Some(attempt) = proposal else {
+         let error = result.expect_err("successful delivery starts publication");
+         let error = if matches!(error, DeliveryError::GateBlocked(..)) {
+@@ -659,17 +694,17 @@ pub(super) fn publish_acceptance(
+     (outcome, attempt.receipt)
+ }
+ 
+-#[allow(clippy::too_many_arguments)]
+ fn deliver_goal_with_writer(
+-    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str, authorized: Option<&dyn Fn() -> bool>,
+-    acceptance: Option<(&[String], Option<&FrozenReview>)>,
++    root: &Path, actor: &Actor, goal: &str, review: &str, expected_target: &str,
++    caller: DeliveryCaller<'_>,
+     began: impl FnOnce(DeliveryProposal),
+ ) -> Result<Delivery, DeliveryError> {
+-    // A goal leaves only through its acceptance page: that writer supplies the acceptance pins.
+-    // Every other caller, a person or an agent, is refused before this writer reads or writes.
+-    if authorized.is_none() && acceptance.is_none() {
+-        return Err(invalid("open the goal's acceptance review to deliver it"));
+-    }
++    let (authorized, acceptance) = match caller {
++        DeliveryCaller::HumanAcceptance { checked, shown, authorized } => {
++            (authorized, Some((checked, shown)))
++        }
++        DeliveryCaller::AssistantEvidence { authorized } => (authorized, None),
++    };
+     format::safe_id(goal).map_err(|error| invalid(error.to_string()))?;
+     let git = Git::open(root)?.exact_local_objects().with_strict_refs();
+     let lock = Lock::acquire(&git)?;
+@@ -735,11 +770,6 @@ fn deliver_goal_with_writer(
+             }
+             Ok(())
+         };
+-        // The window route needs typed gate blockers before checking for a closure.
+-        // Other callers have always been told to close the candidate first.
+-        if authorized.is_none() && acceptance.is_none() {
+-            require_closure()?;
+-        }
+         let recorded_acceptance = if let Some((checked, _)) = acceptance {
+             Some(acceptance_evidence(actor, review, checked, &report)?)
+         } else {
+@@ -748,13 +778,9 @@ fn deliver_goal_with_writer(
+         if recorded_acceptance.is_none()
+             && let Err(refusal) = policy::authorize(actor, &Change::Deliver { gate: &report.summary() })
+         {
+-            return Err(if authorized.is_some() {
+-                DeliveryError::GateBlocked(Box::new(report), refusal)
+-            } else {
+-                invalid(format!("{refusal}: {}", report.reasons().join("; ")))
+-            });
++            return Err(DeliveryError::GateBlocked(Box::new(report), refusal));
+         }
+-        if authorized.is_some() && acceptance.is_none() {
++        if acceptance.is_none() {
+             require_closure()?;
+         }
+         (
+@@ -779,7 +805,7 @@ fn deliver_goal_with_writer(
+         ));
+     }
+     let pins = GoalDeliveryPins {
+-        source_tip: &source_tip, task_refs: &task_refs_before, authorized: authorized.unwrap_or(&|| true),
++        source_tip: &source_tip, task_refs: &task_refs_before, authorized,
+         acceptance: recorded_acceptance,
+         waiver_versions,
+     };
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index 8131e617..1c555bf6 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -14,6 +14,50 @@ use super::format;
+ use super::git::{Git, GitError, RefUpdate, UNSAFE_SCRATCH_CONFIG, untrusted_configuration};
+ use super::lock::{Lock, LockError};
+ 
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    static BEFORE_INTEGRATE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++    static BEFORE_INTEGRATE_CHECKPOINT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// Run once, immediately before an integration's first write. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_integrate_write(hook: Box<dyn FnOnce()>) {
++    BEFORE_INTEGRATE_WRITE.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++/// Run once, immediately before a conflict checkpoint is recorded. Test-only.
++#[cfg(any(test, feature = "test-support"))]
++pub fn set_test_before_integrate_checkpoint(hook: Box<dyn FnOnce()>) {
++    BEFORE_INTEGRATE_CHECKPOINT.with(|slot| *slot.borrow_mut() = Some(hook));
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_integrate_write() {
++    let hook = BEFORE_INTEGRATE_WRITE.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn before_integrate_checkpoint() {
++    let hook = BEFORE_INTEGRATE_CHECKPOINT.with(|slot| slot.borrow_mut().take());
++    if let Some(hook) = hook {
++        hook();
++    }
++}
++
++/// Refuse a window integration whose admitted writer was revoked after admission.
++fn require_write_admission() -> Result<(), IntegrationError> {
++    super::action::require_write_admission().map_err(|error| IntegrationError::Refused {
++        reason: super::RefusalReason::SignIn,
++        message: error.to_string(),
++    })
++}
++
+ /// Why integration could not produce a candidate.
+ #[derive(Debug)]
+ pub enum IntegrationError {
+@@ -180,7 +224,7 @@ pub struct Candidate {
+ 
+ /// Local record of the refs and object IDs presented for review.
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+-pub(super) struct FrozenReview {
++pub(crate) struct FrozenReview {
+     pub item: Option<String>,
+     pub source_ref: String,
+     pub source: String,
+@@ -431,6 +475,9 @@ impl Integration {
+                 source: source.clone(),
+                 target: target.clone(),
+             })?;
++        #[cfg(any(test, feature = "test-support"))]
++        before_integrate_write();
++        require_write_admission()?;
+         let id = format::new_id();
+         let worktree = git.private("worktrees")?.join(&id);
+         git.worktree_add_unpopulated(&worktree, &target_tip)?;
+@@ -508,6 +555,9 @@ impl Integration {
+         let name = path.file_name().and_then(|name| name.to_str())
+             .ok_or_else(|| IntegrationError::Invalid("the checkpoint path is not UTF-8".into()))?;
+         let bytes = serde_json::to_vec(&record).map_err(|error| IntegrationError::Io(error.to_string()))?;
++        #[cfg(any(test, feature = "test-support"))]
++        before_integrate_checkpoint();
++        require_write_admission()?;
+         write_owned_file(&self.git, parent, name, &bytes, true)?;
+         Ok(self.id.clone())
+     }
+@@ -846,6 +896,7 @@ impl Integration {
+         {
+             return Err(IntegrationError::Invalid("the validated model no longer matches a regular conflict path".into()));
+         }
++        require_write_admission()?;
+         let object = self.git.write_blob(bytes)?;
+         run_text(&self.worktree, &["update-index", "--add", "--cacheinfo", &format!("{mode},{object},{path}")])?;
+         self.last_snapshot = Some(snapshot(&self.worktree, &admin)?);
+@@ -927,6 +978,7 @@ impl Integration {
+                     .collect(),
+             ));
+         }
++        require_write_admission()?;
+         let tree = run_text(&self.worktree, &["write-tree"])?;
+         // Git can update its index's cache-tree extension while writing a tree.
+         // Preserve this exact index if commit creation or review publication fails.
+diff --git a/desktop/crates/project/src/work_items/mod.rs b/desktop/crates/project/src/work_items/mod.rs
+index 2d52e6f1..1f6e5ece 100644
+--- a/desktop/crates/project/src/work_items/mod.rs
++++ b/desktop/crates/project/src/work_items/mod.rs
+@@ -46,6 +46,10 @@ pub use deliver::set_test_before_delivery_publication;
+ #[cfg(feature = "test-support")]
+ pub use deliver::set_test_before_delivery_objects;
+ #[cfg(feature = "test-support")]
++pub use action::set_test_before_shared_commit;
++#[cfg(feature = "test-support")]
++pub use integrate::{set_test_before_integrate_checkpoint, set_test_before_integrate_write};
++#[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_checked_commit as set_test_before_edit_commit;
+ #[cfg(feature = "test-support")]
+ pub use store::test_hooks::set_before_edit_load as set_test_before_edit_load;
+@@ -71,7 +75,7 @@ pub use contribution::{
+     ContributionError, ContributionPlan, ContributionStarted, plan_contribution,
+     start_contribution,
+ };
+-pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal, deliver_goal_checked};
++pub use deliver::{Confirm, Delivery, DeliveryError, History, deliver_goal_checked};
+ pub use format::{Event, FormatError, Item, Link};
+ pub use gate::{evaluate, GateReport, RequirementVerdict};
+ pub use git::{Git, GitError};
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 1370b477..fb06f431 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -7320,57 +7320,194 @@ fn a_human_edit_without_seen_keeps_a_concurrent_person_s_edits() {
+ 
+ #[cfg(feature = "test-support")]
+ #[test]
+-fn the_window_writer_is_rechecked_before_create_and_edit_record() {
++fn window_record_writes_recheck_the_admitted_writer_at_the_shared_boundary() {
++    use intcad_project::work_items::action::WriteAdmission;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
+     let (path, mut session) = project();
+     let human = signed_in("alice");
+     let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let objects = || {
++        git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
++            .unwrap()
++    };
+     let refs = || git.text(&["show-ref"]).unwrap();
+-
+-    // Create: the account changes after the command opened its store and before it records.
+-    let before = refs();
+-    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+-    let before_create = revoked.clone();
+-    intcad_project::work_items::set_test_before_create(Box::new(move || before_create.set(true)));
+-    let refused = command::execute_window_create(
+-        &session,
++    let create = |session: &mut Session, host, body: serde_json::Value| {
++        command::execute(session, host, "work_item.create", &body).unwrap().unwrap()
++    };
++    let goal = create(&mut session, &human, json!({"kind": "goal", "title": "Bracket goal"}))
++        ["item"]["id"].as_str().unwrap().to_string();
++    let requirement = create(
++        &mut session,
+         &human,
+-        &json!({"kind": "ticket", "title": "Second bracket"}),
+-        "goal",
+-        None,
+-        &|| !revoked.get(),
++        json!({"kind": "requirement", "title": "Size",
++            "requirement": {"constraint": {"envelope": {"path": "Bracket.sc", "max_mm": [20.0, 30.0, 40.0]}}}}),
++    )["item"]["id"].as_str().unwrap().to_string();
++    let ticket = create(&mut session, &human, json!({"kind": "ticket", "title": "Bracket"}))
++        ["item"]["id"].as_str().unwrap().to_string();
++    let goal_tip = git.resolve(&format!("refs/heads/task/{goal}")).unwrap();
++
++    // The account changes after admission and before the shared writer creates its first object.
++    let refused_after_switch = |run: &dyn Fn(&WriteAdmission) -> Result<serde_json::Value, solidcraft_engine::EngineError>| {
++        let revoked = Arc::new(AtomicBool::new(false));
++        let hook = revoked.clone();
++        intcad_project::work_items::set_test_before_shared_commit(Box::new(move || {
++            hook.store(true, Ordering::Release)
++        }));
++        let admission: WriteAdmission = {
++            let revoked = revoked.clone();
++            Arc::new(move || !revoked.load(Ordering::Acquire))
++        };
++        let before_objects = objects();
++        let before_refs = refs();
++        let refused = run(&admission).unwrap_err();
++        assert!(refused.to_string().contains("no longer authorized"), "{refused}");
++        assert_eq!(objects(), before_objects, "a refused write created an object");
++        assert_eq!(refs(), before_refs, "a refused write moved a ref");
++    };
++
++    refused_after_switch(&|admit| {
++        command::execute_window_create(
++            &session,
++            &human,
++            &json!({"kind": "ticket", "title": "Second bracket"}),
++            &goal,
++            None,
++            admit,
++        )
++    });
++    refused_after_switch(&|admit| {
++        command::execute_window_edit(
++            &session,
++            &human,
++            &json!({"id": ticket, "title": "Edited after the switch"}),
++            admit,
++        )
++    });
++    let write = |id: &str, params: serde_json::Value, admit: &WriteAdmission| {
++        command::execute_window_write(&session, &human, id, &params, admit)
++            .expect("a window record write")
++    };
++    for (id, params) in [
++        ("work_item.comment", json!({"id": goal, "text": "Recorded after the switch"})),
++        ("work_item.check", json!({"item": ticket, "paths": ["Bracket.sc"], "result": "pass"})),
++        ("work_item.link_requirement", json!({"goal": goal, "requirement": requirement, "seen": goal_tip})),
++        ("work_item.open_decision", json!({"title": "Choose", "resolves": [goal],
++            "alternatives": [{"id": "a", "title": "A", "note": "n"}]})),
++    ] {
++        refused_after_switch(&|admit| write(id, params.clone(), admit));
++    }
++
++    // The same boundary still records when the writer is live.
++    let live: WriteAdmission = Arc::new(|| true);
++    let recorded = write(
++        "work_item.comment",
++        json!({"id": goal, "text": "The writer stayed signed in"}),
++        &live,
+     )
+-    .unwrap_err();
+-    assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+-    assert_eq!(refs(), before, "a revoked writer created work");
++    .unwrap();
++    assert_eq!(recorded["recorded"], true, "{recorded}");
++    std::fs::remove_dir_all(path).unwrap();
++}
+ 
+-    // Edit: the same boundary, after the item was loaded.
+-    let created = command::execute(
++#[cfg(feature = "test-support")]
++#[test]
++fn window_integration_rechecks_the_admitted_writer_before_it_writes() {
++    use intcad_project::work_items::action::WriteAdmission;
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    let (path, mut session) = project();
++    let human = signed_in("alice");
++    let git = intcad_project::work_items::Git::open(&path).unwrap();
++    let objects = || {
++        git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])
++            .unwrap()
++    };
++    let refs = || git.text(&["show-ref"]).unwrap();
++    let ticket = command::execute(
+         &mut session,
+         &human,
+         "work_item.create",
+         &json!({"kind": "ticket", "title": "Bracket"}),
+     )
+     .unwrap()
+-    .unwrap();
+-    let id = created["item"]["id"].as_str().unwrap().to_string();
+-    let before = refs();
+-    let revoked = std::rc::Rc::new(std::cell::Cell::new(false));
+-    let before_edit = revoked.clone();
+-    intcad_project::work_items::set_test_before_edit_load(Box::new(move || before_edit.set(true)));
+-    let refused = command::execute_window_edit(
+-        &session,
+-        &human,
+-        &json!({"id": id, "title": "Edited after the switch"}),
+-        &|| !revoked.get(),
+-    )
+-    .unwrap_err();
++    .unwrap()["item"]["id"]
++        .as_str()
++        .unwrap()
++        .to_string();
++    let target = format!("refs/heads/task/{ticket}");
++    let tip = git.resolve(&target).unwrap();
++    git.text(&["checkout", "-qb", "clean", &tip]).unwrap();
++    std::fs::write(path.join("clean.txt"), b"clean\n").unwrap();
++    git.text(&["add", "--", "clean.txt"]).unwrap();
++    git.text(&["commit", "-qm", "clean contribution"]).unwrap();
++    git.text(&["checkout", "-q", "main"]).unwrap();
++    git.text(&["checkout", "-qb", "conflict", &tip]).unwrap();
++    std::fs::write(path.join("Bracket.sc"), b"incoming\n").unwrap();
++    git.text(&["add", "--", "Bracket.sc"]).unwrap();
++    git.text(&["commit", "-qm", "incoming change"]).unwrap();
++    git.text(&["checkout", "-q", "main"]).unwrap();
++    let moved_tree = git
++        .tree_from(Some(&tip), &[("Bracket.sc".into(), Some(b"current\n".to_vec()))])
++        .unwrap();
++    let moved = git.commit_object(&moved_tree, &[tip.clone()], "current change").unwrap();
++    git.text(&["update-ref", &target, &moved, &tip]).unwrap();
++
++    let run = |source: &str, admit: &WriteAdmission| {
++        command::execute_window_write(
++            &session,
++            &human,
++            "work_item.integrate",
++            &json!({"source": source, "target": target, "item": ticket}),
++            admit,
++        )
++        .expect("a window record write")
++    };
++    let revoked_after_admission = || {
++        let revoked = Arc::new(AtomicBool::new(false));
++        let hook = revoked.clone();
++        intcad_project::work_items::set_test_before_integrate_write(Box::new(move || {
++            hook.store(true, Ordering::Release)
++        }));
++        let admission: WriteAdmission = {
++            let revoked = revoked.clone();
++            Arc::new(move || !revoked.load(Ordering::Acquire))
++        };
++        admission
++    };
++    for source in ["clean", "conflict"] {
++        let admission = revoked_after_admission();
++        let before_objects = objects();
++        let before_refs = refs();
++        let refused = run(source, &admission).unwrap_err();
++        assert!(refused.to_string().contains("no longer authorized"), "{source}: {refused}");
++        assert_eq!(objects(), before_objects, "{source}: a refused integration created an object");
++        assert_eq!(refs(), before_refs, "{source}: a refused integration moved a ref");
++    }
++
++    // The conflicting merge is scratch work; the checkpoint it would record is not.
++    let revoked = Arc::new(AtomicBool::new(false));
++    let hook = revoked.clone();
++    intcad_project::work_items::set_test_before_integrate_checkpoint(Box::new(move || {
++        hook.store(true, Ordering::Release)
++    }));
++    let admission: WriteAdmission = {
++        let revoked = revoked.clone();
++        Arc::new(move || !revoked.load(Ordering::Acquire))
++    };
++    let before_refs = refs();
++    let refused = run("conflict", &admission).unwrap_err();
+     assert!(refused.to_string().contains("no longer authorized"), "{refused}");
+-    assert_eq!(refs(), before, "a revoked writer recorded an edit");
+-    let tip = git.resolve(&format!("refs/heads/task/{id}")).unwrap();
+-    let bytes = git.blob(&tip, &intcad_project::work_items::Item::path(&id)).unwrap().unwrap();
+-    assert_ne!(
+-        intcad_project::work_items::format::parse_item(&bytes).unwrap().title,
+-        "Edited after the switch"
++    assert_eq!(refs(), before_refs, "a refused integration moved a ref");
++    let worktrees = git.private("worktrees").unwrap();
++    assert!(
++        !std::fs::read_dir(worktrees)
++            .unwrap()
++            .flatten()
++            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json")),
++        "a refused integration recorded a conflict checkpoint"
+     );
+     std::fs::remove_dir_all(path).unwrap();
+ }
+diff --git a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+index b4d5b79d..727aaa59 100644
+--- a/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
++++ b/desktop/crates/ui-egui/src/work_items_session/dispatch.rs
+@@ -794,16 +794,24 @@ fn execute(
+     }
+     let goal = lease.goal();
+     let writes = action.writes();
+-    // The writer predicate the project's write boundary rechecks; `check_writer` also records
+-    // that this worker started a write.
+-    let writer_ok = || {
+-        checkout.verifies_opened(root)
+-            && copy.verifies_opened(lease.copy())
+-            && lease
+-                .branch()
+-                .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
+-            && writer.as_ref().is_none_or(|writer| writer.may_start())
++    // The writer predicate the project's shared record boundary rechecks. It owns its copies so
++    // it can travel with the command; `check_writer` also records that this worker started a
++    // write.
++    let admission: work_items::action::WriteAdmission = {
++        let checkout = checkout.clone();
++        let copy = copy.clone();
++        let lease = lease.clone();
++        let writer = writer.clone();
++        std::sync::Arc::new(move || {
++            checkout.verifies_opened(lease.project())
++                && copy.verifies_opened(lease.copy())
++                && lease
++                    .branch()
++                    .is_some_and(|branch| super::save_branch_matches(lease.copy(), branch))
++                && writer.as_ref().is_none_or(|writer| writer.may_start())
++        })
+     };
++    let writer_ok = || admission();
+     let check_writer = || {
+         if !writer_ok() {
+             Err(WorkFailure::new(Reason::Changed))
+@@ -952,11 +960,24 @@ fn execute(
+             // Answer from this inventory: the command would discover every task ref again.
+             let mut decisions = Vec::new();
+             for id in gate::open_decisions(&tasks, &subjects) {
+-                let item = tasks
++                let task = tasks
+                     .iter()
+                     .find(|task| task.id == id)
+-                    .and_then(|task| task.item.as_ref())
+                     .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++                let item = task
++                    .item
++                    .as_ref()
++                    .filter(|item| item.kind == "decision")
++                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++                // A decision whose typed members do not parse is not an open choice to show:
++                // the former command path reported it as incomplete, never as a row.
++                let bytes = task
++                    .bytes
++                    .as_deref()
++                    .ok_or_else(|| WorkFailure::new(Reason::Incomplete))?;
++                if work_items::kinds::decision(bytes).is_err() {
++                    return Err(WorkFailure::new(Reason::Incomplete));
++                }
+                 decisions.push(json!({ "item": item }));
+             }
+             return Ok(Outcome::Command(json!({ "decisions": decisions })));
+@@ -1105,15 +1126,16 @@ fn execute(
+     let params = Value::Object(params);
+     let value = if kind == Kind::Create {
+         command::execute_window_create(
+-            &session, &host, &params, goal, phase_destination.as_deref(), &writer_ok,
++            &session, &host, &params, goal, phase_destination.as_deref(), &admission,
+         )
+     } else if kind == Kind::Edit {
+-        command::execute_window_edit(&session, &host, &params, &writer_ok)
++        command::execute_window_edit(&session, &host, &params, &admission)
+     } else if writes {
+-        match command::execute_window_write(&session, &host, command, &params, &writer_ok) {
++        match command::execute_window_write(&session, &host, command, &params, &admission) {
+             Some(result) => result,
+-            None => command::execute(&mut session, &host, command, &params)
+-                .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?,
++            // A window write must carry its admission to the shared boundary. An id that does
++            // not have a window writer is refused rather than run without one.
++            None => return Err(WorkFailure::new(Reason::Changed)),
+         }
+     } else {
+         command::execute_window_record_read(&mut session, &host, command, &params)

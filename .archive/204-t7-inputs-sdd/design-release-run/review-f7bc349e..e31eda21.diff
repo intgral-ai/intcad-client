@@ -1,0 +1,2428 @@
+# Review package: f7bc349e..e31eda21
+
+## Commits
+e31eda21 Wire retained payload record job
+75328578 Add retained payload record control entrypoint
+
+## Files changed
+ .github/release-drafts/payload_record_workflow.py  | 982 +++++++++++++++++++++
+ .../release-drafts/test_payload_record_workflow.py | 785 ++++++++++++++++
+ .github/scripts/test_desktop_build_native.py       |   3 +-
+ .../scripts/test_payload_record_workflow_jobs.py   | 404 +++++++++
+ .github/workflows/desktop-build.yml                | 171 ++++
+ 5 files changed, 2344 insertions(+), 1 deletion(-)
+
+## Diff
+diff --git a/.github/release-drafts/payload_record_workflow.py b/.github/release-drafts/payload_record_workflow.py
+new file mode 100644
+index 00000000..3d9fbbdb
+--- /dev/null
++++ b/.github/release-drafts/payload_record_workflow.py
+@@ -0,0 +1,982 @@
++"""Control-only retained payload record for reuse and repackaging.
++
++The ``payload_record`` job runs on Jammy after the same-run admission, build,
++native payload/receipt, Linux payload verifier and native input jobs have
++succeeded and the packaging policy is enabled.  It does not wait for any
++packaging lane, publication or the Flatpak runtime, so a later packaging
++failure cannot remove the retained record.  The candidate checkout is read
++only as Git data (its admitted commit object for ``release_env``); no
++candidate program, script, smoke or package is executed.
++
++Three independent calls to the same-run desktop intake
++(``package_inputs.load_inputs``) load the Linux, MSI and DMG lanes.  Every lane
++must share one verified admission and binding, and all payload, receipt and
++admission artifacts must have distinct exact live IDs, names and digests.  The
++``inputs_windows`` and ``inputs_macos`` pins are parsed strictly, checked
++against their successful jobs, the measured lane and binding, and the
++committed control tool lock before being recorded by digest and upload
++identity.
++
++The record keeps provenance identity (repository, actor, run, attempt,
++workflow SHA, binding and admission pins) separate from reusable identity
++(version, source revision/tree/Cargo.lock, Engine, exact commit epoch,
++``desktop_build_policy.release_env``/``release_evidence`` digests, Rust
++toolchain and per-lane target build settings including the Windows static C
++runtime flag, and the packaging tool lock digest).  The release environment is
++derived from the admitted Git commit in the candidate checkout and compared
++with the admission's exact ``source_date_epoch``; the GUI build-info records
++independently prove only the same environment (including UTC date), never the
++exact second.  No raw environment or account values are written.
++
++One bounded canonical JSON member ``payload-record.json`` is published under
++``publish`` and uploaded as ``intcad-payload-record`` with
++``compression-level: 0`` for 90 days.  The following ``pins`` step re-reads its
++measured digest, validates the exact member, record schema, run, tool lock and
++outer upload ID/digest, and emits the outer upload ID, outer upload digest and
++member digest as separate outputs.  No reuse admission is decided here: T11
++must validate an earlier run and create a fresh binding.
++"""
++
++import argparse
++import json
++import os
++from pathlib import Path
++import re
++import stat
++import sys
++from types import MappingProxyType
++
++import agent_inputs
++import build_info_record
++import linux_build_payload as payload
++import linux_build_payload_github as transport
++import linux_tarball_workflow as intake
++import native_package_readback as native
++import package_assemble
++import package_assemble_native as native_assemble
++import package_inputs
++import package_inputs_workflow as inputs_workflow
++import desktop_build_policy
++import desktop_build_native
++import desktop_build_run
++
++
++Refused = intake.Refused
++
++# Display names of the jobs in .github/workflows/desktop-build.yml, as the
++# protected release run reports them.
++RECORD_JOB_NAME = package_inputs.CALLER_PREFIX + (
++    "Record the verified release payloads for reuse")
++INPUTS_JOB_NAMES = MappingProxyType({
++    "msi": package_inputs.CALLER_PREFIX + (
++        "Assemble the same-run MSI package inputs"),
++    "dmg": package_inputs.CALLER_PREFIX + (
++        "Assemble the same-run DMG package inputs"),
++})
++
++ARTIFACT_NAME = "intcad-payload-record"
++RECORD_MEMBER = "payload-record.json"
++KIND = "intcad-client-payload-record"
++LANES = ("linux", "msi", "dmg")
++MAX_RECORD_BYTES = 256 * 1024
++MAX_BINARY_BYTES = 2 * 1024 * 1024 * 1024
++
++TOKEN_ENV = inputs_workflow.TOKEN_ENV
++CONTROL_ENV = inputs_workflow.CONTROL_ENV
++REPOSITORY_ENV = inputs_workflow.REPOSITORY_ENV
++POLICY_ENV = inputs_workflow.POLICY_ENV
++ADMIT_SOURCE_ENV = inputs_workflow.ADMIT_SOURCE_ENV
++ADMISSION_ENV = inputs_workflow.ADMISSION_ENV
++BUILD_ENV = inputs_workflow.BUILD_ENV
++LINUX_ENV = inputs_workflow.LINUX_ENV
++WINDOWS_ENV = MappingProxyType({
++    key: f"WINDOWS_{key.upper()}"
++    for key in package_inputs.NATIVE_OUTPUT_NAMES
++})
++MACOS_ENV = MappingProxyType({
++    key: f"MACOS_{key.upper()}"
++    for key in package_inputs.NATIVE_OUTPUT_NAMES
++})
++INPUTS_MSI_PINS_ENV = "INPUTS_WINDOWS_PINS"
++INPUTS_DMG_PINS_ENV = "INPUTS_MACOS_PINS"
++UPLOAD_ID_ENV = inputs_workflow.UPLOAD_ID_ENV
++UPLOAD_DIGEST_ENV = inputs_workflow.UPLOAD_DIGEST_ENV
++RECORD_SHA_ENV = "INTCAD_PAYLOAD_RECORD_SHA256"
++
++REFUSED_MESSAGE = (
++    "Payload record refused: invalid or mismatched release inputs.")
++FAILED_MESSAGE = "Payload record failed: unexpected control error."
++
++_STABLE = inputs_workflow.STABLE
++_DECIMAL = inputs_workflow.DECIMAL
++_SHA = intake.SHA
++_COMMIT = intake.COMMIT
++_ACCOUNT = re.compile(r"sha256:[0-9a-f]{64}")
++_REF = re.compile(r"refs/(?:heads|tags)/[A-Za-z0-9][A-Za-z0-9._/-]*")
++
++
++def _require(condition, message):
++    intake._require(condition, message)
++
++
++def _pin_dict(pin, *, label, name=None):
++    result = package_assemble._pin_dict(pin, label=label)
++    if name is not None:
++        _require(result["name"] == name, f"invalid {label} name")
++    return result
++
++
++def _artifact_pin(value, *, label, name):
++    _require(type(value) is dict, f"invalid {label}")
++    _require(set(value) == {"name", "artifactId", "digest", "size"}
++             and type(value["name"]) is str and value["name"] == name
++             and type(value["artifactId"]) is int
++             and 0 < value["artifactId"] < 10**20
++             and intake._matches(_SHA, value["digest"])
++             and type(value["size"]) is int
++             and 0 < value["size"] < 10**20,
++             f"invalid {label}")
++    return value
++
++
++def _payload_names(lane):
++    if lane == "linux":
++        return payload.ARTIFACT_NAME, transport.RECEIPT_ARTIFACT_NAME
++    label = package_inputs.NATIVE_LABELS[lane]
++    return (f"intcad-native-package-payload-{label}",
++            f"intcad-desktop-native-{label}")
++
++
++def _record_root(env, *, create):
++    runner_temp = inputs_workflow._path_env(
++        env, "RUNNER_TEMP", "runner temporary")
++    root = runner_temp / "intcad-payload-record"
++    _require(not root.is_symlink(), "payload record work directory is a link")
++    if create:
++        try:
++            root.mkdir(mode=0o700)
++        except FileExistsError:
++            raise Refused(
++                "payload record work directory already exists") from None
++        except OSError:
++            raise Refused(
++                "payload record work directory cannot be created") from None
++        os.chmod(root, 0o700)
++    else:
++        _require(root.is_dir() and not root.is_symlink(),
++                 "payload record work directory is missing")
++        info = root.lstat()
++        _require(stat.S_ISDIR(info.st_mode)
++                 and not (stat.S_IMODE(info.st_mode) & 0o077),
++                 "payload record work directory is not private")
++    return root
++
++
++def _locators(env):
++    admission = inputs_workflow._collect_outputs(
++        env, ADMISSION_ENV, "release admission")
++    build = inputs_workflow._collect_outputs(
++        env, BUILD_ENV, "Linux build",
++        allow_empty_missing=("cache_handoff",))
++    linux = inputs_workflow._collect_outputs(
++        env, LINUX_ENV, "Linux payload")
++    windows = inputs_workflow._collect_outputs(
++        env, WINDOWS_ENV, "msi payload",
++        allow_empty_missing=("cache_handoff",))
++    macos = inputs_workflow._collect_outputs(
++        env, MACOS_ENV, "dmg payload",
++        allow_empty_missing=("cache_handoff",))
++    return {
++        "linux": {"admission": admission, "build": build, "linux": linux},
++        "msi": {"admission": admission, "msi": windows},
++        "dmg": {"admission": admission, "dmg": macos},
++    }
++
++
++def _validate_input_jobs(reader, context):
++    document = package_inputs._document(
++        reader, package_inputs.JOBS_ROUTE.format(run_id=context["run_id"]),
++        package_inputs.MAX_JOBS_BYTES, "release jobs record")
++    package_inputs._validate_selected_jobs(
++        document, tuple(INPUTS_JOB_NAMES[lane] for lane in ("msi", "dmg")),
++        run_id=context["run_id"], workflow_sha=context["workflow_sha"])
++
++
++def _common_admission(lanes, context, admit_source):
++    first = lanes["linux"]
++    _require(type(first) is package_inputs.LinuxInputs,
++             "invalid Linux same-run payload intake")
++    shared = first.shared
++    _require(type(shared) is package_inputs.SharedInputs
++             and shared.run_id == context["run_id"]
++             and shared.run_attempt == 1
++             and shared.workflow_sha == context["workflow_sha"],
++             "release lanes do not share this protected run")
++    _require(shared.binding.get("sourceRevision") == admit_source
++             and shared.admission["source"]["revision"] == admit_source,
++             "admitted source differs from the release admission")
++    for lane in ("msi", "dmg"):
++        lane_input = lanes[lane]
++        _require(type(lane_input) is package_inputs.NativeInputs
++                 and lane_input.kind == lane,
++                 f"invalid {lane} same-run payload intake")
++        other = lane_input.shared
++        _require(type(other) is package_inputs.SharedInputs
++                 and other.run_id == shared.run_id
++                 and other.run_attempt == shared.run_attempt
++                 and other.workflow_sha == shared.workflow_sha
++                 and other.created_at == shared.created_at
++                 and other.binding == shared.binding
++                 and other.binding_sha256 == shared.binding_sha256
++                 and other.admission == shared.admission
++                 and other.admission_artifact == shared.admission_artifact
++                 and other.version == shared.version
++                 and other.source_date_epoch == shared.source_date_epoch,
++                 "release lanes do not share one verified admission")
++    return shared
++
++
++def _require_distinct_artifacts(lanes, shared):
++    pins = {
++        "admission": _pin_dict(
++            shared.admission_artifact, label="admission artifact"),
++    }
++    for lane in LANES:
++        lane_input = lanes[lane]
++        pins[f"{lane}.payload"] = _pin_dict(
++            lane_input.payload_artifact, label=f"{lane} payload artifact")
++        pins[f"{lane}.receipt"] = _pin_dict(
++            lane_input.receipt, label=f"{lane} receipt artifact")
++    identifiers = [pin["artifactId"] for pin in pins.values()]
++    names = [pin["name"] for pin in pins.values()]
++    _require(len(set(identifiers)) == len(identifiers)
++             and len(set(names)) == len(names),
++             "payload, receipt and admission artifacts must be distinct")
++    return pins
++
++
++def _release_identity(shared, admission, candidate):
++    binding = shared.binding
++    _require(desktop_build_policy.SOURCE_COMMIT == binding["sourceRevision"]
++             and desktop_build_policy.SOURCE_TREE == binding["sourceTree"]
++             and "sha256:" + desktop_build_policy.LOCK_SHA256
++             == binding["lockSha256"]
++             and desktop_build_policy.ENGINE_REV
++             == admission["engineRevision"]
++             and desktop_build_policy.PRODUCT_VERSION == shared.version,
++             "committed build policy differs from the admitted release binding")
++    _require(desktop_build_policy.RUST_TOOLCHAIN == desktop_build_native.RUST
++             == desktop_build_run.RUST,
++             "committed build toolchain constants differ")
++    try:
++        release = desktop_build_policy.release_env(candidate)
++        evidence = desktop_build_policy.release_evidence(
++            release, commit=binding["sourceRevision"])
++        epoch = desktop_build_policy.validate_release_evidence(
++            evidence, commit=binding["sourceRevision"])
++    except desktop_build_policy.PolicyError as error:
++        raise Refused(str(error)) from None
++    _require(release.get("SOLIDCRAFT_RELEASE") == "1"
++             and release.get("SOLIDCRAFT_WITH_MASTRA") == "0"
++             and release.get("SOLIDCRAFT_GIT_REVISION_OVERRIDE")
++             == binding["sourceRevision"]
++             and release.get("SOLIDCRAFT_VERSION") == shared.version
++             and release.get("SOURCE_DATE_EPOCH")
++             == shared.source_date_epoch,
++             "derived release environment differs from the admitted release")
++    _require(epoch == int(shared.source_date_epoch),
++             "release environment epoch differs from the release admission")
++    account = {key: release[key]
++               for key in desktop_build_policy.ACCOUNT_KEYS}
++    account_digest = build_info_record.account_digest(account)
++    return release, evidence, epoch, account_digest
++
++
++def _build_toolchain():
++    targets = {}
++    for lane in LANES:
++        platform, target = package_assemble.LANE_PLATFORMS[lane]
++        if lane == "linux":
++            _require(target == package_assemble.TARGET,
++                     "Linux target constants differ")
++        else:
++            _require(native_assemble.TARGETS[lane] == target,
++                     "native target constants differ")
++        raw = desktop_build_native.NATIVE_RUSTFLAGS.get(platform, {})
++        rustflags = {key: raw[key] for key in sorted(raw)}
++        _require(all(type(key) is str and type(value) is str
++                     for key, value in rustflags.items()),
++                 "invalid target rustflags")
++        if lane == "msi":
++            _require(rustflags.get(
++                "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS")
++                == "-C target-feature=+crt-static",
++                "Windows static CRT build setting is missing")
++        targets[lane] = {
++            "platform": platform,
++            "target": target,
++            "rustflags": rustflags,
++        }
++    return {"rust": desktop_build_policy.RUST_TOOLCHAIN, "targets": targets}
++
++
++def _binary_facts(raw, names, label):
++    _require(type(raw) is dict and set(raw) == set(names),
++             f"invalid {label} binary facts")
++    result = {}
++    for name in sorted(names):
++        row = raw[name]
++        _require(type(row) is dict and set(row) == {"sha256", "bytes"}
++                 and intake._matches(_SHA, row["sha256"])
++                 and type(row["bytes"]) is int
++                 and 0 < row["bytes"] <= MAX_BINARY_BYTES,
++                 f"invalid {label} binary facts")
++        result[name] = {"sha256": row["sha256"], "bytes": row["bytes"]}
++    return result
++
++
++def _build_info_record(row):
++    _require(type(row) is dict
++             and set(row) == {"slice", "offset", "fields"}
++             and type(row["slice"]) is str and bool(row["slice"])
++             and type(row["offset"]) is int and row["offset"] >= 0
++             and type(row["fields"]) in (tuple, list),
++             "invalid GUI build-info record")
++    fields = dict(row["fields"])
++    _require(tuple(key for key, _ in row["fields"])
++             == build_info_record.KEYS
++             and all(type(value) is str for value in fields.values()),
++             "invalid GUI build-info record fields")
++    return {"slice": row["slice"], "offset": row["offset"], "fields": fields}
++
++
++def _validate_gui_records(lanes, *, version, commit, epoch, account_digest):
++    expected = {
++        "release": "1",
++        "version": version,
++        "commit": commit,
++        "date": build_info_record.utc_date(epoch),
++        "account": account_digest,
++    }
++    for lane in LANES:
++        rows = lanes[lane].build_info
++        _require(type(rows) is tuple and bool(rows),
++                 f"{lane} GUI build-info record is missing")
++        for row in rows:
++            record = _build_info_record(row)
++            _require(record["fields"] == expected,
++                     f"{lane} GUI build-info differs from the derived release "
++                     "environment")
++
++
++def _lane_record(lane, lane_input):
++    platform, target = package_assemble.LANE_PLATFORMS[lane]
++    payload_name, receipt_name = _payload_names(lane)
++    payload_pin = _pin_dict(
++        lane_input.payload_artifact, label=f"{lane} payload artifact",
++        name=payload_name)
++    receipt_pin = _pin_dict(
++        lane_input.receipt, label=f"{lane} receipt artifact",
++        name=receipt_name)
++    if lane == "linux":
++        facts = lane_input.facts
++        _require(type(facts) is dict and facts.get("target") == target
++                 and facts.get("archiveSha256") == payload_pin["digest"]
++                 and facts.get("archiveBytes") == payload_pin["size"]
++                 and intake._matches(_SHA, facts.get("inventorySha256"))
++                 and type(facts.get("inventoryBytes")) is int
++                 and 0 < facts["inventoryBytes"] < 10**20,
++                 "Linux payload facts differ from the measured lane")
++        binaries = _binary_facts(
++            facts.get("binaries"), payload.BINARIES, "Linux")
++        lane_facts = {
++            "binaries": binaries,
++            "archiveSha256": facts["archiveSha256"],
++            "archiveBytes": facts["archiveBytes"],
++            "inventorySha256": facts["inventorySha256"],
++            "inventoryBytes": facts["inventoryBytes"],
++        }
++    else:
++        _require(lane_input.kind == lane
++                 and native_assemble.TARGETS[lane] == target,
++                 f"{lane} target differs from the admitted lane")
++        binaries = _binary_facts(
++            lane_input.facts, tuple(native.BINARY_LAYOUTS[lane]),
++            f"{lane} payload")
++        lane_facts = {"binaries": binaries}
++    return {
++        "platform": platform,
++        "target": target,
++        "payloadArtifact": payload_pin,
++        "receiptArtifact": receipt_pin,
++        "facts": lane_facts,
++        "buildInfo": [_build_info_record(row)
++                      for row in lane_input.build_info],
++    }
++
++
++def _load_input_pins(raw_text, context, tools_lock, lane, lane_input):
++    _require(type(raw_text) is str and bool(raw_text),
++             f"missing trusted {lane} inputs pins")
++    raw = raw_text.encode("utf-8")
++    _require(0 < len(raw) <= inputs_workflow.MAX_HANDOFF_BYTES,
++             f"trusted {lane} inputs pins exceed their size limit")
++    document = intake._json(raw, f"trusted {lane} inputs pins")
++    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
++    _require(raw_text == canonical,
++             f"trusted {lane} inputs pins are not canonical compact JSON")
++    _require(type(document) is dict
++             and set(document) == {
++                 "schemaVersion", "kind", "lane", "run", "version",
++                 "bindingSha256", "source", "sourceDateEpoch",
++                 "toolLockSha256", "artifacts", "agent", "members",
++                 "formats", "upload"},
++             f"invalid trusted {lane} inputs pins fields")
++    upload = document["upload"]
++    _require(type(upload) is dict
++             and set(upload) == {"artifactName", "artifactId", "digest"}
++             and upload.get("artifactName")
++             == inputs_workflow.ARTIFACT_NAMES[lane]
++             and type(upload.get("artifactId")) is int
++             and 0 < upload["artifactId"] < 10**20
++             and intake._matches(_SHA, upload.get("digest")),
++             f"invalid trusted {lane} inputs upload identity")
++    handoff = {key: value for key, value in document.items()
++               if key != "upload"}
++    handoff["artifactName"] = upload["artifactName"]
++    handoff["kind"] = inputs_workflow.PLACEHOLDER
++    inputs_workflow._validate_handoff(handoff, lane)
++    _require(document["run"] == {
++        "id": context["run_id"], "attempt": context["attempt"],
++        "workflowSha": context["workflow_sha"]},
++        f"trusted {lane} inputs pins name another run")
++    _require(document["toolLockSha256"] == tools_lock.sha256,
++             f"trusted {lane} inputs pins name another tool lock")
++    shared = lane_input.shared
++    _require(document["version"] == shared.version
++             and document["bindingSha256"] == shared.binding_sha256
++             and document["source"] == {
++                 "revision": shared.binding["sourceRevision"],
++                 "tree": shared.binding["sourceTree"],
++                 "lockSha256": shared.binding["lockSha256"],
++             }
++             and document["sourceDateEpoch"] == shared.source_date_epoch,
++             f"trusted {lane} inputs pins differ from the loaded release lane")
++    _require(document["artifacts"]["admission"] == _pin_dict(
++                 shared.admission_artifact, label="admission artifact")
++             and document["artifacts"]["payload"] == _pin_dict(
++                 lane_input.payload_artifact, label=f"{lane} payload artifact")
++             and document["artifacts"]["receipt"] == _pin_dict(
++                 lane_input.receipt, label=f"{lane} receipt artifact"),
++             f"trusted {lane} inputs pins differ from the measured payload "
++             "or receipt")
++    return raw, document
++
++
++def assemble_from_environment(environ=None, *, reader=None, now=None,
++                              token=None):
++    """Load and measure all three lanes, then write the retained record."""
++    given = os.environ if environ is None else environ
++    env = dict(given)
++    token_value = env.pop(TOKEN_ENV, None)
++    if token is not None:
++        token_value = token
++    if token_value is not None and os.environ.get(TOKEN_ENV) == token_value:
++        # Do not let Git child processes inherit the artifact read token.
++        os.environ.pop(TOKEN_ENV, None)
++    context = inputs_workflow._trusted_context(env)
++    workflow_sha = context["workflow_sha"]
++    admit_source = inputs_workflow._pattern_env(
++        env, ADMIT_SOURCE_ENV, _COMMIT)
++    control = inputs_workflow._path_env(
++        env, CONTROL_ENV, "control checkout")
++    repository = inputs_workflow._path_env(
++        env, REPOSITORY_ENV, "candidate repository")
++    _require(reader is not None or (
++        type(token_value) is str and bool(token_value)),
++        "missing artifact read token")
++    if reader is None:
++        reader = package_inputs.GitHubReader(token_value)
++    root = _record_root(env, create=True)
++    locators = _locators(env)
++    lanes = {}
++    for lane in LANES:
++        lanes[lane] = package_inputs.load_inputs(
++            context["run_id"], reader, root / f"lane-{lane}",
++            control=control, trusted_control_sha=workflow_sha, lane=lane,
++            locators=locators[lane], now=now)
++    shared = _common_admission(lanes, context, admit_source)
++    _validate_input_jobs(reader, context)
++    _require_distinct_artifacts(lanes, shared)
++    release, evidence, epoch, account_digest = _release_identity(
++        shared, shared.admission, repository)
++    _validate_gui_records(
++        lanes, version=shared.version,
++        commit=shared.binding["sourceRevision"], epoch=epoch,
++        account_digest=account_digest)
++    tools_lock = agent_inputs._control_tool_lock(control, workflow_sha)
++    package_inputs_record = {}
++    for lane, env_name in (("msi", INPUTS_MSI_PINS_ENV),
++                           ("dmg", INPUTS_DMG_PINS_ENV)):
++        pins_raw, pins = _load_input_pins(
++            env.get(env_name), context, tools_lock, lane, lanes[lane])
++        package_inputs_record[lane] = {
++            "pinsSha256": intake._sha(pins_raw),
++            "upload": {
++                "artifactName": pins["upload"]["artifactName"],
++                "artifactId": pins["upload"]["artifactId"],
++                "digest": pins["upload"]["digest"],
++            },
++        }
++    record = {
++        "schemaVersion": 1,
++        "kind": KIND,
++        "provenance": {
++            "repository": {
++                "name": payload.REPOSITORY,
++                "id": payload.REPOSITORY_ID,
++            },
++            "actorId": payload.ACTOR_ID,
++            "run": {
++                "id": shared.run_id,
++                "attempt": shared.run_attempt,
++                "workflowSha": shared.workflow_sha,
++            },
++            "bindingSha256": shared.binding_sha256,
++            "admission": shared.admission,
++            "admissionArtifact": _pin_dict(
++                shared.admission_artifact, label="admission artifact"),
++        },
++        "reusable": {
++            "version": shared.version,
++            "source": {
++                "revision": shared.binding["sourceRevision"],
++                "tree": shared.binding["sourceTree"],
++                "lockSha256": shared.binding["lockSha256"],
++            },
++            "sourceDateEpoch": shared.source_date_epoch,
++            "engine": {
++                "repository": payload.PLATFORM,
++                "revision": shared.admission["engineRevision"],
++            },
++            "releaseEnvironment": {
++                "environmentSha256": evidence["environmentSha256"],
++                "accountConfigSha256": evidence["accountConfigSha256"],
++            },
++            "buildToolchain": _build_toolchain(),
++            "packagingTools": {
++                "toolLockSha256": tools_lock.sha256,
++            },
++        },
++        "lanes": {
++            lane: _lane_record(lane, lanes[lane]) for lane in LANES
++        },
++        "packageInputs": package_inputs_record,
++    }
++    _validate_record(record)
++    raw = (json.dumps(record, sort_keys=True, separators=(",", ":"))
++           + "\n").encode("utf-8")
++    _require(0 < len(raw) <= MAX_RECORD_BYTES,
++             "payload record exceeds its size limit")
++    publish = root / "publish"
++    try:
++        publish.mkdir(mode=0o700)
++    except OSError:
++        raise Refused("payload record publish directory cannot be created") from None
++    os.chmod(publish, 0o700)
++    intake._write_private(publish / RECORD_MEMBER, raw)
++    digest = intake._sha(raw)
++    inputs_workflow._write_outputs(env, {
++        "publish": str(publish),
++        "record_sha256": digest,
++    })
++    return record
++
++
++def emit_pins_from_environment(environ=None):
++    """Validate the retained record and its outer upload identity."""
++    given = os.environ if environ is None else environ
++    env = dict(given)
++    _require(TOKEN_ENV not in env,
++             "credential-free pins step received a read token")
++    context = inputs_workflow._trusted_context(env)
++    control = inputs_workflow._path_env(
++        env, CONTROL_ENV, "control checkout")
++    root = _record_root(env, create=False)
++    publish = root / "publish"
++    _require(publish.is_dir() and not publish.is_symlink(),
++             "payload record publish directory is missing")
++    entries = list(publish.iterdir())
++    _require({path.name for path in entries} == {RECORD_MEMBER},
++             "payload record publish members differ from the allowlist")
++    path = publish / RECORD_MEMBER
++    info = path.lstat()
++    _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
++             "payload record member is not a regular file")
++    expected = env.get(RECORD_SHA_ENV)
++    _require(intake._matches(_SHA, expected),
++             "missing or invalid payload record digest")
++    raw = intake._read_regular(path, MAX_RECORD_BYTES, "payload record")
++    _require(intake._sha(raw) == expected,
++             "payload record differs from its measured digest")
++    record = intake._json(raw, "payload record")
++    canonical = (json.dumps(record, sort_keys=True, separators=(",", ":"))
++                 + "\n").encode("utf-8")
++    _require(raw == canonical,
++             "payload record is not canonical deterministic JSON")
++    _validate_record(record)
++    _require(record["provenance"]["run"] == {
++        "id": context["run_id"], "attempt": context["attempt"],
++        "workflowSha": context["workflow_sha"]},
++        "payload record names another run")
++    tools_lock = agent_inputs._control_tool_lock(
++        control, context["workflow_sha"])
++    _require(record["reusable"]["packagingTools"]["toolLockSha256"]
++             == tools_lock.sha256,
++             "payload record names another packaging tool lock")
++    raw_id = env.get(UPLOAD_ID_ENV)
++    _require(type(raw_id) is str and _DECIMAL.fullmatch(raw_id) is not None,
++             "invalid payload record upload artifact ID")
++    raw_digest = env.get(UPLOAD_DIGEST_ENV)
++    _require(intake._matches(_SHA, raw_digest),
++             "invalid payload record upload artifact digest")
++    _require(raw_digest != expected,
++             "payload record upload digest must differ from its member digest")
++    recorded_ids = {record["provenance"]["admissionArtifact"]["artifactId"]}
++    for lane in LANES:
++        recorded_ids.add(record["lanes"][lane]["payloadArtifact"]["artifactId"])
++        recorded_ids.add(record["lanes"][lane]["receiptArtifact"]["artifactId"])
++    for lane in ("msi", "dmg"):
++        recorded_ids.add(
++            record["packageInputs"][lane]["upload"]["artifactId"])
++    _require(int(raw_id) not in recorded_ids,
++             "payload record upload ID duplicates a recorded artifact")
++    values = {
++        "artifact_id": str(int(raw_id)),
++        "artifact_digest": raw_digest,
++        "record_sha256": expected,
++    }
++    inputs_workflow._write_outputs(env, values)
++    return values
++
++
++def _validate_admission(admission, provenance):
++    _require(type(admission) is dict
++             and set(admission) == {
++                 "schemaVersion", "kind", "repositoryId", "runId",
++                 "runAttempt", "workflowSha", "bindingSha256",
++                 "qualificationSha256", "engineRevision", "source",
++                 "platform"},
++             "invalid payload record admission")
++    _require(type(admission["schemaVersion"]) is int
++             and admission["schemaVersion"] == 1
++             and type(admission["kind"]) is str
++             and admission["kind"] == "intcad-client-release-admission"
++             and type(admission["repositoryId"]) is int
++             and admission["repositoryId"] == payload.REPOSITORY_ID
++             and type(admission["runId"]) is int
++             and admission["runId"] == provenance["run"]["id"]
++             and type(admission["runAttempt"]) is int
++             and admission["runAttempt"] == provenance["run"]["attempt"]
++             and type(admission["workflowSha"]) is str
++             and admission["workflowSha"]
++             == provenance["run"]["workflowSha"]
++             and type(admission["bindingSha256"]) is str
++             and admission["bindingSha256"]
++             == provenance["bindingSha256"]
++             and intake._matches(_SHA, admission["qualificationSha256"])
++             and intake._matches(_COMMIT, admission["engineRevision"]),
++             "invalid payload record admission identity")
++    source = admission["source"]
++    _require(type(source) is dict
++             and set(source) == {"ref", "revision", "tree", "lockSha256"}
++             and type(source["ref"]) is str
++             and _REF.fullmatch(source["ref"]) is not None
++             and intake._matches(_COMMIT, source["revision"])
++             and intake._matches(_COMMIT, source["tree"])
++             and intake._matches(_SHA, source["lockSha256"]),
++             "invalid payload record admission source")
++    platform = admission["platform"]
++    _require(type(platform) is dict
++             and set(platform) == {
++                 "workflowId", "runId", "gateJobId", "artifactId",
++                 "archiveSha256"}
++             and all(type(platform[key]) is int and platform[key] > 0
++                     for key in ("workflowId", "runId", "gateJobId",
++                                 "artifactId"))
++             and intake._matches(_SHA, platform["archiveSha256"]),
++             "invalid payload record admission platform")
++    return admission
++
++
++def _validate_record(record):
++    """Strictly validate the exact retained record schema and types."""
++    _require(type(record) is dict
++             and set(record) == {
++                 "schemaVersion", "kind", "provenance", "reusable",
++                 "lanes", "packageInputs"},
++             "invalid payload record fields")
++    _require(type(record["schemaVersion"]) is int
++             and record["schemaVersion"] == 1
++             and type(record["kind"]) is str and record["kind"] == KIND,
++             "invalid payload record identity")
++    provenance = record["provenance"]
++    _require(type(provenance) is dict
++             and set(provenance) == {
++                 "repository", "actorId", "run", "bindingSha256",
++                 "admission", "admissionArtifact"},
++             "invalid payload record provenance fields")
++    repository = provenance["repository"]
++    _require(type(repository) is dict
++             and set(repository) == {"name", "id"}
++             and type(repository["name"]) is str
++             and repository["name"] == payload.REPOSITORY
++             and type(repository["id"]) is int
++             and repository["id"] == payload.REPOSITORY_ID
++             and type(provenance["actorId"]) is int
++             and provenance["actorId"] == payload.ACTOR_ID,
++             "invalid payload record repository or actor")
++    run = provenance["run"]
++    _require(type(run) is dict
++             and set(run) == {"id", "attempt", "workflowSha"}
++             and type(run["id"]) is int and 0 < run["id"] < 10**20
++             and type(run["attempt"]) is int and run["attempt"] == 1
++             and intake._matches(_COMMIT, run["workflowSha"]),
++             "invalid payload record run")
++    _require(intake._matches(_SHA, provenance["bindingSha256"]),
++             "invalid payload record binding digest")
++    _artifact_pin(provenance["admissionArtifact"],
++                  label="admission artifact",
++                  name="intcad-release-admission")
++    admission = _validate_admission(provenance["admission"], provenance)
++
++    reusable = record["reusable"]
++    _require(type(reusable) is dict
++             and set(reusable) == {
++                 "version", "source", "sourceDateEpoch", "engine",
++                 "releaseEnvironment", "buildToolchain", "packagingTools"},
++             "invalid payload record reusable identity fields")
++    _require(type(reusable["version"]) is str
++             and _STABLE.fullmatch(reusable["version"]) is not None,
++             "invalid payload record version")
++    source = reusable["source"]
++    _require(type(source) is dict
++             and set(source) == {"revision", "tree", "lockSha256"}
++             and intake._matches(_COMMIT, source["revision"])
++             and intake._matches(_COMMIT, source["tree"])
++             and intake._matches(_SHA, source["lockSha256"])
++             and source["revision"] == admission["source"]["revision"]
++             and source["tree"] == admission["source"]["tree"]
++             and source["lockSha256"] == admission["source"]["lockSha256"],
++             "invalid payload record reusable source")
++    epoch = reusable["sourceDateEpoch"]
++    _require(type(epoch) is str and _DECIMAL.fullmatch(epoch) is not None,
++             "invalid payload record source date")
++    try:
++        epoch_value = int(epoch)
++        _require(0 < epoch_value <= build_info_record.LAST_FOUR_DIGIT_YEAR,
++                 "invalid payload record source date")
++        date = build_info_record.utc_date(epoch_value)
++    except build_info_record.BuildInfoError as error:
++        raise Refused(str(error)) from None
++    engine = reusable["engine"]
++    _require(type(engine) is dict
++             and set(engine) == {"repository", "revision"}
++             and type(engine["repository"]) is str
++             and engine["repository"] == payload.PLATFORM
++             and intake._matches(_COMMIT, engine["revision"])
++             and engine["revision"] == admission["engineRevision"],
++             "invalid payload record Engine")
++    environment = reusable["releaseEnvironment"]
++    _require(type(environment) is dict
++             and set(environment) == {
++                 "environmentSha256", "accountConfigSha256"}
++             and intake._matches(_SHA, environment["environmentSha256"])
++             and intake._matches(_SHA,
++                                 environment["accountConfigSha256"]),
++             "invalid payload record release environment")
++    toolchain = reusable["buildToolchain"]
++    _require(type(toolchain) is dict
++             and set(toolchain) == {"rust", "targets"}
++             and type(toolchain["rust"]) is str
++             and _STABLE.fullmatch(toolchain["rust"]) is not None
++             and type(toolchain["targets"]) is dict
++             and set(toolchain["targets"]) == set(LANES),
++             "invalid payload record build toolchain")
++    for lane in LANES:
++        row = toolchain["targets"][lane]
++        platform, target = package_assemble.LANE_PLATFORMS[lane]
++        _require(type(row) is dict
++                 and set(row) == {"platform", "target", "rustflags"}
++                 and type(row["platform"]) is str
++                 and row["platform"] == platform
++                 and type(row["target"]) is str
++                 and row["target"] == target
++                 and type(row["rustflags"]) is dict
++                 and all(type(key) is str and type(value) is str
++                         for key, value in row["rustflags"].items()),
++                 "invalid payload record target build settings")
++        if lane == "msi":
++            _require(row["rustflags"].get(
++                "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS")
++                == "-C target-feature=+crt-static",
++                "payload record omits the Windows static CRT setting")
++    packaging = reusable["packagingTools"]
++    _require(type(packaging) is dict
++             and set(packaging) == {"toolLockSha256"}
++             and intake._matches(_SHA, packaging["toolLockSha256"]),
++             "invalid payload record packaging tools")
++
++    lanes = record["lanes"]
++    _require(type(lanes) is dict and set(lanes) == set(LANES),
++             "invalid payload record lanes")
++    identifiers = [provenance["admissionArtifact"]["artifactId"]]
++    names = [provenance["admissionArtifact"]["name"]]
++    accounts = set()
++    for lane in LANES:
++        row = lanes[lane]
++        _require(type(row) is dict
++                 and set(row) == {
++                     "platform", "target", "payloadArtifact",
++                     "receiptArtifact", "facts", "buildInfo"},
++                 f"invalid payload record {lane} lane fields")
++        platform, target = package_assemble.LANE_PLATFORMS[lane]
++        _require(type(row["platform"]) is str and row["platform"] == platform
++                 and type(row["target"]) is str and row["target"] == target,
++                 f"invalid payload record {lane} target")
++        payload_name, receipt_name = _payload_names(lane)
++        payload_pin = _artifact_pin(
++            row["payloadArtifact"], label=f"{lane} payload artifact",
++            name=payload_name)
++        receipt_pin = _artifact_pin(
++            row["receiptArtifact"], label=f"{lane} receipt artifact",
++            name=receipt_name)
++        identifiers += [payload_pin["artifactId"], receipt_pin["artifactId"]]
++        names += [payload_pin["name"], receipt_pin["name"]]
++        facts = row["facts"]
++        expected_fact_keys = (
++            {"binaries", "archiveSha256", "archiveBytes",
++             "inventorySha256", "inventoryBytes"} if lane == "linux"
++            else {"binaries"})
++        _require(type(facts) is dict
++                 and set(facts) == expected_fact_keys,
++                 f"invalid payload record {lane} facts fields")
++        if lane == "linux":
++            _require(facts["archiveSha256"] == payload_pin["digest"]
++                     and facts["archiveBytes"] == payload_pin["size"]
++                     and type(facts["archiveSha256"]) is str
++                     and intake._matches(_SHA, facts["archiveSha256"])
++                     and type(facts["archiveBytes"]) is int
++                     and facts["archiveBytes"] == payload_pin["size"]
++                     and intake._matches(_SHA, facts["inventorySha256"])
++                     and type(facts["inventoryBytes"]) is int
++                     and 0 < facts["inventoryBytes"] < 10**20,
++                     "invalid payload record Linux payload facts")
++            binary_names = payload.BINARIES
++        else:
++            binary_names = tuple(native.BINARY_LAYOUTS[lane])
++        binaries = facts["binaries"]
++        _require(type(binaries) is dict
++                 and set(binaries) == set(binary_names),
++                 f"invalid payload record {lane} binaries")
++        for name in binary_names:
++            binary = binaries[name]
++            _require(type(binary) is dict
++                     and set(binary) == {"sha256", "bytes"}
++                     and intake._matches(_SHA, binary["sha256"])
++                     and type(binary["bytes"]) is int
++                     and 0 < binary["bytes"] <= MAX_BINARY_BYTES,
++                     f"invalid payload record {lane} binary fact")
++        build_info = row["buildInfo"]
++        _require(type(build_info) is list and 1 <= len(build_info) <= 8,
++                 f"invalid payload record {lane} GUI build-info")
++        slices = set()
++        for entry in build_info:
++            _require(type(entry) is dict
++                     and set(entry) == {"slice", "offset", "fields"}
++                     and type(entry["slice"]) is str and bool(entry["slice"])
++                     and type(entry["offset"]) is int
++                     and entry["offset"] >= 0
++                     and type(entry["fields"]) is dict
++                     and set(entry["fields"]) == set(build_info_record.KEYS),
++                     f"invalid payload record {lane} GUI build-info record")
++            fields = entry["fields"]
++            _require(all(type(fields[key]) is str
++                         for key in build_info_record.KEYS)
++                     and fields["release"] == "1"
++                     and fields["version"] == reusable["version"]
++                     and fields["commit"] == source["revision"]
++                     and fields["date"] == date
++                     and _ACCOUNT.fullmatch(fields["account"]) is not None,
++                     f"payload record {lane} GUI build-info differs from "
++                     "reusable identity")
++            slices.add(entry["slice"])
++            accounts.add(fields["account"])
++        _require(len(slices) == len(build_info),
++                 f"payload record {lane} GUI build-info repeats a slice")
++    _require(len(identifiers) == len(set(identifiers))
++             and len(names) == len(set(names)),
++             "payload record artifact pins are not distinct")
++    _require(len(accounts) == 1,
++             "payload record GUI build-info accounts differ across lanes")
++
++    package_inputs_record = record["packageInputs"]
++    _require(type(package_inputs_record) is dict
++             and set(package_inputs_record) == {"msi", "dmg"},
++             "invalid payload record input pins fields")
++    input_ids = []
++    for lane in ("msi", "dmg"):
++        row = package_inputs_record[lane]
++        _require(type(row) is dict
++                 and set(row) == {"pinsSha256", "upload"}
++                 and intake._matches(_SHA, row["pinsSha256"]),
++                 f"invalid payload record {lane} input pin")
++        upload = row["upload"]
++        _require(type(upload) is dict
++                 and set(upload) == {
++                     "artifactName", "artifactId", "digest"}
++                 and type(upload["artifactName"]) is str
++                 and upload["artifactName"]
++                 == inputs_workflow.ARTIFACT_NAMES[lane]
++                 and type(upload["artifactId"]) is int
++                 and 0 < upload["artifactId"] < 10**20
++                 and intake._matches(_SHA, upload["digest"]),
++                 f"invalid payload record {lane} input upload identity")
++        input_ids.append(upload["artifactId"])
++    _require(len(set(input_ids)) == len(input_ids)
++             and not (set(input_ids) & set(identifiers)),
++             "payload record input upload IDs are not distinct")
++    return record
++
++
++def main(argv=None, environ=None):
++    parser = inputs_workflow._RefusingArgumentParser(description=__doc__)
++    parser.add_argument("phase", choices=("assemble", "pins"))
++    source = os.environ if environ is None else environ
++    env = dict(source)
++    token = env.pop(TOKEN_ENV, None)
++    if token is not None and os.environ.get(TOKEN_ENV) == token:
++        os.environ.pop(TOKEN_ENV, None)
++    try:
++        arguments = parser.parse_args(argv)
++        if arguments.phase == "assemble":
++            assemble_from_environment(env, token=token)
++        else:
++            if token is not None:
++                raise Refused("credential-free pins step received a read token")
++            emit_pins_from_environment(env)
++    except (Refused, SystemExit):
++        print(REFUSED_MESSAGE, file=sys.stderr)
++        return 1
++    except Exception:
++        print(FAILED_MESSAGE, file=sys.stderr)
++        return 1
++    if arguments.phase == "assemble":
++        print("PASS: retained payload record assembled and measured.")
++    else:
++        print("PASS: payload record identity validated; separate outputs emitted.")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/.github/release-drafts/test_payload_record_workflow.py b/.github/release-drafts/test_payload_record_workflow.py
+new file mode 100644
+index 00000000..08e88bda
+--- /dev/null
++++ b/.github/release-drafts/test_payload_record_workflow.py
+@@ -0,0 +1,785 @@
++"""Offline contract for the retained same-run payload record.
++
++The three desktop payloads are the real T7a/T7.2/T7.3/T7.4b synthetic
++same-run release built by ``test_package_inputs_workflow``: Linux payload and
++receipt verification uses ``package_inputs.load_inputs``; the two native
++``inputs_*`` pins come from the real control entrypoint.  All packaging tools
++are existing offline fixtures; no candidate program, script, package or
++installer runs, no network or secret is touched, and no artifact is uploaded.
++"""
++
++from contextlib import redirect_stderr, redirect_stdout
++import copy
++import dataclasses
++import io
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import unittest
++from unittest.mock import patch
++from zipfile import ZIP_DEFLATED, ZipFile
++
++SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
++if SCRIPTS not in sys.path:
++    sys.path.append(SCRIPTS)
++import agent_inputs  # noqa: E402
++import build_info_record  # noqa: E402
++import desktop_build_native  # noqa: E402
++import desktop_build_policy  # noqa: E402
++import desktop_build_run  # noqa: E402
++import linux_build_payload as payload  # noqa: E402
++import linux_build_payload_github as transport  # noqa: E402
++import linux_tarball_workflow as intake  # noqa: E402
++import package_assemble  # noqa: E402
++import package_assemble_native as native_assemble  # noqa: E402
++import package_inputs  # noqa: E402
++import package_inputs_workflow as inputs_workflow  # noqa: E402
++import payload_record_workflow as module  # noqa: E402
++from test_package_inputs import (  # noqa: E402
++    ADMISSION_ARTIFACT, DMG_PAYLOAD_NAME, DMG_RECEIPT_NAME, FakeReader,
++    LINUX_ARTIFACT, LINUX_RECEIPT_NAME, MSI_PAYLOAD_NAME, MSI_RECEIPT_NAME,
++    NOW, RUN_ID, encode, sha,
++)
++from test_package_inputs_workflow import (  # noqa: E402
++    CALLER_REF, PackageInputsWorkflowFixture, SENTINEL, read_outputs,
++)
++
++LINUX_NAME = payload.ARTIFACT_NAME
++NATIVE_NAMES = {
++    "msi": (MSI_PAYLOAD_NAME, "intcad-native-package-payload-windows-2025",
++            MSI_RECEIPT_NAME, "intcad-desktop-native-windows-2025"),
++    "dmg": (DMG_PAYLOAD_NAME, "intcad-native-package-payload-macos-15",
++            DMG_RECEIPT_NAME, "intcad-desktop-native-macos-15"),
++}
++ARTIFACT_NAMES = {
++    "linux": (LINUX_NAME, LINUX_RECEIPT_NAME),
++    "msi": NATIVE_NAMES["msi"][:2],
++    "dmg": NATIVE_NAMES["dmg"][:2],
++}
++RECEIPT_NAMES = {
++    "linux": (LINUX_NAME, LINUX_RECEIPT_NAME),
++    "msi": NATIVE_NAMES["msi"][2:],
++    "dmg": NATIVE_NAMES["dmg"][2:],
++}
++LINUX_PAYLOAD_ID = LINUX_ARTIFACT
++
++
++def outer_zip(directory):
++    directory = Path(directory)
++    buffer = io.BytesIO()
++    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++        for path in sorted(directory.iterdir(), key=lambda item: item.name):
++            archive.writestr(path.name, path.read_bytes())
++    return buffer.getvalue()
++
++
++class PayloadRecordFixture(PackageInputsWorkflowFixture):
++    def setUp(self):
++        super().setUp()
++        # The fixture control policy names this checkout's synthetic admitted
++        # commit; point the committed policy module at the same admitted
++        # identity so release_env() reads the fixture commit's real Git object.
++        for name, value in (
++                ("SOURCE_COMMIT", self.source_revision),
++                ("SOURCE_TREE", self.source_tree),
++                ("LOCK_SHA256", self.lock_sha256),
++                ("ENGINE_REV", self.admission["engineRevision"])):
++            patcher = patch.object(desktop_build_policy, name, value)
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        for name in (module.INPUTS_JOB_NAMES["msi"], module.INPUTS_JOB_NAMES["dmg"]):
++            self.jobs.append({
++                "id": 149700000000 + len(self.jobs) + 1,
++                "run_id": RUN_ID, "run_attempt": 1,
++                "head_sha": self.head_sha, "name": name,
++                "status": "completed", "conclusion": "success",
++                "workflow_name": "Protected Client release qualification",
++            })
++        self._native_input_pins = {}
++        for lane in ("msi", "dmg"):
++            self._native_input_pins[lane] = self.make_native_inputs(lane)
++
++    def make_native_inputs(self, lane):
++        handoff, env, outputs, runner, output = self.assemble(lane)
++        publish = Path(outputs["publish"])
++        wrapped = outer_zip(publish)
++        artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
++        artifact_id = 920001 if lane == "msi" else 930001
++        self.replace(artifact_name, artifact_id, wrapped)
++        pins_text, pins = self.emit(
++            env, upload_id=str(artifact_id), digest=sha(wrapped))
++        return pins_text, pins
++
++    def record_env(self, *, runner=None, output=None, updates=None, omit=()):
++        runner = self.new_runner() if runner is None else runner
++        output = self.new_output() if output is None else output
++        env = {
++            "INTCAD_PACKAGE_INPUTS_CONTROL": str(self.control),
++            "INTCAD_PACKAGE_INPUTS_REPOSITORY": str(self.source),
++            "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "true",
++            "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT": self.source_revision,
++            "GITHUB_RUN_ID": str(RUN_ID),
++            "GITHUB_RUN_ATTEMPT": "1",
++            "GITHUB_WORKFLOW_SHA": self.head_sha,
++            "GITHUB_WORKFLOW_REF": CALLER_REF,
++            "GITHUB_REPOSITORY": payload.REPOSITORY,
++            "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
++            "GITHUB_REF": "refs/heads/main",
++            "GITHUB_REF_PROTECTED": "true",
++            "GITHUB_ACTOR_ID": str(payload.ACTOR_ID),
++            "GITHUB_EVENT_NAME": "workflow_dispatch",
++            "RUNNER_TEMP": str(runner),
++            "GITHUB_OUTPUT": str(output),
++        }
++        for key, name in module.ADMISSION_ENV.items():
++            env[name] = self.locators["admission"][key]
++        for key, name in module.BUILD_ENV.items():
++            env[name] = self.locators["build"][key]
++        for key, name in module.LINUX_ENV.items():
++            env[name] = self.locators["linux"][key]
++        for key, name in module.WINDOWS_ENV.items():
++            env[name] = self.locators["msi"][key]
++        for key, name in module.MACOS_ENV.items():
++            env[name] = self.locators["dmg"][key]
++        env[module.INPUTS_MSI_PINS_ENV] = self._native_input_pins["msi"][0]
++        env[module.INPUTS_DMG_PINS_ENV] = self._native_input_pins["dmg"][0]
++        for key in omit:
++            env.pop(key, None)
++        for key, value in (updates or {}).items():
++            env[key] = value
++        return env, runner, output
++
++    def assemble_record(self, env=None, *, reader=None, now=NOW):
++        if env is None:
++            env, runner, output = self.record_env()
++        else:
++            runner = Path(env["RUNNER_TEMP"])
++            output = Path(env["GITHUB_OUTPUT"])
++        record = module.assemble_from_environment(
++            env,
++            reader=FakeReader(self.routes())
++            if reader is None else reader,
++            now=now)
++        outputs = read_outputs(output)
++        root = runner / "intcad-payload-record"
++        self.assertEqual(outputs["publish"], str(root / "publish"))
++        raw = (root / "publish" / module.RECORD_MEMBER).read_bytes()
++        self.assertEqual(outputs["record_sha256"], sha(raw))
++        self.assertEqual(raw, (json.dumps(record, sort_keys=True,
++                                          separators=(",", ":")) + "\n").encode())
++        return record, env, outputs, root
++
++    def pins_env(self, env, outputs, *, upload_id="940001", digest=None,
++                 **changes):
++        pin_env = dict(env)
++        pin_env["GITHUB_OUTPUT"] = str(self.new_output())
++        pin_env[module.UPLOAD_ID_ENV] = upload_id
++        pin_env[module.UPLOAD_DIGEST_ENV] = (
++            sha(b"payload-record-outer-upload") if digest is None else digest)
++        pin_env[module.RECORD_SHA_ENV] = outputs["record_sha256"]
++        pin_env.update(changes)
++        pin_env.pop(module.TOKEN_ENV, None)
++        return pin_env
++
++    def refusal(self):
++        return self.assertRaises(package_inputs.Refused)
++
++
++class PositiveRecordTests(PayloadRecordFixture):
++    def test_successful_deterministic_record_and_separate_outputs(self):
++        record, env, outputs, root = self.assemble_record()
++        raw_path = root / "publish" / module.RECORD_MEMBER
++        raw = raw_path.read_bytes()
++        self.assertLessEqual(len(raw), module.MAX_RECORD_BYTES)
++        self.assertEqual([path.name for path in (root / "publish").iterdir()],
++                         [module.RECORD_MEMBER])
++        info = raw_path.lstat()
++        self.assertTrue(raw_path.is_file() and not raw_path.is_symlink())
++        self.assertEqual(info.st_nlink, 1)
++        text = raw.decode("utf-8")
++        self.assertTrue(text.endswith("\n"))
++        self.assertEqual(text, json.dumps(
++            record, sort_keys=True, separators=(",", ":")) + "\n")
++        for forbidden in (str(self.directory), str(self.control),
++                          str(self.source), "RUNNER_TEMP", "GITHUB_OUTPUT",
++                          str(self.directory / "inputs")):
++            self.assertNotIn(forbidden, text)
++        # No raw release environment or account values are dumped.
++        for key in desktop_build_policy.RELEASE_ENV_KEYS:
++            self.assertNotIn(key, text)
++
++        # A second identical run produces the exact same bounded bytes.
++        second, _, _, second_root = self.assemble_record(self.record_env()[0])
++        self.assertEqual(
++            raw, (second_root / "publish" / module.RECORD_MEMBER).read_bytes())
++        self.assertEqual(
++            raw, (json.dumps(second, sort_keys=True, separators=(",", ":"))
++                  + "\n").encode())
++
++        provenance = record["provenance"]
++        self.assertEqual(provenance["repository"], {
++            "name": payload.REPOSITORY, "id": payload.REPOSITORY_ID})
++        self.assertEqual(provenance["actorId"], payload.ACTOR_ID)
++        self.assertEqual(provenance["run"], {
++            "id": RUN_ID, "attempt": 1, "workflowSha": self.head_sha})
++        self.assertEqual(provenance["bindingSha256"],
++                         self.admission["bindingSha256"])
++        self.assertEqual(provenance["admission"], self.admission)
++        self.assertEqual(provenance["admissionArtifact"], {
++            "name": "intcad-release-admission",
++            "artifactId": ADMISSION_ARTIFACT,
++            "digest": self.records["intcad-release-admission"]["digest"],
++            "size": self.records["intcad-release-admission"]["size_in_bytes"],
++        })
++
++        reusable = record["reusable"]
++        self.assertEqual(reusable["version"], self.binding["version"])
++        self.assertEqual(reusable["source"], {
++            "revision": self.binding["sourceRevision"],
++            "tree": self.binding["sourceTree"],
++            "lockSha256": self.binding["lockSha256"],
++        })
++        self.assertEqual(reusable["sourceDateEpoch"], self.epoch_text)
++        self.assertEqual(reusable["engine"], {
++            "repository": payload.PLATFORM,
++            "revision": self.admission["engineRevision"],
++        })
++        release = desktop_build_policy.release_env(self.source)
++        evidence = desktop_build_policy.release_evidence(
++            release, commit=self.source_revision)
++        self.assertEqual(reusable["releaseEnvironment"], {
++            "environmentSha256": evidence["environmentSha256"],
++            "accountConfigSha256": evidence["accountConfigSha256"],
++        })
++        self.assertEqual(reusable["buildToolchain"]["rust"], "1.99.1")
++        targets = reusable["buildToolchain"]["targets"]
++        self.assertEqual(set(targets), {"linux", "msi", "dmg"})
++        for lane in ("linux", "msi", "dmg"):
++            platform, target = package_assemble.LANE_PLATFORMS[lane]
++            self.assertEqual(targets[lane]["platform"], platform)
++            self.assertEqual(targets[lane]["target"], target)
++        self.assertEqual(
++            targets["msi"]["rustflags"] | {}, {
++                "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS":
++                    "-C target-feature=+crt-static"})
++        self.assertEqual(targets["linux"]["rustflags"], {})
++        self.assertEqual(targets["dmg"]["rustflags"], {})
++        self.assertEqual(reusable["packagingTools"]["toolLockSha256"],
++                         self.tools_lock.sha256)
++
++        lanes = record["lanes"]
++        self.assertEqual(set(lanes), {"linux", "msi", "dmg"})
++        all_ids = [provenance["admissionArtifact"]["artifactId"]]
++        for lane in ("linux", "msi", "dmg"):
++            lane_input = self.load_inputs(lane)
++            row = lanes[lane]
++            platform, target = package_assemble.LANE_PLATFORMS[lane]
++            self.assertEqual(row["platform"], platform)
++            self.assertEqual(row["target"], target)
++            self.assertEqual(row["payloadArtifact"],
++                             self.pin(lane_input.payload_artifact))
++            self.assertEqual(row["receiptArtifact"],
++                             self.pin(lane_input.receipt))
++            all_ids += [row["payloadArtifact"]["artifactId"],
++                        row["receiptArtifact"]["artifactId"]]
++            expected_binaries = (
++                lane_input.facts["binaries"] if lane == "linux"
++                else lane_input.facts)
++            self.assertEqual(row["facts"]["binaries"], expected_binaries)
++            if lane == "linux":
++                self.assertEqual(row["facts"]["archiveSha256"],
++                                 lane_input.facts["archiveSha256"])
++                self.assertEqual(row["facts"]["archiveBytes"],
++                                 lane_input.facts["archiveBytes"])
++                self.assertEqual(row["facts"]["inventorySha256"],
++                                 lane_input.facts["inventorySha256"])
++                self.assertEqual(row["facts"]["inventoryBytes"],
++                                 lane_input.facts["inventoryBytes"])
++            else:
++                self.assertEqual(set(row["facts"]), {"binaries"})
++            self.assertTrue(row["buildInfo"])
++            for build_info in row["buildInfo"]:
++                fields = build_info["fields"]
++                self.assertEqual(fields["release"], "1")
++                self.assertEqual(fields["version"], self.binding["version"])
++                self.assertEqual(fields["commit"], self.source_revision)
++                self.assertEqual(
++                    fields["date"], build_info_record.utc_date(self.epoch))
++                self.assertRegex(fields["account"], r"\Asha256:[0-9a-f]{64}\Z")
++        self.assertEqual(len(set(all_ids)), len(all_ids))
++
++        package_inputs = record["packageInputs"]
++        self.assertEqual(set(package_inputs), {"msi", "dmg"})
++        for lane, env_name in (("msi", module.INPUTS_MSI_PINS_ENV),
++                               ("dmg", module.INPUTS_DMG_PINS_ENV)):
++            pins_text, pins = self._native_input_pins[lane]
++            self.assertEqual(package_inputs[lane], {
++                "pinsSha256": sha(pins_text.encode()),
++                "upload": pins["upload"],
++            })
++
++        pin_env = self.pins_env(env, outputs)
++        emitted = module.emit_pins_from_environment(pin_env)
++        written = read_outputs(Path(pin_env["GITHUB_OUTPUT"]))
++        self.assertEqual(emitted, written)
++        self.assertEqual(written, {
++            "artifact_id": "940001",
++            "artifact_digest": sha(b"payload-record-outer-upload"),
++            "record_sha256": outputs["record_sha256"],
++        })
++        self.assertNotEqual(written["artifact_digest"],
++                            written["record_sha256"])
++        self.assertEqual(written["record_sha256"], sha(raw))
++
++    def test_record_survives_failed_packaging_jobs_and_is_not_coupled_to_them(self):
++        for name in ("Produce and verify private MSI",
++                     "Produce and verify private DMG",
++                     "Package and verify DEB independently",
++                     "Produce and verify private Flatpak"):
++            self.jobs.append({
++                "id": 149700000000 + len(self.jobs) + 1,
++                "run_id": RUN_ID, "run_attempt": 1,
++                "head_sha": self.head_sha,
++                "name": payload_record_job_name(name),
++                "status": "completed", "conclusion": "failure",
++                "workflow_name": "Protected Client release qualification",
++            })
++        record, _, _, _ = self.assemble_record()
++        self.assertEqual(record["provenance"]["run"]["id"], RUN_ID)
++
++    def test_assemble_and_pins_run_no_candidate_code(self):
++        sentinel = self.directory / "candidate-was-executed"
++        script = self.source / "desktop" / "candidate-script.sh"
++        script.write_text(f"#!/bin/sh\ntouch {sentinel}\n")
++        script.chmod(0o755)
++        calls = []
++        real_run = subprocess.run
++        real_popen = subprocess.Popen
++
++        def record_run(argv, *args, **kwargs):
++            calls.append((list(argv), kwargs.get("env")))
++            return real_run(argv, *args, **kwargs)
++
++        def record_popen(argv, *args, **kwargs):
++            calls.append((list(argv), kwargs.get("env")))
++            return real_popen(argv, *args, **kwargs)
++
++        env, _, _ = self.record_env()
++        with patch.object(subprocess, "run", side_effect=record_run), \
++                patch.object(subprocess, "Popen", side_effect=record_popen):
++            record, env, outputs, root = self.assemble_record(env)
++            module.emit_pins_from_environment(self.pins_env(env, outputs))
++        self.assertFalse(sentinel.exists())
++        self.assertTrue(calls)
++        for argv, call_env in calls:
++            self.assertEqual(argv[0], "git", argv)
++            self.assertNotIn(str(script), argv)
++            self.assertNotIn("candidate-script.sh", " ".join(argv))
++            if call_env is not None:
++                self.assertNotIn(module.TOKEN_ENV, call_env)
++        self.assertEqual(record["reusable"]["source"]["revision"],
++                         self.source_revision)
++        # The candidate checkout was read only as Git objects; no file changed.
++        self.assertEqual(script.read_text(), f"#!/bin/sh\ntouch {sentinel}\n")
++
++
++def payload_record_job_name(name):
++    return package_inputs.CALLER_PREFIX + name
++
++
++class RefusalRecordTests(PayloadRecordFixture):
++    def test_cross_lane_admission_run_and_duplicate_artifact_mismatches(self):
++        real = package_inputs.load_inputs
++
++        def override(lane, mutate):
++            def wrapper(*args, **kwargs):
++                result = real(*args, **kwargs)
++                actual = kwargs.get("lane", args[5] if len(args) > 5 else None)
++                return mutate(result) if actual == lane else result
++            return wrapper
++
++        def different_binding(result):
++            shared = dataclasses.replace(
++                result.shared,
++                binding=result.shared.binding | {
++                    "sourceRevision": "9" * 40})
++            return dataclasses.replace(result, shared=shared)
++
++        def different_run(result):
++            shared = dataclasses.replace(
++                result.shared, run_id=result.shared.run_id + 1)
++            return dataclasses.replace(result, shared=shared)
++
++        def different_epoch(result):
++            shared = dataclasses.replace(
++                result.shared,
++                source_date_epoch=str(int(result.shared.source_date_epoch) + 1))
++            return dataclasses.replace(result, shared=shared)
++
++        def different_admission(result):
++            shared = dataclasses.replace(
++                result.shared,
++                admission=result.shared.admission | {
++                    "workflowSha": "8" * 40})
++            return dataclasses.replace(result, shared=shared)
++
++        def duplicated_payload(result):
++            return dataclasses.replace(
++                result, payload_artifact=result.receipt)
++
++        def cross_lane_duplicate(result):
++            pin = dataclasses.replace(
++                result.payload_artifact, artifact_id=LINUX_PAYLOAD_ID)
++            return dataclasses.replace(result, payload_artifact=pin)
++
++        cases = {
++            "binding": different_binding,
++            "run": different_run,
++            "epoch": different_epoch,
++            "admission": different_admission,
++            "duplicate payload/receipt": duplicated_payload,
++            "cross-lane duplicate ID": cross_lane_duplicate,
++        }
++        for label, mutate in cases.items():
++            for lane in ("msi", "dmg"):
++                with self.subTest(label=label, lane=lane):
++                    env, _, output = self.record_env()
++                    with patch.object(package_inputs, "load_inputs",
++                                      side_effect=override(lane, mutate)):
++                        with self.refusal():
++                            module.assemble_from_environment(
++                                env, reader=FakeReader(
++                                    self.routes()), now=NOW)
++                    self.assertNotIn("publish", read_outputs(output))
++
++    def test_absent_or_substituted_payload_and_receipt_are_refused(self):
++        names = [
++            LINUX_NAME, LINUX_RECEIPT_NAME,
++            MSI_PAYLOAD_NAME, MSI_RECEIPT_NAME,
++            DMG_PAYLOAD_NAME, DMG_RECEIPT_NAME,
++        ]
++        for mode in ("absent", "substituted", "wrong-name"):
++            for name in names:
++                with self.subTest(mode=mode, artifact=name):
++                    saved_records = dict(self.records)
++                    saved_blobs = dict(self.blobs)
++                    try:
++                        if mode == "absent":
++                            self.records.pop(name)
++                            self.blobs.pop(name)
++                        elif mode == "substituted":
++                            record = self.records[name]
++                            self.replace(name, record["id"], b"substituted")
++                        else:
++                            record = self.records[name]
++                            other = "other-" + name
++                            moved = copy.deepcopy(record)
++                            moved["name"] = other
++                            self.records[other] = moved
++                            self.blobs[other] = self.blobs[name]
++                            self.records.pop(name)
++                            self.blobs.pop(name)
++                        env, _, output = self.record_env()
++                        with self.refusal():
++                            module.assemble_from_environment(
++                                env, reader=FakeReader(
++                                    self.routes()), now=NOW)
++                        self.assertNotIn("publish", read_outputs(output))
++                    finally:
++                        self.records = saved_records
++                        self.blobs = saved_blobs
++
++    def test_toolchain_and_environment_drift_are_refused(self):
++        with patch.object(desktop_build_native, "RUST", "1.98.0"):
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    now=NOW)
++        with patch.object(desktop_build_run, "RUST", "1.98.0"):
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    now=NOW)
++        account, _ = desktop_build_policy.account_config()
++        altered = dict(account)
++        altered[desktop_build_policy.ACCOUNT_KEYS[0]] += "-drift"
++        with patch.object(desktop_build_policy, "account_config",
++                          return_value=(altered, "sha256:" + "0" * 64)):
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    now=NOW)
++        tampered = desktop_build_policy.release_evidence(
++            desktop_build_policy.release_env(self.source),
++            commit=self.source_revision)
++        tampered = tampered | {"environmentSha256": "sha256:" + "1" * 64}
++        with patch.object(desktop_build_policy, "release_evidence",
++                          return_value=tampered):
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    now=NOW)
++
++    def test_mismatched_epoch_within_the_same_utc_day_is_refused(self):
++        epoch = self.epoch
++        delta = 1 if build_info_record.utc_date(epoch + 1) == \
++            build_info_record.utc_date(epoch) else -1
++        other = epoch + delta
++        self.assertEqual(build_info_record.utc_date(other),
++                         build_info_record.utc_date(epoch))
++        # The GUI date is identical, so only an exact epoch comparison catches it.
++        env, _, output = self.record_env(updates={
++            module.ADMISSION_ENV["source_date_epoch"]: str(other)})
++        with self.refusal():
++            module.assemble_from_environment(
++                env, reader=FakeReader(self.routes()), now=NOW)
++        self.assertNotIn("publish", read_outputs(output))
++
++    def test_trusted_context_policy_and_source_guards_refuse_before_reads(self):
++        bad = {
++            "policy disabled": {
++                "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
++            "policy empty": {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": ""},
++            "direct dispatch": {
++                "GITHUB_WORKFLOW_REF": (
++                    "intgral-ai/intcad-client/.github/workflows/"
++                    "desktop-build.yml@refs/heads/main")},
++            "event push": {"GITHUB_EVENT_NAME": "push"},
++            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
++            "other actor": {"GITHUB_ACTOR_ID": "99"},
++            "unprotected": {"GITHUB_REF_PROTECTED": "false"},
++            "other ref": {"GITHUB_REF": "refs/heads/other"},
++            "fork": {"GITHUB_REPOSITORY": "fork/intcad-client"},
++            "other repo id": {"GITHUB_REPOSITORY_ID": "42"},
++            "invalid run id": {"GITHUB_RUN_ID": "0"},
++            "invalid workflow sha": {"GITHUB_WORKFLOW_SHA": "nope"},
++            "control path relative": {
++                "INTCAD_PACKAGE_INPUTS_CONTROL": "control"},
++            "candidate path missing": {
++                "INTCAD_PACKAGE_INPUTS_REPOSITORY": str(
++                    self.directory / "missing")},
++        }
++        for label, updates in bad.items():
++            with self.subTest(label=label):
++                env, _, output = self.record_env(updates=updates)
++                reader = FakeReader({})
++                with self.refusal():
++                    module.assemble_from_environment(
++                        env, reader=reader, now=NOW)
++                self.assertEqual(reader.requests, [])
++                self.assertNotIn("publish", read_outputs(output))
++        env, _, output = self.record_env(updates={
++            "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT": "c" * 40})
++        with self.refusal():
++            module.assemble_from_environment(
++                env, reader=FakeReader(self.routes()), now=NOW)
++        self.assertNotIn("publish", read_outputs(output))
++
++    def test_missing_or_malformed_input_job_pins_and_job_failures_refuse(self):
++        env, _, _ = self.record_env(omit=[module.INPUTS_MSI_PINS_ENV])
++        with self.refusal():
++            module.assemble_from_environment(
++                env, reader=FakeReader(self.routes()), now=NOW)
++        env, _, _ = self.record_env(updates={module.INPUTS_DMG_PINS_ENV: ""})
++        with self.refusal():
++            module.assemble_from_environment(
++                env, reader=FakeReader(self.routes()), now=NOW)
++        pins_text, pins = self._native_input_pins["msi"]
++        # Non-canonical text and mismatched binding/source/version/artifacts.
++        cases = {
++            "non-canonical": pins_text + " ",
++            "bad json": "{",
++            "other binding": json.dumps(
++                pins | {"bindingSha256": "sha256:" + "a" * 64},
++                sort_keys=True, separators=(",", ":")),
++            "other version": json.dumps(
++                pins | {"version": "9.9.9"},
++                sort_keys=True, separators=(",", ":")),
++            "other source": json.dumps(
++                pins | {"source": pins["source"] | {"tree": "d" * 40}},
++                sort_keys=True, separators=(",", ":")),
++            "other date": json.dumps(
++                pins | {"sourceDateEpoch": str(self.epoch + 1)},
++                sort_keys=True, separators=(",", ":")),
++            "other tool lock": json.dumps(
++                pins | {"toolLockSha256": "sha256:" + "b" * 64},
++                sort_keys=True, separators=(",", ":")),
++            "other payload pin": json.dumps(
++                pins | {"artifacts": pins["artifacts"] | {
++                    "payload": pins["artifacts"]["payload"] | {
++                        "digest": "sha256:" + "e" * 64}}},
++                sort_keys=True, separators=(",", ":")),
++            "other receipt pin": json.dumps(
++                pins | {"artifacts": pins["artifacts"] | {
++                    "receipt": pins["artifacts"]["receipt"] | {
++                        "artifactId": pins["artifacts"]["receipt"]["artifactId"] + 1}}},
++                sort_keys=True, separators=(",", ":")),
++            "wrong lane pins": self._native_input_pins["dmg"][0],
++        }
++        for label, changed in cases.items():
++            with self.subTest(label=label):
++                env, _, output = self.record_env(updates={
++                    module.INPUTS_MSI_PINS_ENV: changed})
++                with self.refusal():
++                    module.assemble_from_environment(
++                        env, reader=FakeReader(self.routes()),
++                        now=NOW)
++                self.assertNotIn("publish", read_outputs(output))
++        # A failed input job in the run is refused independently of its pins.
++        saved = list(self.jobs)
++        try:
++            for job in self.jobs:
++                if job["name"] == module.INPUTS_JOB_NAMES["msi"]:
++                    job["conclusion"] = "failure"
++            env, _, output = self.record_env()
++            with self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    now=NOW)
++        finally:
++            self.jobs = saved
++
++    def test_pins_step_requires_exact_member_and_upload_identity(self):
++        record, env, outputs, root = self.assemble_record()
++        path = root / "publish" / module.RECORD_MEMBER
++        original = path.read_bytes()
++        # Missing/invalid upload id or digest or member digest.
++        bad_envs = {
++            "missing upload id": {"INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID": ""},
++            "zero upload id": {"INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID": "0"},
++            "leading zero id": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID": "0940001"},
++            "non-numeric id": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID": "94x"},
++            "bare hex digest": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST": "a" * 64},
++            "double prefix digest": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
++                    "sha256:sha256:" + "a" * 64},
++            "uppercase digest": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
++                    "sha256:" + "A" * 64},
++            "short digest": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
++                    "sha256:" + "a" * 63},
++            "same as member digest": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
++                    outputs["record_sha256"]},
++            "same as recorded artifact id": {
++                "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID":
++                    str(ADMISSION_ARTIFACT)},
++            "missing record digest": {module.RECORD_SHA_ENV: ""},
++            "malformed record digest": {module.RECORD_SHA_ENV: "sha256:bad"},
++        }
++        for label, changes in bad_envs.items():
++            with self.subTest(label=label):
++                pin_env = self.pins_env(env, outputs, **changes)
++                before = Path(pin_env["GITHUB_OUTPUT"]).read_text()
++                with self.refusal():
++                    module.emit_pins_from_environment(pin_env)
++                self.assertEqual(
++                    Path(pin_env["GITHUB_OUTPUT"]).read_text(), before)
++        # Tampered member bytes, extra publish member, symlink and token.
++        path.write_bytes(original + b" ")
++        with self.refusal():
++            module.emit_pins_from_environment(self.pins_env(env, outputs))
++        path.write_bytes(original)
++        extra = root / "publish" / "extra.json"
++        extra.write_text("{}")
++        with self.refusal():
++            module.emit_pins_from_environment(self.pins_env(env, outputs))
++        extra.unlink()
++        path.unlink()
++        path.symlink_to(root / "elsewhere")
++        with self.refusal():
++            module.emit_pins_from_environment(self.pins_env(env, outputs))
++        path.unlink()
++        path.write_bytes(original)
++        pin_env = self.pins_env(env, outputs)
++        pin_env[module.TOKEN_ENV] = "fixture-token"
++        with self.refusal():
++            module.emit_pins_from_environment(pin_env)
++
++    def test_cli_refusals_print_only_fixed_categories_without_sensitive_text(self):
++        env, _, output = self.record_env()
++        for phase in ("assemble", "pins"):
++            for error in (package_inputs.Refused(
++                    f"{SENTINEL} {self.directory} token"), RuntimeError(
++                    f"{SENTINEL} {self.directory} token")):
++                with self.subTest(phase=phase, error=type(error).__name__):
++                    stdout, stderr = io.StringIO(), io.StringIO()
++                    with patch.object(module, (
++                            "assemble_from_environment" if phase == "assemble"
++                            else "emit_pins_from_environment"),
++                            side_effect=error):
++                        with redirect_stdout(stdout), redirect_stderr(stderr):
++                            result = module.main(
++                                [phase], environ=dict(env, GITHUB_OUTPUT=str(output)))
++                    self.assertEqual(result, 1)
++                    self.assertEqual(stdout.getvalue(), "")
++                    self.assertEqual(stderr.getvalue().strip(),
++                                     module.REFUSED_MESSAGE
++                                     if isinstance(error, package_inputs.Refused)
++                                     else module.FAILED_MESSAGE)
++                    self.assertNotIn(SENTINEL, stderr.getvalue())
++                    self.assertNotIn(str(self.directory), stderr.getvalue())
++        for arguments in (["--help"], ["-h"], ["bogus"], [], ["assemble", "extra"],
++                          ["--unknown", "assemble"]):
++            with self.subTest(arguments=arguments):
++                stdout, stderr = io.StringIO(), io.StringIO()
++                with redirect_stdout(stdout), redirect_stderr(stderr):
++                    result = module.main(arguments, environ={
++                        module.TOKEN_ENV: "fixture-token"})
++                self.assertEqual(result, 1)
++                self.assertEqual(stdout.getvalue(), "")
++                self.assertEqual(stderr.getvalue().strip(),
++                                 module.REFUSED_MESSAGE)
++                self.assertNotIn(SENTINEL, stderr.getvalue())
++                self.assertNotIn("usage", stderr.getvalue().lower())
++                self.assertNotIn("fixture-token", stderr.getvalue())
++        stdout, stderr = io.StringIO(), io.StringIO()
++        with redirect_stdout(stdout), redirect_stderr(stderr):
++            result = module.main(["pins"], environ={
++                module.TOKEN_ENV: "fixture-token", "PATH": os.environ.get("PATH", "")})
++        self.assertEqual(result, 1)
++        self.assertEqual(stderr.getvalue().strip(), module.REFUSED_MESSAGE)
++
++
++    def test_cli_forwards_token_only_to_assemble_and_prints_fixed_success(self):
++        env, _, _ = self.record_env()
++        env[module.TOKEN_ENV] = "fixture-token"
++        calls = []
++        stdout, stderr = io.StringIO(), io.StringIO()
++        with patch.object(module, "assemble_from_environment",
++                          side_effect=lambda environ, **kwargs: calls.append(
++                              (dict(environ), kwargs))), \
++                redirect_stdout(stdout), redirect_stderr(stderr):
++            result = module.main(["assemble"], environ=env)
++        self.assertEqual(result, 0)
++        self.assertEqual(stderr.getvalue(), "")
++        self.assertIn("PASS:", stdout.getvalue())
++        self.assertNotIn("fixture-token", stdout.getvalue())
++        self.assertEqual(len(calls), 1)
++        passed_env, kwargs = calls[0]
++        self.assertNotIn(module.TOKEN_ENV, passed_env)
++        self.assertEqual(kwargs, {"token": "fixture-token"})
++        stdout, stderr = io.StringIO(), io.StringIO()
++        pins_env = dict(env)
++        pins_env.pop(module.TOKEN_ENV)
++        with patch.object(module, "emit_pins_from_environment",
++                          side_effect=lambda environ: {"fixture": "ok"}), \
++                redirect_stdout(stdout), redirect_stderr(stderr):
++            result = module.main(["pins"], environ=pins_env)
++        self.assertEqual(result, 0)
++        self.assertEqual(stderr.getvalue(), "")
++        self.assertIn("PASS:", stdout.getvalue())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index f7b50f87..fd518ba6 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -99,21 +99,22 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+         self.assertEqual(set(lanes), {"admit", "release_admission", *CACHE_LANES} |
+                          {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
+                           for phase in ("restore", "save")} |
+                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
+                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
+                           "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"} |
+                          {"agent_linux", "agent_windows", "agent_macos",
+                           "agent_windows_smoke", "agent_macos_smoke",
+                           "inputs_linux", "inputs_windows", "inputs_macos",
+-                          "flatpak_runtime_check", "inputs_flatpak"})
++                          "flatpak_runtime_check", "inputs_flatpak",
++                          "payload_record"})
+         self.assertIn("int1501-protected-desktop-build", top)
+         self.assertIn("queue: max", top)
+         self.assertIn("cancel-in-progress: false", top)
+         self.assertIn(
+             "on:\n"
+             "  workflow_dispatch:\n"
+             "  workflow_call:\n"
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+diff --git a/.github/scripts/test_payload_record_workflow_jobs.py b/.github/scripts/test_payload_record_workflow_jobs.py
+new file mode 100644
+index 00000000..b20e4cdb
+--- /dev/null
++++ b/.github/scripts/test_payload_record_workflow_jobs.py
+@@ -0,0 +1,404 @@
++"""Static contract for the retained payload_record control job.
++
++These checks read workflow text through the strict workflow reader and evaluate
++the gate expression. They run no GitHub Actions, read no artifact or secret
++and execute no candidate code.
++"""
++
++from pathlib import Path
++import re
++import sys
++import unittest
++from types import SimpleNamespace
++
++HERE = Path(__file__).resolve().parent
++DRAFTS = HERE.parent / "release-drafts"
++if str(DRAFTS) not in sys.path:
++    sys.path.insert(0, str(DRAFTS))
++
++import package_inputs  # noqa: E402
++import package_inputs_workflow as inputs  # noqa: E402
++import payload_record_workflow as record  # noqa: E402
++import release_workflow_rules as rules  # noqa: E402
++from test_desktop_release_caller import (  # noqa: E402
++    CALLER_REF, RUN_ID, SOURCE, WORKFLOW_SHA, evaluate,
++    github_context, split_workflow,
++)
++
++NAME = "workflows/desktop-build.yml"
++WORKFLOW = HERE.parent / "workflows/desktop-build.yml"
++POLICY_PATH = HERE.parent / "release-drafts/linux_tarball_policy.json"
++CHECKOUT = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
++UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
++PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
++SCRIPT = "control/.github/release-drafts/payload_record_workflow.py"
++TOKEN = "${{ github.token }}"
++JOB = "payload_record"
++NEEDS = [
++    "admit", "release_admission", "linux_tar_policy", "build", "windows",
++    "macos", "linux_build_payload", "inputs_windows", "inputs_macos",
++]
++
++
++class Outputs:
++    def __init__(self, **values):
++        self.__dict__.update(values)
++
++    def __getattr__(self, _name):
++        return ""
++
++
++def expected_environment():
++    env = {
++        "INTCAD_PACKAGE_INPUTS_CONTROL": "${{ github.workspace }}/control",
++        "INTCAD_PACKAGE_INPUTS_REPOSITORY":
++            "${{ github.workspace }}/candidate",
++        "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED":
++            "${{ needs.linux_tar_policy.outputs.enabled }}",
++        "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT":
++            "${{ needs.admit.outputs.source_commit }}",
++    }
++    for key, env_name in record.ADMISSION_ENV.items():
++        env[env_name] = f"${{{{ needs.release_admission.outputs.{key} }}}}"
++    for key, env_name in record.BUILD_ENV.items():
++        env[env_name] = f"${{{{ needs.build.outputs.{key} }}}}"
++    for key, env_name in record.LINUX_ENV.items():
++        env[env_name] = (
++            f"${{{{ needs.linux_build_payload.outputs.{key} }}}}")
++    for key, env_name in record.WINDOWS_ENV.items():
++        env[env_name] = f"${{{{ needs.windows.outputs.{key} }}}}"
++    for key, env_name in record.MACOS_ENV.items():
++        env[env_name] = f"${{{{ needs.macos.outputs.{key} }}}}"
++    env[record.INPUTS_MSI_PINS_ENV] = (
++        "${{ needs.inputs_windows.outputs.pins }}")
++    env[record.INPUTS_DMG_PINS_ENV] = (
++        "${{ needs.inputs_macos.outputs.pins }}")
++    return env
++
++
++def success_contexts():
++    arm = lambda result="success", **values: SimpleNamespace(  # noqa: E731
++        result=result, outputs=Outputs(**values))
++    admission = {
++        "approved": "true", "run_id": RUN_ID, "run_attempt": "1",
++        "workflow_sha": WORKFLOW_SHA, "source_revision": SOURCE,
++        "source_date_epoch": "1797316305",
++    }
++    return {
++        "admit": arm(source_commit=SOURCE),
++        "release_admission": arm(**admission),
++        "linux_tar_policy": arm(enabled="true"),
++        "build": arm(
++            run_id=RUN_ID, run_attempt="1", workflow_sha=WORKFLOW_SHA,
++            artifact_id="11", archive_sha256="sha256:" + "a" * 64,
++            receipt_artifact_id="12",
++            receipt_artifact_digest="sha256:" + "b" * 64,
++            inventory_sha256="sha256:" + "c" * 64, inventory_bytes="20",
++            intcad_sha256="sha256:" + "d" * 64, intcad_bytes="21",
++            intcad_cli_sha256="sha256:" + "e" * 64, intcad_cli_bytes="22",
++            cache_handoff=""),
++        "linux_build_payload": arm(
++            verified="true", artifact_id="11",
++            archive_sha256="sha256:" + "a" * 64,
++            inventory_sha256="sha256:" + "c" * 64,
++            inventory_bytes="20", intcad_sha256="sha256:" + "d" * 64,
++            intcad_bytes="21", intcad_cli_sha256="sha256:" + "e" * 64,
++            intcad_cli_bytes="22"),
++        "windows": arm(
++            package_payload_id="51",
++            package_payload_sha256="sha256:" + "4" * 64,
++            package_binary_pins='{"intcad.exe":{}}',
++            receipt_artifact_id="52",
++            receipt_artifact_digest="sha256:" + "5" * 64,
++            cache_handoff=""),
++        "macos": arm(
++            package_payload_id="53",
++            package_payload_sha256="sha256:" + "6" * 64,
++            package_binary_pins='{"intcad":{}}',
++            receipt_artifact_id="54",
++            receipt_artifact_digest="sha256:" + "7" * 64,
++            cache_handoff=""),
++        "inputs_windows": arm(pins='{"fixture":"msi-pins"}'),
++        "inputs_macos": arm(pins='{"fixture":"dmg-pins"}'),
++    }
++
++
++class PayloadRecordJobTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.text, cls.top, cls.blocks = split_workflow(WORKFLOW)
++        cls.doc = rules.load({NAME: cls.text})[NAME]
++
++    def scalar(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        return node.text
++
++    def sequence(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        if node.kind == "scalar":
++            return [node.text]
++        return [self.doc.get(("jobs", *path, index)).text
++                for index in self.doc.children(("jobs", *path))]
++
++    def mapping(self, job, key):
++        path = ("jobs", job, key)
++        return {child: self.doc.get(path + (child,)).text
++                for child in self.doc.children(path)}
++
++    def steps(self, job):
++        result = []
++        for path in rules.steps(self.doc, job):
++            result.append({
++                key: self.doc.get(path + (key,))
++                for key in self.doc.children(path)
++            })
++        return result
++
++    def step_env(self, step):
++        return {key: self.doc.get(step["env"].path + (key,)).text
++                for key in self.doc.children(step["env"].path)}
++
++    def gate(self, job):
++        return " ".join(self.scalar(job, "if").split())
++
++    def test_job_is_isolated_jammy_with_exact_control_dependencies(self):
++        self.assertIn(JOB, set(rules.job_names(self.doc)))
++        self.assertEqual(self.scalar(JOB, "runs-on"), "ubuntu-22.04")
++        self.assertEqual(self.sequence(JOB, "needs"), NEEDS)
++        self.assertIsNone(self.doc.get(("jobs", JOB, "environment")))
++        for key in ("secrets", "uses", "container", "services", "strategy",
++                    "continue-on-error", "concurrency"):
++            self.assertIsNone(self.doc.get(("jobs", JOB, key)), key)
++        self.assertEqual(set(self.mapping(JOB, "permissions")),
++                         {"actions", "contents"})
++        for scope in ("actions", "contents"):
++            self.assertEqual(
++                self.scalar(JOB, "permissions", scope), "read")
++        timeout = int(self.scalar(JOB, "timeout-minutes"))
++        self.assertTrue(10 <= timeout <= 90, timeout)
++        self.assertEqual(
++            self.mapping(JOB, "outputs"),
++            {"artifact_id": "${{ steps.pins.outputs.artifact_id }}",
++             "artifact_digest": "${{ steps.pins.outputs.artifact_digest }}",
++             "record_sha256": "${{ steps.pins.outputs.record_sha256 }}"})
++        # No packaging lane, publication job or Flatpak runtime dependency.
++        forbidden = {
++            "linux_tar_input", "linux_deb", "linux_rpm", "linux_appimage",
++            "linux_tar", "linux_arch", "linux_flatpak", "windows_msi",
++            "macos_dmg", "release_readiness", "flatpak_runtime_check",
++            "inputs_flatpak",
++        }
++        self.assertEqual(set(self.sequence(JOB, "needs")) & forbidden, set())
++        self.assertEqual(
++            {name for _, name in rules.cache_jobs({NAME: self.doc})}
++            & {JOB}, set())
++        self.assertIn('"enabled": false', POLICY_PATH.read_text(encoding="utf-8"))
++        self.assertEqual(
++            package_inputs.CALLER_PREFIX + self.scalar(JOB, "name"),
++            record.RECORD_JOB_NAME)
++        for job in ("inputs_windows", "inputs_macos"):
++            self.assertEqual(
++                package_inputs.CALLER_PREFIX + self.scalar(job, "name"),
++                record.INPUTS_JOB_NAMES[
++                    "msi" if job == "inputs_windows" else "dmg"])
++
++    def test_env_passes_only_fixed_locators_and_trusted_needs_outputs(self):
++        environment = self.mapping(JOB, "env")
++        self.assertEqual(environment, expected_environment())
++        for key, value in environment.items():
++            self.assertNotIn("github.token", value)
++            self.assertNotIn("secrets.", value)
++            self.assertNotIn("vars.", value)
++
++    def test_control_and_candidate_checkouts_are_separate_data_only(self):
++        steps = self.steps(JOB)
++        checkouts = [step for step in steps
++                     if "uses" in step and step["uses"].text == CHECKOUT]
++        self.assertEqual(len(checkouts), 2)
++        for step in checkouts:
++            self.assertEqual(
++                self.doc.get(step["with"].path + ("persist-credentials",)).text,
++                "false")
++        control, candidate = (
++            {key: self.doc.get(step["with"].path + (key,)).text
++             for key in ("ref", "path")} for step in checkouts)
++        self.assertEqual(control, {
++            "ref": "${{ github.workflow_sha }}", "path": "control"})
++        self.assertEqual(candidate, {
++            "ref": "${{ needs.admit.outputs.source_commit }}",
++            "path": "candidate"})
++        uses = [step["uses"].text for step in steps if "uses" in step]
++        self.assertTrue(all(PINNED.fullmatch(item) for item in uses))
++        self.assertEqual(set(uses), {CHECKOUT, UPLOAD})
++        runs = [step for step in steps if "run" in step]
++        self.assertEqual(
++            [step["run"].text for step in runs],
++            [f"python3 -B {SCRIPT} assemble",
++             f"python3 -B {SCRIPT} pins"])
++        for step in runs:
++            self.assertNotIn("${{", step["run"].text)
++            self.assertNotIn("candidate", step["run"].text)
++        token_steps = []
++        for index, step in enumerate(steps):
++            if "env" not in step:
++                continue
++            values = list(self.step_env(step).values())
++            if TOKEN in values:
++                token_steps.append(index)
++            else:
++                self.assertNotIn(TOKEN, values)
++        self.assertEqual(len(token_steps), 1)
++        self.assertEqual(self.blocks[JOB].count("github.token"), 1)
++        self.assertEqual(self.blocks[JOB].count("secrets."), 0)
++        self.assertNotIn("sha256:sha256:", self.text)
++
++    def test_single_member_upload_and_separate_identity_outputs(self):
++        steps = self.steps(JOB)
++        assemble = next(step for step in steps if step.get("id")
++                        and step["id"].text == "assemble")
++        self.assertEqual(self.step_env(assemble),
++                         {"INTCAD_PACKAGE_INPUTS_TOKEN": TOKEN})
++        upload = next(step for step in steps
++                      if "uses" in step and step["uses"].text == UPLOAD)
++        options = {key: self.doc.get(upload["with"].path + (key,)).text
++                   for key in self.doc.children(upload["with"].path)}
++        self.assertEqual(options, {
++            "name": record.ARTIFACT_NAME,
++            "path": "${{ steps.assemble.outputs.publish }}/"
++                    + record.RECORD_MEMBER,
++            "retention-days": "90",
++            "compression-level": "0",
++            "if-no-files-found": "error"})
++        pins = next(step for step in steps if step.get("id")
++                    and step["id"].text == "pins")
++        self.assertEqual(self.step_env(pins), {
++            record.UPLOAD_ID_ENV: "${{ steps.upload.outputs.artifact-id }}",
++            record.UPLOAD_DIGEST_ENV:
++                "${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}",
++            record.RECORD_SHA_ENV:
++                "${{ steps.assemble.outputs.record_sha256 }}",
++        })
++        indexes = {step.get("id").text: index for index, step in enumerate(steps)
++                   if step.get("id") is not None}
++        self.assertLess(indexes["assemble"], indexes["upload"])
++        self.assertLess(indexes["upload"], indexes["pins"])
++
++    def test_gate_requires_protected_admission_policy_and_upstream_success(self):
++        github = github_context(event_name="workflow_dispatch")
++        gate = self.gate(JOB)
++        self.assertIn("!cancelled()", gate)
++        self.assertIn(CALLER_REF, gate)
++        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
++        self.assertIn("needs.inputs_windows.result == 'success'", gate)
++        self.assertIn("needs.inputs_windows.outputs.pins != ''", gate)
++        self.assertIn("needs.inputs_macos.result == 'success'", gate)
++        self.assertIn("needs.inputs_macos.outputs.pins != ''", gate)
++        self.assertNotIn("always()", gate)
++        self.assertNotIn("windows_msi", gate)
++        self.assertNotIn("macos_dmg", gate)
++        self.assertNotIn("flatpak_runtime_check", gate)
++        self.assertTrue(evaluate(gate, github, success_contexts()))
++        refusals = {
++            "direct dispatch": (
++                {"workflow_ref": (
++                    "intgral-ai/intcad-client/.github/workflows/"
++                    "desktop-build.yml@refs/heads/main")}, False),
++            "cancelled": ({}, True),
++            "event push": ({"event_name": "push"}, False),
++            "second attempt": ({"run_attempt": "2"}, False),
++            "other actor": ({"actor_id": "99"}, False),
++            "unprotected": ({"ref_protected": False}, False),
++            "other branch": ({"ref": "refs/heads/other"}, False),
++            "fork": ({"repository": "fork/intcad-client"}, False),
++            "other repo id": ({"repository_id": "42"}, False),
++        }
++        for label, (gh, cancelled) in refusals.items():
++            with self.subTest(label=label):
++                self.assertFalse(evaluate(
++                    gate, github | gh, success_contexts(), cancelled=cancelled))
++        simple = [
++            ("admit failed", {"admit": SimpleNamespace(
++                result="failure", outputs=Outputs(source_commit=SOURCE))}),
++            ("admit empty source", {"admit": SimpleNamespace(
++                result="success", outputs=Outputs(source_commit=""))}),
++            ("admission failed", {"release_admission": SimpleNamespace(
++                result="failure", outputs=Outputs(approved="true"))}),
++            ("admission unapproved", {"release_admission": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    approved="false", run_id=RUN_ID, run_attempt="1",
++                    workflow_sha=WORKFLOW_SHA, source_revision=SOURCE,
++                    source_date_epoch="1797316305"))}),
++            ("admission other run", {"release_admission": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    approved="true", run_id="18", run_attempt="1",
++                    workflow_sha=WORKFLOW_SHA, source_revision=SOURCE,
++                    source_date_epoch="1797316305"))}),
++            ("admission other source", {"release_admission": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    approved="true", run_id=RUN_ID, run_attempt="1",
++                    workflow_sha=WORKFLOW_SHA, source_revision="d" * 40,
++                    source_date_epoch="1797316305"))}),
++            ("admission empty date", {"release_admission": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    approved="true", run_id=RUN_ID, run_attempt="1",
++                    workflow_sha=WORKFLOW_SHA, source_revision=SOURCE,
++                    source_date_epoch=""))}),
++            ("policy skipped", {"linux_tar_policy": SimpleNamespace(
++                result="skipped", outputs=Outputs(enabled=""))}),
++            ("policy failed", {"linux_tar_policy": SimpleNamespace(
++                result="failure", outputs=Outputs(enabled="true"))}),
++            ("policy disabled", {"linux_tar_policy": SimpleNamespace(
++                result="success", outputs=Outputs(enabled="false"))}),
++            ("build failed", {"build": SimpleNamespace(
++                result="failure", outputs=success_contexts()["build"].outputs)}),
++            ("linux verifier failed", {"linux_build_payload": SimpleNamespace(
++                result="failure",
++                outputs=success_contexts()["linux_build_payload"].outputs)}),
++            ("linux not verified", {"linux_build_payload": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    **{**success_contexts()["linux_build_payload"].outputs.__dict__,
++                       "verified": "false"}))}),
++            ("windows failed", {"windows": SimpleNamespace(
++                result="failure", outputs=success_contexts()["windows"].outputs)}),
++            ("windows empty payload", {"windows": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    **{**success_contexts()["windows"].outputs.__dict__,
++                       "package_payload_id": ""}))}),
++            ("macos failed", {"macos": SimpleNamespace(
++                result="failure", outputs=success_contexts()["macos"].outputs)}),
++            ("macos empty receipt", {"macos": SimpleNamespace(
++                result="success", outputs=Outputs(
++                    **{**success_contexts()["macos"].outputs.__dict__,
++                       "receipt_artifact_digest": ""}))}),
++            ("inputs_windows failed", {"inputs_windows": SimpleNamespace(
++                result="failure", outputs=Outputs(pins='{"x":1}'))}),
++            ("inputs_windows skipped", {"inputs_windows": SimpleNamespace(
++                result="skipped", outputs=Outputs())}),
++            ("inputs_windows empty pins", {"inputs_windows": SimpleNamespace(
++                result="success", outputs=Outputs(pins=""))}),
++            ("inputs_macos failed", {"inputs_macos": SimpleNamespace(
++                result="failure", outputs=Outputs(pins='{"x":1}'))}),
++            ("inputs_macos empty pins", {"inputs_macos": SimpleNamespace(
++                result="success", outputs=Outputs(pins=""))}),
++        ]
++        for label, changes in simple:
++            with self.subTest(label=label):
++                self.assertFalse(evaluate(
++                    gate, github, success_contexts() | changes))
++        # Packaging jobs are neither needs nor referenced by the gate, so a
++        # subsequent packaging failure cannot remove the retained record.
++        failing = success_contexts() | {
++            "windows_msi": SimpleNamespace(
++                result="failure", outputs=Outputs()),
++            "macos_dmg": SimpleNamespace(
++                result="failure", outputs=Outputs()),
++            "linux_deb": SimpleNamespace(
++                result="failure", outputs=Outputs()),
++        }
++        self.assertTrue(evaluate(gate, github, failing))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 6e1bb3fe..7beb89a6 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1628,20 +1628,191 @@ jobs:
+           compression-level: 0
+           if-no-files-found: error
+       - name: Validate the upload identity and emit the per-lane pins
+         id: pins
+         env:
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
+           INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+ 
++  payload_record:
++    name: Record the verified release payloads for reuse
++    needs: [admit, release_admission, linux_tar_policy, build, windows, macos, linux_build_payload, inputs_windows, inputs_macos]
++    if: >-
++      !cancelled() &&
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.admit.result == 'success' &&
++      needs.admit.outputs.source_commit != '' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
++      needs.release_admission.outputs.source_date_epoch != '' &&
++      needs.linux_tar_policy.result == 'success' &&
++      needs.linux_tar_policy.outputs.enabled == 'true' &&
++      needs.build.result == 'success' &&
++      needs.build.outputs.run_id == github.run_id &&
++      needs.build.outputs.run_attempt == github.run_attempt &&
++      needs.build.outputs.workflow_sha == github.workflow_sha &&
++      needs.build.outputs.artifact_id != '' &&
++      needs.build.outputs.archive_sha256 != '' &&
++      needs.build.outputs.receipt_artifact_id != '' &&
++      needs.build.outputs.receipt_artifact_digest != '' &&
++      needs.build.outputs.inventory_sha256 != '' &&
++      needs.build.outputs.inventory_bytes != '' &&
++      needs.build.outputs.intcad_sha256 != '' &&
++      needs.build.outputs.intcad_bytes != '' &&
++      needs.build.outputs.intcad_cli_sha256 != '' &&
++      needs.build.outputs.intcad_cli_bytes != '' &&
++      needs.linux_build_payload.result == 'success' &&
++      needs.linux_build_payload.outputs.verified == 'true' &&
++      needs.linux_build_payload.outputs.artifact_id != '' &&
++      needs.linux_build_payload.outputs.archive_sha256 != '' &&
++      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
++      needs.linux_build_payload.outputs.inventory_bytes != '' &&
++      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
++      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
++      needs.windows.result == 'success' &&
++      needs.windows.outputs.package_payload_id != '' &&
++      needs.windows.outputs.package_payload_sha256 != '' &&
++      needs.windows.outputs.package_binary_pins != '' &&
++      needs.windows.outputs.receipt_artifact_id != '' &&
++      needs.windows.outputs.receipt_artifact_digest != '' &&
++      needs.macos.result == 'success' &&
++      needs.macos.outputs.package_payload_id != '' &&
++      needs.macos.outputs.package_payload_sha256 != '' &&
++      needs.macos.outputs.package_binary_pins != '' &&
++      needs.macos.outputs.receipt_artifact_id != '' &&
++      needs.macos.outputs.receipt_artifact_digest != '' &&
++      needs.inputs_windows.result == 'success' &&
++      needs.inputs_windows.outputs.pins != '' &&
++      needs.inputs_macos.result == 'success' &&
++      needs.inputs_macos.outputs.pins != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 45
++    # Fixed by-ID reads only. The token reaches only the assemble step; the
++    # candidate checkout is read only as Git data for release_env().
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      artifact_id: ${{ steps.pins.outputs.artifact_id }}
++      artifact_digest: ${{ steps.pins.outputs.artifact_digest }}
++      record_sha256: ${{ steps.pins.outputs.record_sha256 }}
++    env:
++      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
++      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
++      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
++      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
++      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
++      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
++      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
++      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
++      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
++      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
++      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
++      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
++      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
++      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
++      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
++      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
++      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
++      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
++      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
++      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
++      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
++      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
++      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
++      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
++      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
++      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
++      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
++      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
++      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
++      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
++      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
++      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
++      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
++      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
++      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
++      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
++      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
++      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
++      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
++      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
++      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
++      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
++      WINDOWS_PACKAGE_PAYLOAD_ID: ${{ needs.windows.outputs.package_payload_id }}
++      WINDOWS_PACKAGE_PAYLOAD_SHA256: ${{ needs.windows.outputs.package_payload_sha256 }}
++      WINDOWS_PACKAGE_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
++      WINDOWS_CACHE_HANDOFF: ${{ needs.windows.outputs.cache_handoff }}
++      WINDOWS_RECEIPT_ARTIFACT_ID: ${{ needs.windows.outputs.receipt_artifact_id }}
++      WINDOWS_RECEIPT_ARTIFACT_DIGEST: ${{ needs.windows.outputs.receipt_artifact_digest }}
++      MACOS_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
++      MACOS_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
++      MACOS_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
++      MACOS_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
++      MACOS_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
++      MACOS_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
++      INPUTS_WINDOWS_PINS: ${{ needs.inputs_windows.outputs.pins }}
++      INPUTS_MACOS_PINS: ${{ needs.inputs_macos.outputs.pins }}
++    steps:
++      - *control
++      - name: Check out the admitted candidate commit as data
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: ${{ needs.admit.outputs.source_commit }}
++          path: candidate
++          persist-credentials: false
++      - name: Record and measure the retained payload identity
++        id: assemble
++        env:
++          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
++        run: python3 -B control/.github/release-drafts/payload_record_workflow.py assemble
++      - name: Upload the single payload record member
++        id: upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-payload-record
++          path: ${{ steps.assemble.outputs.publish }}/payload-record.json
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error
++      - name: Validate the upload identity and emit separate record outputs
++        id: pins
++        env:
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++          INTCAD_PAYLOAD_RECORD_SHA256: ${{ steps.assemble.outputs.record_sha256 }}
++        run: python3 -B control/.github/release-drafts/payload_record_workflow.py pins
++
+   flatpak_runtime_check:
+     name: Check the staged Linux tree in the pinned Flatpak runtime
+     needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux, inputs_linux]
+     if: >-
+       !cancelled() &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+       github.repository_id == '1472230509' &&
+       github.ref == 'refs/heads/main' && github.ref_protected &&

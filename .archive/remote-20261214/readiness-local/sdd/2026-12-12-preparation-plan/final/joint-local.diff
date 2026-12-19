@@ -1,0 +1,3114 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index 6b9bda9a..4a7e0e3d 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -2,7 +2,7 @@ path	source_sha256_70e6855	desktop_sha256	disposition	rights_basis
+ Cargo.toml	1d73c0db4f6b1451dbdc58870b3515c900fcec2d055d845f7e0833c38af2c49c	b0bbc55af6be3b4a91bad0bfca462f2ea60b85fbb972e0b25cb077cbab657089	derived	Private desktop migration: workspace member/dependency edges for the frozen first-party UI and the imported agent-task crates; no Server or contract-vector payload; private native Agent configuration dependency wiring; private project and factory rule source-only members; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring; merged Platform PR #9 HTTPS pin; private production solidcraft-cli workspace member
+ apps/solidcraft/Cargo.toml	6c7bd77a3b0ce7a5e51cec5499116db11360159a38e3c995abd79ecb3fb9fc4a	2859303b522094c0b232c2a4bbd5f0ea3beded6486c4d07da6f61c2075ab035d	derived	Private desktop migration: restored frozen solidcraft-ui-egui dependency; no Server or contract-vector payload; private native MCP compile and preference wiring; private DFM worker wiring
+ apps/solidcraft/build.rs	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	70df2ae30d1493a8454378580b6fb98cab96cd3d0f233fced135e99d69d6a228	verbatim	first-party production source; repo MIT OR Apache-2.0
+-apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	d6fc032641c35f8782a20de1a8f3a2af9e1cc5d0ecea7a7a0be0f00cc1ec01a1	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
++apps/solidcraft/src/account.rs	ceae91509a3d4e4e5fb379c549b94aeb284b59a54be968bb9782edbef3a6047d	6bd66f6d55faf73408aaadab38de941b246b30e08082a2dc584b551d72b0849e	derived	Private desktop account migration: apps/solidcraft/src/account.rs; no Server or contract-vector payload; private DFM worker wiring; private project test constructor; complete synthetic late-renewal report test input
+ apps/solidcraft/src/account_credits.rs	-	a4ff40c80e4dccd106497eaadf85483470a8fc54a6b9a8589c1c12de7627a3b9	locally-authored	Client #137: maps account status snapshots to credits and schedules fetches; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_clip.rs	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	19120f4b9688c7544d1b2a4a5c19370e33260c02047e53846332f19d64a08af9	verbatim	first-party production source; repo MIT OR Apache-2.0
+ apps/solidcraft/src/assistant_web/shape.rs	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	dea28304692ba193819dbe7fce74639124fffcb2f541c80bfa47626285d1825b	verbatim	first-party production source; repo MIT OR Apache-2.0
+@@ -326,21 +326,21 @@ packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16d
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	30f86936a823c631e8a4c00c36dc05f6065da1ba42e661c440fa55df31621244	derived	team-confirmed frozen desktop frontend distribution; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+-crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	aeaf4a511042f9e4ff5e673e3b855a51ee29bc70f97d716aa88721ad822ed8d9	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
++crates/account-native/src/billing.rs	5b43217f65fe4f2ad1e98ee289f3128d58e17520599f53fd2a898b29b9311481	5c74ca204f70411e3ee06de47324329cdba3b94dba4cdd08d433d31d4d4790b8	derived	Private desktop account migration: crates/account-native/src/billing.rs; no Server or contract-vector payload
+ crates/account-native/src/credentials.rs	3b44904935d7adada13ea634ff74d7677e7311f44dfb919bef9832995691dbb8	20eec81388dcde33adeed97fded47b619964b01b8560d1a7a2a45df612d727cc	derived	Private desktop account migration: crates/account-native/src/credentials.rs; no Server or contract-vector payload
+-crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	3f4185ccfe77865d59e9d10d91a561f6bf2de035e0f466b3aacfcb0f05cc1f76	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
++crates/account-native/src/device_code.rs	535ed0a17eeb9d4ca552dac129fb06d8f36d4f7aa2fba40f4a51a75d062a9f3e	363bbda44e9e22b2e3459e6938142c82fd95328ebd3b4697152d61ac18173bbf	derived	Private desktop account migration: crates/account-native/src/device_code.rs; no Server or contract-vector payload
+ crates/account-native/src/display_email.rs	-	2344bc6ba3bed1617d6d4878126eb65cb9f1f9376e60539ed0bfda1817fcc31c	locally-authored	Client #137: reads the provider email for display; repo MIT OR Apache-2.0
+ crates/account-native/src/form.rs	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	802f8ecdd71a448b7a5d8e5f55a330ae361743e4813472fa17caaadf44f0d1f4	verbatim	Private desktop account migration: crates/account-native/src/form.rs; no Server or contract-vector payload
+ crates/account-native/src/http.rs	bf1ebb166140137530c31bf7dce6174a2e20efe25defaae52f8fbf220f8609eb	83870b34093fd355e40ea71523b4c3040c5393427a46dafb68479edd05df6890	derived	Private desktop account migration: crates/account-native/src/http.rs; no Server or contract-vector payload
+-crates/account-native/src/identity.rs	d69fc85d8c674ccb3278dbfb36692624b9860d9bd658538131c6a0f53621d216	42c5045d45a042ea59df6079c50f6d5f382cbc4876ea54feb4377c70275fa220	derived	Private desktop account migration: crates/account-native/src/identity.rs; no Server or contract-vector payload
++crates/account-native/src/identity.rs	d69fc85d8c674ccb3278dbfb36692624b9860d9bd658538131c6a0f53621d216	ada297146337e66c178130a3d6db856e891441ec6776ea82050c742c0828d1d3	derived	Private desktop account migration: crates/account-native/src/identity.rs; no Server or contract-vector payload
+ crates/account-native/src/identity_journal.rs	5afe78ec765a153fa98835ca6e79cba8347c5be22c7a0ea779acc00cb406c120	5afe78ec765a153fa98835ca6e79cba8347c5be22c7a0ea779acc00cb406c120	verbatim	Private desktop account migration: crates/account-native/src/identity_journal.rs; no Server or contract-vector payload
+-crates/account-native/src/identity_status.rs	d5d830a05118e96afb8c278b4c196bd552b8a6cb2dff80a8f7200d58bed1282d	d5d830a05118e96afb8c278b4c196bd552b8a6cb2dff80a8f7200d58bed1282d	verbatim	Private desktop account migration: crates/account-native/src/identity_status.rs; no Server or contract-vector payload
++crates/account-native/src/identity_status.rs	d5d830a05118e96afb8c278b4c196bd552b8a6cb2dff80a8f7200d58bed1282d	e0ef1d99a3a8e0aa0b5821398cdf43ffd03d070be49e5f8aa345c613c8a0c007	derived	Private desktop account migration: crates/account-native/src/identity_status.rs; no Server or contract-vector payload
+ crates/account-native/src/identity_store.rs	7713fdf74434bc0597f5f9944b8a794399c7824f9bab2829ff113221423792b6	57092da611da38ee9e516fb17df27dbb6f014ec11f71a17a81367f6c8ae9c6cb	derived	Private desktop account migration: crates/account-native/src/identity_store.rs; no Server or contract-vector payload
+ crates/account-native/src/identity_transport.rs	97f52e09c4012e7c59c87bbd0f55c504e476a6d283965768b95bc8f1d394085c	df2e445fc4bf1502bc9d3eab0ae270393fdf09d76a3a291e1d8e2aa8b7bc3cf1	derived	Private desktop account migration: crates/account-native/src/identity_transport.rs; no Server or contract-vector payload
+ crates/account-native/src/ledger.rs	2759bd321cbdd7fab05a3bad68f224a74ff664b1ce69378290f36b074310b2fa	ee129402c8317d0dc9e6b220e016c7f58a6b7ce7c544abfed55d25f7f9d03055	derived	Private desktop account migration: crates/account-native/src/ledger.rs; no Server or contract-vector payload
+ crates/account-native/src/lib.rs	596f5ecbcf205a557887bae6356801893bde1a622180618294f63cc66fe8a6f7	de0f0f412997a8fe75c8147c0914d2bd6b05588b8f5d26e2a87c574cd27eb95b	derived	Private desktop account migration: crates/account-native/src/lib.rs; no Server or contract-vector payload
+ crates/account-native/src/session_verification.rs	3ce03b737f985526023168c7211b99c29b280d2c0b29747b00fe03b79d1f4d7a	2087f65560ccbd0e3cddd2b8910d9cc96130a0b3ee95e2ece6e9ddd88b95a9da	derived	Private desktop account migration: crates/account-native/src/session_verification.rs; no Server or contract-vector payload
+-crates/account-native/src/token_expiry.rs	a4a2e9833135d56a35d42e3e91e82d77029b02a4fb5d019b8a96e0c9eca1f8cd	a4a2e9833135d56a35d42e3e91e82d77029b02a4fb5d019b8a96e0c9eca1f8cd	verbatim	Private desktop account migration: crates/account-native/src/token_expiry.rs; no Server or contract-vector payload
++crates/account-native/src/token_expiry.rs	a4a2e9833135d56a35d42e3e91e82d77029b02a4fb5d019b8a96e0c9eca1f8cd	95fbb39b22b1875653eb2a574b3bd91be085d81d63327c7253ca5d516f012258	derived	Private desktop account migration: crates/account-native/src/token_expiry.rs; no Server or contract-vector payload
+ crates/account-native/Cargo.toml	1d234239edb6b2ce1391840a6d1794792b83470bbd90e69d8f3d9fcd3808e78f	9a16e078151aaa446fbb775ff7d1028ca8b28f0b6d2e07d109d169c7cfa99374	derived	Private desktop account migration: crates/account-native/Cargo.toml; no Server or contract-vector payload
+ crates/agent-task/src/lib.rs	d03906fbe1087f9986edf028b2a96afe7937df44b44b4da6d53dc3ecbf3476a2	d03906fbe1087f9986edf028b2a96afe7937df44b44b4da6d53dc3ecbf3476a2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/agent-task/src/contract.rs	f9a582e7e6160761ed89013877c99f1d6a10c445a1a42657679dacf455f5bbfa	f9a582e7e6160761ed89013877c99f1d6a10c445a1a42657679dacf455f5bbfa	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -363,8 +363,8 @@ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec24
+ crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	b1cfca26854bfad059dc87b03260fe3d0b279a7d58cd78e07144bdb806598e18	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	6330bd00453a428582cae6e1b7f7c58e5ae34b3f25ba21eb8d6dbd260e6a49f3	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+-crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	d2a308e7fcb501f0bc86888a2f8e21dd715d65dfb25b173452a503915d548048	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	fb681960a787bfad330ca8752ed687886bd381b99092eb3a11219ab43b9623b6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
++crates/ui-egui/src/account/panel.rs	079ec706c8ebff2a3f3d80d4ca1e485ea6e32a26ba8029cebf8b4d5acad31975	6b506347b290de48e7f04c72d3632af82cf794fa99df48ce4e29dc0498e56ea5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/acp.rs	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	df5c929b8a490cf0b07a3533d1fd44f50f9c0a65f0ee4d6897f0504d6fd718bd	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/agent_chat/acp_client.rs	b90423b303f859d166c401b36ef2326997ab28412cbe3f5265833f32a477aaf8	9dd7a107ecf412c9b3733cbea39b839967b18af7d769159b65c4d17f3dbc8e81	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+ crates/ui-egui/src/agent_chat/agents.rs	5f54cd3438515aa97e4391016ff78ce7339dfe6160ed63b49a39149900def584	33bca39087051883c08e16b742ae3f5e0923ecb757c83b12516f68d4906d876f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #122 notices kept as message id and arguments, worded when shown
+@@ -440,7 +440,7 @@ crates/ui-egui/src/command_help.rs	9852adec656df6b082850fd660b336b86c51333e5a93e
+ crates/ui-egui/src/configuration_rules_ui.rs	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	29d5c2e4e9e856319e62587bf4c7d239641cfd41822bdc26cec85ac034c3f5e1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/configurations_ui.rs	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	5a4d171cd8e0f53e709dcfa9e96759d81f12eea7b10da44a1e5d3947a79fcf66	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/context_menu.rs	8800ac4d6c91c67ed9afbbd2717a9600e5b87e92d64115ae288a3a2e53ae2b98	498d34456dc7a9012adb9fac97880815fbe894e3f1c9d3b5235125f71ebc5473	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	9c49eaf80b9685a4b49d487fc055426138aeccdcdb956874bed1fafa3ec85143	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; v0.1.4 Work Items entry: hidden host-test seam that ties a request to a chat turn
++crates/ui-egui/src/control.rs	de5529030099c1acca3a5bea36e11cc557bafaa65165cf440ba8c65a0faf0331	a8b1620034c21bdbe6199688d2363df847b58fdeac6c383486dac90f3f50863b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; v0.1.4 Work Items entry: hidden host-test seams that tie a request to a chat turn and list the Assistant's ticket and Work Items reads
+ crates/ui-egui/src/control_job.rs	3ca36f096472ae5f206dfbdb31997ed2ee1ba8970cf348ad43bb91d983996e8d	c9e79f32e74af4409697965a725693ef8abe58088721728ccc68a73e9b076aa2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/crash_ui.rs	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	46ce7f9c02deb8e78b8dedb4d00d2cca5caaf2579c732a21344d56623a76d596	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/deferred.rs	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	51bbd837520b2c482f5272cf77c54e21cfc2f2b7e6e5eeb823ff9f4414179b54	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -483,7 +483,7 @@ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	dfee7d074e3201308c8e316cc75fcbbae5a368dcd26d34d2da8dcac8c781ba2e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 Work Items entry: Assistant ticket, goal and Work Items writes require a signed-in account
++crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	9b014e001b036f3610cf0f82097512c05f984b6422e8f40c12933a05e0b8fbff	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 Work Items entry: Assistant ticket, goal and Work Items writes require a signed-in account
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -530,7 +530,7 @@ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c
+ crates/ui-egui/src/navigation_bar_view.rs	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	a048ab5dd0e60736be4e8a6d15f40ccaa1b684bb82db767eab5673d6de566136	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_cube.rs	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	ad4a2c87c1cb910d5ff4ac54be2e2f371ed4d00433f683f905f0d781efc92531	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/network_prompt.rs	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	dface1056383fec314ac4a1799d1690a7f98e1a0fc6e7f2a21073853f3a7e419	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	ae0d107855c6a9c6497bf718c555490cfa232be6be2028a2c3b655ddc353e467	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/new_project.rs	4581e68ac2fc9b83201ebb58ca18d95789552e366ef27ff7685a7b1c106cf2c9	df42ce100b69c441c76649da7bd551bbc3191567ad816d1080d5ba466f4623ae	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): New Project refusals explained in en/zh from the error variant and folder, raw text behind Technical details
+ crates/ui-egui/src/occurrence_drag.rs	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	ca980584af28ed04e7e0bad73be9d730b752e4be14a46074dc85490dba478e6b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/op_auto.rs	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	5f934b7a1f9b1eee08a4c1dd4260a71ae17e89b6b03a2359385790dc82008327	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/open_elsewhere.rs	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	c4ff93c4a911615999d74bf7c7780c78af25bcfd28ad88f3675e772ed74d35ea	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -672,7 +672,7 @@ crates/ui-egui/src/ui_kit/name_list.rs	47f65b9b9a28660e59503ded0401a8ec45ba70da9
+ crates/ui-egui/src/ui_kit/navigation.rs	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	89d732860395800cbac1cd1fd034878c89f88ac1b7959e35f9a92ede471a0fec	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_menu.rs	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	20d21a5ce612d9e87d8f8304f401b851b2b996131a4bae04878ea73ccf9bdec8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/navigation_settings.rs	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	bdee140a8e2ee0ec949cd08d313976208c85101779e41affb271ccb197b1bf79	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	b905a72637cab77e831e724f1543a7561b5a54c7daf0c9bebaffc49896314f5d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/ui_kit/panel.rs	e18a6d0001305d9ec4210504e1dc0c4c3c609ab2b3e52ecead9d04dc4796a99a	122384129a18041f96e661e66a14baa279199946160aaaaf854f2a7e00d94eb6	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; v0.1.4 project setup recovery (#170, #177): opt-in Window::body_to_top opens a window body at its first line
+ crates/ui-egui/src/ui_kit/preferences.rs	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	2adb0ec309e07dc3b62b5e0ffabdbb225158fdb5e5116f3a89d12eddd239968b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_assistant.rs	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	56e302ed5b672096837182aaf15c0221daafda50fcdfff9f9da2b72c722bf9f9	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/preferences_cards.rs	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	1b90937840689056325a04856d77716e135cd3ab519d20b7de08be3fd73040a8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1226,11 +1226,11 @@ crates/client-dfm/src/schema/dfm.rs	-	7039dcdbbb82cd7029d2fc3ed769916b1d69dde0bd
+ crates/client-dfm/src/sheet_bool.rs	-	5a67b221cd1098ed365b332e8a2ac4e43be72452584adb0c73c84514eed53ad5	verbatim	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 5a67b221cd1098ed365b332e8a2ac4e43be72452584adb0c73c84514eed53ad5
+ crates/client-dfm/src/sheet_dfm.rs	-	b1438c20d9f175cb6fa589d106dbcfa4bded51f3b81819f304425544586841b6	derived	Owner-approved private source db156a7d5568713a7de2cb06dd81e64ad93c5573; donor SHA-256 6bc0f499ee57056fa077f851e0bcc43e6da63132de0797f31b55b6a8141d1424; removed one trailing blank line
+ crates/client-dfm/Cargo.toml	-	8b79415ea2d63743b12ab9ba6899406163b553315b45880844db57b6d7b1bc3d	locally-authored	Private manifest using the existing one Engine and project/rules crate identities
+-crates/ui-egui/tests/account_entry.rs	-	5efdfaa4fb82f4ae857c853f8f30d6520a8b9768eebfe9331c3e9775d9aa0408	locally-authored	Client #139: integration harness for the account entry, a script account port and a headless signed-out desktop window, with shared views, the host's logic tick and tests for every panel state and action; repo MIT OR Apache-2.0
++crates/ui-egui/tests/account_entry.rs	-	fa3324e4482ba8cf99fa89ab6433e69fa88e162796675fdb4259a75c53bdcafa	locally-authored	Client #139: integration harness for the account entry, a script account port and a headless signed-out desktop window, with shared views, the host's logic tick and tests for every panel state and action; repo MIT OR Apache-2.0
+ crates/ui-egui/tests/dfm_review.rs	-	cb799a965d365e12c07a098aa79ee7f821e3a2d2c27bcfda40ecf4b319c29408	locally-authored	Synthetic native Review report readback; no frozen fixture; exact Review report and partial-publication evidence checks
+ PRODUCT-ATTRIBUTION.txt	-	43a6743df767d6507b20a18ae5c6f67b24dfcf843ddeccf396475d3301ed7b81	locally-authored	INT-1501 approved Client-authored attribution wording; shared statement for the About dialog, clipboard copy and both CLI licence aliases; no licence grant and no notice-rights closure
+ ATTRIBUTION.md	-	dc9fe3a0fb7d2df2a70848a311d5ad5d71ea1ab9b0cdad4cb43d5f20a91e0945	locally-authored	INT-1501 locally authored About-page summary; embedded navigation now points to the separate Assistant page notices and Web view notices sections; no terms change
+-assets/locales/pending/account-entry.json	-	969cfdef7b859a7e92a67fb29bf78cad9df6273efa2dca322398706366ebfece	locally-authored	Client #139: pending locale overlay for the account button and panel in en, ar, he, ja, vi and zh; repo MIT OR Apache-2.0
++assets/locales/pending/account-entry.json	-	94fff0b07de74654f9810868d6127fd3409cc2e94df74f6c9f0bfd8b637a3ab6	locally-authored	Client #139: pending locale overlay for the account button and panel in en, ar, he, ja, vi and zh; repo MIT OR Apache-2.0
+ assets/locales/pending/int1501-about-notice-headings.json	-	8e4caf79a6e2c3d6ad050d57262756cada304eed0c4a3f2dbb52d8ba3e163e22	locally-authored	INT-1501 Client-authored pending locale overlay; stable About section labels in en, ar, he, ja, vi and zh; no donor imports
+ assets/locales/pending/issue115-account-and-right-rail.json	-	35f2ebb96f5be7a6ef90f11daf277001fe569e5bfca6559dba6d65e84c151660	locally-authored	Client #115 Client-authored pending locale overlay; account, device sign-in and right-rail labels in en, ar, he, ja, vi and zh, written with an AI coding agent from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md are not restored; no donor imports
+ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04	locally-authored	Client #115 Client-authored pending locale overlay; Tickets view and host labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the page and host source and not yet reviewed by native speakers; the held part-tickets.json overlay in LOCALE-ATTRIBUTION.md is not restored; no donor imports
+@@ -1242,10 +1242,10 @@ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b507976
+ assets/locales/pending/work-items-snapshot.json	-	d32559588defc0867b81e7d077687466d2c5f116605e8db5d5082db3047eef1f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
++crates/ui-egui/tests/locale_ids.rs	-	1e190f93b21d3b83385dafcda469600cebf322ec5e966be98b759b074c4abfd7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	b9d0478e3acbaacfddf65c7c43ddf83c8e41bbea1881a1299be8a1495e9be485	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings
+-apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	f92be9b2a792e9eae8ed8c58d93a8ae42a77d4aaa4d735434ee3e3003643a545	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
++apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	9b42c04176b7ecd56e1ebbff4bad6f707ed702da89a5aec054a04ec694169248	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+@@ -1315,6 +1315,6 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	82e407cc2783efd15e5dba84fe75fd92593b0aa330f20b76bc7a0fc380e11d58	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-guards.json	-	976b0581ff9904f44232695f72e6fb61b29091faa3d73b8414343e6ec4a551b7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	2fc624bb34645dd1dfde3e8632ddccecab21e0f1965fd4046349079201a9e517	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-project.json	-	d960a7cddd15e5e0a44aba062fdf9d424e24abb90225b55530b21b0a555657e8	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
++assets/locales/pending/work-items-project.json	-	5cf6439ae1ad25c2e0cebeb673884c9dbdd01eb85d73b8f33774086d5615c852	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-record.json	-	534914ae62f4a514878b49591d054eadad7b8fefed8ba9e4904d274141edb2db	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+diff --git a/desktop/apps/solidcraft/src/account.rs b/desktop/apps/solidcraft/src/account.rs
+index 647a8739..a91494ed 100644
+--- a/desktop/apps/solidcraft/src/account.rs
++++ b/desktop/apps/solidcraft/src/account.rs
+@@ -54,15 +54,27 @@ type ProductTransportFactory = Arc<dyn Fn() -> Box<dyn Transport + Send + Sync>
+ 
+ #[cfg(test)]
+ use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, SignInTiming};
+-/// A restart check is one startup decision, so it gets its own short bounds instead of the
+-/// 30-second limit the full sign-in flow allows. A slow or offline service must not hold launch.
+-// The lifecycle reserves five seconds per request. Resume can need both an exchange and
+-// a status read, with a little room for local bookkeeping around the two requests.
+-const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(12);
++/// A rejected bearer needs status, refresh, then status again. Reserve five seconds per
++/// request plus five seconds for local bookkeeping, all on the restart worker.
++const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
+ const PRODUCT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+ const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+ const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+ 
++// Three five-second status requests and two five-second polling gaps, plus five
++// seconds for local work. The monotonic deadline also covers a stalled worker.
++const RESTORE_BUDGET: Duration = Duration::from_secs(30);
++const RESTORE_MAX_FAILURES: u8 = 3;
++const MAX_RESTART_WORKERS: usize = 4;
++// One five-second WorkOS request plus a second to commit the replacement pair.
++const RESTART_SHUTDOWN_TIMEOUT: Duration = PRODUCT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(1));
++
++struct RestoreWindow {
++    started: Instant,
++    failures: u8,
++    manual: bool,
++}
++
+ #[derive(Default)]
+ struct RestartShared {
+     /// The complete binding of an online-verified original pair. Presentation uses only its
+@@ -71,6 +83,7 @@ struct RestartShared {
+     status: Option<IdentityStatus>,
+     /// The last bounded check was refused because this build is too old for controlled work.
+     version_unsupported: bool,
++    retry_at: Option<Instant>,
+     /// The bounded check has finished, failed or been retired.
+     done: bool,
+ }
+@@ -78,6 +91,7 @@ struct RestartShared {
+ /// One bounded background restart check. It publishes the verified scope so the host can install
+ /// one account service for that exact session; it never invents a scope.
+ struct RestartJob {
++    worker_id: std::thread::ThreadId,
+     cancel: RestartCancellation,
+     shared: Arc<Mutex<RestartShared>>,
+ }
+@@ -1500,9 +1514,9 @@ impl RestartVerifier {
+         }
+         let lease = if recheck {
+             self.identity_ready.store(false, Ordering::Release);
+-            self.identity.recheck_status(RESTART_STATUS_TIMEOUT)
++            self.identity.recheck_status_cancellable(RESTART_STATUS_TIMEOUT, &cancel.0)
+         } else {
+-            self.identity.ensure_with_recovery(trigger, RESTART_STATUS_TIMEOUT, || self.identity_ready.store(false, Ordering::Release))
++            self.identity.ensure_cancellable(trigger, RESTART_STATUS_TIMEOUT, &cancel.0, || self.identity_ready.store(false, Ordering::Release))
+         }?;
+         if !lease.matches_binding(binding.scope.account().as_str(), binding.scope.session_binding().as_str()) {
+             return Err(IdentityError::SessionChanged);
+@@ -1703,6 +1717,7 @@ struct DesktopAccountPort {
+     credit_schedule: CreditSchedule,
+     /// The one fetch worker in flight. Its result is published only for the login that started it.
+     credit_job: Option<CreditJob>,
++    activation_after_settlement: bool,
+     active_login: Option<ActiveLogin>,
+     lifecycle: Option<LifecycleEvent>,
+     restored: Option<AuthenticatedHostScope>,
+@@ -1716,11 +1731,16 @@ struct DesktopAccountPort {
+     /// verified result installs the account service for that exact scope; any explicit sign-in,
+     /// sign-out, switch or shutdown retires it.
+     restart: Option<RestartJob>,
++    restore: Option<RestoreWindow>,
+     /// The stable binding to maintain after restart or explicit login.
+     identity_binding: Option<RestartBinding>,
+     next_identity_poll: Instant,
+     authority_handed_off: Option<(AuthenticatedHostScope, u64)>,
+     identity_expired: bool,
++    // Unlike credential cleanup, a retired network check must not hold up exit.
++    restart_workers: Vec<std::thread::JoinHandle<()>>,
++    #[cfg(test)]
++    on_restart_wait: Option<mpsc::Sender<()>>,
+     workers: Vec<std::thread::JoinHandle<()>>,
+     login_attempt: u64,
+     login_status: Arc<Mutex<LoginStatus>>,
+@@ -1786,6 +1806,7 @@ impl DesktopAccountPort {
+             credits_stale: false,
+             credit_schedule: CreditSchedule::new(),
+             credit_job: None,
++            activation_after_settlement: false,
+             active_login: None,
+             lifecycle: None,
+             restored: startup.restored.clone(),
+@@ -1794,10 +1815,14 @@ impl DesktopAccountPort {
+             generation: 0,
+             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
+             restart: None,
++            restore: None,
+             identity_binding: startup.restart.clone(),
+             next_identity_poll: Instant::now(),
+             authority_handed_off: None,
+             identity_expired: false,
++            restart_workers: Vec::new(),
++            #[cfg(test)]
++            on_restart_wait: None,
+             workers: Vec::new(),
+             login_attempt: 0,
+             login_status: Arc::new(Mutex::new(LoginStatus::default())),
+@@ -1825,26 +1850,26 @@ impl DesktopAccountPort {
+     /// Start the one bounded restart check on its own native worker and return at once. The
+     /// window's thread never performs this HTTP read.
+     fn start_identity_check(&mut self, binding: RestartBinding, trigger: IdentityTrigger, recheck: bool) {
++        if trigger == IdentityTrigger::Resume {
++            self.restore = Some(RestoreWindow { started: Instant::now(), failures: 0, manual: false });
++        }
+         let Some(verifier) = self.runtime.restart_verifier() else {
+             solidcraft_engine::note!("account: a restart candidate has no complete service configuration; signed-in view stays closed");
++            self.identity_check_unavailable();
+             return;
+         };
+-        let shared = Arc::new(Mutex::new(RestartShared::default()));
+         self.reap_workers();
++        if self.restart_workers.len() >= MAX_RESTART_WORKERS {
++            solidcraft_engine::note!("account: previous sign-in checks are still finishing");
++            self.identity_check_unavailable();
++            return;
++        }
++        let shared = Arc::new(Mutex::new(RestartShared::default()));
+         let cancel = RestartCancellation::default();
+         let worker_shared = Arc::clone(&shared);
+         let worker_cancel = cancel.clone();
+         let worker = std::thread::Builder::new().name("intcad-account-restart".into()).spawn(move || {
+-            let mut verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
+-            if let Ok((_, login_generation)) = &verified
+-                && trigger == IdentityTrigger::Resume
+-                && verifier.ledger_root.is_some()
+-            {
+-                verifier.recover_settlement(&binding, &worker_cancel);
+-                verified = restart_binding_unchanged(&verifier.credentials, &binding)
+-                    .map(|scope| (scope, *login_generation))
+-                    .ok_or(IdentityError::SessionChanged);
+-            }
++            let verified = verifier.verify(&binding, &worker_cancel, trigger, recheck);
+             let status = match &verified {
+                 Ok(_) => verifier.identity.status(),
+                 Err(IdentityError::SignedOut) => IdentityStatus::SignedOut,
+@@ -1854,39 +1879,115 @@ impl DesktopAccountPort {
+                 },
+             };
+             let version_unsupported = matches!(&verified, Err(IdentityError::VersionUnsupported));
++            let retry_at = match &verified {
++                Err(IdentityError::Throttled(delay)) => Some(Instant::now() + (*delay).min(RESTORE_BUDGET)),
++                _ => None,
++            };
+             // A retired job no longer has a reader.
+             if worker_cancel.is_cancelled() {
+                 return;
+             }
++            let scope = match verified {
++                Ok((scope, generation)) if matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
++                    if *login_generation == generation && account_id == scope.account().as_str()) => Some(scope),
++                Ok(_) => {
++                    solidcraft_engine::note!("account: saved sign-in no longer active after verification");
++                    None
++                }
++                Err(IdentityError::Throttled(_)) => None,
++                Err(error) => {
++                    solidcraft_engine::note!("account: saved sign-in check failed ({error})");
++                    None
++                }
++            };
+             let Ok(mut shared) = worker_shared.lock() else { return };
+             if worker_cancel.is_cancelled() {
+                 return;
+             }
+-            shared.done = true;
++            // Publish verification independently of ledger I/O. Keep the worker
++            // occupied until replay finishes so no second pass races settlement.
++            let settle = scope.is_some() && trigger == IdentityTrigger::Resume && verifier.ledger_root.is_some();
++            shared.done = !settle;
+             shared.version_unsupported = version_unsupported;
+-            shared.scope = verified.ok().and_then(|(scope, generation)| {
+-                matches!(&status, IdentityStatus::Active { account_id, login_generation, .. }
+-                    if *login_generation == generation && account_id == scope.account().as_str()
+-                ).then_some(scope)
+-            });
++            shared.retry_at = retry_at;
++            shared.scope = scope;
+             shared.status = Some(status);
++            drop(shared);
++            if settle {
++                verifier.recover_settlement(&binding, &worker_cancel);
++                if let Ok(mut shared) = worker_shared.lock() {
++                    shared.done = true;
++                }
++            }
+         });
+         match worker {
+             Ok(handle) => {
+-                self.workers.push(handle);
+-                self.restart = Some(RestartJob { cancel, shared });
++                let worker_id = handle.thread().id();
++                self.restart_workers.push(handle);
++                self.restart = Some(RestartJob { worker_id, cancel, shared });
++            }
++            Err(_) => {
++                solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed");
++                self.identity_check_unavailable();
+             }
+-            Err(_) => solidcraft_engine::note!("account: the bounded restart check could not start; signed-in view stays closed"),
+         }
+     }
+ 
+     /// Retire the restart check without waiting on its network request or shared result.
+     fn cancel_restart(&mut self) {
++        self.restore = None;
+         if let Some(job) = self.restart.take() {
+             job.cancel.cancel();
+         }
+     }
+ 
++    fn shutdown_restart(&mut self) {
++        let current = self.restart.as_ref().map(|job| job.worker_id);
++        self.cancel_restart();
++        // Cancellation closes publication, but a refresh already sent may have
++        // consumed the saved token. Let that worker persist its replacement.
++        // A previously retired worker must never consume the shutdown budget.
++        let deadline = Instant::now() + RESTART_SHUTDOWN_TIMEOUT;
++        for worker in self.restart_workers.drain(..) {
++            if Some(worker.thread().id()) != current {
++                continue;
++            }
++            while !worker.is_finished() {
++                #[cfg(test)]
++                if let Some(waiting) = self.on_restart_wait.take() {
++                    let _ = waiting.send(());
++                }
++                let remaining = deadline.saturating_duration_since(Instant::now());
++                if remaining.is_zero() {
++                    solidcraft_engine::note!("account: current sign-in check exceeded the shutdown deadline");
++                    return;
++                }
++                std::thread::sleep(remaining.min(Duration::from_millis(10)));
++            }
++            let _ = worker.join();
++        }
++    }
++
++    fn identity_check_unavailable(&mut self) {
++        if self.restore.is_some() {
++            self.fail_restore();
++        } else {
++            self.runtime.identity_ready.store(false, Ordering::Release);
++            self.view = recovering_view(self.view.account_label.clone(), false);
++        }
++    }
++
++    fn fail_restore(&mut self) {
++        self.cancel_restart();
++        self.runtime.identity_ready.store(false, Ordering::Release);
++        self.view = AccountView {
++            sign_in_state: SignInState::RecoveryFailed,
++            account_label: self.view.account_label.clone(),
++            ..AccountView::unavailable()
++        };
++        solidcraft_engine::note!("account: saved sign-in could not be confirmed; automatic checks stopped");
++    }
++
+     #[cfg(test)]
+     fn verified_restart_account(&self) -> Option<String> {
+         let shared = self.restart.as_ref()?.shared.try_lock().ok()?;
+@@ -1899,6 +2000,7 @@ impl DesktopAccountPort {
+         self.credits = None;
+         self.credits_stale = false;
+         self.credit_job = None;
++        self.activation_after_settlement = false;
+         self.credit_schedule.reset();
+         self.active_login = None;
+     }
+@@ -1916,7 +2018,7 @@ impl DesktopAccountPort {
+             let snapshot = self.credits.as_ref().filter(|snapshot| {
+                 view.account_label.as_deref() == Some(snapshot.account.as_str()) && snapshot.login_generation == login.key.login_generation
+             });
+-            view = apply_credits(view, snapshot, self.credits_stale, self.credit_schedule.pending());
++            view = apply_credits(view, snapshot, self.credits_stale, self.activation_after_settlement || self.credit_schedule.pending());
+         }
+         self.with_version_notice(view)
+     }
+@@ -1932,13 +2034,20 @@ impl DesktopAccountPort {
+         self.active_login = Some(ActiveLogin { key, email });
+         let now = Instant::now();
+         if changed && self.credit_schedule.on_activation(now) {
+-            self.start_credit_fetch(now);
++            // Read the resulting balance after any startup receipts, not before.
++            self.activation_after_settlement = self.restart_waiting();
++            if !self.activation_after_settlement {
++                self.start_credit_fetch(now);
++            }
+         }
+     }
+ 
+     /// Start the one bounded `/v1/status` read on its own worker. The window thread only spawns
+     /// and later reads the result; it never performs the request.
+     fn start_credit_fetch(&mut self, now: Instant) {
++        if self.activation_after_settlement {
++            return;
++        }
+         let Some(login) = self.active_login.as_ref().map(|login| login.key.clone()) else { return };
+         if !self.view.signed_in || !self.login_is_current(&login) || !self.runtime.identity_ready.load(Ordering::Acquire) {
+             return;
+@@ -2028,7 +2137,11 @@ impl DesktopAccountPort {
+             self.finish_credit_fetch(snapshot, now);
+             changed = true;
+         }
+-        if self.view.signed_in && self.runtime.identity_ready.load(Ordering::Acquire) && self.credit_schedule.due(now) {
++        if self.activation_after_settlement && !self.restart_waiting() {
++            self.activation_after_settlement = false;
++            self.start_credit_fetch(now);
++            changed = true;
++        } else if self.view.signed_in && self.runtime.identity_ready.load(Ordering::Acquire) && self.credit_schedule.due(now) {
+             self.start_credit_fetch(now);
+             changed = true;
+         }
+@@ -2397,13 +2510,13 @@ impl DesktopAccountPort {
+         for worker in login_workers {
+             let _ = worker.join();
+         }
+-        let workers = std::mem::take(&mut self.workers);
+-        for worker in workers {
++        for worker in self.workers.drain(..).chain(self.restart_workers.drain(..)) {
+             let _ = worker.join();
+         }
+     }
+ 
+     fn reap_workers(&mut self) {
++        self.restart_workers.retain(|worker| !worker.is_finished());
+         let mut index = 0;
+         while index < self.workers.len() {
+             if self.workers[index].is_finished() {
+@@ -2417,10 +2530,10 @@ impl DesktopAccountPort {
+     fn poll_identity(&mut self) -> Option<AccountView> {
+         let result = self.restart.as_ref().and_then(|job| {
+             let mut shared = job.shared.try_lock().ok()?;
+-            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported))
++            Some((shared.status.take()?, shared.scope.take(), shared.version_unsupported, shared.retry_at))
+         });
+-        if let Some((status, scope, version_unsupported)) = result {
+-            self.next_identity_poll = Instant::now() + IDENTITY_POLL_INTERVAL;
++        if let Some((status, scope, version_unsupported, retry_at)) = result {
++            self.next_identity_poll = retry_at.unwrap_or_else(|| Instant::now() + IDENTITY_POLL_INTERVAL);
+             if let Some(login) = &mut self.active_login {
+                 login.email = None;
+             }
+@@ -2436,11 +2549,13 @@ impl DesktopAccountPort {
+                     });
+                     self.runtime.identity_ready.store(proved.is_some(), Ordering::Release);
+                     if let Some(key) = proved {
++                        self.restore = None;
+                         let same_account = self.view.same_account_returned;
+                         self.view = signed_in_view(account_id, None);
+                         self.view.same_account_returned = same_account;
+                         self.observe_active_login(key, email);
+                     } else {
++                        solidcraft_engine::note!("account: saved sign-in proof no longer matches the current login");
+                         self.view = recovering_view(Some(account_id), false);
+                     }
+                 }
+@@ -2466,10 +2581,26 @@ impl DesktopAccountPort {
+                 }
+             }
+             if version_unsupported {
++                self.restore = None;
++                self.view.sign_in_state = SignInState::Idle;
+                 self.view.tool_blocked = Some(RefusalCode::VersionUnsupported);
++            } else if self.view.sign_in_state.recovering() && let Some(window) = &mut self.restore {
++                if retry_at.is_none() {
++                    window.failures += 1;
++                }
++                if window.manual || window.failures >= RESTORE_MAX_FAILURES || window.started.elapsed() >= RESTORE_BUDGET {
++                    self.fail_restore();
++                }
+             }
+             return Some(self.view.clone());
+         }
++        if self.view.sign_in_state == SignInState::RecoveryFailed || self.view.tool_blocked == Some(RefusalCode::VersionUnsupported) {
++            return None;
++        }
++        if self.restore.as_ref().is_some_and(|window| window.started.elapsed() >= RESTORE_BUDGET) {
++            self.fail_restore();
++            return Some(self.view.clone());
++        }
+         if !self.startup_waiting()
+             && Instant::now() >= self.next_identity_poll
+             && let Some(binding) = self.identity_binding.clone()
+@@ -2665,9 +2796,13 @@ impl AccountPort for DesktopAccountPort {
+ 
+     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+         self.cleanup_confirmed()?;
+-        if !self.restart_waiting()
++        if !self.startup_waiting()
+             && let Some(binding) = self.identity_binding.clone()
+         {
++            if !self.view.signed_in {
++                self.restore = Some(RestoreWindow { started: Instant::now(), failures: 0, manual: true });
++                self.view = recovering_view(self.view.account_label.clone(), false);
++            }
+             self.start_identity_check(binding, IdentityTrigger::Background, true);
+         }
+         Ok(self.view())
+@@ -2808,7 +2943,7 @@ impl AccountPort for DesktopAccountPort {
+ 
+     fn shutdown(&mut self) {
+         self.runtime.clear_account_service();
+-        self.cancel_restart();
++        self.shutdown_restart();
+         if let Some(mut job) = self.runtime.control_renewal.take() {
+             job.cancel();
+             if let Some(worker) = job.worker.take() {
+@@ -3172,6 +3307,17 @@ mod tests {
+         root: &Path,
+         product: ScriptedProduct,
+         transport: Box<dyn solidcraft_account_native::IdentityTransport>,
++    ) -> IdentityLifecycle {
++        identity_fixture_with_clock(config, store, root, product, transport, Box::new(SystemIdentityClock::new()))
++    }
++
++    fn identity_fixture_with_clock(
++        config: &DesktopAccountConfig,
++        store: &TestStore,
++        root: &Path,
++        product: ScriptedProduct,
++        transport: Box<dyn solidcraft_account_native::IdentityTransport>,
++        clock: Box<dyn solidcraft_account_native::IdentityClock>,
+     ) -> IdentityLifecycle {
+         let domain = fixture_domain(config);
+         let mut lifecycle = IdentityLifecycle::new_with_transport(
+@@ -3180,7 +3326,7 @@ mod tests {
+             config.product.clone(),
+             transport,
+             Box::new(StatusSessionVerifier::new(product, config.product.clone())),
+-            Box::new(SystemIdentityClock::new()),
++            clock,
+             root.to_owned(),
+         )
+         .unwrap();
+@@ -3431,6 +3577,15 @@ mod tests {
+         wait_until("the bounded restart check", || !port.restart_waiting());
+     }
+ 
++    // Shutdown deliberately detaches retired checks. Tests that inspect the late
++    // transport result must instead release the gate and observe actual completion.
++    fn wait_for_restart_workers(port: &mut DesktopAccountPort) {
++        wait_until("restart workers to drain", || {
++            port.reap_workers();
++            port.restart_workers.is_empty()
++        });
++    }
++
+     fn account_config() -> SignInConfig {
+         SignInConfig::new("client_test", "https://auth.example", "https://api.example", "1.0.0").unwrap()
+     }
+@@ -4562,7 +4717,7 @@ mod tests {
+             let startup = runtime.startup();
+             assert!(startup.secure_store);
+             let mut port = DesktopAccountPort::new(runtime, &startup);
+-            for worker in std::mem::take(&mut port.workers) {
++            for worker in std::mem::take(&mut port.restart_workers) {
+                 worker.join().unwrap();
+             }
+             assert!(product.requests().is_empty(), "a different origin must send neither status nor finalize");
+@@ -4579,7 +4734,7 @@ mod tests {
+         let startup = same.startup();
+         assert_eq!(startup.candidate.as_ref(), Some(&scope));
+         let mut port = DesktopAccountPort::new(same, &startup);
+-        for worker in std::mem::take(&mut port.workers) {
++        for worker in std::mem::take(&mut port.restart_workers) {
+             worker.join().unwrap();
+         }
+         assert!(port.view().signed_in);
+@@ -5227,6 +5382,44 @@ mod tests {
+         port.shutdown();
+     }
+ 
++    #[test]
++    fn stalled_settlement_cannot_time_out_a_verified_restore() {
++        use intcad_entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
++
++        let mut session = active_session();
++        let scope = session.authenticated_scope().unwrap();
++        let mut product = ScriptedProduct::scripted(vec![ok_status(scope.account().as_str()), Err(TransportFailure::Timeout)]);
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let release = Mutex::new(release);
++        let calls = AtomicUsize::new(0);
++        product.on_send(move || {
++            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
++                entered.send(()).unwrap();
++                let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(5));
++            }
++        });
++        let mut runtime = restart_runtime(session.clone(), product.clone(), &RecordingOpener::default());
++        let mut ledger = FileOperationStore::open(runtime.identity_root.as_ref().unwrap()).unwrap();
++        let row = ledger.persist_intent(&scope, &TransportCorrelation::new("slow_finalize"), Capability::Review, EntryCategory::ReviewPanel).unwrap();
++        ledger.record_settlement_intent(&row.operation, SettlementIntent::Commit(BillingResult::Succeeded)).unwrap();
++        CredentialHandoff::settlement_credential(&mut session, &row.operation, Secret::new("fixture_settlement")).unwrap();
++        runtime.ledger = Some(ledger);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        port.restore.as_mut().unwrap().started = Instant::now() - RESTORE_BUDGET;
++        assert!(port.poll().unwrap().signed_in, "verification must be available while settlement is blocked");
++        assert!(port.take_commit_authority().is_some());
++        finish.send(()).unwrap();
++        wait_for_restart(&port);
++        assert_eq!(product.requests()[1].method(), "POST");
++        let _ = port.poll();
++        assert!(port.view().signed_in);
++        assert!(port.take_commit_authority().is_none());
++        port.shutdown();
++    }
++
+     #[test]
+     fn startup_recovery_bumps_after_a_receipt() {
+         use intcad_entitlement::{OperationStore, SettlementIntent, TransportCorrelation};
+@@ -5636,12 +5829,343 @@ mod tests {
+         }
+     }
+ 
++    struct RestartRefresh {
++        calls: Arc<AtomicUsize>,
++        invalid_grant: bool,
++    }
++
++    impl solidcraft_account_native::IdentityTransport for RestartRefresh {
++        fn refresh(
++            &self,
++            client: &str,
++            token: &Secret,
++        ) -> Result<solidcraft_account_native::RefreshResponse, solidcraft_account_native::RefreshTransportError> {
++            assert_eq!(client, "client_test");
++            assert_eq!(token.expose_secret(), "fixture_refresh");
++            self.calls.fetch_add(1, Ordering::SeqCst);
++            if self.invalid_grant {
++                return Err(solidcraft_account_native::RefreshTransportError::Terminal);
++            }
++            Ok(solidcraft_account_native::RefreshResponse {
++                access_token: Secret::new("rotated_bearer"),
++                refresh_token: Secret::new("rotated_refresh"),
++                provider_account_id: "provider_account".to_owned(),
++                expires_in: Some(Duration::from_secs(300)),
++                email: None,
++            })
++        }
++    }
++
++    fn restart_with_refresh(product: ScriptedProduct, invalid_grant: bool) -> (DesktopAccountPort, Arc<AtomicUsize>) {
++        let calls = Arc::new(AtomicUsize::new(0));
++        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
++        let identity = identity_fixture_with(
++            runtime.config.as_ref().unwrap(),
++            &TestStore::default(),
++            runtime.identity_root.as_ref().unwrap(),
++            product,
++            Box::new(RestartRefresh { calls: calls.clone(), invalid_grant }),
++        );
++        seed_identity(&identity, &runtime.authenticated_scope().unwrap(), WireCredentials::product_session(&runtime.credentials).unwrap());
++        runtime.identity = Some(identity);
++        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
++        let startup = runtime.startup();
++        (DesktopAccountPort::new(runtime, &startup), calls)
++    }
++
++    #[test]
++    fn restart_rejected_token_refreshes_once_and_verifies_before_authority() {
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, Vec::new())), ok_status("acct_desktop_0001")]);
++        let (mut port, calls) = restart_with_refresh(product.clone(), false);
++        wait_for_restart(&port);
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++        assert!(RESTART_STATUS_TIMEOUT > PRODUCT_REQUEST_TIMEOUT * 3);
++        assert!(port.take_commit_authority().is_none());
++        assert!(port.poll().unwrap().signed_in);
++        assert_eq!(product.requests().len(), 2);
++        assert_eq!(product.requests()[1].header("Authorization"), Some("Bearer rotated_bearer"));
++        assert!(port.take_commit_authority().is_some());
++        assert!(port.take_commit_authority().is_none());
++        port.shutdown();
++    }
++
++    #[test]
++    fn restart_rejected_replacement_does_not_refresh_again() {
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), Ok(WireResponse::new(401, ""))]);
++        let (mut port, calls) = restart_with_refresh(product.clone(), false);
++        wait_for_restart(&port);
++        assert!(!port.poll().unwrap().signed_in);
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++        assert_eq!(product.requests().len(), 2);
++        assert!(port.take_commit_authority().is_none());
++        port.shutdown();
++    }
++
++    #[test]
++    fn manual_restore_verifies_a_rotated_bearer_in_one_press() {
++        let product = ScriptedProduct::scripted(vec![Err(TransportFailure::Timeout), Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
++        let (mut port, calls) = restart_with_refresh(product.clone(), false);
++        wait_for_restart(&port);
++        assert!(port.poll().unwrap().sign_in_state.recovering());
++        port.refresh_status().unwrap();
++        wait_for_restart(&port);
++        assert!(port.take_commit_authority().is_none());
++        assert!(port.poll().unwrap().signed_in);
++        assert_eq!(product.requests().len(), 3);
++        assert_eq!(product.requests()[2].header("Authorization"), Some("Bearer rotated_bearer"));
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++        assert!(port.take_commit_authority().is_some());
++        assert!(port.take_commit_authority().is_none());
++        port.shutdown();
++    }
++
++    #[test]
++    fn restart_rejected_token_with_invalid_grant_expires_identity() {
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, r#"{"error":{"code":"AUTH_REQUIRED"}}"#))]);
++        let (mut port, calls) = restart_with_refresh(product.clone(), true);
++        wait_for_restart(&port);
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++        assert!(port.poll().unwrap().sign_out_pending);
++        wait_for_cleanup(&port);
++        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::IdentityExpired);
++        assert!(port.take_commit_authority().is_none());
++        assert_eq!(product.requests().len(), 1);
++        port.shutdown();
++    }
++
++    #[derive(Clone)]
++    struct RestoreClock(Arc<std::sync::atomic::AtomicU64>);
++
++    impl solidcraft_account_native::IdentityClock for RestoreClock {
++        fn now_unix_seconds(&self) -> u64 {
++            self.0.load(Ordering::SeqCst)
++        }
++        fn monotonic_now(&self) -> Duration {
++            Duration::from_secs(self.now_unix_seconds())
++        }
++    }
++
++    fn clocked_runtime(
++        product: ScriptedProduct,
++        transport: Box<dyn solidcraft_account_native::IdentityTransport>,
++        clock: RestoreClock,
++        ttl: u64,
++    ) -> AccountRuntime {
++        let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
++        let identity = identity_fixture_with_clock(
++            runtime.config.as_ref().unwrap(), &TestStore::default(), runtime.identity_root.as_ref().unwrap(), product, transport, Box::new(clock),
++        );
++        let scope = runtime.authenticated_scope().unwrap();
++        identity.adopt_verified_login(
++            "provider_account", scope.account().as_str(), WireCredentials::product_session(&runtime.credentials).unwrap(),
++            Secret::new("fixture_refresh"), 1000, 1000 + ttl, scope.session_binding().as_str(), None,
++        ).unwrap();
++        runtime.identity = Some(identity);
++        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
++        runtime
++    }
++
++    #[test]
++    fn refresh_lifetime_includes_time_in_transit() {
++        let now = Arc::new(std::sync::atomic::AtomicU64::new(1100));
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let runtime = clocked_runtime(
++            ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]),
++            Box::new(GatedRefresh { entered, release: Mutex::new(release) }), RestoreClock(now.clone()), 60,
++        );
++        let identity = runtime.identity.clone().unwrap();
++        let worker = std::thread::spawn(move || identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT));
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        now.fetch_add(4, Ordering::SeqCst);
++        finish.send(()).unwrap();
++        assert_eq!(worker.join().unwrap().unwrap().expires_at_unix_seconds(), 1100 + 600);
++    }
++
++    #[test]
++    fn legacy_expiry_is_capped_in_leases_and_active_status() {
++        let clock = RestoreClock(Arc::new(std::sync::atomic::AtomicU64::new(1100)));
++        let runtime = clocked_runtime(ScriptedProduct::default(), Box::new(FixtureRefresh), clock, 21900);
++        let identity = runtime.identity.as_ref().unwrap();
++        let lease = identity.ensure(IdentityTrigger::Background, RESTART_STATUS_TIMEOUT).unwrap();
++        let IdentityStatus::Active { expires_at_unix, .. } = identity.status() else { panic!("expected active status") };
++        assert_eq!((lease.expires_at_unix_seconds(), expires_at_unix), (4600, 4600));
++    }
++
++    #[test]
++    fn startup_cooldown_waits_for_the_journal_without_spending_restore_failures() {
++        let mut replies = vec![Err(TransportFailure::Timeout); 12];
++        replies.push(ok_status("acct_desktop_0001"));
++        let product = ScriptedProduct::scripted(replies);
++        let now = Arc::new(std::sync::atomic::AtomicU64::new(1000));
++        let runtime = clocked_runtime(product.clone(), Box::new(FixtureRefresh), RestoreClock(now.clone()), 600);
++        // Seed the real journal through four failed batches, ending at cooldown step 3.
++        for cooldown in [5, 10, 20, 60] {
++            for gap in [5, 5, cooldown] {
++                assert!(runtime.identity.as_ref().unwrap().ensure(IdentityTrigger::Resume, RESTART_STATUS_TIMEOUT).is_err());
++                now.fetch_add(gap, Ordering::SeqCst);
++            }
++        }
++        now.fetch_sub(17, Ordering::SeqCst);
++        assert_eq!(product.requests().len(), 12);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        for remaining in [17, 12, 7] {
++            wait_for_restart(&port);
++            let before = Instant::now();
++            assert!(port.poll().unwrap().sign_in_state.recovering());
++            assert_eq!(product.requests().len(), 12);
++            assert_eq!(port.restore.as_ref().unwrap().failures, 0);
++            assert!(port.next_identity_poll >= before + Duration::from_secs(remaining - 1));
++            assert!(port.next_identity_poll <= Instant::now() + Duration::from_secs(remaining));
++            // Simulate an early wake, then the scheduled deadline.
++            now.fetch_add(if remaining == 7 { 7 } else { 5 }, Ordering::SeqCst);
++            port.next_identity_poll = Instant::now();
++            let _ = port.poll();
++        }
++        wait_for_restart(&port);
++        assert!(port.poll().unwrap().signed_in);
++        assert_eq!(product.requests().len(), 13);
++        assert!(port.take_commit_authority().is_some());
++        port.shutdown();
++    }
++
++    #[test]
++    fn verified_session_retries_automatically_after_three_network_failures() {
++        let product = ScriptedProduct::scripted(vec![
++            ok_status("acct_desktop_0001"), Err(TransportFailure::Timeout), Err(TransportFailure::Timeout),
++            Err(TransportFailure::Timeout), Err(TransportFailure::Timeout), ok_status("acct_desktop_0001"),
++        ]);
++        let now = Arc::new(std::sync::atomic::AtomicU64::new(1000));
++        let runtime = clocked_runtime(product.clone(), Box::new(FixtureRefresh), RestoreClock(now.clone()), 600);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_restart(&port);
++        assert!(port.poll().unwrap().signed_in);
++        assert!(port.take_commit_authority().is_some());
++        // A background reader invalidates the cached lease. Only the host's regular
++        // polling loop retries after this; there are no user gestures.
++        assert!(port.runtime.identity.as_ref().unwrap().ensure(IdentityTrigger::Resume, RESTART_STATUS_TIMEOUT).is_err());
++        for count in 3..=6 {
++            now.fetch_add(60, Ordering::SeqCst);
++            port.next_identity_poll = Instant::now();
++            let _ = port.poll();
++            wait_for_restart(&port);
++            let view = port.poll().unwrap();
++            assert_eq!(product.requests().len(), count);
++            assert_eq!(view.signed_in, count == 6);
++            assert_eq!(view.sign_in_state.recovering(), count < 6);
++            assert!(port.take_commit_authority().is_none());
++        }
++        port.shutdown();
++    }
++
++    #[test]
++    fn version_denial_leaves_startup_for_upgrade_and_sign_out() {
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(426, r#"{"error":{"code":"VERSION_UNSUPPORTED"}}"#))]);
++        let runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_restart(&port);
++        let view = port.poll().unwrap();
++        assert_eq!(view.tool_blocked, Some(RefusalCode::VersionUnsupported));
++        assert!(!view.signed_in && !view.sign_in_state.recovering());
++        assert_ne!(view.sign_in_state, SignInState::RecoveryFailed);
++        assert!(port.restore.is_none());
++        assert!(port.take_commit_authority().is_none());
++        port.next_identity_poll = Instant::now();
++        let _ = port.poll();
++        assert!(!port.startup_waiting());
++        port.sign_out().unwrap();
++        wait_for_cleanup(&port);
++        assert_eq!(product.requests().len(), 1);
++        port.shutdown();
++    }
++
++    #[test]
++    fn manual_restore_rate_limits_consecutive_presses_across_clones() {
++        let product = ScriptedProduct::scripted(vec![Err(TransportFailure::Timeout), ok_status("acct_desktop_0001")]);
++        let now = Arc::new(std::sync::atomic::AtomicU64::new(1000));
++        let runtime = clocked_runtime(product.clone(), Box::new(FixtureRefresh), RestoreClock(now.clone()), 600);
++        let identity = runtime.identity.as_ref().unwrap();
++        assert!(identity.recheck_status(RESTART_STATUS_TIMEOUT).is_err());
++        now.fetch_add(1, Ordering::SeqCst);
++        assert_eq!(identity.clone().recheck_status(RESTART_STATUS_TIMEOUT).unwrap_err(), IdentityError::Throttled(Duration::from_secs(1)));
++        assert_eq!(product.requests().len(), 1);
++        now.fetch_add(1, Ordering::SeqCst);
++        assert!(identity.recheck_status(RESTART_STATUS_TIMEOUT).is_ok());
++        assert_eq!(product.requests().len(), 2);
++    }
++
++    #[test]
++    fn repeated_restore_failures_stop_and_manual_retry_gets_one_status_during_cooldown() {
++        for timeout in [true, false] {
++            let failure = || if timeout { Err(TransportFailure::Timeout) } else { Ok(WireResponse::new(503, "")) };
++            let product = ScriptedProduct::scripted(vec![failure(), failure(), failure(), failure(), ok_status("acct_desktop_0001")]);
++            let store = TestStore::default();
++            let mut runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
++            let config = runtime.config.as_ref().unwrap();
++            let root = runtime.identity_root.as_ref().unwrap();
++            let now = Arc::new(std::sync::atomic::AtomicU64::new(unix_seconds() + 1));
++            let identity = identity_fixture_with_clock(
++                config, &store, root, product.clone(), Box::new(FixtureRefresh), Box::new(RestoreClock(now.clone())),
++            );
++            seed_identity(&identity, &runtime.authenticated_scope().unwrap(), WireCredentials::product_session(&runtime.credentials).unwrap());
++            runtime.identity = Some(identity);
++            runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
++            let startup = runtime.startup();
++            let mut port = DesktopAccountPort::new(runtime, &startup);
++            for count in 1..=3 {
++                if count > 1 {
++                    now.fetch_add(5, Ordering::SeqCst);
++                    port.next_identity_poll = Instant::now();
++                    let _ = port.poll();
++                }
++                wait_for_restart(&port);
++                let view = port.poll().unwrap();
++                assert_eq!(product.requests().len(), count);
++                assert_eq!(view.sign_in_state.recovering(), count < 3, "restore must stop after a failed status batch");
++                if count == 3 {
++                    assert_eq!(view.sign_in_state, SignInState::RecoveryFailed);
++                }
++                assert!(!view.signed_in && !view.sign_in_visible);
++                assert!(port.take_commit_authority().is_none());
++            }
++            assert!(!port.runtime.identity_ready.load(Ordering::Acquire));
++            assert!(port.identity_binding.is_some());
++            assert!(port.runtime.startup().candidate.is_some(), "the saved login must survive");
++            assert!(store.get(&identity_refresh_key(port.runtime.config.as_ref().unwrap())).unwrap().is_some());
++            assert_eq!(poll_repaint_after(&port.view()), None);
++            port.next_identity_poll = Instant::now();
++            let _ = port.poll();
++            assert!(!port.startup_waiting());
++            assert_eq!(product.requests().len(), 3);
++
++            // No clock advance: the last automatic request exhausted the batch.
++            assert!(port.refresh_status().unwrap().sign_in_state.recovering());
++            wait_for_restart(&port);
++            assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
++            assert_eq!(product.requests().len(), 4);
++            assert!(port.take_commit_authority().is_none());
++            port.next_identity_poll = Instant::now();
++            let _ = port.poll();
++            assert!(!port.startup_waiting());
++            now.fetch_add(2, Ordering::SeqCst);
++            port.refresh_status().unwrap();
++            wait_for_restart(&port);
++            assert!(port.poll().unwrap().signed_in);
++            assert_eq!(product.requests().len(), 5);
++            assert!(port.take_commit_authority().is_some());
++            port.shutdown();
++        }
++    }
++
+     #[test]
+     fn restart_status_timeout_and_refusal_leave_the_candidate_closed() {
+         for response in [
+             Err(TransportFailure::Timeout),
+             Err(TransportFailure::Network),
+-            Ok(WireResponse::new(401, Vec::new())),
++            Ok(WireResponse::new(403, r#"{"error":{"code":"ACCOUNT_DISABLED"}}"#)),
+             Ok(WireResponse::new(503, Vec::new())),
+         ] {
+             let product = ScriptedProduct::scripted(vec![response]);
+@@ -5755,6 +6279,7 @@ mod tests {
+         port.sign_out().unwrap();
+         wait_for_cleanup(&port);
+         gate_tx.send(()).unwrap();
++        wait_for_restart_workers(&mut port);
+         port.shutdown();
+         assert!(!port.view().signed_in, "a reply for the retired pair is discarded");
+         assert!(port.runtime.credentials.authenticated_scope().is_none(), "the sign-out pair stays gone");
+@@ -5796,6 +6321,15 @@ mod tests {
+ 
+     #[test]
+     fn a_retired_restart_reply_after_switch_is_discarded_without_replay() {
++        assert_late_restore_is_discarded(false);
++    }
++
++    #[test]
++    fn a_stalled_restore_times_out_without_erasing_identity_or_replacing_an_explicit_login() {
++        assert_late_restore_is_discarded(true);
++    }
++
++    fn assert_late_restore_is_discarded(time_out: bool) {
+         let (gate_tx, gate_rx) = channel();
+         let gate = Arc::new(Mutex::new(gate_rx));
+         let entered = Arc::new(AtomicUsize::new(0));
+@@ -5817,16 +6351,22 @@ mod tests {
+ 
+         wait_for_counter(&entered, 1);
+         assert!(!port.view().signed_in);
+-        port.switch_account().unwrap();
+-        wait_for_cleanup(&port);
++        if time_out {
++            port.restore.as_mut().unwrap().started = Instant::now() - Duration::from_secs(30);
++            assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
++            assert!(!port.startup_waiting());
++            assert!(port.take_commit_authority().is_none());
++            assert_eq!(port.runtime.authenticated_scope(), startup.candidate);
++            port.sign_in().unwrap();
++        } else {
++            port.switch_account().unwrap();
++            wait_for_cleanup(&port);
++        }
+         wait_for_login(&mut port, true);
+         let next = port.runtime.authenticated_scope().unwrap();
+         assert_ne!(Some(&next), startup.candidate.as_ref());
+         gate_tx.send(()).unwrap();
+-        wait_until("the retired restart reply", || {
+-            port.reap_workers();
+-            port.workers.is_empty()
+-        });
++        wait_for_restart_workers(&mut port);
+         let _ = port.poll();
+         assert_eq!(port.view().account_label.as_deref(), Some(next.account().as_str()));
+         assert_eq!(port.runtime.authenticated_scope().as_ref(), Some(&next));
+@@ -5837,6 +6377,208 @@ mod tests {
+         port.shutdown();
+     }
+ 
++    #[test]
++    fn retired_restart_workers_are_capped_even_when_a_transport_stalls() {
++        let (entered, started) = channel();
++        let (finish, release) = channel::<()>();
++        let release = Mutex::new(release);
++        let mut product = ScriptedProduct::scripted(vec![Err(TransportFailure::Timeout)]);
++        product.on_send(move || {
++            let _ = entered.send(());
++            let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(5));
++        });
++        let runtime = restart_runtime(active_session(), product.clone(), &RecordingOpener::default());
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        // Use independent lifecycle locks so each worker is inside the transport
++        // before retirement, rather than racing cancellation at thread startup.
++        let mut journals = Vec::new();
++        for count in 1..=4 {
++            port.restore.as_mut().unwrap().started = Instant::now() - RESTORE_BUDGET;
++            assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
++            let next = restart_runtime(port.runtime.credentials.clone(), product.clone(), &RecordingOpener::default());
++            journals.push(next._identity_scratch);
++            port.runtime.identity = next.identity;
++            port.refresh_status().unwrap();
++            assert_eq!(port.startup_waiting(), count < 4, "a fifth blocked worker must not start");
++            if count < 4 {
++                started.recv_timeout(Duration::from_secs(5)).unwrap();
++            }
++        }
++        assert_eq!(port.view().sign_in_state, SignInState::RecoveryFailed);
++        assert!(port.take_commit_authority().is_none());
++        drop(finish);
++        wait_for_restart_workers(&mut port);
++        port.refresh_status().unwrap();
++        wait_for_restart(&port);
++        assert_eq!(product.requests().len(), 5, "once a slot is free the user can retry");
++        port.shutdown();
++    }
++
++    fn assert_saved_startup(store: TestStore, root: &IdentityScratch, expected_authorization: &str) {
++        // No cached lease or seeded login. FixtureRefresh panics on any refresh.
++        let config = test_config();
++        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
++        let identity = identity_fixture(&config, &store, &root.0, product.clone());
++        let mut runtime = AccountRuntime::new(CredentialSession::new(Box::new(store)), None, Some(config));
++        runtime.identity_root = Some(root.0.clone());
++        runtime.identity = Some(identity);
++        runtime.restart_transport = Some(Arc::new(|| Box::new(ScriptedProduct::default())));
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_restart(&port);
++        assert!(port.poll().unwrap().signed_in);
++        assert_eq!(product.requests().len(), 1);
++        assert_eq!(product.requests()[0].header("Authorization"), Some(expected_authorization));
++        assert!(port.take_commit_authority().is_some());
++        port.shutdown();
++    }
++
++    #[test]
++    fn cancelled_restart_does_not_start_status_after_a_blocked_keychain_read() {
++        let store = TestStore::default();
++        let product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
++        let runtime = fixture_runtime(activate_session(&store), test_config(), &store, product.clone());
++        seed_identity(runtime.identity.as_ref().unwrap(), &runtime.authenticated_scope().unwrap(), Secret::new("fixture_bearer"));
++        let startup = runtime.startup();
++        let (finish, release) = channel();
++        store.block_next_get(release);
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_counter(&store.get_waiting, 1);
++        port.cancel_restart();
++        finish.send(()).unwrap();
++        wait_for_restart_workers(&mut port);
++        assert!(product.requests().is_empty(), "a cancelled check sent its initial status");
++    }
++
++    #[test]
++    fn shutdown_during_status_rejection_keeps_the_original_pair_without_refreshing() {
++        let store = TestStore::default();
++        let root = IdentityScratch::new();
++        let config = test_config();
++        let session = activate_session(&store);
++        let calls = Arc::new(AtomicUsize::new(0));
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let gate = Mutex::new(Some(release));
++        let mut product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
++        product.on_send(move || {
++            if let Some(release) = gate.lock().unwrap().take() {
++                entered.send(()).unwrap();
++                release.recv_timeout(Duration::from_secs(5)).unwrap();
++            }
++        });
++        let identity = identity_fixture_with(
++            &config, &store, &root.0, product.clone(), Box::new(RestartRefresh { calls: calls.clone(), invalid_grant: false }),
++        );
++        seed_identity(&identity, &session.authenticated_scope().unwrap(), WireCredentials::product_session(&session).unwrap());
++        let mut runtime = AccountRuntime::new(session, None, Some(config.clone()));
++        runtime.identity_root = Some(root.0.clone());
++        runtime.identity = Some(identity);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        port.on_restart_wait = Some(finish);
++        port.shutdown();
++        assert_eq!(calls.load(Ordering::SeqCst), 0, "a late 401 started a new refresh");
++        assert_eq!(product.requests().len(), 1);
++        assert!(port.take_commit_authority().is_none());
++        drop(port);
++        assert_eq!(store.get(&identity_refresh_key(&config)).unwrap().as_deref(), Some("fixture_refresh"));
++        assert_saved_startup(store, &root, "Bearer product_session_test_0000000000");
++    }
++
++    #[test]
++    fn shutdown_preserves_an_in_flight_rotation_for_the_next_startup() {
++        let store = TestStore::default();
++        let root = IdentityScratch::new();
++        let config = test_config();
++        let session = activate_session(&store);
++        let product = ScriptedProduct::scripted(vec![Ok(WireResponse::new(401, "")), ok_status("acct_desktop_0001")]);
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let identity = identity_fixture_with(
++            &config, &store, &root.0, product.clone(), Box::new(GatedRefresh { entered, release: Mutex::new(release) }),
++        );
++        seed_identity(&identity, &session.authenticated_scope().unwrap(), WireCredentials::product_session(&session).unwrap());
++        let mut runtime = AccountRuntime::new(session, None, Some(config.clone()));
++        runtime.identity_root = Some(root.0.clone());
++        runtime.identity = Some(identity);
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        // Only the shutdown wait loop can release the in-flight response.
++        port.on_restart_wait = Some(finish);
++        port.shutdown();
++        let key = format!("identity/{}/session/2/refresh", fixture_domain(&config).storage_key());
++        assert_eq!(store.get(&key).unwrap().as_deref(), Some("rotated_refresh"));
++        assert_eq!(product.requests().len(), 1, "shutdown must defer replacement verification");
++        assert!(port.take_commit_authority().is_none());
++        drop(port);
++        assert_saved_startup(store, &root, "Bearer rotated_bearer");
++    }
++
++    #[test]
++    fn shutdown_bounds_the_wait_for_a_current_restart_stalled_in_the_keychain() {
++        let store = TestStore::default();
++        let session = activate_session(&store);
++        let runtime = fixture_runtime(session, test_config(), &store, ScriptedProduct::default());
++        seed_identity(runtime.identity.as_ref().unwrap(), &runtime.authenticated_scope().unwrap(), Secret::new("fixture_bearer"));
++        let startup = runtime.startup();
++        let (finish, release) = channel();
++        store.block_next_get(release);
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        wait_for_counter(&store.get_waiting, 1);
++        let (done, returned) = channel();
++        std::thread::scope(|scope| {
++            let before = Instant::now();
++            scope.spawn(|| {
++                port.shutdown();
++                let _ = done.send(());
++            });
++            let result = returned.recv_timeout(Duration::from_secs(12));
++            let elapsed = before.elapsed();
++            finish.send(()).unwrap();
++            assert!(result.is_ok(), "a stalled keychain held up exit");
++            assert!(elapsed >= Duration::from_secs(5), "the current worker was detached immediately");
++        });
++        assert!(port.take_commit_authority().is_none());
++    }
++
++    #[test]
++    fn shutdown_does_not_join_a_retired_stalled_restart() {
++        let (entered, started) = channel();
++        let (finish, release) = channel();
++        let release = Mutex::new(release);
++        let mut product = ScriptedProduct::scripted(vec![ok_status("acct_desktop_0001")]);
++        product.on_send(move || {
++            entered.send(()).unwrap();
++            let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(2));
++        });
++        let runtime = restart_runtime(active_session(), product, &RecordingOpener::default());
++        let startup = runtime.startup();
++        let mut port = DesktopAccountPort::new(runtime, &startup);
++        started.recv_timeout(Duration::from_secs(5)).unwrap();
++        port.restore.as_mut().unwrap().started = Instant::now() - RESTORE_BUDGET;
++        assert_eq!(port.poll().unwrap().sign_in_state, SignInState::RecoveryFailed);
++        // A subsequent check can finish and be reaped while the older one is
++        // still stalled. The last remaining handle is not necessarily current.
++        let current = verified_restart_runtime(port.runtime.credentials.clone());
++        port.runtime.identity = current.identity.clone();
++        port.refresh_status().unwrap();
++        wait_for_restart(&port);
++        wait_until("only the retired worker remains", || {
++            port.reap_workers();
++            port.restart_workers.len() == 1
++        });
++        let before = Instant::now();
++        port.shutdown();
++        assert!(before.elapsed() < Duration::from_secs(1), "shutdown waited for a retired transport");
++        finish.send(()).unwrap();
++        assert!(port.take_commit_authority().is_none());
++    }
++
+     #[test]
+     fn retiring_a_restart_check_marks_done_immediately_and_drops_the_late_reply() {
+         let (gate_tx, gate_rx) = channel();
+@@ -5856,10 +6598,11 @@ mod tests {
+ 
+         wait_for_counter(&entered, 1);
+         assert!(port.startup_waiting());
+-        // Shutdown follows this same retirement step before joining its worker.
++        // Retirement closes the result reader without waiting for the worker.
+         port.cancel_restart();
+         assert!(!port.startup_waiting(), "retirement marks shared done immediately");
+         gate_tx.send(()).unwrap();
++        wait_for_restart_workers(&mut port);
+         port.shutdown();
+         assert!(port.verified_restart_account().is_none(), "the late reply is dropped");
+         assert!(!port.view().signed_in);
+diff --git a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+index d0eb484b..4dfe446e 100644
+--- a/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_ticket_writes_tests.rs
+@@ -240,6 +240,26 @@ fn a_signed_out_assistant_still_reads_tickets_and_work_items() {
+     assert_eq!(reply["ok"], true, "{reply}");
+ }
+ 
++/// Every read the guard lists (`execution_guard::RECORD_READS`) runs from a signed-out chat turn.
++/// `work_item.gate` and `work_item.open_decisions` come from the assistant branch (f405cce): this
++/// base does not register them, so here they pass trivially (an unknown id is no Client write);
++/// the check counts for them once that branch lands.
++#[test]
++fn every_listed_read_passes_a_signed_out_chat_turn() {
++    let reads = ui::control::assistant_record_reads();
++    for id in ["work_item.gate", "work_item.open_decisions"] {
++        assert!(reads.contains(&id), "{id} is listed as a read");
++    }
++    let mut h = app(Who::SignedOut);
++    let stamp = stamp(&mut h);
++    for id in reads {
++        for (what, method, envelope) in shapes(id, &json!({}), &stamp) {
++            let reply = send(&mut h, method, envelope, true);
++            assert_not_sign_in(&reply, &format!("signed out read, {id}, {what}"));
++        }
++    }
++}
++
+ /// The window's queue, as the control channel and the chat's tools reach it: admitted (and so
+ /// refused) before the cursor, the loader or an off-thread copy can take the request.
+ fn queued(who: Who, envelope: Value) -> Value {
+diff --git a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+index af3d5e50..a9040812 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/new_project_tests.rs
+@@ -127,6 +127,31 @@ fn visible_handle(name: &str, screen: egui::Rect) -> egui::Pos2 {
+     at
+ }
+ 
++/// The catalog words a check expects in `language`. `Locale::text` falls back to English, so a
++/// Chinese check that compares against the same lookup would pass on English text. In Chinese,
++/// every lookup here first proves the id has Chinese text of its own.
++struct Words<'a>(&'a str);
++
++impl Words<'_> {
++    fn translated(&self, id: &str, text: &str, english: &str) {
++        if self.0 == "zh" {
++            assert_ne!(text, english, "zh: `{id}` has no Chinese text; the window would show English");
++        }
++    }
++
++    fn text(&self, id: &'static str) -> &'static str {
++        let text = ui::i18n::Locale::for_language(self.0).text(id);
++        self.translated(id, text, ui::i18n::Locale::for_language("en").text(id));
++        text
++    }
++
++    fn format(&self, id: &'static str, args: &[(&str, &str)]) -> String {
++        let text = ui::i18n::Locale::for_language(self.0).format(id, args);
++        self.translated(id, &text, &ui::i18n::Locale::for_language("en").format(id, args));
++        text
++    }
++}
++
+ /// A directory this test made and owns. It is removed when the last user drops it, including
+ /// while a failed assertion unwinds; nothing scans the shared temporary directory for it.
+ struct OwnedDir(PathBuf);
+@@ -358,6 +383,226 @@ fn new_project_nested_repository_is_refused_without_writing() {
+     assert_eq!(std::fs::read(&design).unwrap(), b"existing design\n");
+ }
+ 
++/// Click the New Project window's Create and return what the window keeps afterwards.
++fn create_in_window(host: &mut Host, screen: egui::Rect) {
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    host.settle_at(screen.size());
++}
++
++/// The New Project window's refusal, in English and Chinese: a short explanation with the next
++/// action, the raw project error only behind Technical details, Copy exact, and the typed name
++/// and folder kept. `explanation` is the expected text for a language.
++fn check_new_project_refusal(host: &mut Host, screen: egui::Rect, raw: &str, name: &str, folder: &str, explanation: impl Fn(&str) -> String) {
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let painted = painted_text(&host.settle_at(screen.size()));
++        let expected = explanation(language);
++        assert!(painted.contains(&expected), "{language}: the short explanation `{expected}`:\n{painted}");
++        assert!(!painted.contains(raw), "{language}: the raw error stays behind Technical details:\n{painted}");
++        let rect = ui::scenario::rect_of("dialog:report:error").expect("the explanation is laid out");
++        assert!(screen.contains_rect(rect), "{language}: the explanation must be visible at 1024x720: {rect:?}");
++        assert!(ui::scenario::rect_of("dialog:new_project:details_text").is_none(), "{language}: Technical details starts collapsed");
++        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains(raw), "{language}: the raw error shows once expanded:\n{painted}");
++        let details = ui::scenario::rect_of("dialog:new_project:details_text").expect("the raw error is laid out");
++        assert!(screen.contains_rect(details), "{language}: {details:?}");
++        let commands = host.click_at(screen.size(), visible_handle("dialog:new_project:copy_details", screen));
++        assert_eq!(copied_text(&commands), vec![raw.to_string()], "{language}: Copy puts exactly the raw error on the clipboard");
++        host.click_at(screen.size(), visible_handle("dialog:new_project:details", screen));
++        let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++        assert_eq!((dialog.name.as_str(), dialog.folder.as_str()), (name, folder), "{language}: the typed name and folder are kept");
++        assert_eq!(dialog.error.as_deref(), Some(raw), "{language}: the raw error is kept for Technical details");
++    }
++    host.app.preferences.language = "en".into();
++}
++
++#[test]
++fn new_project_window_refusals_explain_the_folder_and_keep_the_inputs() {
++    let mut host = Host::new();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++
++    // Inside another IntCAD project.
++    let outer = host.project("Outer");
++    let folder = outer.to_string_lossy().into_owned();
++    let raw = intcad_project::project::create(&outer, "Inner", "Inner").unwrap_err().to_string();
++    let project = intcad_project::project::Project::locate(&outer).expect("the outer project is found").display().to_string();
++    ui::new_project::open(&mut host.app);
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "Inner".into();
++        dialog.folder = folder.clone();
++    }
++    host.app.preferences.language = "en".into();
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
++    assert!(!outer.join("Inner").exists(), "nothing was made");
++    check_new_project_refusal(&mut host, screen, &raw, "Inner", &folder, |language| {
++        Words(language).format("ui.work_items_new_project_nested_project", &[("project", &project)])
++    });
++
++    // Inside another Git repository.
++    let plain = host.root.join("in-repository");
++    std::fs::create_dir_all(&plain).unwrap();
++    assert!(git(&plain, &["init", "-q", "-b", "main"]).status.success());
++    let folder = plain.to_string_lossy().into_owned();
++    let raw = intcad_project::project::create(&plain, "InRepository", "InRepository").unwrap_err().to_string();
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "InRepository".into();
++        dialog.folder = folder.clone();
++    }
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
++    assert!(!plain.join("InRepository").exists(), "nothing was made");
++    check_new_project_refusal(&mut host, screen, &raw, "InRepository", &folder, |language| {
++        Words(language).text("ui.work_items_new_project_nested_repository").to_string()
++    });
++
++    // A folder of that name already exists.
++    std::fs::create_dir_all(host.root.join("taken").join("Taken")).unwrap();
++    let folder = host.root.join("taken").to_string_lossy().into_owned();
++    {
++        let dialog = host.app.new_project.as_mut().expect("the window is open");
++        dialog.name = "Taken".into();
++        dialog.folder = folder.clone();
++    }
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::Exists), "{:?}", dialog.error);
++    let painted = painted_text(&host.settle_at(screen.size()));
++    let expected = ui::i18n::Locale::for_language("en").text("ui.work_items_new_project_exists").to_string();
++    assert!(painted.contains(&expected), "{painted}");
++    host.app.new_project = None;
++}
++
++#[test]
++fn new_project_beside_refusals_explain_the_design_folder() {
++    let mut host = Host::new();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.app.preferences.language = "en".into();
++
++    // A design in a subfolder of a larger repository.
++    let outer = host.root.join("outer");
++    let sub = outer.join("designs");
++    std::fs::create_dir_all(&sub).unwrap();
++    assert!(git(&outer, &["init", "-q", "-b", "main"]).status.success());
++    let design = sub.join("Beside.sc");
++    std::fs::write(&design, b"existing design\n").unwrap();
++    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
++    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
++    let (name, folder) = {
++        let dialog = host.app.new_project.as_ref().unwrap();
++        (dialog.name.clone(), dialog.folder.clone())
++    };
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedRepository), "{:?}", dialog.error);
++    assert!(!sub.join(".intcad").exists());
++    check_new_project_refusal(&mut host, screen, &raw, &name, &folder, |language| {
++        Words(language).text("ui.work_items_new_project_nested_repository_beside").to_string()
++    });
++
++    // A design already inside a project.
++    let project_root = host.project("Holder");
++    let design = project_root.join("Holder.sc");
++    let raw = intcad_project::project::attach(&design).unwrap_err().to_string();
++    let project = intcad_project::project::Project::locate(&project_root).unwrap().display().to_string();
++    ui::new_project::open_beside(&mut host.app, &design.to_string_lossy());
++    create_in_window(&mut host, screen);
++    let dialog = host.app.new_project.as_ref().expect("the refused window stays open");
++    assert_eq!(dialog.refusal, Some(ui::new_project::Refusal::NestedProject(PathBuf::from(&project))), "{:?}", dialog.error);
++    assert_eq!(dialog.error.as_deref(), Some(raw.as_str()));
++    let painted = painted_text(&host.settle_at(screen.size()));
++    let expected = ui::i18n::Locale::for_language("en").format("ui.work_items_new_project_nested_project_beside", &[("project", &project)]);
++    assert!(painted.contains(&expected), "{painted}");
++    assert!(!painted.contains(&raw), "{painted}");
++    host.app.new_project = None;
++}
++
++/// After Create, the step shows its result first: ready, the branch and the commit, visible
++/// without scrolling at 1024x720 in both languages, and no plan in the future tense.
++#[test]
++fn an_applied_baseline_shows_its_result_first_at_1024x720() {
++    let mut host = Host::new();
++    let root = host.project("Applied");
++    let mut baseline = ui::new_project_baseline::Baseline::new(&root);
++    enter_identity(&mut baseline);
++    let plan_root = baseline.plan.as_ref().expect("the preview is available").root.display().to_string();
++    host.app.new_project_baseline = Some(baseline);
++    host.app.preferences.language = "en".into();
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
++    host.settle_at(screen.size());
++    host.click_at(screen.size(), visible_handle("dialog:ok", screen));
++    let applied = host.app.new_project_baseline.as_ref().expect("the step shows its result").applied.clone().expect("the baseline was made");
++    assert_eq!(applied.commit.len(), 40);
++
++    for language in ["en", "zh"] {
++        host.app.preferences.language = language.into();
++        let locale = Words(language);
++        let painted = painted_text(&host.settle_at(screen.size()));
++        assert!(painted.contains(locale.text("ui.work_items_baseline_applied")), "{language}: ready:\n{painted}");
++        assert!(painted.contains(&applied.branch) && painted.contains(&applied.commit), "{language}: branch and commit:\n{painted}");
++        for future in [
++            locale.format("ui.work_items_baseline_repository_create", &[("root", &plan_root)]),
++            locale.text("ui.work_items_baseline_create").to_string(),
++            locale.text("ui.work_items_baseline_intro").to_string(),
++        ] {
++            assert!(!painted.contains(&future), "{language}: no plan in the future tense once applied (`{future}`):\n{painted}");
++        }
++        let footer = ui::scenario::rect_of("dialog:footer").expect("the footer is laid out");
++        for name in ["dialog:report:baseline_applied", "dialog:note:baseline_branch", "dialog:note:baseline_commit_id"] {
++            let rect = ui::scenario::rect_of(name).unwrap_or_else(|| panic!("{language}: {name} has no rect"));
++            assert!(
++                screen.contains_rect(rect) && rect.bottom() <= footer.top() + 0.5,
++                "{language}: {name} must be visible above the footer at 1024x720 without scrolling: {rect:?}, footer {footer:?}"
++            );
++        }
++    }
++}
++
++/// A newly opened version-history step starts at the top, even after an earlier step in the
++/// same window was scrolled down.
++#[test]
++fn a_newly_opened_version_history_step_starts_at_the_top() {
++    let mut host = Host::new();
++    let root = host.project("Scrolled");
++    host.app.preferences.language = "en".into();
++    // A short window, so the baseline list scrolls.
++    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 420.0));
++    ui::new_project_baseline::open(&mut host.app, &root);
++    host.settle_at(screen.size());
++    let top = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    let window = ui::scenario::rect_of("dialog:window").expect("the window is laid out");
++    host.frame_at(screen.size(), vec![egui::Event::PointerMoved(window.center())]);
++    for _ in 0..3 {
++        host.frame_at(screen.size(), vec![egui::Event::MouseWheel {
++            unit: egui::MouseWheelUnit::Point,
++            delta: egui::vec2(0.0, -400.0),
++            phase: egui::TouchPhase::Move,
++            modifiers: Default::default(),
++        }]);
++    }
++    // Let egui's smoothed wheel input run out (about 0.1 s per 90%), so none of it is left for
++    // the next window to absorb, then take the pointer away.
++    for _ in 0..60 {
++        host.frame_at(screen.size(), Vec::new());
++    }
++    host.frame_at(screen.size(), vec![egui::Event::PointerGone]);
++    let scrolled = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    assert!(scrolled < top - 20.0, "the first step was scrolled down: {top} -> {scrolled}");
++
++    host.app.new_project_baseline = None;
++    host.settle_at(screen.size());
++    ui::new_project_baseline::open(&mut host.app, &root);
++    host.settle_at(screen.size());
++    let reopened = ui::scenario::rect_of("dialog:note:baseline_intro").expect("the intro is laid out").top();
++    assert!((reopened - top).abs() < 1.0, "a new step starts at the top: {top} vs {reopened}");
++}
++
+ #[test]
+ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
+     let mut host = Host::new();
+@@ -475,7 +720,7 @@ fn baseline_dialog_at_1024x720_keeps_identity_ok_and_error_visible() {
+     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let painted = painted_text(&host.settle_at(screen.size()));
+ 
+         let window = ui::scenario::rect_of("dialog:window").expect("the baseline window is laid out");
+@@ -673,7 +918,7 @@ fn a_readback_that_finds_the_work_done_says_it_finished() {
+     assert_eq!(host.state()["workItemsSetupError"], Value::Null, "a finished setup keeps no failure reason on the page");
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let painted = painted_text(&host.settle_at(screen.size()));
+         assert!(painted.contains(locale.text("ui.work_items_baseline_confirm_finished")), "{language}: it says it finished:\n{painted}");
+         assert!(!painted.contains(locale.text("ui.work_items_baseline_confirm_read_back")), "{language}: no request to try again:\n{painted}");
+@@ -704,7 +949,7 @@ fn a_refused_preview_explains_the_next_action_and_checks_again() {
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+         let painted = painted_text(&host.settle_at(screen.size()));
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         assert!(painted.contains(locale.text("ui.work_items_baseline_preview_failed")), "{language}: the short explanation:\n{painted}");
+         assert!(!painted.contains(&raw), "{language}: the raw error stays behind Technical details:\n{painted}");
+         assert!(ui::scenario::rect_of("dialog:baseline:details_text").is_none(), "{language}: collapsed");
+@@ -917,7 +1162,7 @@ fn new_project_missing_git_child() {
+     // The guidance in both languages: Git for Windows from its official site, PATH, a restart,
+     // and the 2.26 floor kept apart from the 2.34 operations. No version is claimed as tested.
+     for language in ["en", "zh"] {
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let windows = locale.text("ui.work_items_baseline_install_windows");
+         assert!(windows.contains("Git for Windows") && windows.contains("PATH") && windows.contains("Intcad"), "{language}: {windows}");
+         let versions = locale.text("ui.work_items_baseline_git_versions");
+@@ -934,7 +1179,7 @@ fn new_project_missing_git_child() {
+     host.ctx.set_os(egui::os::OperatingSystem::Windows);
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let mut commands = host.frame_at(screen.size(), Vec::new()).platform_output.commands;
+         let output = host.frame_at(screen.size(), Vec::new());
+         commands.extend(output.platform_output.commands.iter().cloned());
+@@ -1051,7 +1296,7 @@ fn new_project_outdated_git_child() {
+     host.ctx.set_os(egui::os::OperatingSystem::Windows);
+     for language in ["en", "zh"] {
+         host.app.preferences.language = language.into();
+-        let locale = ui::i18n::Locale::for_language(language);
++        let locale = Words(language);
+         let guidance = locale.format("ui.work_items_baseline_git_outdated_windows", &[("version", "2.25.9")]);
+         assert!(guidance.contains("2.25.9") && guidance.contains("Git for Windows") && guidance.contains("PATH") && guidance.contains("Intcad"), "{language}: {guidance}");
+         let other = locale.format("ui.work_items_baseline_git_outdated", &[("version", "2.25.9")]);
+diff --git a/desktop/assets/locales/pending/account-entry.json b/desktop/assets/locales/pending/account-entry.json
+index 57fe486d..c48e6df8 100644
+--- a/desktop/assets/locales/pending/account-entry.json
++++ b/desktop/assets/locales/pending/account-entry.json
+@@ -1,6 +1,7 @@
+ {
+   "en": {
+     "account.checking": "Checking…",
++    "account.identity_recovery_failed": "We couldn’t confirm your saved sign-in.",
+     "account.panel_title": "Intcad account",
+     "account.panel_signed_out": "Chat and Review need an Intcad account. Modeling works without one.",
+     "account.storage_unavailable": "Intcad can’t access secure account storage. Unlock your system’s credential store or close other Intcad windows, then restart Intcad.",
+@@ -49,6 +50,7 @@
+   },
+   "ar": {
+     "account.checking": "جارٍ التحقق…",
++    "account.identity_recovery_failed": "تعذّر تأكيد تسجيل دخولك المحفوظ.",
+     "account.panel_title": "حساب Intcad",
+     "account.panel_signed_out": "تحتاج الدردشة والمراجعة إلى حساب Intcad. تعمل النمذجة بدون حساب.",
+     "account.storage_unavailable": "يتعذر على Intcad الوصول إلى مخزن الحساب الآمن. افتح قفل مخزن بيانات الاعتماد في نظامك أو أغلق نوافذ Intcad الأخرى، ثم أعد تشغيل Intcad.",
+@@ -97,6 +99,7 @@
+   },
+   "he": {
+     "account.checking": "בודק…",
++    "account.identity_recovery_failed": "לא ניתן היה לאמת את הכניסה השמורה שלך.",
+     "account.panel_title": "חשבון Intcad",
+     "account.panel_signed_out": "צ׳אט וסקירה דורשים חשבון Intcad. מודלינג פועל ללא חשבון.",
+     "account.storage_unavailable": "אין ל־Intcad גישה לאחסון המאובטח של החשבון. יש לבטל את נעילת מאגר פרטי הכניסה של המערכת או לסגור חלונות אחרים של Intcad, ואז להפעיל מחדש את Intcad.",
+@@ -145,6 +148,7 @@
+   },
+   "ja": {
+     "account.checking": "確認中…",
++    "account.identity_recovery_failed": "保存されたサインイン情報を確認できませんでした。",
+     "account.panel_title": "Intcad アカウント",
+     "account.panel_signed_out": "チャットとレビューには Intcad アカウントが必要です。モデリングはアカウントなしで使用できます。",
+     "account.storage_unavailable": "Intcad がアカウントの安全な保存領域にアクセスできません。システムの資格情報ストアのロックを解除するか、他の Intcad ウィンドウを閉じてから、Intcad を再起動してください。",
+@@ -193,6 +197,7 @@
+   },
+   "vi": {
+     "account.checking": "Đang kiểm tra…",
++    "account.identity_recovery_failed": "Không thể xác nhận phiên đăng nhập đã lưu của bạn.",
+     "account.panel_title": "Tài khoản Intcad",
+     "account.panel_signed_out": "Chat và Review cần tài khoản Intcad. Việc dựng mô hình vẫn hoạt động khi không có tài khoản.",
+     "account.storage_unavailable": "Intcad không thể truy cập kho lưu trữ tài khoản bảo mật. Hãy mở khóa kho thông tin đăng nhập của hệ thống hoặc đóng các cửa sổ Intcad khác, rồi khởi động lại Intcad.",
+@@ -241,6 +246,7 @@
+   },
+   "zh": {
+     "account.checking": "正在检查…",
++    "account.identity_recovery_failed": "无法确认已保存的登录状态。",
+     "account.panel_title": "Intcad 账号",
+     "account.panel_signed_out": "聊天和审查需要 Intcad 账号。建模无需登录。",
+     "account.storage_unavailable": "Intcad 无法访问账号的安全存储。请解锁系统凭据库或关闭其他 Intcad 窗口，然后重启 Intcad。",
+diff --git a/desktop/assets/locales/pending/work-items-project.json b/desktop/assets/locales/pending/work-items-project.json
+index 1daceea7..f6c8ed90 100644
+--- a/desktop/assets/locales/pending/work-items-project.json
++++ b/desktop/assets/locales/pending/work-items-project.json
+@@ -22,6 +22,15 @@
+     "ui.work_items_baseline_folder": "Folder",
+     "ui.work_items_baseline_repository": "Repository",
+     "ui.work_items_baseline_repository_create": "Create a new repository at {root}",
++    "ui.work_items_baseline_repository_created": "Created a new repository at {root}",
++    "ui.work_items_new_project_nested_project": "The chosen folder is inside the Intcad project at {project}. A project cannot be made inside another project; choose a folder outside it.",
++    "ui.work_items_new_project_nested_project_beside": "This design is already inside the Intcad project at {project}, so it needs no new project. Close this window and keep working in that project.",
++    "ui.work_items_new_project_nested_repository": "The chosen folder is inside another Git repository, and a project there would be ambiguous. Choose a folder outside that repository.",
++    "ui.work_items_new_project_nested_repository_beside": "This design's folder is inside a larger Git repository, and a project here would be ambiguous. Save the design at that repository's root or in a folder outside it, then try again.",
++    "ui.work_items_new_project_exists": "A folder with this name already exists in the chosen folder. Choose another name or folder.",
++    "ui.work_items_new_project_exists_beside": "This design's folder already has unfinished project files (.intcad). Move or remove them, then try again.",
++    "ui.work_items_new_project_failed": "The project could not be created. See Technical details for the reason, then change the name or folder and try again.",
++    "ui.work_items_new_project_failed_beside": "Project files could not be added beside this design. See Technical details for the reason, then try again.",
+     "ui.work_items_baseline_repository_existing": "This project is already a Git repository",
+     "ui.work_items_baseline_commit_label": "First baseline",
+     "ui.work_items_baseline_create": "Create one root commit with the files below",
+@@ -72,6 +81,15 @@
+     "ui.work_items_baseline_folder": "文件夹",
+     "ui.work_items_baseline_repository": "仓库",
+     "ui.work_items_baseline_repository_create": "在 {root} 创建新仓库",
++    "ui.work_items_baseline_repository_created": "新仓库已创建于 {root}",
++    "ui.work_items_new_project_nested_project": "所选文件夹位于 {project} 的 Intcad 项目内。不能在一个项目内再创建项目；请选择该项目以外的文件夹。",
++    "ui.work_items_new_project_nested_project_beside": "此设计已位于 {project} 的 Intcad 项目内，无需新建项目。请关闭此窗口，继续在该项目中工作。",
++    "ui.work_items_new_project_nested_repository": "所选文件夹位于另一个 Git 仓库内，在此创建项目会产生歧义。请选择该仓库以外的文件夹。",
++    "ui.work_items_new_project_nested_repository_beside": "此设计所在的文件夹位于一个更大的 Git 仓库内，在此添加项目会产生歧义。请将设计保存到该仓库的根目录或仓库以外的文件夹，然后重试。",
++    "ui.work_items_new_project_exists": "所选文件夹中已有同名文件夹。请换一个名称或文件夹。",
++    "ui.work_items_new_project_exists_beside": "此设计所在的文件夹中已有未完成的项目文件（.intcad）。请移走或删除后重试。",
++    "ui.work_items_new_project_failed": "无法创建项目。请在“技术详情”中查看原因，修改名称或文件夹后重试。",
++    "ui.work_items_new_project_failed_beside": "无法在此设计旁添加项目文件。请在“技术详情”中查看原因，然后重试。",
+     "ui.work_items_baseline_repository_existing": "此项目已经是 Git 仓库",
+     "ui.work_items_baseline_commit_label": "初始基线",
+     "ui.work_items_baseline_create": "用下列文件创建一个根提交",
+diff --git a/desktop/crates/account-native/src/billing.rs b/desktop/crates/account-native/src/billing.rs
+index a8c6b0a4..468150cf 100644
+--- a/desktop/crates/account-native/src/billing.rs
++++ b/desktop/crates/account-native/src/billing.rs
+@@ -191,6 +191,7 @@ impl SessionBilling {
+                 }
+                 IdentityError::VersionUnsupported => RefusalCode::VersionUnsupported,
+                 IdentityError::Transient
++                | IdentityError::Throttled(_)
+                 | IdentityError::VerificationPending
+                 | IdentityError::Storage
+                 | IdentityError::Busy
+diff --git a/desktop/crates/account-native/src/device_code.rs b/desktop/crates/account-native/src/device_code.rs
+index 750c9e0b..266ac881 100644
+--- a/desktop/crates/account-native/src/device_code.rs
++++ b/desktop/crates/account-native/src/device_code.rs
+@@ -23,7 +23,7 @@ use crate::credentials::{
+ use crate::display_email::display_email;
+ use crate::form::form_encode;
+ use crate::http::Secret;
+-use crate::token_expiry::access_token_expiry_unix;
++use crate::token_expiry::access_token_lifetime;
+ 
+ /// WorkOS CLI Auth device authorization endpoint (`POST`).
+ pub const WORKOS_DEVICE_AUTHORIZATION_URL: &str = "https://api.workos.com/user_management/authorize/device";
+@@ -466,15 +466,17 @@ fn optional_uri(value: &Value, field: &str) -> Result<Option<String>, Refusal> {
+ }
+ 
+ /// The access-token expiry in Unix seconds: the server's `expires_in` when it is a valid
+-/// 1..=3600 seconds lifetime, or the access token's JWT `exp` claim if the
++/// 1..=3600 seconds lifetime, or the access token's bounded JWT lifetime if the
+ /// field is absent. A present but malformed lifetime is a protocol error.
+ fn token_expiry_seconds(value: &Value, access_token: &str) -> Result<u64, Refusal> {
+-    if value.get("expires_in").is_some() {
+-        let seconds = required_seconds(value, "expires_in")?.as_secs();
+-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
+-        return Ok(now.saturating_add(seconds));
+-    }
+-    access_token_expiry_unix(access_token).ok_or_else(|| auth_unavailable("the sign-in service returned a token without a usable lifetime"))
++    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
++    let lifetime = if value.get("expires_in").is_some() {
++        Some(required_seconds(value, "expires_in")?.as_secs())
++    } else {
++        access_token_lifetime(access_token, now)
++    };
++    lifetime.and_then(|seconds| now.checked_add(seconds))
++        .ok_or_else(|| auth_unavailable("the sign-in service returned a token without a usable lifetime"))
+ }
+ 
+ fn required_seconds(value: &Value, field: &str) -> Result<Duration, Refusal> {
+@@ -485,3 +487,23 @@ fn required_seconds(value: &Value, field: &str) -> Result<Duration, Refusal> {
+         .map(Duration::from_secs)
+         .ok_or_else(|| auth_unavailable("the sign-in service returned an invalid lifetime"))
+ }
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn device_token_anchors_the_server_lifetime_to_the_local_clock() {
++        // exp=22900, iat=22600: the clock offset must not matter.
++        let token = "h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s";
++        for (value, seconds) in [(serde_json::json!({}), 300), (serde_json::json!({"expires_in": 90}), 90)] {
++            let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
++            let expiry = token_expiry_seconds(&value, token).unwrap();
++            let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
++            assert!((before + seconds..=after + seconds).contains(&expiry));
++        }
++        assert!(token_expiry_seconds(&serde_json::json!({"expires_in": 0}), token).is_err());
++        assert!(token_expiry_seconds(&serde_json::json!({}), "h.eyJleHAiOjEwMDB9.s").is_err());
++    }
++}
+diff --git a/desktop/crates/account-native/src/identity.rs b/desktop/crates/account-native/src/identity.rs
+index 46f65ac5..85a0fdb5 100644
+--- a/desktop/crates/account-native/src/identity.rs
++++ b/desktop/crates/account-native/src/identity.rs
+@@ -20,7 +20,7 @@ use crate::identity_journal::{
+ };
+ use crate::identity_store::{CredentialIdentityStore, IdentityStore, IdentityStoreError, StoredIdentity};
+ use crate::identity_transport::{IdentityTransport, RefreshResponse, RefreshTransportError, UreqIdentityTransport, UreqRefreshHttp};
+-use crate::token_expiry::access_token_expiry_unix;
++use crate::token_expiry::{MAX_LIFETIME_SECONDS, access_token_lifetime};
+ 
+ const REFRESH_LEAD_MAX: Duration = Duration::from_secs(60);
+ const REFRESH_LEAD_DIVISOR: u64 = 3;
+@@ -29,6 +29,8 @@ const BATCH_BUDGET: Duration = Duration::from_secs(20);
+ const MAX_SENDS: u8 = 3;
+ const REPLAY_WINDOW: Duration = Duration::from_secs(30);
+ const COOLDOWN_BASE: Duration = Duration::from_secs(5);
++const MANUAL_RETRY_INTERVAL: Duration = Duration::from_secs(2);
++static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+ const MAX_COOLDOWN_STEP: u8 = 3;
+ // Reserved values in the durable attempt format; neither permits automatic replay.
+ const PROTOCOL_BLOCKED: u8 = u8::MAX;
+@@ -138,6 +140,7 @@ pub struct VerifiedSession {
+ pub enum VerifyError {
+     Transient,
+     RetryAfter(Duration),
++    TokenRejected,
+     Rejected,
+     VersionUnsupported,
+     Protocol,
+@@ -197,6 +200,8 @@ pub enum IdentityError {
+     NotConfigured,
+     SignedOut,
+     Transient,
++    /// The next request was not sent. Retry after the remaining cooldown.
++    Throttled(Duration),
+     VerificationPending,
+     SessionChanged,
+     Rejected,
+@@ -212,6 +217,7 @@ impl fmt::Display for IdentityError {
+             Self::NotConfigured => "identity is not configured",
+             Self::SignedOut => "identity is signed out",
+             Self::Transient => "identity service is temporarily unavailable",
++            Self::Throttled(_) => "identity check deferred by cooldown",
+             Self::VerificationPending => "identity verification is pending",
+             Self::SessionChanged => "identity session changed",
+             Self::Rejected => "identity verification was rejected",
+@@ -241,7 +247,7 @@ impl From<VerifyError> for IdentityError {
+     fn from(error: VerifyError) -> Self {
+         match error {
+             VerifyError::Transient | VerifyError::RetryAfter(_) => Self::Transient,
+-            VerifyError::Rejected => Self::Rejected,
++            VerifyError::TokenRejected | VerifyError::Rejected => Self::Rejected,
+             VerifyError::VersionUnsupported => Self::VersionUnsupported,
+             VerifyError::Protocol => Self::Protocol,
+         }
+@@ -339,6 +345,7 @@ pub struct IdentityLifecycle {
+     last_login_generation: Arc<AtomicU64>,
+     readiness: Arc<Mutex<Readiness>>,
+     last_now_unix: Arc<AtomicU64>,
++    last_manual_send: Arc<Mutex<Option<Duration>>>,
+     refresh_preserves_binding: bool,
+ }
+ 
+@@ -408,6 +415,7 @@ impl IdentityLifecycle {
+             last_login_generation: Arc::new(AtomicU64::new(0)),
+             readiness: Arc::new(Mutex::new(Readiness::default())),
+             last_now_unix: Arc::new(AtomicU64::new(0)),
++            last_manual_send: Arc::new(Mutex::new(None)),
+             refresh_preserves_binding: false,
+         })
+     }
+@@ -574,11 +582,19 @@ impl IdentityLifecycle {
+     /// Notify a host when there is no cached lease and recovery may do network work.
+     /// The callback must not call back into this lifecycle.
+     pub fn ensure_with_recovery(&self, trigger: IdentityTrigger, wait: Duration, recovering: impl FnOnce()) -> Result<IdentityLease, IdentityError> {
++        self.ensure_cancellable(trigger, wait, &NEVER_CANCELLED, recovering)
++    }
++
++    /// Cancellation fences new sends for this call only. An in-flight refresh must
++    /// still persist its result, even if verification has to wait for the next launch.
++    pub fn ensure_cancellable(
++        &self, trigger: IdentityTrigger, wait: Duration, cancelled: &AtomicBool, recovering: impl FnOnce(),
++    ) -> Result<IdentityLease, IdentityError> {
+         self.check_local_barrier()?;
+         if trigger == IdentityTrigger::Resume {
+             self.invalidate_readiness()?;
+         }
+-        let wait = LockWait::new(wait);
++        let wait = LockWait { cancelled, ..LockWait::new(wait) };
+         {
+             let _barrier = self.barrier_lock(&wait)?;
+             if trigger == IdentityTrigger::Resume {
+@@ -606,24 +622,46 @@ impl IdentityLifecycle {
+             }
+             snapshot
+         };
++        // The refresh locks serialize the entire press, including verification
++        // after a rotation. Apply the floor between presses, not within one.
++        if trigger == IdentityTrigger::UserRetry
++            && let Some(last) = *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)?
++        {
++            let remaining = MANUAL_RETRY_INTERVAL.saturating_sub(self.clock.monotonic_now().saturating_sub(last));
++            if !remaining.is_zero() {
++                return Err(IdentityError::Throttled(remaining));
++            }
++        }
+         if snapshot.attempt.is_none()
+             && !snapshot.record.pending
+             && self.unexpired(&snapshot.record)
+             && (trigger == IdentityTrigger::Resume || self.fresh(&snapshot.record) || !self.clock_is_safe(&snapshot.record))
+-            && let Some(lease) = self.verify_active(&snapshot, &wait)?
++            && let Some(lease) = self.verify_active(&snapshot, &wait, trigger)?
+         {
+             return Ok(lease);
+         }
+         if snapshot.record.pending && self.unexpired(&snapshot.record) && snapshot.attempt.is_none() {
+-            return self.verify_pending(&snapshot, &wait);
++            return self.verify_pending(&snapshot, &wait, trigger);
+         }
+         self.refresh(snapshot, trigger, &wait)
+     }
+ 
+-    /// An explicit status read bypasses cached readiness but obeys the background retry budget.
++    fn record_manual_send(&self, trigger: IdentityTrigger) -> Result<(), IdentityError> {
++        if trigger == IdentityTrigger::UserRetry {
++            *self.last_manual_send.lock().map_err(|_| IdentityError::Storage)? = Some(self.clock.monotonic_now());
++        }
++        Ok(())
++    }
++
++    /// One explicit check may verify both the original and its replacement during cooldown.
+     pub fn recheck_status(&self, wait: Duration) -> Result<IdentityLease, IdentityError> {
++        self.recheck_status_cancellable(wait, &NEVER_CANCELLED)
++    }
++
++    /// Explicit recheck with the same per-call send fence as [`Self::ensure_cancellable`].
++    pub fn recheck_status_cancellable(&self, wait: Duration, cancelled: &AtomicBool) -> Result<IdentityLease, IdentityError> {
+         self.invalidate_readiness()?;
+-        self.ensure(IdentityTrigger::UserRetry, wait)
++        self.ensure_cancellable(IdentityTrigger::UserRetry, wait, cancelled, || {})
+     }
+ 
+     /// Revalidate a bearer refused by the product without escalating to a user retry.
+@@ -815,6 +853,7 @@ impl IdentityLifecycle {
+             let record = self.current_record(store.as_ref())?;
+             self.check_local_barrier()?;
+             let clock_safe = self.clock_is_safe(&record);
++            let expires_at_unix = Self::effective_expiry(&record);
+             let account_id = record.verified_account_id.unwrap_or(record.provider_account_id);
+             if record.pending {
+                 Ok(IdentityStatus::PendingVerification { account_id })
+@@ -825,7 +864,7 @@ impl IdentityLifecycle {
+                     account_id,
+                     login_generation: record.login_generation,
+                     token_generation: record.token_generation,
+-                    expires_at_unix: record.expires_at_unix,
++                    expires_at_unix,
+                     email: record.email,
+                 })
+             }
+@@ -839,12 +878,13 @@ impl IdentityLifecycle {
+ 
+     fn refresh(&self, old: Snapshot, trigger: IdentityTrigger, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
+         wait.require_request()?;
+-        let ((attempt, batch_start), issued_at_unix) = {
++        let (attempt, batch_start) = {
+             let _barrier = self.barrier_lock(wait)?;
+             let current = self.snapshot(self.store()?.as_ref())?;
+             Self::check_unchanged(&old, &current)?;
+             let now = self.clock.now_unix_seconds();
+-            (self.mark_send(current, trigger, now)?, now)
++            wait.check_cancelled()?;
++            self.mark_send(current, trigger, now)?
+         };
+         self.check_local_barrier()?;
+         let refresh_token = Secret::new(old.record.refresh_token.clone());
+@@ -853,10 +893,14 @@ impl IdentityLifecycle {
+             // The durable reservation is consumed even when the journal sync used up the window.
+             return Err(IdentityError::Transient);
+         }
++        self.record_manual_send(trigger)?;
++        // Network latency consumes part of the replacement's lifetime.
++        let sent_at = self.clock.now_unix_seconds();
++        wait.check_cancelled()?;
+         let response = self
+             .transport
+             .refresh(self.domain.client_id(), &refresh_token)
+-            .map(|response| Self::rotated_record(old.record.clone(), response, issued_at_unix));
++            .map(|response| Self::rotated_record(old.record.clone(), response, sent_at));
+         self.check_local_barrier()?;
+         // Cleanup can hold the barrier lock after the peer publishes revocation.
+         // Check before waiting; the snapshot under the lock still gates all writes.
+@@ -896,7 +940,7 @@ impl IdentityLifecycle {
+                 }
+             }
+         };
+-        self.verify_pending(&pending, wait)
++        self.verify_pending(&pending, wait, trigger)
+     }
+ 
+     // Runs under the barrier lock while the caller also holds the refresh locks.
+@@ -907,7 +951,7 @@ impl IdentityLifecycle {
+         let fresh_batch = current.attempt.is_none();
+         let mut attempt = if let Some(mut attempt) = current.attempt {
+             if now < attempt.cooldown_until_unix {
+-                return Err(IdentityError::Transient);
++                return Err(IdentityError::Throttled(Duration::from_secs(attempt.cooldown_until_unix - now)));
+             }
+             if trigger == IdentityTrigger::UserRetry {
+                 // An old record cannot prove that its spent diagnostic was automatic, so it
+@@ -1004,14 +1048,11 @@ impl IdentityLifecycle {
+         if !valid_text(access, MAX_TOKEN_BYTES) || !valid_text(refresh, MAX_TOKEN_BYTES) {
+             return Err(IdentityError::Protocol);
+         }
+-        // Do not discard a replacement refresh token just because the valid access
+-        // lifetime elapsed in transit. Pending verification checks freshness separately.
+-        let expires_at_unix = match response.expires_in {
+-            Some(lifetime) => issued_at_unix.checked_add(lifetime.as_secs()),
+-            None => access_token_expiry_unix(access),
+-        }
+-        .filter(|&expiry| expiry > issued_at_unix)
+-        .ok_or(IdentityError::Protocol)?;
++        let expires_at_unix = response.expires_in.map(|lifetime| lifetime.as_secs())
++            .or_else(|| access_token_lifetime(access, issued_at_unix))
++            .filter(|&seconds| seconds > 0)
++            .and_then(|seconds| issued_at_unix.checked_add(seconds))
++            .ok_or(IdentityError::Protocol)?;
+         old.token_generation = old.token_generation.checked_add(1).ok_or(IdentityError::Storage)?;
+         old.access_token = access.to_owned();
+         old.refresh_token = refresh.to_owned();
+@@ -1021,13 +1062,18 @@ impl IdentityLifecycle {
+         Ok(old)
+     }
+ 
+-    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Option<IdentityLease>, IdentityError> {
++    fn verify_active(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<Option<IdentityLease>, IdentityError> {
+         let epoch = self.invalidate_readiness()?;
+-        let verification = self.verify_status(snapshot, wait)?;
++        let verification = self.verify_status(snapshot, wait, trigger)?;
+         let _barrier = self.barrier_lock(wait)?;
+         let current = self.snapshot(self.store()?.as_ref())?;
+         Self::check_unchanged(snapshot, &current)?;
+         self.check_readiness_epoch(epoch)?;
++        if matches!(verification, Err(VerifyError::TokenRejected)) {
++            // Fall through to the single fenced refresh in ensure_with_recovery. A rejection
++            // of the replacement in verify_pending cannot recurse into another refresh.
++            return Ok(None);
++        }
+         // This is the unchanged, previously bound bearer; a new binding is not required.
+         let verified = verification?;
+         if current.record.verified_account_id.as_ref().is_some_and(|account| account != &verified.account_id)
+@@ -1042,13 +1088,13 @@ impl IdentityLifecycle {
+         if self.fresh(&current.record) { self.lease(current.record).map(Some) } else { Ok(None) }
+     }
+ 
+-    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<IdentityLease, IdentityError> {
++    fn verify_pending(&self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger) -> Result<IdentityLease, IdentityError> {
+         if !self.unexpired(&snapshot.record) {
+             return Err(IdentityError::Transient);
+         }
+         self.check_local_barrier()?;
+         let epoch = self.readiness_epoch()?;
+-        let verified = self.verify_status(snapshot, wait)?;
++        let verified = self.verify_status(snapshot, wait, trigger)?;
+         let _barrier = self.barrier_lock(wait)?;
+         let mut store = self.store()?;
+         let current = self.snapshot(store.as_ref())?;
+@@ -1106,9 +1152,11 @@ impl IdentityLifecycle {
+ 
+     /// Independent domain-wide read-only budget, persisted before transport so
+     /// restarting (or changing triggers) cannot reset an in-progress batch.
+-    fn verify_status(&self, snapshot: &Snapshot, wait: &LockWait) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
++    fn verify_status(
++        &self, snapshot: &Snapshot, wait: &LockWait, trigger: IdentityTrigger,
++    ) -> Result<Result<VerifiedSession, VerifyError>, IdentityError> {
+         wait.require_request()?;
+-        let (mut attempt, remaining, reserved_at) = {
++        let (mut attempt, remaining, reserved_at, previous_next) = {
+             let _barrier = self.barrier_lock(wait)?;
+             let current = self.snapshot(self.store()?.as_ref())?;
+             Self::check_unchanged(snapshot, &current)?;
+@@ -1123,11 +1171,17 @@ impl IdentityLifecycle {
+             if attempt.domain != self.domain.storage_key() {
+                 return Err(IdentityError::Storage);
+             }
+-            if now < attempt.next {
+-                return Err(IdentityError::Transient);
+-            }
++            let previous_next = attempt.next;
+             let elapsed = now.saturating_sub(attempt.started);
+-            if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
++            if now < attempt.next {
++                if trigger != IdentityTrigger::UserRetry {
++                    return Err(IdentityError::Throttled(Duration::from_secs(attempt.next - now)));
++                }
++                // A manual exception reserves only the last slot. It must not reopen
++                // the automatic batch or shorten an existing Retry-After.
++                attempt.started = now;
++                attempt.sends = MAX_SENDS - 1;
++            } else if attempt.sends >= MAX_SENDS || elapsed.saturating_add(REQUEST_TIMEOUT.as_secs()) > BATCH_BUDGET.as_secs() {
+                 attempt.started = now;
+                 attempt.sends = 0;
+             }
+@@ -1135,12 +1189,13 @@ impl IdentityLifecycle {
+             if attempt.sends >= MAX_SENDS {
+                 // If this process dies in transport, the next batch must still cool
+                 // down. Reserve through the request timeout; completion replaces it.
+-                attempt.next = now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step));
++                attempt.next = previous_next.max(now.saturating_add(REQUEST_TIMEOUT.as_secs()).saturating_add(batch_cooldown(attempt.cooldown_step)));
+             }
+             let remaining = BATCH_BUDGET.saturating_sub(Duration::from_secs(now.saturating_sub(attempt.started)));
+             let reserved_at = self.clock.monotonic_now();
++            wait.check_cancelled()?;
+             self.journal.write_status_attempt(&attempt)?;
+-            (attempt, remaining, reserved_at)
++            (attempt, remaining, reserved_at, previous_next)
+         };
+         wait.require_request()?;
+         self.check_local_barrier()?;
+@@ -1149,10 +1204,18 @@ impl IdentityLifecycle {
+         {
+             return Err(IdentityError::Transient);
+         }
+-        let result = self.verifier.verify(&Secret::new(snapshot.record.access_token.clone()));
++        self.record_manual_send(trigger)?;
++        let bearer = Secret::new(snapshot.record.access_token.clone());
++        wait.check_cancelled()?;
++        let result = self.verifier.verify(&bearer);
+         let now = self.clock.now_unix_seconds();
+-        let failed =
+-            result.as_ref().map_or(true, |verified| snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err());
++        // Count the rejected active bearer against the batch, but allow the replacement
++        // to be verified immediately if the batch still has room.
++        let failed = match &result {
++            Err(VerifyError::TokenRejected) if !snapshot.record.pending => false,
++            Err(_) => true,
++            Ok(verified) => snapshot.record.pending && self.check_pending_verification(&snapshot.record, verified).is_err(),
++        };
+         let retry_after = if let Err(VerifyError::RetryAfter(delay)) = result { delay.as_secs() } else { 0 };
+         let retry = retry_delay(attempt.sends).max(retry_after);
+         // The refresh locks already serialize all status reservations and completions.
+@@ -1169,7 +1232,7 @@ impl IdentityLifecycle {
+             } else {
+                 retry
+             };
+-            attempt.next = now.saturating_add(delay);
++            attempt.next = previous_next.max(now.saturating_add(delay));
+             let _barrier = self.barrier_lock(wait)?;
+             let current = self.snapshot(self.store()?.as_ref())?;
+             Self::check_unchanged(snapshot, &current)?;
+@@ -1226,15 +1289,24 @@ impl IdentityLifecycle {
+     }
+ 
+     fn fresh(&self, record: &StoredIdentity) -> bool {
+-        let now = self.clock.now_unix_seconds();
+-        let ttl = record.expires_at_unix.saturating_sub(record.issued_at_unix);
++        Self::fresh_at(record, self.clock.now_unix_seconds())
++    }
++
++    // Legacy records may mix a local issuance time with an absolute server expiry.
++    fn effective_expiry(record: &StoredIdentity) -> u64 {
++        record.expires_at_unix.min(record.issued_at_unix.saturating_add(MAX_LIFETIME_SECONDS))
++    }
++
++    fn fresh_at(record: &StoredIdentity, now: u64) -> bool {
++        let expiry = Self::effective_expiry(record);
++        let ttl = expiry.saturating_sub(record.issued_at_unix);
+         let lead = (ttl / REFRESH_LEAD_DIVISOR).min(REFRESH_LEAD_MAX.as_secs());
+-        let remaining = record.expires_at_unix.saturating_sub(now);
++        let remaining = expiry.saturating_sub(now);
+         now >= record.issued_at_unix && remaining > lead && remaining >= REQUEST_TIMEOUT.as_secs()
+     }
+ 
+     fn unexpired(&self, record: &StoredIdentity) -> bool {
+-        (record.issued_at_unix..record.expires_at_unix).contains(&self.clock.now_unix_seconds())
++        (record.issued_at_unix..Self::effective_expiry(record)).contains(&self.clock.now_unix_seconds())
+     }
+ 
+     fn lease(&self, record: StoredIdentity) -> Result<IdentityLease, IdentityError> {
+@@ -1243,12 +1315,12 @@ impl IdentityLifecycle {
+             return Err(IdentityError::Transient);
+         }
+         Ok(IdentityLease {
++            expires_at_unix: Self::effective_expiry(&record),
+             access_token: Secret::new(record.access_token),
+             session_binding: record.session_binding,
+             verified_account_id: record.verified_account_id,
+             login_generation: record.login_generation,
+             token_generation: record.token_generation,
+-            expires_at_unix: record.expires_at_unix,
+         })
+     }
+ 
+@@ -1466,18 +1538,26 @@ impl IdentityLifecycle {
+ 
+ /// All lock polls in one call share a wait budget. Use elapsed time (not a wall-clock deadline)
+ /// and try once even with zero budget. The injected clock governs identity policy, not sleeps.
+-struct LockWait {
++struct LockWait<'a> {
+     started: Instant,
+     budget: Duration,
+     lock_budget: Duration,
++    cancelled: &'a AtomicBool,
+ }
+ 
+-impl LockWait {
++impl LockWait<'_> {
+     fn new(budget: Duration) -> Self {
+-        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT) }
++        Self { started: Instant::now(), budget, lock_budget: budget.min(MUTATION_WAIT), cancelled: &NEVER_CANCELLED }
++    }
++
++    // Never gate lock polling or response handling on cancellation: the provider
++    // may already have consumed the saved refresh credential.
++    fn check_cancelled(&self) -> Result<(), IdentityError> {
++        if self.cancelled.load(Ordering::SeqCst) { Err(IdentityError::SessionChanged) } else { Ok(()) }
+     }
+ 
+     fn require_request(&self) -> Result<(), IdentityError> {
++        self.check_cancelled()?;
+         if self.budget.saturating_sub(self.started.elapsed()) < REQUEST_TIMEOUT { Err(IdentityError::Transient) } else { Ok(()) }
+     }
+ 
+@@ -1562,6 +1642,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn nonpositive_issuer_lifetime_is_a_protocol_error() {
++        let mut reply = response(None);
++        reply.access_token = Secret::new("h.eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ.s");
++        reply.expires_in = None;
++        assert!(matches!(IdentityLifecycle::rotated_record(record(None), reply, 1000), Err(super::IdentityError::Protocol)));
++    }
++
++    #[test]
++    fn rotated_token_uses_the_server_lifetime_even_with_six_hours_of_skew() {
++        let mut reply = response(None);
++        // Server issued at 22600, expires at 22900. Local time is 1000.
++        reply.access_token = Secret::new("h.eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ.s");
++        reply.expires_in = None;
++        let rotated = IdentityLifecycle::rotated_record(record(None), reply, 1000).unwrap();
++        assert_eq!(rotated.expires_at_unix, 1300);
++        assert!(IdentityLifecycle::fresh_at(&rotated, 1239));
++        assert!(!IdentityLifecycle::fresh_at(&rotated, 1240));
++    }
++
++    #[test]
++    fn legacy_skewed_record_cannot_stay_fresh_for_hours() {
++        let mut legacy = record(None);
++        legacy.expires_at_unix = legacy.issued_at_unix + 21_600 + 300;
++        assert_eq!(IdentityLifecycle::effective_expiry(&legacy), 3700);
++        assert!(IdentityLifecycle::fresh_at(&legacy, 3639));
++        assert!(!IdentityLifecycle::fresh_at(&legacy, 3640));
++    }
++
+     #[test]
+     fn refresh_replaces_the_email() {
+         let rotated = IdentityLifecycle::rotated_record(record(Some("old@example.com")), response(Some("new@example.com")), 1_000).unwrap();
+diff --git a/desktop/crates/account-native/src/identity_status.rs b/desktop/crates/account-native/src/identity_status.rs
+index 5b054cab..4b744c23 100644
+--- a/desktop/crates/account-native/src/identity_status.rs
++++ b/desktop/crates/account-native/src/identity_status.rs
+@@ -1,7 +1,8 @@
++use intcad_entitlement::RefusalCode;
+ use serde_json::Value;
+ 
+ use crate::credentials::ProductExchangeError;
+-use crate::http::{MAX_RESPONSE_BYTES, PROTOCOL_VERSION, Secret, Transport, TransportFailure, WireConnection, WireRequest};
++use crate::http::{MAX_RESPONSE_BYTES, PROTOCOL_VERSION, Secret, Transport, TransportFailure, WireConnection, WireRequest, error_refusal};
+ use crate::identity::{REQUEST_TIMEOUT, SessionVerifier, VerifiedSession, VerifyError};
+ use crate::session_verification::verified_account;
+ 
+@@ -56,7 +57,20 @@ impl<T: Transport + Send + Sync> SessionVerifier for StatusSessionVerifier<T> {
+                 })?;
+                 Ok(VerifiedSession { account_id, same_login_binding: None })
+             }
+-            _ => Err(VerifyError::Rejected),
++            201..=299 => Err(VerifyError::Rejected),
++            401 if response.body().trim_ascii().is_empty() => Err(VerifyError::TokenRejected),
++            status => {
++                let value: Value = serde_json::from_slice(response.body()).map_err(|_| VerifyError::Rejected)?;
++                Err(match error_refusal(status, &value).code {
++                    // The generic 401 fallback also covers unknown codes. Only an explicit
++                    // auth refusal or a bare 401 justifies rotating a saved token.
++                    RefusalCode::AuthRequired if value.pointer("/error/code").and_then(Value::as_str) == Some("AUTH_REQUIRED") => {
++                        VerifyError::TokenRejected
++                    }
++                    RefusalCode::VersionUnsupported => VerifyError::VersionUnsupported,
++                    _ => VerifyError::Rejected,
++                })
++            }
+         }
+     }
+ }
+@@ -71,3 +85,35 @@ fn has_status_shape(value: &Value) -> bool {
+         && value.get("reasons").is_some_and(Value::is_array)
+         && ["balance", "held", "available"].into_iter().all(|field| value.get(field).is_some_and(Value::is_u64))
+ }
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used)]
++mod tests {
++    use super::*;
++    use crate::http::WireResponse;
++
++    struct Reply(u16, &'static str);
++
++    impl Transport for Reply {
++        fn send(&self, _: &WireRequest) -> Result<WireResponse, TransportFailure> {
++            Ok(WireResponse::new(self.0, self.1))
++        }
++    }
++
++    #[test]
++    fn status_distinguishes_rejected_tokens_from_account_and_version_denials() {
++        for (status, body, expected) in [
++            (401, "", VerifyError::TokenRejected),
++            (401, r#"{"error":{"code":"AUTH_REQUIRED"}}"#, VerifyError::TokenRejected),
++            (403, r#"{"error":{"code":"ACCOUNT_DISABLED"}}"#, VerifyError::Rejected),
++            (401, r#"{"error":{"code":"EMAIL_UNVERIFIED"}}"#, VerifyError::Rejected),
++            (401, r#"{"error":{"code":"UNKNOWN"}}"#, VerifyError::Rejected),
++            (426, r#"{"error":{"code":"VERSION_UNSUPPORTED"}}"#, VerifyError::VersionUnsupported),
++        ] {
++            let connection = WireConnection::product_origin("https://api.example", "1.0.0").unwrap();
++            let verifier = StatusSessionVerifier::new(Reply(status, body), connection);
++            let error = verifier.verify(&Secret::new("synthetic")).err().unwrap();
++            assert_eq!(error, expected, "{status} {body}");
++        }
++    }
++}
+diff --git a/desktop/crates/account-native/src/token_expiry.rs b/desktop/crates/account-native/src/token_expiry.rs
+index 3d92baee..357d2403 100644
+--- a/desktop/crates/account-native/src/token_expiry.rs
++++ b/desktop/crates/account-native/src/token_expiry.rs
+@@ -1,6 +1,6 @@
+ //! The access-token expiry scheduling hint.
+ //!
+-//! [`access_token_expiry_unix`] reads only the `exp` claim of a JWT payload. It is a scheduling
++//! [`access_token_lifetime`] reads the `exp` and optional `iat` claims of a JWT payload. It is a scheduling
+ //! hint for the renewal lifecycle, never an authentication decision: the signature is not
+ //! verified and the token is not trusted. Malformed or oversized input returns `None`.
+ 
+@@ -10,10 +10,16 @@ use serde_json::Value;
+ const MAX_TOKEN_BYTES: usize = 16 * 1024;
+ /// Hard cap on the decoded payload; the `exp` claim needs only a few bytes.
+ const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
++pub(crate) const MAX_LIFETIME_SECONDS: u64 = 3600;
+ 
+-/// The `exp` claim of the token's JWT payload as Unix seconds, or `None` when the token is not a
+-/// well-formed JWT with a non-negative integer `exp`. This never verifies a signature.
+-pub(crate) fn access_token_expiry_unix(token: &str) -> Option<u64> {
++/// Use the issuer's clock when both claims have whole seconds. A missing or
++/// fractional issuance time uses the bounded local fallback instead.
++pub(crate) fn access_token_lifetime(token: &str, now: u64) -> Option<u64> {
++    let (expiry, issued) = expiry_claims(token)?;
++    expiry.checked_sub(issued.unwrap_or(now)).filter(|&seconds| seconds > 0).map(|seconds| seconds.min(MAX_LIFETIME_SECONDS))
++}
++
++fn expiry_claims(token: &str) -> Option<(u64, Option<u64>)> {
+     if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
+         return None;
+     }
+@@ -26,7 +32,9 @@ pub(crate) fn access_token_expiry_unix(token: &str) -> Option<u64> {
+     }
+     let decoded = decode_base64url(payload)?;
+     let value: Value = serde_json::from_slice(&decoded).ok()?;
+-    value.get("exp").and_then(Value::as_u64)
++    let expiry = value.get("exp")?.as_u64()?;
++    let issued = value.get("iat").and_then(Value::as_u64);
++    Some((expiry, issued))
+ }
+ 
+ /// A bounded base64url decoder (RFC 4648 §5, no padding). Invalid characters, non-canonical
+@@ -68,7 +76,11 @@ fn decode_base64url(segment: &str) -> Option<Vec<u8>> {
+ #[cfg(test)]
+ #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+ mod tests {
+-    use super::access_token_expiry_unix;
++    use super::{access_token_lifetime, expiry_claims};
++
++    fn access_token_expiry_unix(token: &str) -> Option<u64> {
++        expiry_claims(token).map(|(expiry, _)| expiry)
++    }
+ 
+     /// base64url of `{"exp":1700000000}`.
+     const EXP_PAYLOAD: &str = "eyJleHAiOjE3MDAwMDAwMDB9";
+@@ -79,6 +91,27 @@ mod tests {
+         format!("{HEADER}.{payload}.c2lnbmF0dXJl")
+     }
+ 
++    #[test]
++    fn lifetime_prefers_issuer_deltas_and_bounds_the_local_fallback() {
++        // Issued at 22600, expiring at 22900, 22600 and 30000 respectively.
++        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(300));
++        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNjAwLCJpYXQiOjIyNjAwfQ"), 1000), None);
++        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjIyNTk5LCJpYXQiOjIyNjAwfQ"), 1000), None);
++        assert_eq!(access_token_lifetime(&jwt("eyJleHAiOjMwMDAwLCJpYXQiOjIyNjAwfQ"), 1000), Some(3600));
++        let no_issuer_time = jwt("eyJleHAiOjIyOTAwfQ");
++        assert_eq!(access_token_lifetime(&no_issuer_time, 1000), Some(3600));
++        assert_eq!(access_token_lifetime(&no_issuer_time, 22880), Some(20));
++        assert_eq!(access_token_lifetime(&no_issuer_time, 22901), None);
++    }
++
++    #[test]
++    fn fractional_issuance_uses_the_local_expiry_fallback() {
++        // exp=22900, iat=22600.5
++        let token = jwt("eyJleHAiOjIyOTAwLCJpYXQiOjIyNjAwLjV9");
++        assert_eq!(access_token_lifetime(&token, 22890), Some(10));
++        assert_eq!(access_token_lifetime(&token, 22900), None);
++    }
++
+     #[test]
+     fn access_token_expiry_reads_only_a_valid_exp_claim() {
+         assert_eq!(access_token_expiry_unix(&jwt(EXP_PAYLOAD)), Some(1_700_000_000));
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 46d6812b..6ccc8589 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -1353,6 +1353,7 @@ fn an_agent_goal_delivery_review_flows_through_the_integrate_command() {
+     );
+ }
+ 
++#[cfg(feature = "test-support")]
+ #[test]
+ fn window_contract_provenance_refuses_a_task_moved_during_delivery() {
+     let project = Project::new("moved-task-delivery");
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 4cf5c2f2..06d87c7b 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -6234,6 +6234,7 @@ fn window_contract_provenance_requires_candidate_authorship_not_cosmetic_edits()
+     );
+ }
+ 
++#[cfg(feature = "test-support")]
+ #[test]
+ fn window_contract_provenance_bounds_history_and_spawns() {
+     use intcad_project::work_items::{Actor, Git, Item, attributed_message, format as item_format, kinds};
+diff --git a/desktop/crates/ui-egui/src/account/mod.rs b/desktop/crates/ui-egui/src/account/mod.rs
+index 32971bed..84ab74ba 100644
+--- a/desktop/crates/ui-egui/src/account/mod.rs
++++ b/desktop/crates/ui-egui/src/account/mod.rs
+@@ -77,6 +77,8 @@ pub enum SignInState {
+     Failed,
+     Recovering,
+     PendingVerification,
++    /// Automatic checks stopped. The saved identity is retained for an explicit retry.
++    RecoveryFailed,
+     IdentityExpired,
+     /// Configured desktop account storage is inaccessible. Explain it without offering actions.
+     StorageUnavailable,
+@@ -497,10 +499,9 @@ impl Default for AccountView {
+ 
+ /// Adopt a view produced by the host. A sign-in that completes here is the one event the window
+ /// announces, and the panel keeps its confirmation until it closes or a new attempt starts. A
+-/// restored or re-verified saved sign-in (`Recovering`/`PendingVerification`) is not a new
+-/// sign-in and shows no confirmation.
++/// restored or re-verified saved sign-in, including a retry, shows no confirmation.
+ fn adopt_view(current: &mut AccountView, event: &mut bool, confirmation: &mut Confirmation, next: AccountView) {
+-    if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() {
++    if next.signed_in && !current.signed_in && !current.sign_in_state.recovering() && current.sign_in_state != SignInState::RecoveryFailed {
+         *event = true;
+         *confirmation = Confirmation::Pending;
+     }
+diff --git a/desktop/crates/ui-egui/src/account/panel.rs b/desktop/crates/ui-egui/src/account/panel.rs
+index 538aeee0..e9bbd4f2 100644
+--- a/desktop/crates/ui-egui/src/account/panel.rs
++++ b/desktop/crates/ui-egui/src/account/panel.rs
+@@ -119,7 +119,7 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
+     if view.sign_in_state.recovering() {
+         return Some(AccountButton::Checking);
+     }
+-    if view.sign_in_state == SignInState::StorageUnavailable
++    if matches!(view.sign_in_state, SignInState::StorageUnavailable | SignInState::RecoveryFailed)
+         || needs_sign_out_attention(view)
+         || upgrade_required(view, app.account.notice().map(|refusal| refusal.code))
+     {
+@@ -449,7 +449,17 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
+     if upgrade_required {
+         ui.add_space(t.space_16);
+         upgrade_controls(app, ui, focus_on_open);
+-    } else if view.sign_in_state.recovering() {
++        let saved_login = view.account_label.is_some() || view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed;
++        if saved_login && !needs_sign_out_attention(&view) {
++            ui.add_space(t.space_8);
++            let sign_out = ui.add_enabled_ui(pending.is_none(), |ui| button(ui, app.tr("account.sign_out"), Button::Small)).inner;
++            publish("account:sign_out", &sign_out);
++            if sign_out.clicked() {
++                app.account.request(Action::SignOut);
++                action = true;
++            }
++        }
++    } else if view.sign_in_state.recovering() || view.sign_in_state == SignInState::RecoveryFailed {
+         ui.add_space(t.space_16);
+         let (retry, sign_out) = identity_recovery_controls(app, ui, &view, focus_on_open);
+         if retry {
+@@ -785,7 +795,11 @@ fn needs_sign_out_attention(view: &AccountView) -> bool {
+ 
+ fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_open: bool) -> (bool, bool) {
+     let t = Tokens::get();
+-    let message = if view.sign_in_state == SignInState::PendingVerification { "account.identity_pending" } else { "account.identity_recovering" };
++    let message = match view.sign_in_state {
++        SignInState::RecoveryFailed => "account.identity_recovery_failed",
++        SignInState::PendingVerification => "account.identity_pending",
++        _ => "account.identity_recovering",
++    };
+     panel_detail(ui, crate::i18n::tr_reading(message));
+     if let Some(label) = &view.account_label {
+         panel_detail(ui, label);
+@@ -1160,7 +1174,8 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus:
+         SignInState::Expired | SignInState::Failed => Some(usize::from(view.sign_in_challenge_received)),
+         SignInState::Starting | SignInState::IdentityExpired => Some(0),
+         SignInState::Idle if starts_sign_in(pending) => Some(0),
+-        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => None,
++        SignInState::Idle | SignInState::Recovering | SignInState::PendingVerification
++        | SignInState::RecoveryFailed | SignInState::StorageUnavailable => None,
+     };
+     if let Some(step) = step {
+         sign_in_steps(app, ui, step);
+@@ -1169,7 +1184,7 @@ fn sign_in_controls(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, focus:
+     let mut described = false;
+     let mut retry = false;
+     let label = match view.sign_in_state {
+-        SignInState::Recovering | SignInState::PendingVerification | SignInState::StorageUnavailable => return false,
++        SignInState::Recovering | SignInState::PendingVerification | SignInState::RecoveryFailed | SignInState::StorageUnavailable => return false,
+         SignInState::IdentityExpired => {
+             panel_detail(ui, crate::i18n::tr_reading("account.identity_expired"));
+             described = true;
+diff --git a/desktop/crates/ui-egui/src/control.rs b/desktop/crates/ui-egui/src/control.rs
+index 55c20e1d..d3dd6cf8 100644
+--- a/desktop/crates/ui-egui/src/control.rs
++++ b/desktop/crates/ui-egui/src/control.rs
+@@ -510,6 +510,13 @@ impl ControlRequest {
+     }
+ }
+ 
++/// The ticket, goal and Work Items commands a signed-out chat turn may run: the reads the
++/// assistant's sign-in rule lets through (host tests).
++#[doc(hidden)]
++pub fn assistant_record_reads() -> &'static [&'static str] {
++    crate::execution_guard::RECORD_READS
++}
++
+ /// The trusted origin and typed admission of a request held back after host admission.
+ ///
+ /// Fields are private so no module can invent an origin, operation, admission or host context.
+diff --git a/desktop/crates/ui-egui/src/execution_guard.rs b/desktop/crates/ui-egui/src/execution_guard.rs
+index 1811734a..db18daae 100644
+--- a/desktop/crates/ui-egui/src/execution_guard.rs
++++ b/desktop/crates/ui-egui/src/execution_guard.rs
+@@ -174,7 +174,7 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
+ }
+ 
+ /// Ticket, goal and Work Items commands that only read: the assistant runs them signed in or not.
+-const RECORD_READS: &[&str] = &[
++pub(crate) const RECORD_READS: &[&str] = &[
+     "ticket.list",
+     "ticket.inspect",
+     "work_item.list",
+@@ -183,6 +183,9 @@ const RECORD_READS: &[&str] = &[
+     "work_item.verify_volume",
+     "work_item.init_preview",
+     "work_item.migrate_preview",
++    // From the assistant branch (f405cce), documented there as no write; not registered here yet.
++    "work_item.gate",
++    "work_item.open_decisions",
+ ];
+ 
+ /// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
+diff --git a/desktop/crates/ui-egui/src/new_project.rs b/desktop/crates/ui-egui/src/new_project.rs
+index bb1bb381..9b750bdd 100644
+--- a/desktop/crates/ui-egui/src/new_project.rs
++++ b/desktop/crates/ui-egui/src/new_project.rs
+@@ -3,9 +3,15 @@
+ //! Create makes the project folder, saves the open design into it and then shows the Work Items
+ //! baseline preview. The project functions are called directly on the owner, never through the
+ //! Engine (`project.create` and `project.attach` are window actions, not Engine commands).
++//!
++//! A refusal is explained in a short, translated sentence with the next action. The project
++//! layer's own text stays behind a collapsed, copyable **Technical details**, and the typed name
++//! and folder are kept. The explanation is chosen from the error's variant and from the folder
++//! on disk (`Project::locate`, a `.git` at or above it), never from the error's text.
+ 
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ 
++use intcad_project::project::{Project, ProjectError};
+ use serde_json::json;
+ 
+ use crate::{SolveApp, new_project_baseline, ui_kit};
+@@ -17,19 +23,51 @@ pub enum Mode {
+     Beside { design: String },
+ }
+ 
++/// Why the project functions refused, as the window explains it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Refusal {
++    /// The folder is inside the IntCAD project rooted here (`Project::locate`, the lookup the
++    /// project layer refuses with).
++    NestedProject(PathBuf),
++    /// The project folder would sit inside a Git repository rooted above it.
++    NestedRepository,
++    /// A folder with the project's name exists (Create), or unfinished `.intcad` files sit beside
++    /// the design (beside a design).
++    Exists,
++    /// Anything else: a general explanation, with the reason under Technical details.
++    Other,
++}
++
+ /// What is being typed, and the last refusal from the project functions.
+ pub struct NewProject {
+     pub name: String,
+     pub folder: String,
+     pub mode: Mode,
++    /// The project layer's own refusal text, shown only under Technical details.
+     pub error: Option<String>,
++    /// What that refusal means for the person; the window explains this one.
++    pub refusal: Option<Refusal>,
++    /// Technical details is expanded. Every new refusal starts collapsed.
++    details_open: bool,
++}
++
++impl NewProject {
++    fn new(name: String, folder: String, mode: Mode) -> Self {
++        Self { name, folder, mode, error: None, refusal: None, details_open: false }
++    }
++
++    fn refused(&mut self, error: &ProjectError, refusal: Refusal) {
++        self.error = Some(error.to_string());
++        self.refusal = Some(refusal);
++        self.details_open = false;
++    }
+ }
+ 
+ /// Open the window with the active design's name and the last chosen folder (else the home
+ /// folder).
+ pub fn open(app: &mut SolveApp) {
+     let folder = app.last_project_folder.clone().or_else(home_folder).unwrap_or_default();
+-    app.new_project = Some(NewProject { name: app.session.doc.name.clone(), folder, mode: Mode::New, error: None });
++    app.new_project = Some(NewProject::new(app.session.doc.name.clone(), folder, Mode::New));
+     app.home.open = false;
+ }
+ 
+@@ -39,7 +77,7 @@ pub fn open_beside(app: &mut SolveApp, design: &str) {
+     let path = Path::new(design);
+     let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("design").to_string();
+     let folder = path.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
+-    app.new_project = Some(NewProject { name, folder, mode: Mode::Beside { design: design.to_string() }, error: None });
++    app.new_project = Some(NewProject::new(name, folder, Mode::Beside { design: design.to_string() }));
+     app.home.open = false;
+ }
+ 
+@@ -51,6 +89,8 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
+         {
+             dialog.folder = path;
+             dialog.error = None;
++            dialog.refusal = None;
++            dialog.details_open = false;
+         }
+     });
+ }
+@@ -58,14 +98,17 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
+ /// Make the project and save the open design into it through the normal save path. A failed save
+ /// removes the folder just made, so a retry never finds half a project.
+ pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, String> {
++    create(app, name, folder).map_err(|error| error.to_string())
++}
++
++fn create(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, ProjectError> {
+     // The project layer writes the files, the desktop save command writes the open design, and
+     // a failed save removes the folder it made. Both this window and `project.create` share the
+     // same helper so their cleanup cannot drift apart.
+     let made = intcad_project::project::create_saved(Path::new(folder), name, name, |design| {
+         app.run("file.save_as", json!({ "path": design.to_string_lossy(), "overwrite": true }))
+             .map(|_| ())
+-    })
+-    .map_err(|error| error.to_string())?;
++    })?;
+     let root = made.project.root().to_string_lossy().into_owned();
+     crate::tickets::project_changed(app);
+     Ok(root)
+@@ -73,12 +116,77 @@ pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<St
+ 
+ /// Add `.intcad/` beside a saved design. The design itself is neither moved nor rewritten.
+ pub fn attach_project(app: &mut SolveApp, design: &str) -> Result<String, String> {
+-    let made = intcad_project::project::attach(Path::new(design)).map_err(|error| error.to_string())?;
++    attach(app, design).map_err(|error| error.to_string())
++}
++
++fn attach(app: &mut SolveApp, design: &str) -> Result<String, ProjectError> {
++    let made = intcad_project::project::attach(Path::new(design))?;
+     let root = made.project.root().to_string_lossy().into_owned();
+     crate::tickets::project_changed(app);
+     Ok(root)
+ }
+ 
++/// Whether `folder` or a folder above it holds `.git`: a repository, or a linked worktree's
++/// `.git` file.
++fn repository_at_or_above(folder: &Path) -> bool {
++    folder.ancestors().any(|at| std::fs::symlink_metadata(at.join(".git")).is_ok())
++}
++
++/// Explain a Create refusal from the error's variant and the chosen folder on disk.
++///
++/// `create` refuses a bad name, an unusable folder spelling, a folder inside a project and a
++/// folder inside a repository all as `Invalid` for the project, and checks the name first. The
++/// folder is therefore read here: a folder inside a project or a repository is refused even once
++/// the name is fixed, so explaining it is never wrong. Anything else is `Other`.
++fn classify_create(parent: &Path, error: &ProjectError) -> Refusal {
++    match error {
++        ProjectError::TargetExists { .. } => Refusal::Exists,
++        ProjectError::Invalid { file, .. } if file == "project" => {
++            if let Some(project) = Project::locate(parent) {
++                Refusal::NestedProject(project)
++            } else if repository_at_or_above(parent) {
++                Refusal::NestedRepository
++            } else {
++                Refusal::Other
++            }
++        }
++        _ => Refusal::Other,
++    }
++}
++
++/// Explain a refusal to add a project beside `design` from the error's variant and the design's
++/// folder on disk. A repository rooted at that folder is allowed; one above it is not.
++fn classify_attach(design: &Path, error: &ProjectError) -> Refusal {
++    let Some(folder) = design.parent() else { return Refusal::Other };
++    match error {
++        ProjectError::AlreadyInProject { .. } => Project::locate(folder).map_or(Refusal::Other, Refusal::NestedProject),
++        ProjectError::TargetExists { .. } => Refusal::Exists,
++        ProjectError::Invalid { file, .. }
++            if file == "project"
++                && std::fs::symlink_metadata(folder.join(".git")).is_err()
++                && folder.parent().is_some_and(repository_at_or_above) =>
++        {
++            Refusal::NestedRepository
++        }
++        _ => Refusal::Other,
++    }
++}
++
++/// The short explanation and next action for a refusal.
++fn explanation(refusal: &Refusal, beside: bool) -> String {
++    let project = |id: &str, root: &Path| crate::i18n::format(id, &[("project", &root.display().to_string())]);
++    match (refusal, beside) {
++        (Refusal::NestedProject(root), false) => project("ui.work_items_new_project_nested_project", root),
++        (Refusal::NestedProject(root), true) => project("ui.work_items_new_project_nested_project_beside", root),
++        (Refusal::NestedRepository, false) => crate::i18n::tr("ui.work_items_new_project_nested_repository").to_owned(),
++        (Refusal::NestedRepository, true) => crate::i18n::tr("ui.work_items_new_project_nested_repository_beside").to_owned(),
++        (Refusal::Exists, false) => crate::i18n::tr("ui.work_items_new_project_exists").to_owned(),
++        (Refusal::Exists, true) => crate::i18n::tr("ui.work_items_new_project_exists_beside").to_owned(),
++        (Refusal::Other, false) => crate::i18n::tr("ui.work_items_new_project_failed").to_owned(),
++        (Refusal::Other, true) => crate::i18n::tr("ui.work_items_new_project_failed_beside").to_owned(),
++    }
++}
++
+ /// Draw the window when it is open. Called once per frame.
+ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     let Some(mut dialog) = app.new_project.take() else { return };
+@@ -106,7 +214,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+                 ui_kit::text(ui, &hint, ui_kit::Text::Note("beside"));
+             }
+             if let Some(error) = &dialog.error {
+-                ui_kit::text(ui, error, ui_kit::Text::Report("error", true));
++                let refusal = dialog.refusal.clone().unwrap_or(Refusal::Other);
++                ui_kit::text(ui, &explanation(&refusal, beside), ui_kit::Text::Report("error", true));
++                new_project_baseline::technical_details(ui, "new_project", &mut dialog.details_open, error);
+             }
+         });
+     if closed || action == ui_kit::Action::Cancel {
+@@ -115,8 +225,14 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+     if action == ui_kit::Action::Ok {
+         let folder = dialog.folder.trim().to_string();
+         let result = match &dialog.mode {
+-            Mode::New => create_project(app, dialog.name.trim(), &folder),
+-            Mode::Beside { design } => attach_project(app, design),
++            Mode::New => create(app, dialog.name.trim(), &folder).map_err(|error| {
++                let refusal = classify_create(Path::new(&folder), &error);
++                (error, refusal)
++            }),
++            Mode::Beside { design } => attach(app, design).map_err(|error| {
++                let refusal = classify_attach(Path::new(design), &error);
++                (error, refusal)
++            }),
+         };
+         match result {
+             Ok(root) => {
+@@ -126,7 +242,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+                 new_project_baseline::open(app, Path::new(&root));
+                 return;
+             }
+-            Err(error) => dialog.error = Some(error),
++            // The name and folder stay as typed; only the refusal is recorded.
++            Err((error, refusal)) => dialog.refused(&error, refusal),
+         }
+     }
+     app.new_project = Some(dialog);
+diff --git a/desktop/crates/ui-egui/src/new_project_baseline.rs b/desktop/crates/ui-egui/src/new_project_baseline.rs
+index 6c686052..12a563bb 100644
+--- a/desktop/crates/ui-egui/src/new_project_baseline.rs
++++ b/desktop/crates/ui-egui/src/new_project_baseline.rs
+@@ -85,8 +85,6 @@ pub struct Baseline {
+     pub applied: Option<Applied>,
+     /// Why a confirmed baseline was not written; the preview stays for another try.
+     pub confirm_error: Option<String>,
+-    /// A confirm just failed: scroll its error into view once the body is laid out.
+-    pub scroll_to_confirm_error: bool,
+     /// This form was opened as "Set Git name and email" and may never create a repository or
+     /// commit project files, even when the preview finds pending files.
+     pub identity_mode: bool,
+@@ -97,6 +95,9 @@ pub struct Baseline {
+     pub outdated_git: Option<Version>,
+     /// Technical details is expanded. Every new failure starts collapsed.
+     details_open: bool,
++    /// Show the body from its first line on the next drawn frame: set for a new step, a fresh
++    /// result and a fresh failure, whose explanation sits right under the intro.
++    scroll_to_top: bool,
+ }
+ 
+ impl Baseline {
+@@ -112,11 +113,11 @@ impl Baseline {
+             email: String::new(),
+             applied: None,
+             confirm_error: None,
+-            scroll_to_confirm_error: false,
+             identity_mode: false,
+             readback: Readback::NotNeeded,
+             outdated_git: None,
+             details_open: false,
++            scroll_to_top: true,
+         };
+         baseline.reload();
+         baseline
+@@ -276,6 +277,7 @@ impl Baseline {
+             self.needs_identity = false;
+             self.confirm_error = None;
+             self.readback = Readback::NotNeeded;
++            self.scroll_to_top = true;
+             let applied = Applied {
+                 branch: String::new(),
+                 commit: String::new(),
+@@ -313,6 +315,7 @@ impl Baseline {
+         self.needs_identity = false;
+         self.confirm_error = None;
+         self.readback = Readback::NotNeeded;
++        self.scroll_to_top = true;
+         let applied = Applied { branch, commit, identity_saved: false };
+         self.applied = Some(applied.clone());
+         Ok(applied)
+@@ -353,11 +356,19 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+         (crate::i18n::tr("ui.work_items_baseline_confirm"), crate::i18n::tr("ui.work_items_baseline_later"))
+     };
+     let mut request = None;
++    // A new step, a fresh result or a fresh failure opens at its first line: the body keeps its
++    // scroll offset under this window's ID, so it would otherwise open where an earlier step was
++    // scrolled to. The request survives a pass egui discards.
++    let to_top = baseline.scroll_to_top;
+     let (closed, action) = ui_kit::Window::new(egui::Id::new("sc_new_project_baseline"), "new", title)
+         .cards(2.0)
+         .actions(ok, cancel, None)
+         .fields()
++        .body_to_top(to_top)
+         .show(ctx, baseline.ready(), |ui| request = draw(&mut baseline, ui));
++    if to_top && !ctx.will_discard() {
++        baseline.scroll_to_top = false;
++    }
+     if closed || action == ui_kit::Action::Cancel {
+         return;
+     }
+@@ -368,6 +379,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+         // baseline, so the panel keeps an open comparison or review.
+         let refresh = baseline.readback == Readback::Required && !baseline.identity_mode && !baseline.identity_only();
+         baseline.reload();
++        baseline.scroll_to_top = true;
+         if refresh {
+             let reason = if baseline.finished_after_readback() { None } else { baseline.confirm_error.clone() };
+             crate::tickets::work_items_setup_changed(app, reason);
+@@ -391,7 +403,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
+             }
+             Err(error) => {
+                 baseline.confirm_error = Some(error.clone());
+-                baseline.scroll_to_confirm_error = true;
++                baseline.scroll_to_top = true;
+                 baseline.details_open = false;
+                 // An identity-only failure wrote nothing into the repository or its baseline,
+                 // so the panel state stays as it was. Any other attempt may have made a
+@@ -436,21 +448,22 @@ fn git_guidance(ui: &mut egui::Ui, outdated: Option<Version>) {
+ }
+ 
+ /// The raw diagnostics, collapsed until the person opens them, with a Copy action for the exact
+-/// text.
+-fn technical_details(ui: &mut egui::Ui, open: &mut bool, raw: &str) {
++/// text. Shared by the New Project window and this step; `key` names the scenario targets
++/// (`dialog:<key>:details`, `…:details_text`, `…:copy_details`).
++pub(crate) fn technical_details(ui: &mut egui::Ui, key: &str, open: &mut bool, raw: &str) {
+     let label = crate::i18n::tr("ui.work_items_baseline_details");
+     let toggle = ui_kit::disclosure_label_button(ui, label, *open);
+-    crate::scenario::publish_target("dialog:baseline:details", toggle.rect);
++    crate::scenario::publish_target(&format!("dialog:{key}:details"), toggle.rect);
+     if toggle.clicked() {
+         *open = !*open;
+     }
+     if !*open {
+         return;
+     }
+-    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote("baseline_details_text"));
+-    crate::scenario::publish_rect("dialog:baseline:details_text", text.rect);
++    let text = ui_kit::text(ui, raw, ui_kit::Text::MonoNote(&format!("{key}_details_text")));
++    crate::scenario::publish_rect(&format!("dialog:{key}:details_text"), text.rect);
+     let copy = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_copy_details"), ui_kit::Button::Small);
+-    crate::scenario::publish_target("dialog:baseline:copy_details", copy.rect);
++    crate::scenario::publish_target(&format!("dialog:{key}:copy_details"), copy.rect);
+     if copy.clicked() {
+         ui.ctx().copy_text(raw.to_owned());
+     }
+@@ -460,6 +473,10 @@ fn technical_details(ui: &mut egui::Ui, open: &mut bool, raw: &str) {
+ /// fields when Git has none. A failure shows its explanation and next action first.
+ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+     let mut request = None;
++    if let Some(applied) = baseline.applied.clone() {
++        draw_applied(baseline, &applied, ui);
++        return request;
++    }
+     let intro = if baseline.identity_mode {
+         crate::i18n::tr("ui.work_items_baseline_identity_intro")
+     } else {
+@@ -491,7 +508,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+     if baseline.confirm_error.is_some() {
+         // The failure stays at the top of the scrolling body: at a 1024x720 window the bottom
+         // of a long baseline list is out of view, and a person who pressed Confirm must see why
+-        // nothing happened. A fresh failure scrolls this first line into view.
++        // nothing happened. A fresh failure opens the body at its first line (`scroll_to_top`).
+         let finished = if baseline.identity_mode {
+             "ui.work_items_baseline_identity_finished"
+         } else {
+@@ -503,11 +520,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+             Readback::Done => (crate::i18n::tr("ui.work_items_baseline_confirm_read_back"), false),
+             Readback::NotNeeded => (crate::i18n::tr("ui.work_items_baseline_confirm_refused"), true),
+         };
+-        let response = ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
+-        if baseline.scroll_to_confirm_error {
+-            response.scroll_to_me(Some(egui::Align::TOP));
+-            baseline.scroll_to_confirm_error = false;
+-        }
++        ui_kit::text(ui, explanation, ui_kit::Text::Report("baseline_confirm_error", alert));
+         if baseline.readback == Readback::Required && !git_unusable {
+             let read = ui_kit::button(ui, crate::i18n::tr("ui.work_items_baseline_readback"), ui_kit::Button::Normal);
+             crate::scenario::publish_target("dialog:baseline:readback", read.rect);
+@@ -518,7 +531,7 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+     }
+     let raw: Vec<&str> = [baseline.error.as_deref(), baseline.confirm_error.as_deref()].into_iter().flatten().collect();
+     if !raw.is_empty() {
+-        technical_details(ui, &mut baseline.details_open, &raw.join("\n"));
++        technical_details(ui, "baseline", &mut baseline.details_open, &raw.join("\n"));
+     }
+     // The preview names the folder only when it can be read; a failure still says which folder
+     // the step keeps.
+@@ -605,22 +618,36 @@ fn draw(baseline: &mut Baseline, ui: &mut egui::Ui) -> Option<Request> {
+             }
+         }
+     }
+-    if let Some(applied) = &baseline.applied {
+-        if applied.identity_saved {
+-            ui_kit::text(
+-                ui,
+-                crate::i18n::tr("ui.work_items_baseline_identity_applied"),
+-                ui_kit::Text::Report("baseline_identity_applied", false),
+-            );
++    request
++}
++
++/// The result of a confirmation, shown instead of the preview: the plan was written in the future
++/// tense and is done now. Ready, the repository, the branch and the commit come first, so a
++/// 1024x720 window shows them without scrolling.
++fn draw_applied(baseline: &Baseline, applied: &Applied, ui: &mut egui::Ui) {
++    if applied.identity_saved {
++        ui_kit::text(
++            ui,
++            crate::i18n::tr("ui.work_items_baseline_identity_applied"),
++            ui_kit::Text::Report("baseline_identity_applied", false),
++        );
++        return;
++    }
++    ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
++    if let Some(plan) = &baseline.plan {
++        let repository = if plan.create_repository {
++            crate::i18n::format("ui.work_items_baseline_repository_created", &[("root", &plan.root.display().to_string())])
+         } else {
+-            ui_kit::text(ui, crate::i18n::tr("ui.work_items_baseline_applied"), ui_kit::Text::Report("baseline_applied", false));
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
+-                ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
+-            });
+-            ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
+-                ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
+-            });
+-        }
++            crate::i18n::tr("ui.work_items_baseline_repository_existing").to_string()
++        };
++        ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_repository"), |ui| {
++            ui_kit::text(ui, &repository, ui_kit::Text::Note("baseline_repository"));
++        });
+     }
+-    request
++    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_branch"), |ui| {
++        ui_kit::text(ui, &applied.branch, ui_kit::Text::MonoNote("baseline_branch"));
++    });
++    ui_kit::row(ui, crate::i18n::tr("ui.work_items_baseline_commit"), |ui| {
++        ui_kit::text(ui, &applied.commit, ui_kit::Text::MonoNote("baseline_commit_id"));
++    });
+ }
+diff --git a/desktop/crates/ui-egui/src/ui_kit/panel.rs b/desktop/crates/ui-egui/src/ui_kit/panel.rs
+index 5873059b..80abc0a4 100644
+--- a/desktop/crates/ui-egui/src/ui_kit/panel.rs
++++ b/desktop/crates/ui-egui/src/ui_kit/panel.rs
+@@ -959,6 +959,7 @@ pub struct Window<'a> {
+     page_chrome: bool,
+     left_slot: bool,
+     page_header_in_titlebar: bool,
++    body_to_top: bool,
+ }
+ 
+ impl<'a> Window<'a> {
+@@ -985,9 +986,18 @@ impl<'a> Window<'a> {
+             page_chrome: false,
+             left_slot: false,
+             page_header_in_titlebar: false,
++            body_to_top: false,
+         }
+     }
+ 
++    /// Show the scrolling body from its first line this frame. The body keeps its scroll offset
++    /// under the window's ID, so a new step drawn in the same window would otherwise open where
++    /// the last one was scrolled to.
++    pub(crate) fn body_to_top(mut self, yes: bool) -> Self {
++        self.body_to_top = yes;
++        self
++    }
++
+     /// Pin the card at `align` of the screen, `offset` away (it then no longer moves).
+     pub(crate) fn anchor(mut self, align: egui::Align2, offset: egui::Vec2) -> Self {
+         self.anchor = Some((align, offset));
+@@ -1107,12 +1117,13 @@ impl<'a> Window<'a> {
+                     // Offer the body all the room the screen leaves, not just the height the card
+                     // had last frame: a card first laid out on a tiny page (a browser canvas not
+                     // sized yet) would otherwise keep a body of no height, its buttons hidden (#9472).
+-                    egui::ScrollArea::vertical()
++                    let area = egui::ScrollArea::vertical()
+                         .id_salt("window_body")
+                         .max_height(height)
+                         .min_scrolled_height(height)
+-                        .auto_shrink([false, true])
+-                        .show(ui, body);
++                        .auto_shrink([false, true]);
++                    let area = if self.body_to_top { area.vertical_scroll_offset(0.0) } else { area };
++                    area.show(ui, body);
+                 } else {
+                     body(ui);
+                 }
+diff --git a/desktop/crates/ui-egui/tests/account_entry.rs b/desktop/crates/ui-egui/tests/account_entry.rs
+index 44da8236..1d7e5cf2 100644
+--- a/desktop/crates/ui-egui/tests/account_entry.rs
++++ b/desktop/crates/ui-egui/tests/account_entry.rs
+@@ -46,6 +46,7 @@ impl AccountPort for ScriptPort {
+     }
+ 
+     fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
++        self.record("refresh_status");
+         match self.refresh_refusal {
+             Some(code) => Err(Refusal::new(code, "scripted status refusal")),
+             None => Ok(self.view()),
+@@ -1692,6 +1693,47 @@ fn hebrew_waiting_rows_mirror() {
+     }
+ }
+ 
++#[test]
++fn recovery_failed_keeps_an_attention_entry_and_offers_only_retry_and_sign_out() {
++    for width in [700.0, 800.0, 1100.0, 1600.0] {
++        let view = AccountView { sign_in_state: SignInState::RecoveryFailed, ..AccountView::unavailable() };
++        let (mut h, _, calls) = harness(view, width);
++        tick(&mut h, 3);
++        assert!(h.widget("Account: Needs attention").is_some(), "{width}: no attention entry");
++        let entry = scenario::rect_of("titlebar:account").unwrap();
++        assert!(entry.right() <= width - titlebar::WIDTH);
++        open_panel(&mut h);
++        assert!(painted(&h, "We couldn’t confirm your saved sign-in."));
++        assert_eq!(scenario::handles("account:").len(), 2);
++        assert!(scenario::handle_at("account:identity_retry").is_some());
++        assert!(scenario::handle_at("account:sign_out").is_some());
++        let (handle, action) = if width < 1000.0 { ("account:identity_retry", "refresh_status") } else { ("account:sign_out", "sign_out") };
++        click(&mut h, handle);
++        tick(&mut h, 2);
++        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", action]);
++    }
++}
++
++#[test]
++fn version_denial_keeps_upgrade_and_sign_out_instead_of_retry() {
++    for state in [SignInState::RecoveryFailed, SignInState::Idle] {
++        let view = AccountView {
++            account_label: (state == SignInState::Idle).then(|| "acct_saved".to_owned()),
++            sign_in_state: state,
++            tool_blocked: Some(RefusalCode::VersionUnsupported),
++            ..AccountView::unavailable()
++        };
++        let (mut h, _, calls) = harness(view, 700.0);
++        open_panel(&mut h);
++        assert!(scenario::handle_at("account:upgrade").is_some());
++        assert!(scenario::handle_at("account:identity_retry").is_none());
++        assert!(scenario::handle_at("account:sign_out").is_some());
++        click(&mut h, "account:sign_out");
++        tick(&mut h, 2);
++        assert_eq!(calls.lock().unwrap().as_slice(), ["panel_opened", "sign_out"]);
++    }
++}
++
+ #[test]
+ fn recovering_controls_keep_a_group_gap() {
+     let mut view = AccountView::signed_out();
+diff --git a/desktop/crates/ui-egui/tests/locale_ids.rs b/desktop/crates/ui-egui/tests/locale_ids.rs
+index 1912dfaa..a52ad271 100644
+--- a/desktop/crates/ui-egui/tests/locale_ids.rs
++++ b/desktop/crates/ui-egui/tests/locale_ids.rs
+@@ -289,6 +289,7 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
+         "account.title",
+         "account.sign_in",
+         "account.sign_in_compare",
++        "account.identity_recovery_failed",
+         "account.sign_in_enter",
+         "account.use_another_device",
+         "account.page_address",

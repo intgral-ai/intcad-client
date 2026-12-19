@@ -1,0 +1,893 @@
+ desktop/crates/project/src/work_items/deliver.rs   | 177 +++++++++++++++++-
+ desktop/crates/project/src/work_items/git.rs       | 141 ++++++++++++++-
+ desktop/crates/project/src/work_items/panel.rs     | 152 +++++++++++++++-
+ .../crates/project/tests/work_items_commands.rs    | 197 +++++++++++++++++++++
+ 4 files changed, 656 insertions(+), 11 deletions(-)
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index bbd4ac0..1ed22b5 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -316,6 +316,86 @@ pub fn history(root: &Path, item: &str, target_ref: &str, tip: &str) -> Result<H
+     history_at(&git, item, target_ref, &tip)
+ }
+ 
++pub(super) enum PanelHistoryResult {
++    Verified(History),
++    Stale,
++    Incomplete,
++    Limited,
++}
++
++/// The panel accepts an exact direct ref and full object ID from its snapshot;
++/// unlike CLI history this never resolves a revision expression or follows a ref.
++pub(super) fn panel_history(git: &Git, item: &str, target: &str, tip: &str) -> PanelHistoryResult {
++    at_history_pin(git, target, tip, |git| history_at(git, item, target, tip))
++}
++
++fn at_history_pin(
++    git: &Git, target: &str, tip: &str, scan: impl FnOnce(&Git) -> Result<History, DeliveryError>,
++) -> PanelHistoryResult {
++    use PanelHistoryResult::*;
++    fn read_error(error: DeliveryError) -> PanelHistoryResult {
++        if matches!(error, DeliveryError::Git(GitError::ReadLimited)) { Limited } else { Incomplete }
++    }
++    let matches = |git: &Git| -> Result<bool, GitError> {
++        Ok(git.direct_history_branches(target)?.iter().any(|(name, object)| name == target && object == tip))
++    };
++    let read = git.bounded_history(false);
++    match matches(&read) {
++        Ok(false) => return Stale,
++        Err(error) => return read_error(error.into()),
++        Ok(true) => {}
++    }
++    let result = prepare_history_scan(&read, tip).and_then(|()| scan(&read));
++    match matches(&git.bounded_history(true)) {
++        Ok(false) => Stale,
++        Err(error) => read_error(error.into()),
++        Ok(true) => match result {
++            Ok(history) => Verified(history),
++            Err(error) => read_error(error),
++        },
++    }
++}
++
++fn prepare_history_scan(git: &Git, tip: &str) -> Result<(), DeliveryError> {
++    let incomplete = || DeliveryError::Invalid("delivery history requires complete local Git objects".into());
++    if git.is_partial_clone()? || git.text(&["rev-parse", "--is-shallow-repository"])? != "false" {
++        return Err(incomplete());
++    }
++    // Detect promisor packs even if a remote's promisor config was removed.
++    let packs = git.root().join(git.text(&["rev-parse", "--git-path", "objects/pack"])?);
++    match std::fs::read_dir(packs) {
++        Ok(entries) => {
++            for (index, entry) in entries.enumerate() {
++                if index == 4096 {
++                    return Err(GitError::ReadLimited.into());
++                }
++                let entry = entry.map_err(|_| incomplete())?;
++                if Path::new(&entry.file_name()).extension().is_some_and(|ext| ext == "promisor") {
++                    return Err(incomplete());
++                }
++            }
++        }
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++        Err(_) => return Err(incomplete()),
++    }
++    if git.text(&["cat-file", "-t", tip])? != "commit" {
++        return Err(incomplete());
++    }
++    // Probe the unfiltered walk first; limiting only path-matching commits is
++    // not a bound when a long history has little or no Work Items activity.
++    let count = git.text(&["rev-list", "--first-parent", "--max-count=2049", "--count", tip])?;
++    if count.parse::<usize>().map_err(|_| incomplete())? > 2048 {
++        return Err(GitError::ReadLimited.into());
++    }
++    Ok(())
++}
++
++fn history_tree_entry(entry: &str) -> Option<(&str, &str)> {
++    let (meta, path) = entry.split_once('\t')?;
++    let (mode_kind, oid) = meta.rsplit_once(' ')?;
++    matches!(mode_kind, "100644 blob" | "100755 blob").then_some((oid, path))
++}
++
+ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<History, DeliveryError> {
+     let dir = format::Item::event_dir(item);
+     let commits = git.text(&["log", "--first-parent", "--full-history", "--reverse", "--format=%H", tip, "--", &dir])?;
+@@ -323,12 +403,27 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+     let mut seen = BTreeSet::new();
+     for commit in commits.lines().filter(|commit| !commit.is_empty()) {
+         let parents = git.parents(commit)?;
+-        let paths = git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?;
+-        for path in paths.split_terminator('\0') {
++        let paths = if git.has_history_budget() {
++            git.text(&["ls-tree", "-r", "-z", commit, "--", &dir])?
++        } else {
++            git.text(&["ls-tree", "-r", "-z", "--name-only", commit, "--", &dir])?
++        };
++        for entry in paths.split_terminator('\0') {
++            let (blob, path) = if git.has_history_budget() {
++                let Some((blob, path)) = history_tree_entry(entry) else { continue };
++                (Some(blob), path)
++            } else {
++                (None, entry)
++            };
+             if seen.contains(path) || format::event_id(path, item).is_none() {
+                 continue;
+             }
+-            let Some(bytes) = git.blob(commit, path)? else { continue };
++            let bytes = if let Some(blob) = blob {
++                git.history_blob(blob)?
++            } else {
++                let Some(bytes) = git.blob(commit, path)? else { continue };
++                bytes
++            };
+             let Ok(event) = format::parse_event(&bytes) else { continue };
+             if event.kind != "delivery"
+                 || event.extra.get("item").and_then(Value::as_str) != Some(item)
+@@ -338,11 +433,20 @@ fn history_at(git: &Git, item: &str, target_ref: &str, tip: &str) -> Result<Hist
+                 continue;
+             }
+             seen.insert(path.to_string());
++            let present = if let Some(blob) = blob {
++                // Object IDs prove unchanged bytes without loading a newer payload
++                // or interpreting an unreadable tree as a missing receipt.
++                let entries = git.text(&["ls-tree", "-z", tip, "--", path])?;
++                entries.split_terminator('\0').filter_map(history_tree_entry)
++                    .any(|(object, entry)| entry == path && object == blob)
++            } else {
++                git.blob(tip, path)?.as_deref() == Some(bytes.as_slice())
++            };
+             receipts.push(Receipt {
+                 event,
+                 path: path.to_string(),
+                 commit: commit.to_string(),
+-                present: git.blob(tip, path)?.as_deref() == Some(bytes.as_slice()),
++                present,
+                 undone: false,
+             });
+         }
+@@ -418,6 +522,9 @@ fn has_inverse_delta(git: &Git, undo: &str, change: &str) -> Result<bool, Delive
+             return Ok(false);
+         }
+         let load = |object| -> Result<Vec<u8>, DeliveryError> {
++            if git.has_history_budget() {
++                return Ok(git.history_blob(object)?);
++            }
+             let output = git.output(&["cat-file", "blob", object])?;
+             if !output.status.success() {
+                 return Err(DeliveryError::Invalid("could not load an undo verification blob".into()));
+@@ -462,7 +569,20 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
+             let _ = std::fs::remove_dir(&self.0);
+         }
+     }
+-    let dir = std::env::temp_dir().join(format!("intcad-undo-{}", format::new_id()));
++    let temp = if git.has_history_budget() {
++        // Text replay needs scratch files, but never inside the user's project,
++        // its Git metadata, or a linked worktree's common Git directory.
++        let canonical = |path: &Path| std::fs::canonicalize(path).map_err(|error| DeliveryError::Io(error.to_string()));
++        let scratch = canonical(&std::env::temp_dir())?;
++        let common = canonical(&git.root().join(git.text(&["rev-parse", "--git-common-dir"])?))?;
++        if scratch.starts_with(git.root()) || scratch.starts_with(git.git_dir()) || scratch.starts_with(common) {
++            return Err(DeliveryError::Invalid("undo verification requires a temporary directory outside the checkout".into()));
++        }
++        scratch
++    } else {
++        std::env::temp_dir()
++    };
++    let dir = temp.join(format!("intcad-undo-{}", format::new_id()));
+     let mut builder = std::fs::DirBuilder::new();
+     #[cfg(unix)]
+     {
+@@ -478,6 +598,9 @@ fn matches_text_revert(git: &Git, blobs: [&[u8]; 3], result: &[u8]) -> Result<bo
+     let [current, base, incoming] = files.each_ref().map(|file| file.as_os_str());
+     use std::ffi::OsStr;
+     let output = git.output(&[OsStr::new("merge-file"), OsStr::new("--stdout"), OsStr::new("--"), current, base, incoming])?;
++    if git.has_history_budget() && !matches!(output.status.code(), Some(0..=127)) {
++        return Err(DeliveryError::Invalid("could not replay the recorded undo's text changes".into()));
++    }
+     Ok(output.status.success() && output.stdout == result)
+ }
+ 
+@@ -488,22 +611,40 @@ fn verify_historical_receipt(git: &Git, commit: &str, parents: &[String], path:
+     else {
+         return Ok(false);
+     };
+-    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit());
++    let valid_id = |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
++        && (!git.has_history_budget() || id.len() == commit.len());
+     if parents.first().map(String::as_str) != Some(target)
+         || !reference.starts_with("refs/heads/")
+         || !valid_id(source)
+         || !valid_id(candidate)
+-        || git.object_kind(candidate)?.as_deref() != Some("tree")
+     {
+         return Ok(false);
+     }
++    if git.has_history_budget() {
++        if git.text(&["cat-file", "-t", candidate])? != "tree" || git.text(&["cat-file", "-t", source])? != "commit" {
++            return Ok(false);
++        }
++    } else if git.object_kind(candidate)?.as_deref() != Some("tree") {
++        return Ok(false);
++    }
+     match parents {
+         [_, second] if second == source => {}
+-        [first] if git.output(&["merge-base", "--is-ancestor", source, first])?.status.success() => {}
++        [first] => {
++            let status = git.output(&["merge-base", "--is-ancestor", source, first])?.status;
++            if !status.success() {
++                if git.has_history_budget() && status.code() != Some(1) {
++                    return Err(DeliveryError::Invalid("could not verify the delivery source's ancestry".into()));
++                }
++                return Ok(false);
++            }
++        }
+         _ => return Ok(false),
+     }
+     let tree = git.commit_tree(commit)?;
+     let diff = git.output(&["diff-tree", "-r", "-z", "--no-renames", "--name-status", candidate, &tree])?;
++    if git.has_history_budget() && !diff.status.success() {
++        return Err(DeliveryError::Invalid("could not verify the delivery tree delta".into()));
++    }
+     Ok(diff.status.success() && diff.stdout == format!("A\0{path}\0").as_bytes())
+ }
+ 
+@@ -690,3 +831,23 @@ fn conflict_paths(worktree: &Path) -> Result<Vec<String>, DeliveryError> {
+         .map(str::to_string)
+         .collect())
+ }
++
++#[cfg(test)]
++mod panel_history_tests {
++    use super::*;
++
++    #[test]
++    fn panel_history_checks_the_same_direct_pin_again_after_scanning() {
++        let root = crate::work_items::test_support::scratch_repo();
++        let git = Git::open(&root).unwrap();
++        let target = "refs/heads/release";
++        let tip = git.resolve("HEAD").unwrap();
++        git.text(&["update-ref", target, &tip]).unwrap();
++        let result = at_history_pin(&git, target, &tip, |scan_git| {
++            let history = history_at(scan_git, "item", target, &tip)?;
++            git.text(&["update-ref", "-d", target, &tip]).unwrap();
++            Ok(history)
++        });
++        assert!(matches!(result, PanelHistoryResult::Stale));
++    }
++}
+diff --git a/desktop/crates/project/src/work_items/git.rs b/desktop/crates/project/src/work_items/git.rs
+index 12e884b..2c162e1 100644
+--- a/desktop/crates/project/src/work_items/git.rs
++++ b/desktop/crates/project/src/work_items/git.rs
+@@ -6,9 +6,11 @@
+ 
+ use std::ffi::{OsStr, OsString};
+ use std::fmt;
+-use std::io::{BufRead, BufReader, Write};
++use std::io::{BufRead, BufReader, Read, Write};
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Output, Stdio};
++use std::sync::{Arc, Mutex, mpsc};
++use std::time::{Duration, Instant};
+ 
+ /// A Git command that did not succeed, or Git that is not installed.
+ #[derive(Debug)]
+@@ -25,6 +27,8 @@ pub enum GitError {
+     Repository(String),
+     /// The requested path is not inside this repository.
+     OutsideRepository(String),
++    /// The panel's read-only history budget was exhausted.
++    ReadLimited,
+ }
+ 
+ impl fmt::Display for GitError {
+@@ -48,6 +52,7 @@ impl fmt::Display for GitError {
+                 }
+             }
+             Self::Repository(message) | Self::OutsideRepository(message) => write!(f, "{message}"),
++            Self::ReadLimited => write!(f, "delivery history exceeded its read limit"),
+         }
+     }
+ }
+@@ -97,8 +102,23 @@ pub struct Git {
+     version: Version,
+     index: Option<PathBuf>,
+     exact_local_objects: bool,
++    history_budget: Option<Arc<Mutex<HistoryBudget>>>,
+ }
+ 
++/// Bounds apply to verification as well as traversal, including probes of malformed events.
++/// Each scan has 5 s, 512 commands, 16 MiB total stdout, and at most 1 s / 1 MiB per
++/// command. The final ref probe has its own short deadline so a limited scan can still
++/// report a ref race. No subprocess stderr is retained on this path.
++#[derive(Debug)]
++struct HistoryBudget {
++    until: Instant,
++    commands: usize,
++    bytes: usize,
++}
++
++const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
++const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
++
+ impl Git {
+     /// Open an existing repository whose root is exactly `root`. A design inside a larger
+     /// repository is ambiguous for a project and is refused.
+@@ -131,6 +151,7 @@ impl Git {
+             version,
+             index: None,
+             exact_local_objects: false,
++            history_budget: None,
+         })
+     }
+ 
+@@ -204,6 +225,15 @@ impl Git {
+ 
+     /// Run a command and return its complete output without judging the status.
+     pub fn output<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
++        if let Some(budget) = &self.history_budget {
++            let mut budget = budget.lock().map_err(|_| GitError::ReadLimited)?;
++            budget.commands = budget.commands.checked_sub(1).ok_or(GitError::ReadLimited)?;
++            let cap = budget.bytes.min(HISTORY_COMMAND_BYTES);
++            let until = budget.until.min(Instant::now() + HISTORY_COMMAND_TIME);
++            let output = bounded_history_output(&self.toplevel, args, cap, until)?;
++            budget.bytes -= output.stdout.len();
++            return Ok(output);
++        }
+         run_git_with(&self.toplevel, args, None, self.index.as_deref(), self.exact_local_objects)
+     }
+ 
+@@ -222,6 +252,50 @@ impl Git {
+         self
+     }
+ 
++    pub(super) fn bounded_history(&self, final_probe: bool) -> Self {
++        let mut git = self.clone().exact_local_objects();
++        git.history_budget = Some(Arc::new(Mutex::new(HistoryBudget {
++            until: Instant::now() + if final_probe { HISTORY_COMMAND_TIME } else { Duration::from_secs(5) },
++            commands: if final_probe { 1 } else { 512 },
++            bytes: 16 * HISTORY_COMMAND_BYTES,
++        })));
++        git
++    }
++
++    pub(super) fn has_history_budget(&self) -> bool {
++        self.history_budget.is_some()
++    }
++
++    /// Only real branch names, not symbolic aliases or peeled revisions.
++    pub(super) fn direct_history_branches(&self, pattern: &str) -> Result<Vec<(String, String)>, GitError> {
++        let output = self.output(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", pattern])?;
++        if !output.status.success() {
++            return Err(git_failed("for-each-ref", &output));
++        }
++        Ok(output.stdout.split(|&byte| byte == b'\n').filter_map(|line| {
++            let line = std::str::from_utf8(line).ok()?;
++            let (reference, rest) = line.split_once('\0')?;
++            let (object, symbolic) = rest.split_once('\0')?;
++            (symbolic.is_empty() && reference.starts_with("refs/heads/")
++                && matches!(object.len(), 40 | 64)
++                && object.bytes().all(|byte| byte.is_ascii_hexdigit()))
++                .then(|| (reference.to_owned(), object.to_owned()))
++        }).collect())
++    }
++
++    pub(super) fn history_blob(&self, object: &str) -> Result<Vec<u8>, GitError> {
++        let size = self.text(&["cat-file", "-s", object])?.parse::<u64>()
++            .map_err(|_| GitError::Repository("could not read the history blob size".into()))?;
++        if size > HISTORY_COMMAND_BYTES as u64 {
++            return Err(GitError::ReadLimited);
++        }
++        let output = self.output(&["cat-file", "blob", object])?;
++        if !output.status.success() || output.stdout.len() as u64 != size {
++            return Err(git_failed("cat-file blob", &output));
++        }
++        Ok(output.stdout)
++    }
++
+     /// Older Git does not honor GIT_NO_LAZY_FETCH. Check before reading objects
+     /// on a path that promises not to fetch, even on the supported Git floor.
+     pub(super) fn is_partial_clone(&self) -> Result<bool, GitError> {
+@@ -872,6 +946,71 @@ fn run_git_with<S: AsRef<OsStr>>(
+         .map_err(|error| GitError::Repository(format!("`git` did not finish: {error}")))
+ }
+ 
++fn bounded_history_output<S: AsRef<OsStr>>(
++    directory: &Path, args: &[S], cap: usize, until: Instant,
++) -> Result<Output, GitError> {
++    let io = |error| GitError::Repository(format!("could not read local Git history: {error}"));
++    if Instant::now() >= until {
++        return Err(GitError::ReadLimited);
++    }
++    let mut command = git_command(directory, None, true);
++    command
++        // Do not invoke signature verification, transport helpers (even on old Git),
++        // or use grafts/commit graphs in place of the recorded parent objects.
++        .args(["-c", "log.showSignature=false", "-c", "core.commitGraph=false", "--literal-pathspecs"])
++        .env("GIT_ALLOW_PROTOCOL", "")
++        .env("GIT_OPTIONAL_LOCKS", "0")
++        .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
++        .env_remove("GIT_SHALLOW_FILE");
++    match args.split_first() {
++        Some((name, rest)) if name.as_ref() == "diff-tree" => {
++            command.arg(name).args(["--no-ext-diff", "--no-textconv", "--ignore-submodules=none"]).args(rest);
++        }
++        Some((name, rest)) if name.as_ref() == "log" => {
++            command.arg(name).arg("--no-notes").args(rest);
++        }
++        _ => { command.args(args); }
++    }
++    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
++        .spawn().map_err(io)?;
++    let pipe = child.stdout.take().expect("history stdout was piped");
++    let (send, receive) = mpsc::sync_channel(1);
++    let result = (|| {
++        let reader = std::thread::Builder::new().name("work-item-git-output".into()).spawn(move || {
++            let mut bytes = Vec::new();
++            let read = pipe.take(cap as u64 + 1).read_to_end(&mut bytes);
++            let _ = send.send(read.map(|_| bytes));
++        }).map_err(io)?;
++        // Dropping the handle on timeout does not wait for the reader. Killing the
++        // local Git child below closes its pipe; the reader then exits.
++        let received = receive.recv_timeout(until.saturating_duration_since(Instant::now()));
++        drop(reader);
++        let stdout = match received {
++            Ok(bytes) => bytes.map_err(io)?,
++            Err(mpsc::RecvTimeoutError::Timeout) => return Err(GitError::ReadLimited),
++            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(GitError::Repository("Git history output reader stopped".into())),
++        };
++        if stdout.len() > cap {
++            return Err(GitError::ReadLimited);
++        }
++        loop {
++            if let Some(status) = child.try_wait().map_err(io)? {
++                return Ok(Output { status, stdout, stderr: Vec::new() });
++            }
++            let remaining = until.saturating_duration_since(Instant::now());
++            if remaining.is_zero() {
++                return Err(GitError::ReadLimited);
++            }
++            std::thread::sleep(remaining.min(Duration::from_millis(1)));
++        }
++    })();
++    if result.is_err() {
++        let _ = child.kill();
++        let _ = child.wait();
++    }
++    result
++}
++
+ fn git_command(directory: &Path, index: Option<&Path>, exact_local_objects: bool) -> Command {
+     let mut command = Command::new("git");
+     command
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 2bcf4e7..0cb882b 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -6,10 +6,10 @@ use serde::Serialize;
+ 
+ use crate::project::tickets::{Host, MAX_COMMENT};
+ 
+-use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::RefUpdate};
++use super::{Discovery, Event, Item, Lock, WorkItems, action, check, format, git::{Git, RefUpdate}};
+ use super::panel_compare::{Branch, Comparison, contributions};
+ use super::panel_definition::{self, Request as DefinitionRequest};
+-use super::deliver::is_panel_destination;
++use super::deliver::{PanelHistoryResult, Receipt, is_panel_destination, panel_history};
+ pub use super::panel_definition::{CreateDefinition, DefinitionKind, DefinitionOperation, DefinitionPin, DefinitionReceipt, DefinitionResult, EditDefinition};
+ pub use super::panel_preview::{ComparisonGeometry, ComparisonPicture, ComparisonPreviewJob};
+ pub use super::panel_editor::{ThirdEditorProcess, ThirdEditorStatus};
+@@ -27,6 +27,107 @@ pub struct Snapshot {
+     comment: Option<CommentReply>,
+     comparison: Option<Comparison>,
+     comparison_error: Option<String>,
++    history: Option<HistoryView>,
++}
++
++/// The correlation tuple shared by a snapshot and its detached worker.
++/// `generation` is a string so it round-trips through JavaScript exactly.
++#[derive(Clone, PartialEq, Eq, Serialize)]
++pub struct HistoryRequest {
++    context: String,
++    generation: String,
++    item: String,
++    target: String,
++    tip: String,
++}
++
++#[derive(Serialize)]
++struct HistoryView {
++    #[serde(flatten)]
++    request: HistoryRequest,
++    #[serde(flatten)]
++    state: HistoryState,
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum HistoryState {
++    Pending,
++    Stale,
++    Limited,
++    Incomplete,
++    Empty,
++    Receipts { receipts: Vec<HistoryReceipt> },
++}
++
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct HistoryReceipt {
++    commit: String,
++    path: String,
++    actor: String,
++    actor_provenance: &'static str,
++    target: String,
++    source: String,
++    candidate: String,
++    decision: Option<String>,
++    present: bool,
++    undone: bool,
++}
++
++impl HistoryReceipt {
++    fn from_verified(receipt: Receipt) -> Option<Self> {
++        let field = |name| receipt.event.extra.get(name)?.as_str().map(str::to_owned);
++        Some(Self {
++            commit: receipt.commit, path: receipt.path, actor: receipt.event.actor,
++            actor_provenance: "reported_unverified",
++            target: field("target")?, source: field("source")?, candidate: field("candidate")?,
++            decision: field("decision"), present: receipt.present, undone: receipt.undone,
++        })
++    }
++}
++
++/// Send this job to a bounded background worker. Never run it in snapshot/render
++/// code. It owns Git and the pin, not the panel, document, session, or account.
++pub struct HistoryJob {
++    git: Git,
++    request: HistoryRequest,
++}
++
++/// Pass the result back after observing the live checkout, not the job's root.
++pub struct HistoryCompletion {
++    request: HistoryRequest,
++    state: HistoryState,
++}
++
++impl HistoryRequest {
++    /// Preserve this correlation tuple for scheduler/worker failure.
++    pub fn unavailable(self) -> HistoryCompletion {
++        HistoryCompletion { request: self, state: HistoryState::Incomplete }
++    }
++}
++
++impl HistoryJob {
++    pub fn request(&self) -> &HistoryRequest {
++        &self.request
++    }
++
++    pub fn run(self) -> HistoryCompletion {
++        let request = self.request;
++        let state = match panel_history(&self.git, &request.item, &request.target, &request.tip) {
++            PanelHistoryResult::Stale => HistoryState::Stale,
++            PanelHistoryResult::Limited => HistoryState::Limited,
++            PanelHistoryResult::Incomplete => HistoryState::Incomplete,
++            PanelHistoryResult::Verified(history) if history.receipts.is_empty() => HistoryState::Empty,
++            PanelHistoryResult::Verified(history) => {
++                match history.receipts.into_iter().map(HistoryReceipt::from_verified).collect() {
++                    Some(receipts) => HistoryState::Receipts { receipts },
++                    None => HistoryState::Incomplete,
++                }
++            }
++        };
++        HistoryCompletion { request, state }
++    }
+ }
+ 
+ #[derive(Clone, Serialize)]
+@@ -86,6 +187,7 @@ struct Detail {
+     locations: Vec<Location>,
+     contributions: Vec<Branch>,
+     delivery_targets: Vec<Branch>,
++    history_targets: Vec<Branch>,
+     error: Option<String>,
+ }
+ 
+@@ -95,6 +197,7 @@ struct Detail {
+ pub struct Panel {
+     root: Option<PathBuf>,
+     context: u64,
++    history_generation: u64,
+     snapshot: Option<Snapshot>,
+     discovered: Vec<Discovery>,
+     store: Option<WorkItems>,
+@@ -107,6 +210,46 @@ pub struct Panel {
+ const MAX_DEFINITION_REQUESTS: usize = 512;
+ 
+ impl Panel {
++    /// Admit only the exact selected item, direct ref and full tip shown in the
++    /// snapshot. This performs no Git calls and needs no account or write access.
++    pub fn begin_history(&mut self, context: &str, item: &str, target: &str, tip: &str) -> Result<HistoryJob, String> {
++        let git = self.store.as_ref().ok_or("the local project is unavailable")?.git();
++        let view = self.snapshot.as_mut().filter(|view| view.context == context).ok_or("the checkout changed")?;
++        let detail = view.detail.as_ref().filter(|detail| detail.id == item).ok_or("the selected Work Item changed")?;
++        let pin = detail.history_targets.iter().find(|branch| branch.reference == target && branch.tip == tip)
++            .ok_or("choose a listed local history branch and its displayed tip")?;
++        self.history_generation = self.history_generation.checked_add(1).ok_or("history request generations exhausted")?;
++        let request = HistoryRequest {
++            context: context.into(), generation: self.history_generation.to_string(), item: item.into(),
++            target: pin.reference.clone(), tip: pin.tip.clone(),
++        };
++        view.history = Some(HistoryView { request: request.clone(), state: HistoryState::Pending });
++        Ok(HistoryJob { git: git.clone(), request })
++    }
++
++    /// The caller observes the live checkout immediately before delivery. This
++    /// gate performs no Git I/O and discards late or already-consumed results.
++    pub fn complete_history(&mut self, completion: HistoryCompletion) -> bool {
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == completion.request.context
++            && view.detail.as_ref().is_some_and(|detail| detail.id == completion.request.item)) else {
++            return false;
++        };
++        let Some(history) = view.history.as_mut().filter(|history| history.request == completion.request
++            && matches!(history.state, HistoryState::Pending)) else {
++            return false;
++        };
++        history.state = completion.state;
++        true
++    }
++
++    /// Close just the read-only history view. No comparison or editor is changed.
++    pub fn close_history(&mut self, context: &str) -> bool {
++        let Some(view) = self.snapshot.as_mut().filter(|view| view.context == context) else {
++            return false;
++        };
++        view.history.take().is_some()
++    }
++
+     /// Create a private writable copy of one pinned stage for the native editor.
+     pub fn begin_third_edit(&mut self, host: &Host, context: &str, id: &str, path: &str, stage: u8) -> Result<PathBuf, String> {
+         let actor = comparison_account(host)?;
+@@ -423,6 +566,7 @@ impl Panel {
+             return false;
+         };
+         view.detail = Some(detail(store, item, panel_definition::available(store.git()).is_ok()));
++        view.history = None;
+         true
+     }
+ 
+@@ -481,6 +625,7 @@ impl Panel {
+             return false;
+         };
+         view.detail = None;
++        view.history = None;
+         true
+     }
+ 
+@@ -496,6 +641,7 @@ impl Panel {
+             create_base: None, definition_admission_error: None,
+             definition_receipt: self.snapshot.as_ref().and_then(|view| view.definition_receipt.clone()),
+             comparison: None, comparison_error: None,
++            history: None,
+         };
+         let keep_legacy = self.snapshot.is_none() && root.join(super::migrate::LEGACY_DIR).is_dir();
+         let store = WorkItems::open(root).and_then(|store| {
+@@ -783,6 +929,8 @@ fn detail(store: &WorkItems, discovery: &Discovery, writable: bool) -> Detail {
+     let mut view = Detail {
+         id: discovery.id.clone(), definition: None, edit_target: None, events: Vec::new(),
+         locations: locations(discovery), contributions: Vec::new(), delivery_targets: Vec::new(), error: None,
++        history_targets: store.git().direct_history_branches("refs/heads").unwrap_or_default().into_iter()
++            .map(|(reference, tip)| Branch { reference, tip }).collect(),
+     };
+     if !discovery.divergent() && discovery.errors().is_empty()
+         && let Some(found) = discovery.found.first()
+diff --git a/desktop/crates/project/tests/work_items_commands.rs b/desktop/crates/project/tests/work_items_commands.rs
+index 0b36043..07bcc6b 100644
+--- a/desktop/crates/project/tests/work_items_commands.rs
++++ b/desktop/crates/project/tests/work_items_commands.rs
+@@ -1379,6 +1379,203 @@ fn a_check_report_pins_model_and_requirements_from_the_same_revision() {
+     std::fs::remove_dir_all(path).unwrap();
+ }
+ 
++#[test]
++fn panel_history_reads_a_pinned_checked_out_target_without_writing() {
++    use intcad_project::work_items::{Item, deliver::{self, Confirm}, integrate};
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let source_ref = format!("refs/heads/task/{item}");
++    let source = git.resolve(&source_ref).unwrap();
++    let parent = git.resolve(target).unwrap();
++    let candidate = integrate::Integration::start(&root, &source_ref, "main").unwrap()
++        .finish_review(Some(&item), "review\n").unwrap();
++    let delivery = deliver::deliver(&root, &Confirm {
++        item: item.clone(), source: source.clone(), target_ref: target.into(),
++        target: parent.clone(), candidate: candidate.tree.clone(), review: candidate.review,
++    }, "reported-actor", "approved").unwrap();
++    let receipt_bytes = git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap();
++    let comment = Item::event_path(&item, "later-comment");
++    std::fs::write(root.join(&comment), br#"{"v":1,"type":"comment","actor":"other","text":"later"}"#).unwrap();
++    git.text(&["add", "--", &comment]).unwrap();
++    git.text(&["commit", "-qm", "a later comment"]).unwrap();
++    git.text(&["revert", "--no-edit", "-m", "1", &delivery.commit]).unwrap();
++    let tip = git.resolve(target).unwrap();
++    git.text(&["replace", &delivery.commit, &parent]).unwrap();
++    assert!(panel.refresh(&context));
++    let index = std::fs::read(git.git_dir().join("index")).unwrap();
++    let objects = || git.text(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).unwrap();
++    let before = (git.refs(&["refs"]).unwrap(), objects(), git.text(&["worktree", "list", "--porcelain"]).unwrap());
++    assert!(panel.begin_history(&context, &item, target, "HEAD").is_err());
++    assert!(panel.begin_history(&context, &item, target, &tip[..8]).is_err());
++    assert!(panel.begin_history(&context, "wrong-item", target, &tip).is_err());
++    assert!(panel.begin_history(&context, &item, target, &delivery.commit).is_err());
++    let job = panel.begin_history(&context, &item, target, &tip).unwrap();
++    let fallback = job.request().clone();
++    let request = serde_json::to_value(&fallback).unwrap();
++    assert_eq!(request["context"], context);
++    assert_eq!(request["item"], item);
++    assert_eq!(request["target"], target);
++    assert_eq!(request["tip"], tip);
++    assert!(request["generation"].as_str().is_some());
++    let mut pending = request;
++    pending["status"] = json!("pending");
++    assert_eq!(history_state(&panel), pending);
++    assert!(panel.complete_history(job.run()));
++    assert!(!panel.complete_history(fallback.unavailable()), "a completed generation cannot be overwritten");
++    assert_eq!(history_state(&panel)["status"], "receipts");
++    let row = &history_state(&panel)["receipts"][0];
++    assert_eq!(row, &json!({
++        "commit": delivery.commit, "path": delivery.receipt, "actor": "reported-actor",
++        "actorProvenance": "reported_unverified", "target": parent, "source": source,
++        "candidate": candidate.tree, "decision": "approved", "present": false, "undone": true,
++    }));
++    assert_eq!(history_state(&panel)["tip"], tip);
++    assert_eq!(std::fs::read(git.git_dir().join("index")).unwrap(), index);
++    assert_eq!((git.refs(&["refs"]).unwrap(), objects(), git.text(&["worktree", "list", "--porcelain"]).unwrap()), before);
++    assert!(git.status().unwrap().is_empty());
++    std::fs::write(root.join(&delivery.receipt), receipt_bytes).unwrap();
++    git.text(&["add", "--", &delivery.receipt]).unwrap();
++    git.text(&["commit", "-qm", "restore only the receipt bytes"]).unwrap();
++    assert!(panel.refresh(&context));
++    let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++    assert!(panel.complete_history(job.run()));
++    let restored = &history_state(&panel)["receipts"][0];
++    assert_eq!(restored["commit"], delivery.commit);
++    assert_eq!(restored["present"], true);
++    assert_eq!(restored["undone"], true);
++}
++
++fn history_panel() -> (PathBuf, intcad_project::work_items::Git, intcad_project::work_items::panel::Panel, String) {
++    use intcad_project::work_items::{Git, panel::Panel};
++    let (root, mut session) = project();
++    let item = command::execute(&mut session, &Host { enabled: true, ..Default::default() },
++        "work_item.create", &json!({"kind":"ticket","title":"Read delivery history"}))
++        .unwrap().unwrap()["item"]["id"].as_str().unwrap().to_owned();
++    let git = Git::open(&root).unwrap();
++    let mut panel = Panel::default();
++    panel.observe(Some(&root));
++    assert!(panel.open(&panel.context(), &item));
++    (root, git, panel, item)
++}
++
++fn history_state(panel: &intcad_project::work_items::panel::Panel) -> serde_json::Value {
++    serde_json::to_value(panel.snapshot().unwrap()).unwrap()["history"].clone()
++}
++
++#[test]
++fn panel_history_refuses_moved_deleted_and_symbolic_targets() {
++    let (_root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/release";
++    let tip = git.resolve("HEAD").unwrap();
++    let moved = git.resolve(&format!("refs/heads/task/{item}")).unwrap();
++    let run = |panel: &mut intcad_project::work_items::panel::Panel, next: &[&str]| {
++        git.text(&["update-ref", target, &tip]).unwrap();
++        assert!(panel.refresh(&context));
++        let job = panel.begin_history(&context, &item, target, &tip).unwrap();
++        git.text(next).unwrap();
++        assert!(panel.complete_history(job.run()));
++        assert_eq!(history_state(panel)["status"], "stale");
++    };
++    run(&mut panel, &["update-ref", target, &moved]);
++    run(&mut panel, &["update-ref", "-d", target]);
++    run(&mut panel, &["symbolic-ref", target, "refs/heads/main"]);
++    assert!(panel.refresh(&context));
++    assert!(panel.begin_history(&context, &item, target, &tip).is_err(), "aliases are not offered as direct targets");
++}
++
++#[test]
++fn panel_history_drops_late_results_after_close_refresh_reopen_and_checkout_change() {
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let tip = git.resolve(target).unwrap();
++    let start = |panel: &mut intcad_project::work_items::panel::Panel| {
++        panel.begin_history(&context, &item, target, &tip).unwrap()
++    };
++    let job = start(&mut panel);
++    assert!(panel.close_history(&context));
++    assert!(!panel.complete_history(job.run()));
++    let job = start(&mut panel);
++    assert!(panel.close(&context));
++    assert!(panel.open(&context, &item));
++    let fresh = start(&mut panel);
++    assert!(!panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "pending");
++    assert!(panel.complete_history(fresh.run()));
++    assert_eq!(history_state(&panel)["status"], "empty");
++    let job = start(&mut panel);
++    assert!(panel.refresh(&context));
++    assert!(!panel.complete_history(job.run()));
++    assert!(history_state(&panel).is_null());
++    let job = start(&mut panel);
++    let (other, _) = project();
++    panel.observe(Some(&other));
++    panel.observe(Some(&root));
++    assert!(!panel.complete_history(job.run()));
++    assert!(history_state(&panel).is_null());
++}
++
++#[test]
++fn panel_history_distinguishes_limits_and_missing_history_from_empty() {
++    use intcad_project::work_items::Item;
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let target = "refs/heads/main";
++    let run = |panel: &mut intcad_project::work_items::panel::Panel| {
++        assert!(panel.refresh(&context));
++        let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++        assert!(panel.complete_history(job.run()));
++        history_state(panel)["status"].as_str().unwrap().to_owned()
++    };
++    assert_eq!(run(&mut panel), "empty");
++    let job = panel.begin_history(&context, &item, target, &git.resolve(target).unwrap()).unwrap();
++    git.text(&["config", "remote.origin.promisor", "true"]).unwrap();
++    assert!(panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "incomplete");
++    git.text(&["config", "--unset", "remote.origin.promisor"]).unwrap();
++    let marker = git.git_dir().join("objects/pack/pack-unavailable.promisor");
++    std::fs::write(&marker, []).unwrap();
++    assert_eq!(run(&mut panel), "incomplete");
++    std::fs::remove_file(marker).unwrap();
++    let tip = git.resolve(target).unwrap();
++    std::fs::write(git.git_dir().join("shallow"), format!("{tip}\n")).unwrap();
++    assert_eq!(run(&mut panel), "incomplete");
++    std::fs::remove_file(git.git_dir().join("shallow")).unwrap();
++    let path = Item::event_path(&item, "oversize");
++    git.text(&["config", "maintenance.auto", "false"]).unwrap();
++    git.text(&["config", "gc.auto", "0"]).unwrap();
++    std::fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
++    std::fs::write(root.join(&path), vec![b'x'; 1024 * 1024 + 1]).unwrap();
++    git.text(&["add", "--", &path]).unwrap();
++    git.text(&["commit", "-qm", "oversized event"]).unwrap();
++    assert_eq!(run(&mut panel), "limited");
++    let tip = git.resolve(target).unwrap();
++    let blob = git.resolve(&format!("{tip}:{path}")).unwrap();
++    std::fs::remove_file(git.git_dir().join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
++    assert!(!git.output(&["cat-file", "-e", &blob]).unwrap().status.success());
++    assert_eq!(run(&mut panel), "incomplete");
++}
++
++#[test]
++fn panel_history_bounds_work_even_with_many_small_malformed_events() {
++    use intcad_project::work_items::Item;
++    let (root, git, mut panel, item) = history_panel();
++    let context = panel.context();
++    let dir = root.join(Item::event_dir(&item));
++    std::fs::create_dir_all(&dir).unwrap();
++    for i in 0..600 {
++        std::fs::write(dir.join(format!("{i}.json")), b"not an event").unwrap();
++    }
++    git.text(&["add", "--", &Item::event_dir(&item)]).unwrap();
++    git.text(&["commit", "-qm", "many small malformed event files"]).unwrap();
++    assert!(panel.refresh(&context));
++    let job = panel.begin_history(&context, &item, "refs/heads/main", &git.resolve("HEAD").unwrap()).unwrap();
++    assert!(panel.complete_history(job.run()));
++    assert_eq!(history_state(&panel)["status"], "limited");
++}
++
+ #[test]
+ fn panel_delivery_requires_the_reviewed_target_and_human() {
+     use intcad_project::work_items::{Git, deliver, panel::Panel};

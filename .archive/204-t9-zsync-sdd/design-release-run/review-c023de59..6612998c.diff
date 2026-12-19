@@ -1,0 +1,2788 @@
+# Review package: c023de59..6612998c
+
+## Commits
+6612998c Wire same-run package input jobs
+085017e9 Add control-only same-run package input entrypoint
+
+## Files changed
+ .github/release-drafts/package_inputs_workflow.py  | 923 +++++++++++++++++++++
+ .../release-drafts/test_package_inputs_workflow.py | 860 +++++++++++++++++++
+ .github/scripts/test_agent_jobs_workflow.py        |  10 +-
+ .github/scripts/test_desktop_build_native.py       |   3 +-
+ .../scripts/test_package_inputs_workflow_jobs.py   | 470 +++++++++++
+ .github/workflows/desktop-build.yml                | 410 +++++++++
+ 6 files changed, 2672 insertions(+), 4 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+new file mode 100644
+index 00000000..edbebeaf
+--- /dev/null
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -0,0 +1,923 @@
++"""Control-only same-run package input jobs: inputs_linux/windows/macos.
++
++The jobs run on Jammy control runners with ``actions: read`` and
++``contents: read``. They validate the protected release context, load one
++same-run desktop lane through ``package_inputs.load_inputs`` and its agent
++through ``agent_inputs.load_agent_inputs``, export the admitted commit from
++Git objects, and assemble the T7.3 package inputs from the trusted control
++tool lock. No candidate program, script or smoke runs here; the only programs
++started are Git object reads and, for the Linux tar prediction, the measured
++Jammy ``tar`` and ``gzip``. The GitHub artifact reader (given the workflow read
++token in the step environment only) is separate from the credential-free
++packaging tool downloads.
++
++One outer artifact per lane is uploaded with ``compression-level: 0`` from the
++private ``publish`` directory. Its files are the inner members of the outer
++ZIP; the existing ZIP archives are copied byte-for-byte with their POSIX modes
++preserved:
++
++* ``linux`` (``intcad-package-inputs-linux``): ``approval-tar.zip``,
++  ``approval-deb.zip``, ``approval-rpm.zip``, ``approval-appimage.zip``,
++  ``approval-arch.zip``; one shared ``auxiliary.zip``; for tar/deb/rpm/appimage
++  the five ``evidence-<kind>-<document>.json`` files and
++  ``inventory-<kind>.json``; for arch ``evidence-arch-toolchain.json``. The
++  shared staged tree is also bound by its measured identity and the predicted
++  tarball pin for T7.4c (Flatpak) to reconstruct it independently.
++* ``msi`` (``intcad-package-inputs-msi``): ``approval-msi.zip``, the five
++  ``evidence-msi-<document>.json`` files and ``inventory-msi.json``.
++* ``dmg`` (``intcad-package-inputs-dmg``): only ``stage-manifest.json``.
++  ``stage_dmg`` is called; Apple's tools are never planned or acquired.
++
++The ``pins`` job output is compact deterministic JSON
++(``intcad-client-package-inputs-pins``) carrying the run ID, attempt, workflow
++SHA, binding digest, source/tool-lock/version/date, original artifact pins
++(admission, payload, receipt, agent tree, optional native smoke), the exact
++outer upload artifact ID and digest (distinct from every inner ZIP digest),
++the exact inner member names and hashes, and per-format approval JSON digests
++(or the DMG stage manifest digest). T8 lane consumers read this pins document,
++verify the outer artifact bytes and every inner member hash, and unwrap the
++named approval ZIP before feeding the lane's existing readers. T7.4c/d use the
++Linux ``stage.identity``, ``stage.auxiliarySha256``, ``stage.predictedTarball``
++and original artifact pins to reconstruct the identical stage and tar rather
++than receiving loose executable files.
++"""
++
++import argparse
++import json
++import os
++from pathlib import Path
++import re
++import stat
++import sys
++from types import MappingProxyType
++
++import agent_inputs
++import linux_build_payload as payload
++import linux_tarball_workflow as intake
++import make_linux_tarball as producer
++import package_assemble
++import package_assemble_fanout
++import package_assemble_native
++import package_inputs
++import package_tools
++import native_package_workflow as native_workflow
++import build_info_record
++
++
++Refused = intake.Refused
++
++CALLER_WORKFLOW_REF = (
++    f"{payload.REPOSITORY}/.github/workflows/"
++    "desktop-release.yml@refs/heads/main")
++LANES = ("linux", "msi", "dmg")
++LINUX_FORMATS = ("tar", "deb", "rpm", "appimage", "arch")
++ARTIFACT_NAMES = MappingProxyType({
++    "linux": "intcad-package-inputs-linux",
++    "msi": "intcad-package-inputs-msi",
++    "dmg": "intcad-package-inputs-dmg",
++})
++AUXILIARY_MEMBER = "auxiliary.zip"
++MANIFEST_MEMBER = "stage-manifest.json"
++EVIDENCE_LIMIT = 64 * 1024 * 1024
++MSI_APPROVAL_BYTES = 16 * 1024 * 1024
++MAX_HANDOFF_BYTES = 1024 * 1024
++MEMBER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
++DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
++STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
++PLACEHOLDER = "intcad-client-package-inputs"
++
++TOKEN_ENV = "INTCAD_PACKAGE_INPUTS_TOKEN"
++LANE_ENV = "INTCAD_PACKAGE_INPUTS_LANE"
++CONTROL_ENV = "INTCAD_PACKAGE_INPUTS_CONTROL"
++REPOSITORY_ENV = "INTCAD_PACKAGE_INPUTS_REPOSITORY"
++POLICY_ENV = "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED"
++ADMIT_SOURCE_ENV = "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT"
++UPLOAD_ID_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"
++UPLOAD_DIGEST_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"
++
++ADMISSION_ENV = MappingProxyType({
++    key: f"ADMISSION_{key.upper()}"
++    for key in package_inputs.ADMISSION_OUTPUT_NAMES
++})
++BUILD_ENV = MappingProxyType({
++    key: f"BUILD_{key.upper()}"
++    for key in package_inputs.BUILD_OUTPUT_NAMES
++})
++LINUX_ENV = MappingProxyType({
++    key: f"LINUX_{key.upper()}"
++    for key in package_inputs.LINUX_OUTPUT_NAMES
++})
++NATIVE_ENV = MappingProxyType({
++    key: f"NATIVE_{key.upper()}"
++    for key in package_inputs.NATIVE_OUTPUT_NAMES
++})
++AGENT_ENV = MappingProxyType({
++    key: f"AGENT_{key.upper()}"
++    for key in agent_inputs.AGENT_OUTPUT_NAMES
++})
++SMOKE_ENV = MappingProxyType({
++    "artifact_id": "SMOKE_ARTIFACT_ID",
++    "artifact_digest": "SMOKE_ARTIFACT_DIGEST",
++    "tree_sha256": "SMOKE_TREE_SHA256",
++    "smoke_sha256": "SMOKE_SHA256",
++})
++
++
++def approval_member(kind):
++    return f"approval-{kind}.zip"
++
++
++def evidence_member(kind, key):
++    _require(type(key) is str and MEMBER_NAME.fullmatch(key) is not None,
++             "invalid evidence member name")
++    return f"evidence-{kind}-{key}.json"
++
++
++def inventory_member(kind):
++    return f"inventory-{kind}.json"
++
++
++LINUX_EVIDENCE_KEYS = ("releasePlatform", "clientValidation",
++                       "noticeDisposition", "agentDisposition", "toolchain")
++
++
++def _require(condition, message):
++    intake._require(condition, message)
++
++
++def member_set(lane):
++    """Return the exact inner member allowlist for one lane's outer upload."""
++    _require(lane in LANES, "invalid package input lane")
++    if lane == "linux":
++        members = {AUXILIARY_MEMBER}
++        for kind in LINUX_FORMATS:
++            members.add(approval_member(kind))
++            keys = ("toolchain",) if kind == "arch" else LINUX_EVIDENCE_KEYS
++            members |= {evidence_member(kind, key) for key in keys}
++            if kind != "arch":
++                members.add(inventory_member(kind))
++        return members
++    if lane == "msi":
++        members = {approval_member("msi"), inventory_member("msi")}
++        members |= {evidence_member("msi", key)
++                    for key in LINUX_EVIDENCE_KEYS}
++        return members
++    return {MANIFEST_MEMBER}
++
++
++def _lane(environ):
++    lane = environ.get(LANE_ENV)
++    _require(lane in LANES, "invalid package input lane")
++    return lane
++
++
++def _number_env(environ, name):
++    value = environ.get(name)
++    _require(type(value) is str and DECIMAL.fullmatch(value) is not None,
++             f"invalid {name}")
++    return int(value)
++
++
++def _pattern_env(environ, name, pattern):
++    value = environ.get(name)
++    _require(type(value) is str and pattern.fullmatch(value) is not None,
++             f"invalid {name}")
++    return value
++
++
++def _trusted_context(environ):
++    """Validate the protected release caller, run workspace and policy switch."""
++    run_id = _number_env(environ, "GITHUB_RUN_ID")
++    attempt = _number_env(environ, "GITHUB_RUN_ATTEMPT")
++    workflow_sha = _pattern_env(environ, "GITHUB_WORKFLOW_SHA", re.compile(
++        intake.COMMIT))
++    _require(attempt == 1, "package inputs require the first attempt")
++    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
++             "package inputs require the protected release caller")
++    _require(environ.get("GITHUB_EVENT_NAME") in (
++        "workflow_dispatch", "workflow_call"),
++        "package inputs require a protected dispatch or call")
++    _require(environ.get("GITHUB_REPOSITORY") == payload.REPOSITORY
++             and _number_env(environ, "GITHUB_REPOSITORY_ID")
++             == payload.REPOSITORY_ID,
++             "wrong package input repository")
++    _require(environ.get("GITHUB_REF") == "refs/heads/main"
++             and environ.get("GITHUB_REF_PROTECTED") == "true",
++             "package inputs require protected main")
++    _require(_number_env(environ, "GITHUB_ACTOR_ID") == payload.ACTOR_ID,
++             "wrong package input actor")
++    _require(environ.get(POLICY_ENV) == "true",
++             "the versioned packaging policy is not enabled")
++    return {"run_id": run_id, "attempt": attempt,
++            "workflow_sha": workflow_sha}
++
++
++def _path_env(environ, name, label):
++    value = environ.get(name)
++    _require(type(value) is str and os.path.isabs(value),
++             f"{label} path must be absolute")
++    path = Path(value)
++    _require(path.exists() and path.is_dir() and not path.is_symlink(),
++             f"{label} directory is missing")
++    return path
++
++
++def _work_root(environ, lane, *, create):
++    runner_temp = _path_env(environ, "RUNNER_TEMP", "runner temporary")
++    root = runner_temp / f"intcad-package-inputs-{lane}"
++    _require(not root.is_symlink(), "package input work directory is a link")
++    if create:
++        try:
++            root.mkdir(mode=0o700)
++        except FileExistsError:
++            raise Refused("package input work directory already exists") from None
++        except OSError:
++            raise Refused("package input work directory cannot be created") from None
++        os.chmod(root, 0o700)
++    else:
++        _require(root.is_dir() and not root.is_symlink(),
++                 "package input work directory is missing")
++        info = root.lstat()
++        _require(stat.S_ISDIR(info.st_mode)
++                 and not (stat.S_IMODE(info.st_mode) & 0o077),
++                 "package input work directory is not private")
++    return root
++
++
++def _write_outputs(environ, values):
++    path = environ.get("GITHUB_OUTPUT")
++    _require(type(path) is str and os.path.isabs(path),
++             "missing step output path")
++    lines = []
++    for key, value in values.items():
++        _require(type(key) is str and re.fullmatch(r"[a-z][a-z0-9_]*", key)
++                 is not None, "invalid step output name")
++        _require(type(value) is str and "\n" not in value
++                 and "\r" not in value and "\x00" not in value,
++                 "invalid step output value")
++        lines.append(f"{key}={value}\n")
++    with open(path, "a", encoding="utf-8") as output:
++        output.writelines(lines)
++
++
++def _collect_outputs(environ, mapping, label, *, allow_empty_missing=()):
++    """Read one exact upstream output set; only cache_handoff may be absent/empty."""
++    result = {}
++    for key, name in mapping.items():
++        if key in allow_empty_missing:
++            value = environ.get(name, "")
++            _require(type(value) is str, f"invalid {label} output {key}")
++            _require(value == "",
++                     f"{label} handed over a warm compiler cache")
++            result[key] = ""
++            continue
++        _require(name in environ, f"{label} workflow output {key} is missing")
++        value = environ[name]
++        _require(type(value) is str and bool(value),
++                 f"{label} workflow output {key} is empty")
++        result[key] = value
++    return result
++
++
++def _locators(environ, lane):
++    admission = _collect_outputs(environ, ADMISSION_ENV, "release admission")
++    if lane == "linux":
++        build = _collect_outputs(
++            environ, BUILD_ENV, "Linux build",
++            allow_empty_missing=("cache_handoff",))
++        linux = _collect_outputs(environ, LINUX_ENV, "Linux payload")
++        return {"admission": admission, "build": build, "linux": linux}
++    native = _collect_outputs(
++        environ, NATIVE_ENV, f"{lane} payload",
++        allow_empty_missing=("cache_handoff",))
++    return {"admission": admission, lane: native}
++
++
++def _agent_locators(environ, lane):
++    agent = _collect_outputs(environ, AGENT_ENV, "agent tree")
++    if lane == "linux":
++        return {"agent": agent}
++    smoke = _collect_outputs(environ, SMOKE_ENV, "agent smoke")
++    return {"agent": agent, "smoke": smoke}
++
++
++def _copy_checked(source, destination, *, limit, expected=None,
++                  label="package input file"):
++    _require(isinstance(source, Path) and source.is_absolute(),
++             f"{label} source must be absolute")
++    _require(isinstance(destination, Path) and destination.is_absolute(),
++             f"{label} destination must be absolute")
++    descriptor = None
++    try:
++        with producer._regular(source) as stream:
++            before = os.fstat(stream.fileno())
++            _require(before.st_nlink == 1, f"{label} must be a single-link file")
++            _require(0 < before.st_size <= limit,
++                     f"{label} exceeds its size limit")
++            descriptor = os.open(
++                destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++            with os.fdopen(descriptor, "wb") as output:
++                descriptor = None
++                size, digest = producer._measure(stream, output, limit)
++                output.flush()
++                os.fchmod(output.fileno(), 0o644)
++            _require(size == before.st_size, f"{label} changed while copying")
++    except Refused:
++        raise
++    except (OSError, producer.Refused):
++        raise Refused(f"{label} is unavailable") from None
++    _require(expected is None or digest == expected,
++             f"{label} differs from its measured digest")
++    return size, digest
++
++
++class _Publisher:
++    """The explicit allowlist of inner members uploaded for one lane."""
++
++    def __init__(self, path):
++        package_assemble._new_directory(path)
++        os.chmod(path, 0o700)
++        self.path = path
++        self.members = {}
++
++    def add_file(self, member, source, *, limit, expected=None, label):
++        _require(type(member) is str
++                 and MEMBER_NAME.fullmatch(member) is not None,
++                 "invalid package input member name")
++        _require(member not in self.members,
++                 "duplicate package input member")
++        destination = self.path / member
++        size, digest = _copy_checked(
++            source, destination, limit=limit, expected=expected, label=label)
++        self.members[member] = digest
++        return size, digest
++
++    def finish(self):
++        _require(set(os.listdir(self.path)) == set(self.members),
++                 "package input publish directory differs from its allowlist")
++        for name in self.members:
++            path = self.path / name
++            info = path.lstat()
++            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
++                     "package input member is not a regular file")
++        return dict(sorted(self.members.items()))
++
++
++def _approval_document(archive, expected_sha256, *, limit, label):
++    raw = intake._read_zip_member(archive, "approval.json", limit)
++    _require(intake._sha(raw) == expected_sha256,
++             f"{label} approval JSON digest mismatch")
++    return intake._json(raw, f"{label} approval")
++
++
++def _agent_record(agent):
++    record = {
++        "lane": agent.lane,
++        "platform": agent.platform,
++        "target": agent.target,
++        "treeSha256": agent.tree_sha256,
++        "recordSha256": agent.record_sha256,
++    }
++    if agent.smoke_sha256 is not None:
++        record["smokeSha256"] = agent.smoke_sha256
++    return record
++
++
++def _artifact_pins(lane_input, agent):
++    pins = {
++        "admission": package_assemble._pin_dict(
++            lane_input.shared.admission_artifact, label="admission artifact"),
++        "payload": package_assemble._pin_dict(
++            lane_input.payload_artifact, label="payload artifact"),
++        "receipt": package_assemble._pin_dict(
++            lane_input.receipt, label="receipt artifact"),
++        "agentTree": package_assemble._pin_dict(
++            agent.tree_artifact, label="agent tree artifact"),
++    }
++    if agent.smoke_artifact is not None:
++        pins["agentSmoke"] = package_assemble._pin_dict(
++            agent.smoke_artifact, label="agent smoke artifact")
++    return pins
++
++
++def _format_record(publisher, kind, artifacts, *, approval_limit):
++    member = approval_member(kind)
++    if hasattr(artifacts, "kit_archive"):
++        archive, archive_expected, archive_limit = (
++            artifacts.kit_archive, artifacts.kit_archive_sha256,
++            intake.MAX_APPROVAL_ARCHIVE_BYTES)
++    else:
++        archive, archive_expected, archive_limit = (
++            artifacts.archive, artifacts.archive_sha256,
++            native_workflow.ZIP_LIMIT)
++    _, archive_digest = publisher.add_file(
++        member, archive, expected=archive_expected,
++        limit=archive_limit, label=f"{kind} approval archive")
++    approval = _approval_document(
++        publisher.path / member, artifacts.approval_sha256,
++        limit=approval_limit, label=kind)
++    record = {
++        "approvalMember": member,
++        "approvalArchiveSha256": archive_digest,
++        "approvalSha256": artifacts.approval_sha256,
++        "approvalArtifact": artifacts.approval_artifact,
++        "evidence": {},
++    }
++    for key in sorted(artifacts.evidence):
++        path = artifacts.evidence[key]
++        evidence_key = evidence_member(kind, key)
++        _, digest = publisher.add_file(
++            evidence_key, path, limit=EVIDENCE_LIMIT,
++            label=f"{kind} evidence {key}")
++        record["evidence"][key] = {"member": evidence_key, "sha256": digest}
++        if kind in ("tar", "deb", "rpm", "appimage"):
++            _require(approval.get("evidence", {}).get(key) == digest,
++                     f"{kind} evidence differs from its approval")
++    if hasattr(artifacts, "inventory"):
++        inventory_key = inventory_member(kind)
++        _, digest = publisher.add_file(
++            inventory_key, artifacts.inventory, limit=EVIDENCE_LIMIT,
++            label=f"{kind} inventory")
++        record["inventory"] = {"member": inventory_key, "sha256": digest}
++    return record
++
++
++def _assemble_linux(lane_input, agent, tools_lock, candidate, root,
++                    publisher, *, opener, image):
++    staged = package_assemble.stage(
++        lane_input, agent, root / "stage", source=candidate)
++    artifacts_by_kind = {}
++    for kind in ("tar", "deb", "rpm", "appimage"):
++        artifacts = package_assemble.assemble(
++            kind, lane_input, agent, tools_lock, root / f"asm-{kind}",
++            source=candidate, staged=staged, opener=opener, image=image)
++        _require(
++            artifacts.auxiliary_archive == staged.auxiliary_archive
++            and artifacts.auxiliary_archive_sha256
++            == staged.auxiliary_archive_sha256,
++            "Linux lane used another auxiliary archive")
++        artifacts_by_kind[kind] = artifacts
++    predicted = package_assemble_fanout.predict_tarball(
++        artifacts_by_kind["tar"], lane_input, root / "predict-tarball")
++    _require(intake._matches(intake.SHA, predicted.sha256)
++             and type(predicted.bytes) is int and predicted.bytes > 0,
++             "invalid predicted Linux tarball identity")
++    artifacts_by_kind["arch"] = package_assemble.assemble(
++        "arch", lane_input, agent, tools_lock, root / "asm-arch",
++        source=candidate, staged=staged, tarball=predicted, opener=opener,
++        image=image)
++    _, auxiliary_digest = publisher.add_file(
++        AUXILIARY_MEMBER, staged.auxiliary_archive,
++        expected=staged.auxiliary_archive_sha256,
++        limit=intake.MAX_AUXILIARY_ARCHIVE_BYTES,
++        label="Linux shared auxiliary archive")
++    formats = {}
++    for kind in LINUX_FORMATS:
++        formats[kind] = _format_record(
++            publisher, kind, artifacts_by_kind[kind], approval_limit=(
++                package_assemble_fanout.MAX_APPROVAL_BYTES
++                if kind == "arch" else intake.MAX_APPROVAL_BYTES))
++    arch_approval = _approval_document(
++        publisher.path / approval_member("arch"),
++        artifacts_by_kind["arch"].approval_sha256,
++        limit=package_assemble_fanout.MAX_APPROVAL_BYTES, label="arch")
++    _require(arch_approval.get("tarballSha256") == predicted.sha256,
++             "arch approval names another predicted tarball")
++    stage = {
++        "identity": staged.identity,
++        "auxiliaryMember": AUXILIARY_MEMBER,
++        "auxiliarySha256": auxiliary_digest,
++        "predictedTarball": {
++            "name": predicted.name, "sha256": predicted.sha256,
++            "bytes": predicted.bytes,
++        },
++    }
++    return formats, stage
++
++
++def _assemble_msi(lane_input, agent, tools_lock, candidate, root, publisher, *,
++                  opener, image):
++    artifacts = package_assemble.assemble(
++        "msi", lane_input, agent, tools_lock, root / "asm-msi",
++        source=candidate, opener=opener, image=image)
++    record = _format_record(
++        publisher, "msi", artifacts, approval_limit=MSI_APPROVAL_BYTES)
++    return {"msi": record}
++
++
++def _assemble_dmg(lane_input, agent, tools_lock, candidate, root, publisher):
++    staged = package_assemble_native.stage_dmg(
++        lane_input, agent, tools_lock, root / "dmg-stage", source=candidate)
++    dmg_root = root / "dmg-stage" / "dmg"
++    _require(not (dmg_root / "kit").exists()
++             and not (dmg_root / "tools").exists(),
++             "DMG staging acquired Apple tools")
++    size, digest = publisher.add_file(
++        MANIFEST_MEMBER, staged.manifest,
++        expected=staged.manifest_sha256,
++        limit=package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
++        label="DMG stage manifest")
++    raw = intake._read_regular(
++        publisher.path / MANIFEST_MEMBER,
++        package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
++        "DMG stage manifest")
++    document = intake._json(raw, "DMG stage manifest")
++    _require(type(document) is dict and document.get("format") == "dmg"
++             and document.get("bindingSha256")
++             == lane_input.shared.binding_sha256,
++             "DMG stage manifest is not bound to this release")
++    return {"dmg": {
++        "manifestMember": MANIFEST_MEMBER,
++        "manifestSha256": digest,
++        "manifestBytes": size,
++    }}
++
++
++def _pin_dict(value, label):
++    _require(type(value) is dict
++             and set(value) == {"name", "artifactId", "digest", "size"},
++             f"invalid {label} pin")
++    _require(type(value["name"]) is str and bool(value["name"])
++             and type(value["artifactId"]) is int and value["artifactId"] > 0
++             and intake._matches(intake.SHA, value["digest"])
++             and type(value["size"]) is int and 0 < value["size"] < 10**20,
++             f"invalid {label} pin")
++    return value
++
++
++def _validate_handoff(handoff, lane):
++    """Validate the measured handoff structure and every inner reference."""
++    _require(type(handoff) is dict, "invalid package input handoff")
++    keys = {"schemaVersion", "kind", "lane", "run", "version",
++            "bindingSha256", "source", "sourceDateEpoch", "toolLockSha256",
++            "artifactName", "artifacts", "agent", "members", "formats"}
++    if lane == "linux":
++        keys.add("stage")
++    _require(set(handoff) == keys, "invalid package input handoff fields")
++    _require(type(handoff["schemaVersion"]) is int
++             and handoff["schemaVersion"] == 1
++             and handoff["kind"] == PLACEHOLDER
++             and handoff["lane"] == lane,
++             "invalid package input handoff identity")
++    run = handoff["run"]
++    _require(type(run) is dict
++             and set(run) == {"id", "attempt", "workflowSha"}
++             and type(run["id"]) is int and run["id"] > 0
++             and type(run["attempt"]) is int and run["attempt"] == 1
++             and intake._matches(intake.COMMIT, run["workflowSha"]),
++             "invalid package input handoff run")
++    _require(type(handoff["version"]) is str
++             and STABLE.fullmatch(handoff["version"]) is not None,
++             "invalid package input handoff version")
++    _require(intake._matches(intake.SHA, handoff["bindingSha256"])
++             and intake._matches(intake.SHA, handoff["toolLockSha256"]),
++             "invalid package input handoff digest")
++    source = handoff["source"]
++    _require(type(source) is dict
++             and set(source) == {"revision", "tree", "lockSha256"}
++             and intake._matches(intake.COMMIT, source["revision"])
++             and intake._matches(intake.COMMIT, source["tree"])
++             and intake._matches(intake.SHA, source["lockSha256"]),
++             "invalid package input handoff source")
++    epoch = handoff["sourceDateEpoch"]
++    _require(type(epoch) is str and DECIMAL.fullmatch(epoch) is not None
++             and 0 < int(epoch)
++             <= build_info_record.LAST_FOUR_DIGIT_YEAR,
++             "invalid package input handoff source date")
++    _require(handoff["artifactName"] == ARTIFACT_NAMES[lane],
++             "invalid package input handoff artifact name")
++    artifacts = handoff["artifacts"]
++    _require(type(artifacts) is dict
++             and set(artifacts) in (
++                 {"admission", "payload", "receipt", "agentTree"},
++                 {"admission", "payload", "receipt", "agentTree",
++                  "agentSmoke"}),
++             "invalid package input handoff artifact pins")
++    _require((lane == "linux") == ("agentSmoke" not in artifacts),
++             "package input handoff artifact pins do not name this lane")
++    for label, pin in artifacts.items():
++        _pin_dict(pin, label)
++    agent_record = handoff["agent"]
++    agent_keys = {"lane", "platform", "target", "treeSha256",
++                  "recordSha256"} | (
++        set() if lane == "linux" else {"smokeSha256"})
++    _require(type(agent_record) is dict
++             and set(agent_record) == agent_keys
++             and agent_record["lane"] == lane
++             and (agent_record["platform"], agent_record["target"])
++             == package_assemble.LANE_PLATFORMS[lane]
++             and intake._matches(intake.SHA, agent_record["treeSha256"])
++             and intake._matches(intake.SHA, agent_record["recordSha256"])
++             and (lane == "linux"
++                  or intake._matches(intake.SHA, agent_record["smokeSha256"])),
++             "invalid package input handoff agent")
++    members = handoff["members"]
++    _require(type(members) is dict and bool(members),
++             "invalid package input handoff members")
++    for name, digest in members.items():
++        _require(type(name) is str and MEMBER_NAME.fullmatch(name) is not None
++                 and intake._matches(intake.SHA, digest),
++                 "invalid package input handoff member")
++    formats = handoff["formats"]
++    expected_kinds = (set(LINUX_FORMATS) if lane == "linux"
++                      else {lane})
++    _require(type(formats) is dict and set(formats) == expected_kinds,
++             "package input handoff formats do not name this lane")
++    referenced = set()
++    for kind, record in formats.items():
++        _require(type(record) is dict, "invalid package input format record")
++        if lane == "dmg":
++            _require(set(record) == {
++                "manifestMember", "manifestSha256", "manifestBytes"},
++                "invalid DMG manifest record")
++            _require(record["manifestMember"] == MANIFEST_MEMBER
++                     and record["manifestSha256"]
++                     == members.get(MANIFEST_MEMBER)
++                     and type(record["manifestBytes"]) is int
++                     and record["manifestBytes"] > 0,
++                     "invalid DMG manifest record")
++            referenced.add(MANIFEST_MEMBER)
++            continue
++        expected_keys = {"approvalMember", "approvalArchiveSha256",
++                         "approvalSha256", "approvalArtifact", "evidence"}
++        if kind != "arch":
++            expected_keys.add("inventory")
++        _require(set(record) == expected_keys,
++                 f"invalid {kind} package input record")
++        member = approval_member(kind)
++        expected_artifact = {
++            "tar": "intcad-client-linux-tarball-approval",
++            "deb": "intcad-linux-deb-approval",
++            "rpm": "intcad-linux-rpm-approval",
++            "appimage": "intcad-linux-appimage-approval",
++            "arch": "intcad-arch-approval",
++            "msi": "intcad-msi-approval",
++        }[kind]
++        _require(record["approvalMember"] == member
++                 and record["approvalArchiveSha256"] == members.get(member)
++                 and intake._matches(intake.SHA, record["approvalSha256"])
++                 and record["approvalArtifact"] == expected_artifact,
++                 f"invalid {kind} approval record")
++        referenced.add(member)
++        _require(type(record["evidence"]) is dict and bool(record["evidence"]),
++                 f"invalid {kind} evidence record")
++        for key, row in record["evidence"].items():
++            _require(type(row) is dict and set(row) == {"member", "sha256"}
++                     and row["member"] == evidence_member(kind, key)
++                     and row["sha256"] == members.get(row["member"]),
++                     f"invalid {kind} evidence member")
++            referenced.add(row["member"])
++        if kind != "arch":
++            row = record["inventory"]
++            _require(type(row) is dict and set(row) == {"member", "sha256"}
++                     and row["member"] == inventory_member(kind)
++                     and row["sha256"] == members.get(row["member"]),
++                     f"invalid {kind} inventory member")
++            referenced.add(row["member"])
++    if lane == "linux":
++        stage = handoff["stage"]
++        _require(type(stage) is dict
++                 and set(stage) == {"identity", "auxiliaryMember",
++                                    "auxiliarySha256", "predictedTarball"},
++                 "invalid Linux stage pin")
++        _require(intake._matches(intake.SHA, stage["identity"])
++                 and stage["auxiliaryMember"] == AUXILIARY_MEMBER
++                 and stage["auxiliarySha256"] == members.get(AUXILIARY_MEMBER),
++                 "invalid Linux auxiliary pin")
++        predicted = stage["predictedTarball"]
++        _require(type(predicted) is dict
++                 and set(predicted) == {"name", "sha256", "bytes"}
++                 and type(predicted["name"]) is str
++                 and predicted["name"] == (
++                     f"intcad-{handoff['version']}-linux-x86_64.tar.gz")
++                 and intake._matches(intake.SHA, predicted["sha256"])
++                 and type(predicted["bytes"]) is int
++                 and 0 < predicted["bytes"] < 10**20,
++                 "invalid predicted Linux tarball pin")
++        referenced.add(AUXILIARY_MEMBER)
++    _require(set(members) == referenced,
++             "package input handoff members differ from its allowlist")
++
++
++def _validate_publish(handoff, publish):
++    _require(isinstance(publish, Path) and publish.is_absolute()
++             and publish.is_dir() and not publish.is_symlink(),
++             "package input publish directory is missing")
++    entries = list(publish.iterdir())
++    _require({path.name for path in entries} == set(handoff["members"]),
++             "package input publish directory differs from its allowlist")
++    for path in entries:
++        info = path.lstat()
++        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
++                 "package input publish member is not a regular file")
++        size, digest = intake._hash_path(path)
++        _require(digest == handoff["members"][path.name],
++                 "package input publish member differs from its pin")
++    for kind, record in handoff["formats"].items():
++        if handoff["lane"] == "dmg":
++            raw = intake._read_regular(
++                publish / record["manifestMember"],
++                package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
++                "DMG stage manifest")
++            _require(len(raw) == record["manifestBytes"]
++                     and intake._sha(raw) == record["manifestSha256"],
++                     "DMG stage manifest differs from its pin")
++            continue
++        limit = (package_assemble_fanout.MAX_APPROVAL_BYTES
++                 if kind == "arch" else
++                 MSI_APPROVAL_BYTES if kind == "msi"
++                 else intake.MAX_APPROVAL_BYTES)
++        raw = intake._read_zip_member(
++            publish / record["approvalMember"], "approval.json", limit)
++        _require(intake._sha(raw) == record["approvalSha256"],
++                 f"{kind} approval JSON differs from its pin")
++
++
++def assemble_from_environment(environ=None, *, reader=None, opener=None,
++                              image=None, now=None, token=None):
++    """Assemble one lane's measured package inputs from explicit outputs."""
++    given = os.environ if environ is None else environ
++    env = dict(given)
++    token_value = env.pop(TOKEN_ENV, None)
++    if token is not None:
++        token_value = token
++    if token_value is not None and os.environ.get(TOKEN_ENV) == token_value:
++        # Do not let Git or the tar producer inherit the artifact read token.
++        os.environ.pop(TOKEN_ENV, None)
++    lane = _lane(env)
++    context = _trusted_context(env)
++    workflow_sha = context["workflow_sha"]
++    admit_source = _pattern_env(
++        env, ADMIT_SOURCE_ENV, re.compile(intake.COMMIT))
++    control = _path_env(env, CONTROL_ENV, "control checkout")
++    repository = _path_env(env, REPOSITORY_ENV, "candidate repository")
++    locators = _locators(env, lane)
++    agent_locators = _agent_locators(env, lane)
++    _require(reader is not None or (type(token_value) is str
++                                    and bool(token_value)),
++             "missing artifact read token")
++    if reader is None:
++        reader = package_inputs.GitHubReader(token_value)
++    root = _work_root(env, lane, create=True)
++    lane_input = package_inputs.load_inputs(
++        context["run_id"], reader, root / "lane-inputs",
++        control=control, trusted_control_sha=workflow_sha, lane=lane,
++        locators=locators, now=now)
++    binding = lane_input.shared.binding
++    _require(binding.get("sourceRevision") == admit_source,
++             "admitted source differs from the release admission")
++    agent = agent_inputs.load_agent_inputs(
++        lane_input, reader, root / "agent", control=control,
++        trusted_control_sha=workflow_sha, locators=agent_locators,
++        repository=repository, now=now)
++    candidate = package_inputs.export_candidate(
++        repository, lane_input, root / "candidate")
++    tools_lock = agent_inputs._control_tool_lock(control, workflow_sha)
++    if image is None and lane in ("linux", "msi"):
++        image = package_tools.host_image(tools_lock)
++    if opener is None:
++        opener = package_tools.tool_opener()
++    partial = root / "publish.partial"
++    publisher = _Publisher(partial)
++    if lane == "linux":
++        formats, stage = _assemble_linux(
++            lane_input, agent, tools_lock, candidate, root, publisher,
++            opener=opener, image=image)
++    elif lane == "msi":
++        formats, stage = _assemble_msi(
++            lane_input, agent, tools_lock, candidate, root, publisher,
++            opener=opener, image=image), None
++    else:
++        formats, stage = _assemble_dmg(
++            lane_input, agent, tools_lock, candidate, root, publisher), None
++    members = publisher.finish()
++    publish = root / "publish"
++    _require(not os.path.lexists(publish),
++             "package input publish directory already exists")
++    os.rename(partial, publish)
++    handoff = {
++        "schemaVersion": 1,
++        "kind": PLACEHOLDER,
++        "lane": lane,
++        "run": {"id": context["run_id"], "attempt": context["attempt"],
++                "workflowSha": workflow_sha},
++        "version": lane_input.shared.version,
++        "bindingSha256": lane_input.shared.binding_sha256,
++        "source": {
++            "revision": binding["sourceRevision"],
++            "tree": binding["sourceTree"],
++            "lockSha256": binding["lockSha256"],
++        },
++        "sourceDateEpoch": lane_input.shared.source_date_epoch,
++        "toolLockSha256": tools_lock.sha256,
++        "artifactName": ARTIFACT_NAMES[lane],
++        "artifacts": _artifact_pins(lane_input, agent),
++        "agent": _agent_record(agent),
++        "members": members,
++        "formats": formats,
++    }
++    if stage is not None:
++        _require(lane == "linux", "only Linux carries a stage pin")
++        handoff["stage"] = stage
++    elif lane == "linux":
++        raise Refused("Linux package inputs have no stage pin")
++    _validate_handoff(handoff, lane)
++    _validate_publish(handoff, publish)
++    raw = (json.dumps(handoff, sort_keys=True, separators=(",", ":"))
++           + "\n").encode("utf-8")
++    _require(len(raw) <= MAX_HANDOFF_BYTES,
++             "package input handoff exceeds its size limit")
++    intake._write_private(root / "handoff.json", raw)
++    _write_outputs(env, {"publish": str(publish)})
++    return handoff
++
++
++def _upload_identity(environ):
++    raw_id = environ.get(UPLOAD_ID_ENV)
++    _require(type(raw_id) is str and DECIMAL.fullmatch(raw_id) is not None,
++             "invalid upload artifact ID")
++    raw_digest = environ.get(UPLOAD_DIGEST_ENV)
++    _require(intake._matches(intake.SHA, raw_digest),
++             "invalid upload artifact digest")
++    return int(raw_id), raw_digest
++
++
++def emit_pins_from_environment(environ=None):
++    """Validate the outer upload identity and emit compact per-lane pins."""
++    given = os.environ if environ is None else environ
++    env = dict(given)
++    lane = _lane(env)
++    context = _trusted_context(env)
++    root = _work_root(env, lane, create=False)
++    handoff_path = root / "handoff.json"
++    raw = intake._read_regular(
++        handoff_path, MAX_HANDOFF_BYTES, "package input handoff")
++    handoff = intake._json(raw, "package input handoff")
++    _validate_handoff(handoff, lane)
++    _require(handoff["lane"] == lane
++             and handoff["run"] == {
++                 "id": context["run_id"], "attempt": context["attempt"],
++                 "workflowSha": context["workflow_sha"]},
++             "package input handoff names another run")
++    publish = root / "publish"
++    _validate_publish(handoff, publish)
++    upload_id, upload_digest = _upload_identity(env)
++    pins = {
++        "schemaVersion": 1,
++        "kind": "intcad-client-package-inputs-pins",
++        "lane": lane,
++        "run": handoff["run"],
++        "version": handoff["version"],
++        "bindingSha256": handoff["bindingSha256"],
++        "source": handoff["source"],
++        "sourceDateEpoch": handoff["sourceDateEpoch"],
++        "toolLockSha256": handoff["toolLockSha256"],
++        "artifacts": handoff["artifacts"],
++        "agent": handoff["agent"],
++        "members": handoff["members"],
++        "formats": handoff["formats"],
++        "upload": {
++            "artifactName": handoff["artifactName"],
++            "artifactId": upload_id,
++            "digest": upload_digest,
++        },
++    }
++    if lane == "linux":
++        pins["stage"] = handoff["stage"]
++    text = json.dumps(pins, sort_keys=True, separators=(",", ":"))
++    _require(not any(char in text for char in "\r\n\x00"),
++             "invalid pins output")
++    _write_outputs(env, {"pins": text})
++    return text
++
++
++def main(argv=None, environ=None):
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("phase", choices=("assemble", "pins"))
++    arguments = parser.parse_args(argv)
++    source = os.environ if environ is None else environ
++    env = dict(source)
++    token = env.pop(TOKEN_ENV, None)
++    # Remove the token before any child program can inherit the environment.
++    os.environ.pop(TOKEN_ENV, None)
++    try:
++        if arguments.phase == "assemble":
++            assemble_from_environment(env, token=token)
++        else:
++            emit_pins_from_environment(env)
++    except Refused as error:
++        print(f"Package inputs refused: {error}", file=sys.stderr)
++        return 1
++    except Exception:
++        print("Package inputs refused: unexpected control failure",
++              file=sys.stderr)
++        return 1
++    if arguments.phase == "assemble":
++        print("PASS: same-run package inputs assembled and measured.")
++    else:
++        print("PASS: package input upload identity validated; pins emitted.")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+new file mode 100644
+index 00000000..4b6d9ba4
+--- /dev/null
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -0,0 +1,860 @@
++"""Offline contract for the control-only same-run package input jobs.
++
++Every lane fixture is the real T7a/T7.2/T7.3 synthetic same-run release:
++``package_inputs.load_inputs`` and ``agent_inputs.load_agent_inputs`` load
++from a fake GitHub reader, the admitted tree is exported from Git objects,
++and the packaging tools are the existing offline fixture kits. Apple's
++``hdiutil``/``codesign`` are never planned or fetched: the DMG job only calls
++``stage_dmg``. The Linux positive case needs the measured Jammy ``tar`` and
++``gzip`` for the tar prediction; elsewhere that case is refused rather than
++faked, and it is skipped only on a host without those exact programs.
++"""
++
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import unittest
++from unittest.mock import patch
++from zipfile import ZipFile
++
++SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
++if SCRIPTS not in sys.path:
++    sys.path.append(SCRIPTS)
++import agent_inputs  # noqa: E402
++import native_package_workflow as native_workflow  # noqa: E402
++import package_assemble_native as native_assemble  # noqa: E402
++import package_inputs  # noqa: E402
++import package_inputs_workflow as module  # noqa: E402
++import real_tools  # noqa: E402
++import test_package_inputs as base  # noqa: E402
++from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
++from test_package_inputs import (  # noqa: E402
++    ADMISSION_ARTIFACT, DMG_PAYLOAD_ARTIFACT, DMG_RECEIPT_ARTIFACT,
++    FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT, MSI_PAYLOAD_ARTIFACT,
++    MSI_RECEIPT_ARTIFACT, NOW, REPOSITORY_ID, RUN_ID, encode, sha,
++)
++from test_package_tools import JAMMY, Opener  # noqa: E402
++from test_agent_inputs import AGENT_IDS, SMOKE_IDS  # noqa: E402
++
++import linux_build_payload as payload  # noqa: E402
++import linux_tarball_workflow as intake  # noqa: E402
++import make_linux_tarball as producer  # noqa: E402
++
++CALLER_REF = (
++    "intgral-ai/intcad-client/.github/workflows/"
++    "desktop-release.yml@refs/heads/main")
++BUILD_REF = (
++    "intgral-ai/intcad-client/.github/workflows/"
++    "desktop-build.yml@refs/heads/main")
++JAMMY_READY = all(
++    Path(f"/usr/bin/{name}").is_file()
++    and sha(Path(f"/usr/bin/{name}").read_bytes()) == digest
++    for name, digest in producer.JAMMY_TOOLS.items())
++SENTINEL = "intcad-package-inputs-test-sentinel"
++
++
++class _Stop(Exception):
++    pass
++
++
++def read_outputs(path):
++    values = {}
++    for line in Path(path).read_text(encoding="utf-8").splitlines():
++        if "=" in line:
++            key, value = line.split("=", 1)
++            values[key] = value
++    return values
++
++
++class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
++    def next_serial(self, label):
++        self._serial_count = getattr(self, "_serial_count", 0) + 1
++        return self.directory / f"{label}-{self._serial_count}"
++
++    def new_runner(self):
++        runner = self.next_serial("runner")
++        runner.mkdir(mode=0o700)
++        return runner
++
++    def new_output(self):
++        output = self.next_serial("github-output")
++        output.touch()
++        return output
++
++    def fill_outputs(self, env, lane):
++        admission = self.locators["admission"]
++        for key, name in module.ADMISSION_ENV.items():
++            env[name] = admission[key]
++        if lane == "linux":
++            for key, name in module.BUILD_ENV.items():
++                env[name] = self.locators["build"][key]
++            for key, name in module.LINUX_ENV.items():
++                env[name] = self.locators["linux"][key]
++        else:
++            for key, name in module.NATIVE_ENV.items():
++                env[name] = self.locators[lane][key]
++        agent = self.agent_locators[lane]["agent"]
++        for key, name in module.AGENT_ENV.items():
++            env[name] = agent[key]
++        if lane != "linux":
++            smoke = self.agent_locators[lane]["smoke"]
++            for key, name in module.SMOKE_ENV.items():
++                env[name] = smoke[key]
++        return env
++
++    def make_env(self, lane, *, runner=None, output=None, cache="present",
++                 updates=None, omit=()):
++        runner = self.new_runner() if runner is None else runner
++        output = self.new_output() if output is None else output
++        env = {
++            "INTCAD_PACKAGE_INPUTS_LANE": lane,
++            "INTCAD_PACKAGE_INPUTS_CONTROL": str(self.control),
++            "INTCAD_PACKAGE_INPUTS_REPOSITORY": str(self.source),
++            "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "true",
++            "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT":
++                self.source_revision,
++            "GITHUB_RUN_ID": str(RUN_ID),
++            "GITHUB_RUN_ATTEMPT": "1",
++            "GITHUB_WORKFLOW_SHA": self.head_sha,
++            "GITHUB_WORKFLOW_REF": CALLER_REF,
++            "GITHUB_REPOSITORY": payload.REPOSITORY,
++            "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
++            "GITHUB_REF": "refs/heads/main",
++            "GITHUB_REF_PROTECTED": "true",
++            "GITHUB_ACTOR_ID": str(payload.ACTOR_ID),
++            "GITHUB_EVENT_NAME": "workflow_dispatch",
++            "RUNNER_TEMP": str(runner),
++            "GITHUB_OUTPUT": str(output),
++        }
++        self.fill_outputs(env, lane)
++        cache_env = (module.BUILD_ENV["cache_handoff"] if lane == "linux"
++                     else module.NATIVE_ENV["cache_handoff"])
++        if cache == "missing":
++            env.pop(cache_env, None)
++        elif cache == "empty":
++            env[cache_env] = ""
++        elif cache == "present":
++            assert env.get(cache_env) == ""
++        elif cache == "nonempty":
++            env[cache_env] = "987654321"
++        else:
++            raise AssertionError(cache)
++        for key in omit:
++            env.pop(key, None)
++        for key, value in (updates or {}).items():
++            env[key] = value
++        return env, runner, output
++
++    def assemble(self, lane, *, env=None, reader=None, opener=None,
++                 image=JAMMY, now=NOW, cache="present", updates=None,
++                 omit=()):
++        if env is None:
++            env, runner, output = self.make_env(
++                lane, cache=cache, updates=updates, omit=omit)
++        else:
++            runner = Path(env["RUNNER_TEMP"])
++            output = Path(env["GITHUB_OUTPUT"])
++        handoff = module.assemble_from_environment(
++            env,
++            reader=FakeReader(self.routes()) if reader is None else reader,
++            opener=Opener(self.bodies_packaging) if opener is None else opener,
++            image=image, now=now)
++        outputs = read_outputs(output)
++        self.assertEqual(outputs["publish"], str(runner / f"intcad-package-inputs-{lane}" / "publish"))
++        return handoff, env, outputs, runner, output
++
++    def emit(self, env, *, upload_id="910001", digest=None, **changes):
++        if digest is None:
++            digest = sha(b"outer-upload-" + str(env["INTCAD_PACKAGE_INPUTS_LANE"]).encode())
++        pin_env = dict(env)
++        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = upload_id
++        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = digest
++        pin_env.update(changes)
++        result = module.emit_pins_from_environment(pin_env)
++        outputs = read_outputs(pin_env["GITHUB_OUTPUT"])
++        self.assertEqual(outputs.get("pins"), result)
++        return result, json.loads(result)
++
++    def refusal(self):
++        return self.assertRaises(package_inputs.Refused)
++
++
++class LocatorContractTests(PackageInputsWorkflowFixture):
++    def test_environment_field_names_match_the_exact_upstream_output_sets(self):
++        self.assertEqual(frozenset(module.ADMISSION_ENV),
++                         package_inputs.ADMISSION_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.BUILD_ENV),
++                         package_inputs.BUILD_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.LINUX_ENV),
++                         package_inputs.LINUX_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.NATIVE_ENV),
++                         package_inputs.NATIVE_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.AGENT_ENV),
++                         agent_inputs.AGENT_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.SMOKE_ENV),
++                         agent_inputs.SMOKE_OUTPUT_NAMES)
++        self.assertEqual(frozenset(module.ARTIFACT_NAMES), {"linux", "msi", "dmg"})
++        env_names = (set(module.ADMISSION_ENV.values())
++                     | set(module.BUILD_ENV.values())
++                     | set(module.LINUX_ENV.values())
++                     | set(module.NATIVE_ENV.values())
++                     | set(module.AGENT_ENV.values())
++                     | set(module.SMOKE_ENV.values()))
++        self.assertEqual(len(env_names),
++                         len(module.ADMISSION_ENV) + len(module.BUILD_ENV)
++                         + len(module.LINUX_ENV) + len(module.NATIVE_ENV)
++                         + len(module.AGENT_ENV) + len(module.SMOKE_ENV))
++
++    def captured_locators(self, lane, **changes):
++        captured = {}
++
++        def stop(*args, **kwargs):
++            captured["locators"] = args[6] if len(args) > 6 else kwargs["locators"]
++            captured["lane"] = args[5] if len(args) > 5 else kwargs["lane"]
++            raise _Stop()
++
++        env, _, _ = self.make_env(lane, **changes)
++        with patch.object(package_inputs, "load_inputs", side_effect=stop), \
++                patch.object(module.package_inputs, "load_inputs", side_effect=stop):
++            with self.assertRaises(_Stop):
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()), opener=Opener(
++                        self.bodies_packaging), image=JAMMY, now=NOW)
++        return captured
++
++    def test_cache_handoff_missing_and_empty_normalize_to_empty_for_every_lane(self):
++        for lane in ("linux", "msi", "dmg"):
++            section = "build" if lane == "linux" else lane
++            for cache in ("missing", "empty", "present"):
++                with self.subTest(lane=lane, cache=cache):
++                    captured = self.captured_locators(lane, cache=cache)
++                    locators = captured["locators"]
++                    self.assertEqual(captured["lane"], lane)
++                    self.assertEqual(locators[section]["cache_handoff"], "")
++                    expected = {"admission", lane}
++                    if lane == "linux":
++                        expected.add("build")
++                    self.assertEqual(set(locators), expected)
++                    self.assertEqual(set(locators["admission"]),
++                                     package_inputs.ADMISSION_OUTPUT_NAMES)
++                    if lane == "linux":
++                        self.assertEqual(set(locators["linux"]),
++                                         package_inputs.LINUX_OUTPUT_NAMES)
++                        self.assertEqual(set(locators["build"]),
++                                         package_inputs.BUILD_OUTPUT_NAMES)
++                    else:
++                        self.assertEqual(set(locators[lane]),
++                                         package_inputs.NATIVE_OUTPUT_NAMES)
++
++    def test_nonempty_cache_handoff_is_refused_before_any_artifact_read(self):
++        for lane in ("linux", "msi", "dmg"):
++            with self.subTest(lane=lane):
++                env, _, output = self.make_env(lane, cache="nonempty")
++                reader = FakeReader({})
++                with self.refusal():
++                    module.assemble_from_environment(
++                        env, reader=reader, opener=Opener({}), image=JAMMY,
++                        now=NOW)
++                self.assertEqual(reader.requests, [])
++                self.assertNotIn("publish", read_outputs(output))
++
++    def test_missing_or_empty_required_outputs_are_refused_not_dropped(self):
++        cases = (
++            ("linux", [module.ADMISSION_ENV["version"]]),
++            ("linux", [module.BUILD_ENV["receipt_artifact_id"]]),
++            ("linux", [module.LINUX_ENV["verified"]]),
++            ("linux", [module.AGENT_ENV["tree_sha256"]]),
++            ("msi", [module.NATIVE_ENV["package_binary_pins"]]),
++            ("msi", [module.SMOKE_ENV["smoke_sha256"]]),
++            ("msi", [module.AGENT_ENV["record_sha256"]]),
++            ("dmg", [module.NATIVE_ENV["receipt_artifact_digest"]]),
++            ("dmg", [module.SMOKE_ENV["tree_sha256"]]),
++        )
++        for lane, names in cases:
++            for name in names:
++                for mode in ("missing", "empty"):
++                    with self.subTest(lane=lane, field=name, mode=mode):
++                        if mode == "missing":
++                            env, _, _ = self.make_env(lane, omit=[name])
++                        else:
++                            env, _, _ = self.make_env(lane, updates={name: ""})
++                        with self.refusal():
++                            module.assemble_from_environment(
++                                env, reader=FakeReader({}),
++                                opener=Opener({}), image=JAMMY, now=NOW)
++
++    def test_trusted_workflow_run_and_packaging_context_is_validated(self):
++        bad = {
++            "direct dispatch": {"GITHUB_WORKFLOW_REF": BUILD_REF},
++            "cancelled? push event": {"GITHUB_EVENT_NAME": "push"},
++            "other actor": {"GITHUB_ACTOR_ID": "99"},
++            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
++            "unprotected ref": {"GITHUB_REF_PROTECTED": "false"},
++            "other branch": {"GITHUB_REF": "refs/heads/other"},
++            "fork": {"GITHUB_REPOSITORY": "fork/intcad-client"},
++            "other repository id": {"GITHUB_REPOSITORY_ID": "42"},
++            "policy disabled": {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
++            "policy missing": {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": ""},
++            "invalid lane": {"INTCAD_PACKAGE_INPUTS_LANE": "other"},
++            "invalid control": {"INTCAD_PACKAGE_INPUTS_CONTROL": "control"},
++            "invalid repository": {"INTCAD_PACKAGE_INPUTS_REPOSITORY": "candidate"},
++            "invalid run id": {"GITHUB_RUN_ID": "0"},
++            "invalid workflow sha": {"GITHUB_WORKFLOW_SHA": "not-a-commit"},
++            "invalid admitted source": {
++                "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT": "c" * 40},
++        }
++        for label, updates in bad.items():
++            with self.subTest(label=label):
++                env, _, output = self.make_env("msi", updates=updates)
++                reader = FakeReader({})
++                with self.refusal():
++                    module.assemble_from_environment(
++                        env, reader=reader, opener=Opener({}), image=JAMMY,
++                        now=NOW)
++                self.assertNotIn("publish", read_outputs(output))
++
++
++class PositiveLaneTests(PackageInputsWorkflowFixture):
++    def pin_shape(self, pin):
++        self.assertEqual(set(pin), {"name", "artifactId", "digest", "size"})
++        self.assertIsInstance(pin["artifactId"], int)
++        self.assertRegex(pin["digest"], r"\Asha256:[0-9a-f]{64}\Z")
++        self.assertIsInstance(pin["size"], int)
++
++    def test_msi_job_assembles_explicit_wix_materials_and_pins(self):
++        handoff, env, outputs, runner, output = self.assemble("msi")
++        publish = Path(outputs["publish"])
++        self.assertEqual(publish, runner / "intcad-package-inputs-msi" / "publish")
++        expected = {module.approval_member("msi")}
++        expected |= {module.evidence_member("msi", key)
++                     for key in ("releasePlatform", "clientValidation",
++                                 "noticeDisposition", "agentDisposition",
++                                 "toolchain")}
++        expected.add(module.inventory_member("msi"))
++        entries = {path.name: path for path in publish.iterdir()}
++        self.assertEqual(set(entries), expected)
++        self.assertEqual(expected, module.member_set("msi"))
++        for path in entries.values():
++            self.assertTrue(path.is_file() and not path.is_symlink())
++        self.assertEqual(set(handoff["members"]), expected)
++        for name, path in entries.items():
++            self.assertEqual(handoff["members"][name], sha(path.read_bytes()))
++        record = handoff["formats"]["msi"]
++        self.assertEqual(set(handoff["formats"]), {"msi"})
++        self.assertEqual(record["approvalMember"], "approval-msi.zip")
++        self.assertEqual(record["approvalArchiveSha256"],
++                         handoff["members"]["approval-msi.zip"])
++        self.assertEqual(record["approvalArtifact"], "intcad-msi-approval")
++        archive_bytes = (publish / "approval-msi.zip").read_bytes()
++        with ZipFile(publish / "approval-msi.zip") as archive_file:
++            approval_raw = archive_file.read("approval.json")
++            self.assertIn("kit/wix.exe", archive_file.namelist())
++            self.assertIn("kit/package.wxs", archive_file.namelist())
++            self.assertIn("files/vc-runtime-accepted.json",
++                          archive_file.namelist())
++        self.assertEqual(sha(approval_raw), record["approvalSha256"])
++        approval = json.loads(approval_raw)
++        self.assertEqual(approval["format"], "msi")
++        self.assertEqual(approval["binding"], self.binding)
++        work = runner / "intcad-package-inputs-msi"
++        stage, kit = work / "check-stage", work / "check-kit"
++        stage.mkdir()
++        kit.mkdir()
++        extracted = native_workflow.extract_materials(
++            publish / "approval-msi.zip", record["approvalSha256"],
++            self.binding, "msi", stage, kit)
++        self.assertEqual(extracted, approval)
++        self.assertEqual((kit / "wix.exe").read_bytes(),
++                         (kit / "wix.exe").read_bytes())
++        evidence = json.loads(
++            (publish / "evidence-msi-releasePlatform.json").read_bytes())
++        self.assertEqual(evidence["artifactPins"], handoff["artifacts"])
++        inventory = json.loads(
++            (publish / "inventory-msi.json").read_bytes())
++        self.assertEqual(inventory["artifactPins"], handoff["artifacts"])
++        self.assertEqual(handoff["kind"], "intcad-client-package-inputs")
++        self.assertEqual(handoff["run"], {
++            "id": RUN_ID, "attempt": 1, "workflowSha": self.head_sha})
++        self.assertEqual(handoff["bindingSha256"],
++                         self.admission["bindingSha256"])
++        self.assertEqual(set(handoff["artifacts"]),
++                         {"admission", "payload", "receipt", "agentTree",
++                          "agentSmoke"})
++        self.assertEqual(handoff["agent"]["lane"], "msi")
++        self.assertEqual(handoff["agent"]["platform"], "windows-x64")
++        self.assertRegex(handoff["agent"]["smokeSha256"],
++                         r"\Asha256:[0-9a-f]{64}\Z")
++        self.assertEqual(handoff["artifacts"]["admission"]["artifactId"],
++                         ADMISSION_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
++                         MSI_PAYLOAD_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
++                         MSI_RECEIPT_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["agentTree"]["artifactId"],
++                         AGENT_IDS["msi"])
++        self.assertEqual(handoff["artifacts"]["agentSmoke"]["artifactId"],
++                         SMOKE_IDS["msi"])
++        for pin in handoff["artifacts"].values():
++            self.pin_shape(pin)
++        pins_text, pins = self.emit(env)
++        self.assertEqual(pins["kind"], "intcad-client-package-inputs-pins")
++        self.assertEqual(pins["members"], handoff["members"])
++        self.assertEqual(pins["formats"], handoff["formats"])
++        self.assertEqual(pins["artifacts"], handoff["artifacts"])
++        self.assertEqual(pins["agent"], handoff["agent"])
++        self.assertEqual(pins["upload"], {
++            "artifactName": "intcad-package-inputs-msi",
++            "artifactId": 910001,
++            "digest": sha(b"outer-upload-msi"),
++        })
++        self.assertNotEqual(pins["upload"]["digest"],
++                            pins["members"]["approval-msi.zip"])
++        self.assertNotEqual(record["approvalSha256"],
++                            record["approvalArchiveSha256"])
++        self.assertEqual(pins_text, json.dumps(
++            pins, sort_keys=True, separators=(",", ":")))
++        self.assertNotIn("\n", pins_text)
++        self.assertNotIn(str(self.directory), pins_text)
++        self.assertEqual(len(pins_text), len(pins_text.encode("ascii")))
++
++    def test_dmg_job_stages_only_the_manifest_without_acquiring_apple_tools(self):
++        with patch.object(native_assemble, "_kit_plan",
++                          side_effect=AssertionError("no Apple kit plan")), \
++                patch.object(native_assemble, "_fetch_kit",
++                             side_effect=AssertionError("no Apple kit fetch")):
++            handoff, env, outputs, runner, output = self.assemble("dmg")
++        publish = Path(outputs["publish"])
++        self.assertEqual([path.name for path in publish.iterdir()],
++                         ["stage-manifest.json"])
++        manifest_path = publish / "stage-manifest.json"
++        self.assertTrue(manifest_path.is_file()
++                        and not manifest_path.is_symlink())
++        raw = manifest_path.read_bytes()
++        self.assertEqual(handoff["members"], {"stage-manifest.json": sha(raw)})
++        self.assertEqual(module.member_set("dmg"), {"stage-manifest.json"})
++        self.assertEqual(set(handoff["formats"]), {"dmg"})
++        record = handoff["formats"]["dmg"]
++        self.assertEqual(record, {
++            "manifestMember": "stage-manifest.json",
++            "manifestSha256": sha(raw),
++            "manifestBytes": len(raw),
++        })
++        manifest = json.loads(raw)
++        self.assertEqual(manifest["format"], "dmg")
++        self.assertEqual(manifest["binding"], self.binding)
++        self.assertEqual(manifest["bindingSha256"],
++                         self.admission["bindingSha256"])
++        self.assertEqual(manifest["admission"], self.admission)
++        self.assertEqual(manifest["payload"], handoff["artifacts"]["payload"])
++        self.assertEqual(manifest["agent"]["tree"],
++                         handoff["artifacts"]["agentTree"])
++        self.assertEqual(manifest["agent"]["smoke"],
++                         handoff["artifacts"]["agentSmoke"])
++        self.assertEqual(set(handoff["agent"]), {
++            "lane", "platform", "target", "treeSha256", "recordSha256",
++            "smokeSha256"})
++        self.assertTrue(manifest["files"])
++        work = runner / "intcad-package-inputs-dmg"
++        self.assertFalse((work / "dmg-stage" / "dmg" / "kit").exists())
++        self.assertFalse((work / "dmg-stage" / "dmg" / "tools").exists())
++        self.assertEqual(set(handoff["artifacts"]),
++                         {"admission", "payload", "receipt", "agentTree",
++                          "agentSmoke"})
++        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
++                         DMG_PAYLOAD_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
++                         DMG_RECEIPT_ARTIFACT)
++        pins_text, pins = self.emit(env)
++        self.assertEqual(pins["formats"], handoff["formats"])
++        self.assertEqual(pins["formats"]["dmg"]["manifestSha256"], sha(raw))
++        self.assertEqual(pins["members"]["stage-manifest.json"], sha(raw))
++        self.assertEqual(pins["upload"]["artifactId"], 910001)
++        self.assertEqual(pins_text, json.dumps(
++            pins, sort_keys=True, separators=(",", ":")))
++
++    def test_linux_job_assembles_one_stage_shared_auxiliary_and_all_formats(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires the measured Jammy tar and gzip")
++        handoff, env, outputs, runner, output = self.assemble(
++            "linux", cache="missing")
++        publish = Path(outputs["publish"])
++        kinds = ("tar", "deb", "rpm", "appimage", "arch")
++        expected = {module.AUXILIARY_MEMBER}
++        for kind in kinds:
++            expected.add(module.approval_member(kind))
++        self.assertEqual(set(handoff["formats"]), set(kinds))
++        for kind in kinds:
++            record = handoff["formats"][kind]
++            expected |= {row["member"] for row in record["evidence"].values()}
++            if "inventory" in record:
++                expected.add(record["inventory"]["member"])
++        entries = {path.name: path for path in publish.iterdir()}
++        self.assertEqual(set(entries), expected)
++        self.assertEqual(expected, module.member_set("linux"))
++        for path in entries.values():
++            self.assertTrue(path.is_file() and not path.is_symlink())
++        self.assertEqual(set(handoff["members"]), expected)
++        for name, path in entries.items():
++            self.assertEqual(handoff["members"][name], sha(path.read_bytes()))
++        stage = handoff["stage"]
++        self.assertEqual(stage["auxiliaryMember"], "auxiliary.zip")
++        self.assertEqual(stage["auxiliarySha256"], sha(
++            (publish / "auxiliary.zip").read_bytes()))
++        self.assertEqual(stage["auxiliarySha256"],
++                         handoff["members"]["auxiliary.zip"])
++        self.assertRegex(stage["identity"], r"\Asha256:[0-9a-f]{64}\Z")
++        predicted = stage["predictedTarball"]
++        self.assertEqual(predicted["name"],
++                         f"intcad-{self.binding['version']}-linux-x86_64.tar.gz")
++        self.assertRegex(predicted["sha256"], r"\Asha256:[0-9a-f]{64}\Z")
++        self.assertGreater(predicted["bytes"], 0)
++        for kind in kinds:
++            record = handoff["formats"][kind]
++            approval_member = module.approval_member(kind)
++            self.assertEqual(record["approvalMember"], approval_member)
++            self.assertEqual(record["approvalArchiveSha256"],
++                             handoff["members"][approval_member])
++            self.assertEqual(sha((publish / approval_member).read_bytes()),
++                             record["approvalArchiveSha256"])
++            with ZipFile(publish / approval_member) as archive_file:
++                raw = archive_file.read("approval.json")
++            self.assertEqual(sha(raw), record["approvalSha256"])
++            approval = json.loads(raw)
++            if kind == "arch":
++                self.assertEqual(approval["format"], "arch")
++                self.assertEqual(approval["bindingSha256"],
++                                 handoff["bindingSha256"])
++                self.assertEqual(approval["tarballSha256"],
++                                 predicted["sha256"])
++                self.assertNotIn("inventory", record)
++            else:
++                self.assertEqual(approval["binding"], self.binding)
++                self.assertEqual(approval["format"],
++                                 {"tar": "tar.gz"}.get(kind, kind))
++                for key, row in record["evidence"].items():
++                    self.assertEqual(approval["evidence"][key],
++                                     row["sha256"])
++                self.assertIn("inventory", record)
++            for key, row in record["evidence"].items():
++                raw_evidence = (publish / row["member"]).read_bytes()
++                self.assertEqual(sha(raw_evidence), row["sha256"])
++                self.assertEqual(handoff["members"][row["member"]],
++                                 row["sha256"])
++                document = json.loads(raw_evidence)
++                self.assertEqual(document["bindingSha256"],
++                                 handoff["bindingSha256"])
++            if "inventory" in record:
++                row = record["inventory"]
++                raw_inventory = (publish / row["member"]).read_bytes()
++                self.assertEqual(sha(raw_inventory), row["sha256"])
++                self.assertEqual(handoff["members"][row["member"]],
++                                 row["sha256"])
++        release_platform = json.loads(
++            (publish / handoff["formats"]["tar"]["evidence"][
++                "releasePlatform"]["member"]).read_bytes())
++        self.assertEqual(release_platform["artifactPins"],
++                         handoff["artifacts"])
++        toolchain = json.loads(
++            (publish / handoff["formats"]["arch"]["evidence"][
++                "toolchain"]["member"]).read_bytes())
++        self.assertEqual(toolchain["artifactPins"], handoff["artifacts"])
++        self.assertEqual(toolchain["tarball"]["name"], predicted["name"])
++        self.assertEqual(toolchain["tarball"]["bytes"], predicted["bytes"])
++        self.assertEqual(handoff["artifacts"]["admission"]["artifactId"],
++                         ADMISSION_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["payload"]["artifactId"],
++                         LINUX_ARTIFACT)
++        self.assertEqual(handoff["artifacts"]["receipt"]["artifactId"],
++                         LINUX_RECEIPT_ARTIFACT)
++        self.assertEqual(set(handoff["artifacts"]),
++                         {"admission", "payload", "receipt", "agentTree"})
++        self.assertEqual(set(handoff["agent"]), {
++            "lane", "platform", "target", "treeSha256", "recordSha256"})
++        pins_text, pins = self.emit(env)
++        self.assertEqual(pins["stage"], stage)
++        self.assertEqual(pins["formats"], handoff["formats"])
++        self.assertEqual(pins["members"], handoff["members"])
++        self.assertEqual(pins["upload"]["artifactName"],
++                         "intcad-package-inputs-linux")
++        self.assertEqual(pins_text, json.dumps(
++            pins, sort_keys=True, separators=(",", ":")))
++
++
++class RefusalTests(PackageInputsWorkflowFixture):
++    def test_mismatched_locators_and_admission_are_refused(self):
++        cases = {
++            "linux": [
++                (module.ADMISSION_ENV["artifact_digest"], sha(b"other")),
++                (module.BUILD_ENV["receipt_artifact_digest"],
++                 sha(b"other receipt")),
++                (module.BUILD_ENV["artifact_id"], str(LINUX_ARTIFACT + 1)),
++                (module.LINUX_ENV["artifact_id"], str(LINUX_ARTIFACT + 1)),
++                (module.AGENT_ENV["tree_sha256"], sha(b"other tree")),
++            ],
++            "msi": [
++                (module.NATIVE_ENV["package_payload_sha256"],
++                 sha(b"other payload")),
++                (module.NATIVE_ENV["receipt_artifact_id"],
++                 str(MSI_RECEIPT_ARTIFACT + 1)),
++                (module.AGENT_ENV["tree_sha256"], sha(b"other tree")),
++                (module.SMOKE_ENV["smoke_sha256"], sha(b"other smoke")),
++            ],
++            "dmg": [
++                (module.NATIVE_ENV["package_payload_id"],
++                 str(DMG_PAYLOAD_ARTIFACT + 1)),
++                (module.NATIVE_ENV["receipt_artifact_digest"],
++                 sha(b"other receipt")),
++                (module.AGENT_ENV["artifact_id"], str(AGENT_IDS["dmg"] + 1)),
++                (module.SMOKE_ENV["artifact_id"], str(SMOKE_IDS["dmg"] + 1)),
++            ],
++        }
++        for lane, mutations in cases.items():
++            for name, value in mutations:
++                with self.subTest(lane=lane, field=name):
++                    env, _, output = self.make_env(lane, updates={name: value})
++                    with self.refusal():
++                        module.assemble_from_environment(
++                            env, reader=FakeReader(self.routes()),
++                            opener=Opener(self.bodies_packaging), image=JAMMY,
++                            now=NOW)
++                    self.assertNotIn("publish", read_outputs(output))
++
++    def test_direct_dispatch_and_disabled_policy_never_start(self):
++        for updates in (
++            {"GITHUB_WORKFLOW_REF": BUILD_REF},
++            {"GITHUB_EVENT_NAME": "workflow_call",
++             "GITHUB_WORKFLOW_REF": CALLER_REF,
++             "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
++        ):
++            env, _, _ = self.make_env("msi", updates=updates)
++            with self.subTest(updates=updates), self.refusal():
++                module.assemble_from_environment(
++                    env, reader=FakeReader({}), opener=Opener({}),
++                    image=JAMMY, now=NOW)
++
++    def test_missing_tools_fail_closed_and_never_fabricate_a_publish(self):
++        class BrokenOpener:
++            def open(self, request, timeout=None):
++                raise OSError("offline")
++
++        env, runner, output = self.make_env("msi")
++        with self.assertRaisesRegex(package_inputs.Refused,
++                                    "tool|download"):
++            module.assemble_from_environment(
++                env, reader=FakeReader(self.routes()), opener=BrokenOpener(),
++                image=JAMMY, now=NOW)
++        self.assertNotIn("publish", read_outputs(output))
++        work = runner / "intcad-package-inputs-msi"
++        self.assertFalse((work / "publish").exists())
++        self.assertFalse((work / "handoff.json").exists())
++
++        env, runner, output = self.make_env("linux")
++        real = producer._regular
++
++        def missing_tar(path):
++            if str(path) == "/usr/bin/tar":
++                raise OSError("no measured Jammy tar")
++            return real(path)
++
++        with patch.object(producer, "_regular", side_effect=missing_tar):
++            with self.assertRaisesRegex(package_inputs.Refused,
++                                        "tar|producer|Jammy"):
++                module.assemble_from_environment(
++                    env, reader=FakeReader(self.routes()),
++                    opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW)
++        self.assertNotIn("publish", read_outputs(output))
++        work = runner / "intcad-package-inputs-linux"
++        self.assertFalse((work / "publish").exists())
++        self.assertFalse((work / "handoff.json").exists())
++
++    def test_publish_allowlist_excludes_work_tools_candidate_and_source(self):
++        for lane in ("msi", "dmg"):
++            with self.subTest(lane=lane):
++                handoff, env, outputs, runner, output = self.assemble(lane)
++                publish = Path(outputs["publish"])
++                work = runner / f"intcad-package-inputs-{lane}"
++                self.assertEqual(publish.parent, work)
++                self.assertTrue(publish.is_dir()
++                                and not publish.is_symlink())
++                self.assertEqual(set(handoff["members"]),
++                                 {path.name for path in publish.iterdir()})
++                for forbidden in ("candidate", "lane-inputs", "agent",
++                                  "asm-msi", "dmg-stage", "tools", "stage",
++                                  "kit", "control", "source"):
++                    self.assertNotIn(forbidden,
++                                     {path.name for path in publish.iterdir()})
++                self.assertFalse(any(path.is_dir() or path.is_symlink()
++                                     for path in publish.iterdir()))
++
++    def test_no_candidate_program_or_script_is_executed(self):
++        calls = []
++        real_run = subprocess.run
++        real_popen = subprocess.Popen
++
++        def run(argv, *args, **kwargs):
++            calls.append([str(part) for part in argv])
++            return real_run(argv, *args, **kwargs)
++
++        def popen(argv, *args, **kwargs):
++            calls.append([str(part) for part in argv])
++            return real_popen(argv, *args, **kwargs)
++
++        with patch.object(package_inputs.subprocess, "run", side_effect=run), \
++                patch.object(producer.subprocess, "Popen", side_effect=popen):
++            self.assemble("msi")
++            self.assemble("dmg")
++            if JAMMY_READY:
++                self.assemble("linux")
++        self.assertTrue(calls)
++        allowed = {"git", "/usr/bin/tar", "/usr/bin/gzip"}
++        for argv in calls:
++            with self.subTest(argv=argv[:2]):
++                self.assertIn(argv[0], allowed)
++                joined = " ".join(argv)
++                self.assertNotIn("mastra-runtime/scripts", joined)
++                self.assertNotIn("agent-smoke.mjs", joined)
++                self.assertNotIn("agent-package.mjs", joined)
++                self.assertNotIn("python", argv[0])
++                self.assertNotIn("node", argv[0])
++
++    def test_pins_output_is_compact_deterministic_and_ignores_paths(self):
++        for lane in ("msi", "dmg"):
++            with self.subTest(lane=lane):
++                first, env1, _, _, _ = self.assemble(lane)
++                second, env2, _, _, _ = self.assemble(lane)
++                self.assertEqual(first, second)
++                text1, pins1 = self.emit(env1, upload_id="42",
++                                         digest=sha(b"outer"))
++                text2, pins2 = self.emit(env2, upload_id="42",
++                                         digest=sha(b"outer"))
++                self.assertEqual(text1, text2)
++                self.assertEqual(pins1, pins2)
++                self.assertEqual(text1, json.dumps(
++                    pins1, sort_keys=True, separators=(",", ":")))
++                self.assertNotIn("\n", text1)
++                self.assertNotIn(str(self.directory), text1)
++
++    def test_malformed_uploads_and_tampered_publish_are_refused(self):
++        handoff, env, outputs, runner, output = self.assemble("msi")
++        publish = Path(outputs["publish"])
++        backup = {path.name: path.read_bytes()
++                  for path in publish.iterdir()}
++        handoff_path = runner / "intcad-package-inputs-msi" / "handoff.json"
++        handoff_raw = handoff_path.read_bytes()
++
++        def restore():
++            shutil.rmtree(publish)
++            publish.mkdir()
++            for name, raw in backup.items():
++                (publish / name).write_bytes(raw)
++            handoff_path.write_bytes(handoff_raw)
++
++        def emit_refused(**changes):
++            pin_env = dict(env)
++            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = changes.pop(
++                "upload_id", "910001")
++            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = changes.pop(
++                "digest", sha(b"outer-upload-msi"))
++            pin_env["GITHUB_OUTPUT"] = str(self.new_output())
++            pin_env.update(changes)
++            with self.refusal():
++                module.emit_pins_from_environment(pin_env)
++            self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
++
++        for upload_id in ("", "0", "01", "abc", "-1", "99999999999999999999x"):
++            with self.subTest(upload_id=upload_id):
++                emit_refused(upload_id=upload_id)
++        for digest in (
++            "", "sha256:sha256:" + "a" * 64, "a" * 64,
++            "sha256:" + "A" * 64, "sha256:" + "a" * 63,
++            "sha256:" + "a" * 65, "sha512:" + "a" * 64,
++            "sha256:" + "a" * 64 + "\n",
++        ):
++            with self.subTest(digest=digest[:20]):
++                emit_refused(digest=digest)
++        with self.subTest("wrong lane"):
++            emit_refused(INTCAD_PACKAGE_INPUTS_LANE="dmg")
++        with self.subTest("missing work root"):
++            emit_refused(RUNNER_TEMP=str(self.new_runner()))
++        with self.subTest("extra publish member"):
++            (publish / "extra.bin").write_bytes(b"unexpected")
++            emit_refused()
++            restore()
++        with self.subTest("missing publish member"):
++            (publish / "inventory-msi.json").unlink()
++            emit_refused()
++            restore()
++        with self.subTest("tampered publish bytes"):
++            (publish / "inventory-msi.json").write_bytes(
++                backup["inventory-msi.json"] + b" ")
++            emit_refused()
++            restore()
++        with self.subTest("symlink in publish"):
++            (publish / "link").symlink_to(publish / "approval-msi.zip")
++            emit_refused()
++            restore()
++        with self.subTest("tampered approval JSON"):
++            approval = publish / "approval-msi.zip"
++            raw = bytearray(approval.read_bytes())
++            raw[-1] ^= 1
++            approval.write_bytes(bytes(raw))
++            emit_refused()
++            restore()
++        with self.subTest("changed handoff"):
++            document = json.loads(handoff_path.read_bytes())
++            document["formats"]["msi"]["approvalSha256"] = sha(b"other")
++            handoff_path.write_bytes(encode(document))
++            emit_refused()
++            restore()
++        with self.subTest("changed handoff lane"):
++            document = json.loads(handoff_path.read_bytes())
++            document["lane"] = "dmg"
++            handoff_path.write_bytes(encode(document))
++            emit_refused()
++            restore()
++        # The intact state still emits the exact expected pins.
++        text, pins = self.emit(env)
++        self.assertEqual(pins["members"], handoff["members"])
++        self.assertEqual(pins["formats"], handoff["formats"])
++
++
++class EmitContextTests(PackageInputsWorkflowFixture):
++    def test_main_passes_the_token_separately_from_child_environment(self):
++        env, _, _ = self.make_env("msi")
++        env["INTCAD_PACKAGE_INPUTS_TOKEN"] = "fixture-read-token"
++        seen = {}
++
++        def fake(environ, token=None):
++            seen["environ"] = environ
++            seen["token"] = token
++
++        with patch.object(module, "assemble_from_environment", side_effect=fake):
++            code = module.main(["assemble"], environ=env)
++        self.assertEqual(code, 0)
++        self.assertEqual(seen["token"], "fixture-read-token")
++        self.assertNotIn("INTCAD_PACKAGE_INPUTS_TOKEN", seen["environ"])
++        self.assertNotIn("fixture-read-token", json.dumps(seen["environ"]))
++
++    def test_emit_validates_github_context_again(self):
++        handoff, env, outputs, runner, output = self.assemble("dmg")
++        for updates in (
++            {"GITHUB_WORKFLOW_REF": BUILD_REF},
++            {"GITHUB_ACTOR_ID": "99"},
++            {"GITHUB_WORKFLOW_SHA": "b" * 40},
++            {"INTCAD_PACKAGE_INPUTS_POLICY_ENABLED": "false"},
++        ):
++            pin_env = dict(env)
++            pin_env["GITHUB_OUTPUT"] = str(self.new_output())
++            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = "910001"
++            pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = sha(
++                b"outer-upload-dmg")
++            pin_env.update(updates)
++            with self.subTest(updates=updates), self.refusal():
++                module.emit_pins_from_environment(pin_env)
++            self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/scripts/test_agent_jobs_workflow.py b/.github/scripts/test_agent_jobs_workflow.py
+index df69d1fc..3e2e4908 100644
+--- a/.github/scripts/test_agent_jobs_workflow.py
++++ b/.github/scripts/test_agent_jobs_workflow.py
+@@ -298,26 +298,30 @@ class AgentJobTests(unittest.TestCase):
+                      "smoke_sha256": "${{ steps.smoke.outputs.smoke_sha256 }}"})
+ 
+     def test_the_candidate_is_checked_out_without_line_end_conversion_on_windows(self):
+         steps = self.steps("agent_windows_smoke")
+         environment = {key: self.doc.get(steps[1]["env"].path + (key,)).text
+                        for key in self.doc.children(steps[1]["env"].path)}
+         self.assertEqual(environment, {"GIT_CONFIG_COUNT": "1",
+                                        "GIT_CONFIG_KEY_0": "core.autocrlf",
+                                        "GIT_CONFIG_VALUE_0": "false"})
+ 
+-    def test_no_packaging_lane_consumes_an_agent_job_yet(self):
+-        # T7 and T8 change the lanes' inputs; this task only adds the producers.
++    def test_only_the_same_run_input_jobs_consume_agent_jobs(self):
++        # T7.4b wires the control-only inputs_* jobs; no packaging lane does yet.
++        input_jobs = {"inputs_linux", "inputs_windows", "inputs_macos"}
+         for name, block in self.blocks.items():
+-            if name in JOBS:
++            if name in set(JOBS) | input_jobs:
+                 continue
+             with self.subTest(job=name):
+                 waits = [node.text for node in self.doc.nodes
+                          if node.path[:3] == ("jobs", name, "needs") and node.kind == "scalar"]
+                 for job in JOBS:
+                     self.assertNotIn(f"needs.{job}.", block)
+                     self.assertNotIn(job, waits)
++        for name in input_jobs:
++            with self.subTest(job=name):
++                self.assertIn("needs.agent_", self.blocks[name])
+         self.assertNotIn("agent", (GITHUB / "workflows/desktop-release.yml").read_text())
+ 
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index d6190127..42851c97 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -97,21 +97,22 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+         self.assertEqual(set(lanes), {"admit", "release_admission", *CACHE_LANES} |
+                          {f"cache_{phase}_{suffix}" for suffix in CACHE_LANES.values()
+                           for phase in ("restore", "save")} |
+                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
+                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
+                           "linux_appimage", "windows_msi", "macos_dmg", "release_readiness"} |
+                          {"agent_linux", "agent_windows", "agent_macos",
+-                          "agent_windows_smoke", "agent_macos_smoke"})
++                          "agent_windows_smoke", "agent_macos_smoke",
++                          "inputs_linux", "inputs_windows", "inputs_macos"})
+         self.assertIn("int1501-protected-desktop-build", top)
+         self.assertIn("queue: max", top)
+         self.assertIn("cancel-in-progress: false", top)
+         self.assertIn(
+             "on:\n"
+             "  workflow_dispatch:\n"
+             "  workflow_call:\n"
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+diff --git a/.github/scripts/test_package_inputs_workflow_jobs.py b/.github/scripts/test_package_inputs_workflow_jobs.py
+new file mode 100644
+index 00000000..01354ef1
+--- /dev/null
++++ b/.github/scripts/test_package_inputs_workflow_jobs.py
+@@ -0,0 +1,470 @@
++"""Static contract for the control-only inputs_linux/windows/macos jobs.
++
++These checks read the workflow text through the strict workflow reader and
++evaluate the job gates with the existing expression helper. They do not run
++GitHub Actions, read a secret, download an artifact, build or package.
++"""
++
++from pathlib import Path
++import re
++import sys
++import unittest
++from types import SimpleNamespace
++
++HERE = Path(__file__).resolve().parent
++DRAFTS = HERE.parent / "release-drafts"
++if str(DRAFTS) not in sys.path:
++    sys.path.insert(0, str(DRAFTS))
++
++import package_inputs_workflow as inputs  # noqa: E402
++import release_workflow_rules as rules  # noqa: E402
++from test_desktop_release_caller import (  # noqa: E402
++    ACTOR_ID, BUILD_REF, CALLER_REF, REPOSITORY, REPOSITORY_ID, RUN_ID, SOURCE,
++    WORKFLOW_SHA, evaluate, github_context, split_workflow,
++)
++
++NAME = "workflows/desktop-build.yml"
++WORKFLOW = HERE.parent / "workflows/desktop-build.yml"
++POLICY = HERE.parent / "release-drafts/linux_tarball_policy.json"
++CHECKOUT = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
++UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
++PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
++SCRIPT = "control/.github/release-drafts/package_inputs_workflow.py"
++TOKEN = "${{ github.token }}"
++
++LANES = {
++    "inputs_linux": {
++        "lane": "linux",
++        "needs": ["admit", "release_admission", "linux_tar_policy", "build",
++                  "linux_build_payload", "agent_linux"],
++    },
++    "inputs_windows": {
++        "lane": "msi",
++        "needs": ["admit", "release_admission", "linux_tar_policy", "windows",
++                  "agent_windows", "agent_windows_smoke"],
++    },
++    "inputs_macos": {
++        "lane": "dmg",
++        "needs": ["admit", "release_admission", "linux_tar_policy", "macos",
++                  "agent_macos", "agent_macos_smoke"],
++    },
++}
++
++
++class Outputs:
++    def __init__(self, **values):
++        self.__dict__.update(values)
++
++    def __getattr__(self, _name):
++        return ""
++
++
++def dependencies(name):
++    lane = LANES[name]
++    if lane["lane"] == "linux":
++        return {
++            "admission": "release_admission",
++            "build": "build",
++            "linux": "linux_build_payload",
++            "agent": "agent_linux",
++        }
++    producer = "windows" if lane["lane"] == "msi" else "macos"
++    agent_job = "agent_windows" if lane["lane"] == "msi" else "agent_macos"
++    smoke_job = (agent_job + "_smoke")
++    return {
++        "admission": "release_admission",
++        "native": producer,
++        "agent": agent_job,
++        "smoke": smoke_job,
++    }
++
++
++def expected_environment(name):
++    lane = LANES[name]["lane"]
++    deps = dependencies(name)
++    env = {
++        "INTCAD_PACKAGE_INPUTS_LANE": lane,
++        "INTCAD_PACKAGE_INPUTS_CONTROL": "${{ github.workspace }}/control",
++        "INTCAD_PACKAGE_INPUTS_REPOSITORY":
++            "${{ github.workspace }}/candidate",
++        "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED":
++            "${{ needs.linux_tar_policy.outputs.enabled }}",
++        "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT":
++            "${{ needs.admit.outputs.source_commit }}",
++    }
++    for key, env_name in inputs.ADMISSION_ENV.items():
++        env[env_name] = (
++            f"${{{{ needs.{deps['admission']}.outputs.{key} }}}}")
++    for key, env_name in inputs.AGENT_ENV.items():
++        env[env_name] = f"${{{{ needs.{deps['agent']}.outputs.{key} }}}}"
++    if lane == "linux":
++        for key, env_name in inputs.BUILD_ENV.items():
++            env[env_name] = f"${{{{ needs.{deps['build']}.outputs.{key} }}}}"
++        for key, env_name in inputs.LINUX_ENV.items():
++            env[env_name] = (
++                f"${{{{ needs.{deps['linux']}.outputs.{key} }}}}")
++    else:
++        for key, env_name in inputs.NATIVE_ENV.items():
++            env[env_name] = (
++                f"${{{{ needs.{deps['native']}.outputs.{key} }}}}")
++        for key, env_name in inputs.SMOKE_ENV.items():
++            env[env_name] = f"${{{{ needs.{deps['smoke']}.outputs.{key} }}}}"
++    return env
++
++
++def success_contexts(name):
++    lane = LANES[name]["lane"]
++    deps = dependencies(name)
++    admission_outputs = {
++        "approved": "true", "run_id": RUN_ID, "run_attempt": "1",
++        "workflow_sha": WORKFLOW_SHA, "source_revision": SOURCE,
++        "source_date_epoch": "1797316305",
++    }
++    contexts = {
++        "admit": SimpleNamespace(
++            result="success", outputs=Outputs(source_commit=SOURCE)),
++        deps["admission"]: SimpleNamespace(
++            result="success", outputs=Outputs(**admission_outputs)),
++        "linux_tar_policy": SimpleNamespace(
++            result="success", outputs=Outputs(enabled="true")),
++    }
++    if lane == "linux":
++        contexts[deps["build"]] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                run_id=RUN_ID, run_attempt="1", workflow_sha=WORKFLOW_SHA,
++                artifact_id="11", archive_sha256="sha256:" + "a" * 64,
++                receipt_artifact_id="12",
++                receipt_artifact_digest="sha256:" + "b" * 64,
++                inventory_sha256="sha256:" + "c" * 64, inventory_bytes="20",
++                intcad_sha256="sha256:" + "d" * 64, intcad_bytes="21",
++                intcad_cli_sha256="sha256:" + "e" * 64, intcad_cli_bytes="22",
++            ))
++        contexts[deps["linux"]] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                verified="true", artifact_id="11",
++                archive_sha256="sha256:" + "a" * 64,
++                archive_bytes="100", inventory_sha256="sha256:" + "c" * 64,
++                inventory_bytes="20", intcad_sha256="sha256:" + "d" * 64,
++                intcad_bytes="21", intcad_cli_sha256="sha256:" + "e" * 64,
++                intcad_cli_bytes="22",
++            ))
++        agent_job = deps["agent"]
++        contexts[agent_job] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                artifact_id="31", artifact_digest="sha256:" + "1" * 64,
++                tree_sha256="sha256:" + "2" * 64,
++                record_sha256="sha256:" + "3" * 64))
++    else:
++        contexts[deps["native"]] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                package_payload_id="51",
++                package_payload_sha256="sha256:" + "4" * 64,
++                package_binary_pins='{"intcad":{}}',
++                receipt_artifact_id="52",
++                receipt_artifact_digest="sha256:" + "5" * 64,
++            ))
++        contexts[deps["agent"]] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                artifact_id="61", artifact_digest="sha256:" + "6" * 64,
++                tree_sha256="sha256:" + "7" * 64,
++                record_sha256="sha256:" + "8" * 64))
++        contexts[deps["smoke"]] = SimpleNamespace(
++            result="success", outputs=Outputs(
++                artifact_id="71", artifact_digest="sha256:" + "9" * 64,
++                tree_sha256="sha256:" + "7" * 64,
++                smoke_sha256="sha256:" + "0" * 64))
++    return contexts
++
++
++class InputJobTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.text, cls.top, cls.blocks = split_workflow(WORKFLOW)
++        cls.doc = rules.load({NAME: cls.text})[NAME]
++
++    def scalar(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        return node.text
++
++    def sequence(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        if node.kind == "scalar":
++            return [node.text]
++        return [self.doc.get(("jobs", *path, index)).text
++                for index in self.doc.children(("jobs", *path))]
++
++    def mapping(self, job, key):
++        path = ("jobs", job, key)
++        return {child: self.doc.get(path + (child,)).text
++                for child in self.doc.children(path)}
++
++    def steps(self, job):
++        result = []
++        for index, path in enumerate(rules.steps(self.doc, job)):
++            result.append({
++                key: self.doc.get(path + (key,))
++                for key in self.doc.children(path)
++            })
++        return result
++
++    def gate(self, job):
++        return " ".join(self.scalar(job, "if").split())
++
++    def test_three_input_jobs_exist_on_jammy_with_direct_needs_only(self):
++        names = set(rules.job_names(self.doc))
++        for job, spec in LANES.items():
++            with self.subTest(job=job):
++                self.assertIn(job, names)
++                self.assertEqual(self.scalar(job, "runs-on"), "ubuntu-22.04")
++                self.assertEqual(self.sequence(job, "needs"), spec["needs"])
++                self.assertIsNone(self.doc.get(("jobs", job, "environment")))
++                for key in ("secrets", "uses", "container", "services",
++                            "strategy", "continue-on-error", "concurrency"):
++                    self.assertIsNone(
++                        self.doc.get(("jobs", job, key)), key)
++                self.assertEqual(set(self.mapping(job, "permissions")), {"actions", "contents"})
++                for scope in ("actions", "contents"):
++                    self.assertEqual(
++                        self.scalar(job, "permissions", scope), "read")
++                timeout = int(self.scalar(job, "timeout-minutes"))
++                self.assertTrue(10 <= timeout <= 60, timeout)
++                self.assertEqual(
++                    {name for _, name in rules.cache_jobs({NAME: self.doc})}
++                    & set(LANES), set())
++                self.assertEqual(
++                    self.mapping(job, "outputs"),
++                    {"pins": "${{ steps.pins.outputs.pins }}"})
++        policy = (POLICY).read_text(encoding="utf-8")
++        self.assertIn('"enabled": false', policy)
++
++    def test_job_env_passes_only_fixed_choice_and_exact_needs_outputs(self):
++        for job, spec in LANES.items():
++            with self.subTest(job=job):
++                environment = self.mapping(job, "env")
++                self.assertEqual(environment, expected_environment(job))
++                self.assertEqual(
++                    environment["INTCAD_PACKAGE_INPUTS_LANE"],
++                    spec["lane"])
++                for key, value in environment.items():
++                    self.assertNotIn("github.token", value)
++                    self.assertNotIn("secrets.", value)
++                    self.assertNotIn("vars.", value)
++
++    def test_steps_pin_actions_scope_token_and_upload_only_the_publish_dir(self):
++        for job, spec in LANES.items():
++            with self.subTest(job=job):
++                steps = self.steps(job)
++                checkouts = [step for step in steps
++                             if "uses" in step and step["uses"].text == CHECKOUT]
++                self.assertEqual(len(checkouts), 2)
++                for step in checkouts:
++                    self.assertEqual(
++                        self.doc.get(step["with"].path + ("persist-credentials",)).text,
++                        "false")
++                control, candidate = (
++                    {key: self.doc.get(step["with"].path + (key,)).text
++                     for key in ("ref", "path")} for step in checkouts)
++                self.assertEqual(control, {
++                    "ref": "${{ github.workflow_sha }}", "path": "control"})
++                self.assertEqual(candidate, {
++                    "ref": "${{ needs.admit.outputs.source_commit }}",
++                    "path": "candidate"})
++                uses = [step["uses"].text for step in steps if "uses" in step]
++                self.assertTrue(all(PINNED.fullmatch(item) for item in uses))
++                self.assertEqual(set(uses), {CHECKOUT, UPLOAD})
++                runs = [step for step in steps if "run" in step]
++                self.assertEqual(
++                    [step["run"].text for step in runs],
++                    [f"python3 -B {SCRIPT} assemble",
++                     f"python3 -B {SCRIPT} pins"])
++                for step in runs:
++                    self.assertNotIn("${{", step["run"].text)
++                    self.assertNotIn("candidate", step["run"].text)
++                uploads = [step for step in steps
++                           if "uses" in step and step["uses"].text == UPLOAD]
++                self.assertEqual(len(uploads), 1)
++                options = {key: self.doc.get(uploads[0]["with"].path + (key,)).text
++                           for key in self.doc.children(uploads[0]["with"].path)}
++                expected_paths = [
++                    f"${{{{ steps.assemble.outputs.publish }}}}/{member}"
++                    for member in sorted(inputs.member_set(spec["lane"]))]
++                actual_paths = [line.strip()
++                                for line in options["path"].splitlines()
++                                if line.strip()]
++                self.assertEqual(actual_paths, expected_paths)
++                self.assertEqual(
++                    set(options) - {"path"},
++                    {"name", "retention-days", "compression-level",
++                     "if-no-files-found"})
++                self.assertEqual(options["name"],
++                                 inputs.ARTIFACT_NAMES[spec["lane"]])
++                self.assertEqual(options["retention-days"], "90")
++                self.assertEqual(options["compression-level"], "0")
++                self.assertEqual(options["if-no-files-found"], "error")
++                assemble_index = next(
++                    index for index, step in enumerate(steps)
++                    if "run" in step and step["run"].text.endswith(" assemble"))
++                upload_index = steps.index(uploads[0])
++                pins_index = next(
++                    index for index, step in enumerate(steps)
++                    if "run" in step and step["run"].text.endswith(" pins"))
++                self.assertLess(assemble_index, upload_index)
++                self.assertLess(upload_index, pins_index)
++                assemble_env = {
++                    key: self.doc.get(
++                        steps[assemble_index]["env"].path + (key,)).text
++                    for key in self.doc.children(
++                        steps[assemble_index]["env"].path)
++                }
++                self.assertEqual(assemble_env,
++                                 {"INTCAD_PACKAGE_INPUTS_TOKEN": TOKEN})
++                pins_env = {
++                    key: self.doc.get(steps[pins_index]["env"].path + (key,)).text
++                    for key in self.doc.children(steps[pins_index]["env"].path)
++                }
++                self.assertEqual(pins_env, {
++                    "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID":
++                        "${{ steps.upload.outputs.artifact-id }}",
++                    "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
++                        "${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}",
++                })
++                for step in steps:
++                    if "env" not in step:
++                        continue
++                    tokens = [self.doc.get(step["env"].path + (key,)).text
++                              for key in self.doc.children(step["env"].path)]
++                    if step in (steps[assemble_index],):
++                        self.assertEqual(tokens.count(TOKEN), 1)
++                    else:
++                        self.assertNotIn(TOKEN, tokens)
++                self.assertEqual(self.blocks[job].count("github.token"), 1)
++                self.assertNotIn("sha256:sha256:", self.text)
++
++    def test_gates_require_protected_release_successful_prerequisites_and_policy(self):
++        github = github_context(event_name="workflow_dispatch")
++        for job in LANES:
++            with self.subTest(job=job):
++                gate = self.gate(job)
++                self.assertIn("!cancelled()", gate)
++                self.assertIn(CALLER_REF, gate)
++                self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
++                self.assertNotIn("always()", gate)
++                self.assertTrue(evaluate(gate, github, success_contexts(job)))
++                refusals = {
++                    "direct dispatch": ({"workflow_ref": BUILD_REF}, {}, False),
++                    "cancelled": ({}, {}, True),
++                    "event push": ({"event_name": "push"}, {}, False),
++                    "second attempt": ({"run_attempt": "2"}, {}, False),
++                    "other actor": ({"actor_id": "99"}, {}, False),
++                    "unprotected": ({"ref_protected": False}, {}, False),
++                    "other branch": ({"ref": "refs/heads/other"}, {}, False),
++                    "fork": ({"repository": "fork/intcad-client"}, {}, False),
++                    "other repo id": ({"repository_id": "42"}, {}, False),
++                    "admit failed": ({}, {"admit": SimpleNamespace(
++                        result="failure", outputs=Outputs(source_commit=SOURCE))}, False),
++                    "admit empty source": ({}, {"admit": SimpleNamespace(
++                        result="success", outputs=Outputs(source_commit=""))}, False),
++                    "policy skipped": ({}, {"linux_tar_policy": SimpleNamespace(
++                        result="skipped", outputs=Outputs(enabled=""))}, False),
++                    "policy failed": ({}, {"linux_tar_policy": SimpleNamespace(
++                        result="failure", outputs=Outputs(enabled="true"))}, False),
++                    "packaging disabled": ({}, {"linux_tar_policy": SimpleNamespace(
++                        result="success", outputs=Outputs(enabled="false"))}, False),
++                    "admission failed": ({}, {"release_admission": SimpleNamespace(
++                        result="failure", outputs=Outputs(approved="true"))}, False),
++                    "admission unapproved": ({}, {"release_admission": SimpleNamespace(
++                        result="success", outputs=Outputs(
++                            approved="false", run_id=RUN_ID, run_attempt="1",
++                            workflow_sha=WORKFLOW_SHA,
++                            source_revision=SOURCE))}, False),
++                    "admission other run": ({}, {"release_admission": SimpleNamespace(
++                        result="success", outputs=Outputs(
++                            approved="true", run_id="18", run_attempt="1",
++                            workflow_sha=WORKFLOW_SHA,
++                            source_revision=SOURCE))}, False),
++                    "admission other attempt": ({}, {"release_admission": SimpleNamespace(
++                        result="success", outputs=Outputs(
++                            approved="true", run_id=RUN_ID, run_attempt="2",
++                            workflow_sha=WORKFLOW_SHA,
++                            source_revision=SOURCE))}, False),
++                    "admission other workflow": ({}, {"release_admission": SimpleNamespace(
++                        result="success", outputs=Outputs(
++                            approved="true", run_id=RUN_ID, run_attempt="1",
++                            workflow_sha="b" * 40,
++                            source_revision=SOURCE))}, False),
++                    "admission other source": ({}, {"release_admission": SimpleNamespace(
++                        result="success", outputs=Outputs(
++                            approved="true", run_id=RUN_ID, run_attempt="1",
++                            workflow_sha=WORKFLOW_SHA,
++                            source_revision="d" * 40))}, False),
++                }
++                deps = dependencies(job)
++                for label, dep in (("producer", None),
++                                   ("verifier" if LANES[job]["lane"] == "linux"
++                                    else "native", "native"),
++                                   ("agent", "agent"),
++                                   ("smoke", "smoke")):
++                    if label == "producer":
++                        key = deps.get("build") or deps.get("native")
++                    else:
++                        key = deps.get("linux") if label == "verifier" \
++                            else deps.get(dep)
++                    if key is None or key not in success_contexts(job):
++                        continue
++                    refusals[f"{label} failed"] = (
++                        {}, {key: SimpleNamespace(
++                            result="failure",
++                            outputs=success_contexts(job)[key].outputs)}, False)
++                    refusals[f"{label} skipped"] = (
++                        {}, {key: SimpleNamespace(
++                            result="skipped",
++                            outputs=Outputs())}, False)
++                if LANES[job]["lane"] == "linux":
++                    refusals["linux not verified"] = (
++                        {}, {deps["linux"]: SimpleNamespace(
++                            result="success",
++                            outputs=Outputs(**{
++                                **success_contexts(job)[deps["linux"]].outputs.__dict__,
++                                "verified": "false"}))}, False)
++                    refusals["build empty artifact"] = (
++                        {}, {deps["build"]: SimpleNamespace(
++                            result="success",
++                            outputs=Outputs(**{
++                                **success_contexts(job)[deps["build"]].outputs.__dict__,
++                                "artifact_id": ""}))}, False)
++                else:
++                    refusals["native empty payload id"] = (
++                        {}, {deps["native"]: SimpleNamespace(
++                            result="success",
++                            outputs=Outputs(**{
++                                **success_contexts(job)[deps["native"]].outputs.__dict__,
++                                "package_payload_id": ""}))}, False)
++                    refusals["agent empty tree"] = (
++                        {}, {deps["agent"]: SimpleNamespace(
++                            result="success",
++                            outputs=Outputs(**{
++                                **success_contexts(job)[deps["agent"]].outputs.__dict__,
++                                "tree_sha256": ""}))}, False)
++                    refusals["smoke empty digest"] = (
++                        {}, {deps["smoke"]: SimpleNamespace(
++                            result="success",
++                            outputs=Outputs(**{
++                                **success_contexts(job)[deps["smoke"]].outputs.__dict__,
++                                "artifact_digest": ""}))}, False)
++                for label, (gh, changes, cancelled) in refusals.items():
++                    contexts = success_contexts(job) | changes
++                    with self.subTest(job=job, refusal=label):
++                        self.assertFalse(evaluate(
++                            gate, github | gh, contexts, cancelled=cancelled))
++                # No lane waits for an unrelated platform job.
++                other = {"build", "windows", "macos", "agent_linux",
++                         "agent_windows", "agent_macos"} - set(
++                    LANES[job]["needs"])
++                for sibling in other:
++                    self.assertNotIn(sibling, self.sequence(job, "needs"))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 699524a4..79da4c16 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1215,20 +1215,430 @@ jobs:
+         run: python3 -B control/.github/release-drafts/agent_tree.py fetch --platform "$INTCAD_AGENT_PLATFORM"
+       - name: Verify the tree, then smoke it
+         id: smoke
+         env:
+           INTCAD_AGENT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
+           INTCAD_AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
+           INTCAD_AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
+         run: python3 -B control/.github/release-drafts/agent_tree.py smoke --platform "$INTCAD_AGENT_PLATFORM"
+       - *agent-smoke-upload
+ 
++  inputs_linux:
++    name: Assemble the same-run Linux package inputs
++    needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux]
++    if: >-
++      !cancelled() &&
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.admit.result == 'success' &&
++      needs.admit.outputs.source_commit != '' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
++      needs.release_admission.outputs.source_date_epoch != '' &&
++      needs.linux_tar_policy.result == 'success' &&
++      needs.linux_tar_policy.outputs.enabled == 'true' &&
++      needs.build.result == 'success' &&
++      needs.build.outputs.run_id == github.run_id &&
++      needs.build.outputs.run_attempt == github.run_attempt &&
++      needs.build.outputs.workflow_sha == github.workflow_sha &&
++      needs.build.outputs.artifact_id != '' &&
++      needs.build.outputs.archive_sha256 != '' &&
++      needs.build.outputs.receipt_artifact_id != '' &&
++      needs.build.outputs.receipt_artifact_digest != '' &&
++      needs.build.outputs.inventory_sha256 != '' &&
++      needs.build.outputs.inventory_bytes != '' &&
++      needs.build.outputs.intcad_sha256 != '' &&
++      needs.build.outputs.intcad_bytes != '' &&
++      needs.build.outputs.intcad_cli_sha256 != '' &&
++      needs.build.outputs.intcad_cli_bytes != '' &&
++      needs.linux_build_payload.result == 'success' &&
++      needs.linux_build_payload.outputs.verified == 'true' &&
++      needs.linux_build_payload.outputs.artifact_id != '' &&
++      needs.linux_build_payload.outputs.archive_sha256 != '' &&
++      needs.linux_build_payload.outputs.inventory_sha256 != '' &&
++      needs.linux_build_payload.outputs.inventory_bytes != '' &&
++      needs.linux_build_payload.outputs.intcad_sha256 != '' &&
++      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
++      needs.agent_linux.result == 'success' &&
++      needs.agent_linux.outputs.artifact_id != '' &&
++      needs.agent_linux.outputs.artifact_digest != '' &&
++      needs.agent_linux.outputs.tree_sha256 != '' &&
++      needs.agent_linux.outputs.record_sha256 != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 45
++    # Fixed by-ID reads only. The token reaches only the control
++    # entrypoint step; packaging tool downloads use a separate
++    # credential-free opener, and no candidate code runs here.
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      pins: ${{ steps.pins.outputs.pins }}
++    env:
++      INTCAD_PACKAGE_INPUTS_LANE: linux
++      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
++      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
++      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
++      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
++      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
++      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++      BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
++      BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
++      BUILD_CACHE_HANDOFF: ${{ needs.build.outputs.cache_handoff }}
++      BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
++      BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
++      BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
++      BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
++      BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
++      BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
++      BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
++      BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
++      BUILD_RECEIPT_ARTIFACT_DIGEST: ${{ needs.build.outputs.receipt_artifact_digest }}
++      BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
++      BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
++      BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
++      BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
++      BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
++      BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
++      LINUX_ARCHIVE_BYTES: ${{ needs.linux_build_payload.outputs.archive_bytes }}
++      LINUX_ARCHIVE_SHA256: ${{ needs.linux_build_payload.outputs.archive_sha256 }}
++      LINUX_ARTIFACT_ID: ${{ needs.linux_build_payload.outputs.artifact_id }}
++      LINUX_BINDING_SHA256: ${{ needs.linux_build_payload.outputs.binding_sha256 }}
++      LINUX_ENGINE_REVISION: ${{ needs.linux_build_payload.outputs.engine_revision }}
++      LINUX_INTCAD_BYTES: ${{ needs.linux_build_payload.outputs.intcad_bytes }}
++      LINUX_INTCAD_CLI_BYTES: ${{ needs.linux_build_payload.outputs.intcad_cli_bytes }}
++      LINUX_INTCAD_CLI_SHA256: ${{ needs.linux_build_payload.outputs.intcad_cli_sha256 }}
++      LINUX_INTCAD_SHA256: ${{ needs.linux_build_payload.outputs.intcad_sha256 }}
++      LINUX_INVENTORY_BYTES: ${{ needs.linux_build_payload.outputs.inventory_bytes }}
++      LINUX_INVENTORY_SHA256: ${{ needs.linux_build_payload.outputs.inventory_sha256 }}
++      LINUX_LOCK_SHA256: ${{ needs.linux_build_payload.outputs.lock_sha256 }}
++      LINUX_QUALIFICATION_SHA256: ${{ needs.linux_build_payload.outputs.qualification_sha256 }}
++      LINUX_RUN_ATTEMPT: ${{ needs.linux_build_payload.outputs.run_attempt }}
++      LINUX_RUN_ID: ${{ needs.linux_build_payload.outputs.run_id }}
++      LINUX_SOURCE_REVISION: ${{ needs.linux_build_payload.outputs.source_revision }}
++      LINUX_SOURCE_TREE: ${{ needs.linux_build_payload.outputs.source_tree }}
++      LINUX_VERIFIED: ${{ needs.linux_build_payload.outputs.verified }}
++      LINUX_WORKFLOW_SHA: ${{ needs.linux_build_payload.outputs.workflow_sha }}
++      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_linux.outputs.artifact_digest }}
++      AGENT_ARTIFACT_ID: ${{ needs.agent_linux.outputs.artifact_id }}
++      AGENT_RECORD_SHA256: ${{ needs.agent_linux.outputs.record_sha256 }}
++      AGENT_TREE_SHA256: ${{ needs.agent_linux.outputs.tree_sha256 }}
++    steps:
++      - *control
++      - name: Check out the admitted candidate commit as data
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: ${{ needs.admit.outputs.source_commit }}
++          path: candidate
++          persist-credentials: false
++      - name: Assemble and measure the same-run Linux package inputs
++        id: assemble
++        env:
++          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
++      - name: Upload only the explicit Linux package inputs
++        id: upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-package-inputs-linux
++          path: |
++            ${{ steps.assemble.outputs.publish }}/approval-appimage.zip
++            ${{ steps.assemble.outputs.publish }}/approval-arch.zip
++            ${{ steps.assemble.outputs.publish }}/approval-deb.zip
++            ${{ steps.assemble.outputs.publish }}/approval-rpm.zip
++            ${{ steps.assemble.outputs.publish }}/approval-tar.zip
++            ${{ steps.assemble.outputs.publish }}/auxiliary.zip
++            ${{ steps.assemble.outputs.publish }}/evidence-appimage-agentDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-appimage-clientValidation.json
++            ${{ steps.assemble.outputs.publish }}/evidence-appimage-noticeDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-appimage-releasePlatform.json
++            ${{ steps.assemble.outputs.publish }}/evidence-appimage-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/evidence-arch-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/evidence-deb-agentDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-deb-clientValidation.json
++            ${{ steps.assemble.outputs.publish }}/evidence-deb-noticeDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-deb-releasePlatform.json
++            ${{ steps.assemble.outputs.publish }}/evidence-deb-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/evidence-rpm-agentDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-rpm-clientValidation.json
++            ${{ steps.assemble.outputs.publish }}/evidence-rpm-noticeDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-rpm-releasePlatform.json
++            ${{ steps.assemble.outputs.publish }}/evidence-rpm-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/evidence-tar-agentDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-tar-clientValidation.json
++            ${{ steps.assemble.outputs.publish }}/evidence-tar-noticeDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-tar-releasePlatform.json
++            ${{ steps.assemble.outputs.publish }}/evidence-tar-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/inventory-appimage.json
++            ${{ steps.assemble.outputs.publish }}/inventory-deb.json
++            ${{ steps.assemble.outputs.publish }}/inventory-rpm.json
++            ${{ steps.assemble.outputs.publish }}/inventory-tar.json
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error
++      - name: Validate the upload identity and emit the per-lane pins
++        id: pins
++        env:
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
++
++  inputs_windows:
++    name: Assemble the same-run MSI package inputs
++    needs: [admit, release_admission, linux_tar_policy, windows, agent_windows, agent_windows_smoke]
++    if: >-
++      !cancelled() &&
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.admit.result == 'success' &&
++      needs.admit.outputs.source_commit != '' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
++      needs.release_admission.outputs.source_date_epoch != '' &&
++      needs.linux_tar_policy.result == 'success' &&
++      needs.linux_tar_policy.outputs.enabled == 'true' &&
++      needs.windows.result == 'success' &&
++      needs.windows.outputs.package_payload_id != '' &&
++      needs.windows.outputs.package_payload_sha256 != '' &&
++      needs.windows.outputs.package_binary_pins != '' &&
++      needs.windows.outputs.receipt_artifact_id != '' &&
++      needs.windows.outputs.receipt_artifact_digest != '' &&
++      needs.agent_windows.result == 'success' &&
++      needs.agent_windows.outputs.artifact_id != '' &&
++      needs.agent_windows.outputs.artifact_digest != '' &&
++      needs.agent_windows.outputs.tree_sha256 != '' &&
++      needs.agent_windows.outputs.record_sha256 != '' &&
++      needs.agent_windows_smoke.result == 'success' &&
++      needs.agent_windows_smoke.outputs.artifact_id != '' &&
++      needs.agent_windows_smoke.outputs.artifact_digest != '' &&
++      needs.agent_windows_smoke.outputs.tree_sha256 != '' &&
++      needs.agent_windows_smoke.outputs.smoke_sha256 != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 45
++    # Fixed by-ID reads only. The token reaches only the control
++    # entrypoint step; packaging tool downloads use a separate
++    # credential-free opener, and no candidate code runs here.
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      pins: ${{ steps.pins.outputs.pins }}
++    env:
++      INTCAD_PACKAGE_INPUTS_LANE: msi
++      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
++      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
++      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
++      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
++      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
++      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++      NATIVE_CACHE_HANDOFF: ${{ needs.windows.outputs.cache_handoff }}
++      NATIVE_PACKAGE_BINARY_PINS: ${{ needs.windows.outputs.package_binary_pins }}
++      NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.windows.outputs.package_payload_id }}
++      NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.windows.outputs.package_payload_sha256 }}
++      NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.windows.outputs.receipt_artifact_digest }}
++      NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.windows.outputs.receipt_artifact_id }}
++      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_windows.outputs.artifact_digest }}
++      AGENT_ARTIFACT_ID: ${{ needs.agent_windows.outputs.artifact_id }}
++      AGENT_RECORD_SHA256: ${{ needs.agent_windows.outputs.record_sha256 }}
++      AGENT_TREE_SHA256: ${{ needs.agent_windows.outputs.tree_sha256 }}
++      SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_windows_smoke.outputs.artifact_digest }}
++      SMOKE_ARTIFACT_ID: ${{ needs.agent_windows_smoke.outputs.artifact_id }}
++      SMOKE_SHA256: ${{ needs.agent_windows_smoke.outputs.smoke_sha256 }}
++      SMOKE_TREE_SHA256: ${{ needs.agent_windows_smoke.outputs.tree_sha256 }}
++    steps:
++      - *control
++      - name: Check out the admitted candidate commit as data
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: ${{ needs.admit.outputs.source_commit }}
++          path: candidate
++          persist-credentials: false
++      - name: Assemble and measure the same-run MSI package inputs
++        id: assemble
++        env:
++          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
++      - name: Upload only the explicit MSI package inputs
++        id: upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-package-inputs-msi
++          path: |
++            ${{ steps.assemble.outputs.publish }}/approval-msi.zip
++            ${{ steps.assemble.outputs.publish }}/evidence-msi-agentDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-msi-clientValidation.json
++            ${{ steps.assemble.outputs.publish }}/evidence-msi-noticeDisposition.json
++            ${{ steps.assemble.outputs.publish }}/evidence-msi-releasePlatform.json
++            ${{ steps.assemble.outputs.publish }}/evidence-msi-toolchain.json
++            ${{ steps.assemble.outputs.publish }}/inventory-msi.json
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error
++      - name: Validate the upload identity and emit the per-lane pins
++        id: pins
++        env:
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
++
++  inputs_macos:
++    name: Assemble the same-run DMG package inputs
++    needs: [admit, release_admission, linux_tar_policy, macos, agent_macos, agent_macos_smoke]
++    if: >-
++      !cancelled() &&
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.admit.result == 'success' &&
++      needs.admit.outputs.source_commit != '' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
++      needs.release_admission.outputs.source_date_epoch != '' &&
++      needs.linux_tar_policy.result == 'success' &&
++      needs.linux_tar_policy.outputs.enabled == 'true' &&
++      needs.macos.result == 'success' &&
++      needs.macos.outputs.package_payload_id != '' &&
++      needs.macos.outputs.package_payload_sha256 != '' &&
++      needs.macos.outputs.package_binary_pins != '' &&
++      needs.macos.outputs.receipt_artifact_id != '' &&
++      needs.macos.outputs.receipt_artifact_digest != '' &&
++      needs.agent_macos.result == 'success' &&
++      needs.agent_macos.outputs.artifact_id != '' &&
++      needs.agent_macos.outputs.artifact_digest != '' &&
++      needs.agent_macos.outputs.tree_sha256 != '' &&
++      needs.agent_macos.outputs.record_sha256 != '' &&
++      needs.agent_macos_smoke.result == 'success' &&
++      needs.agent_macos_smoke.outputs.artifact_id != '' &&
++      needs.agent_macos_smoke.outputs.artifact_digest != '' &&
++      needs.agent_macos_smoke.outputs.tree_sha256 != '' &&
++      needs.agent_macos_smoke.outputs.smoke_sha256 != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 45
++    # Fixed by-ID reads only. The token reaches only the control
++    # entrypoint step; packaging tool downloads use a separate
++    # credential-free opener, and no candidate code runs here.
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      pins: ${{ steps.pins.outputs.pins }}
++    env:
++      INTCAD_PACKAGE_INPUTS_LANE: dmg
++      INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
++      INTCAD_PACKAGE_INPUTS_REPOSITORY: ${{ github.workspace }}/candidate
++      INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
++      INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++      ADMISSION_ARTIFACT_DIGEST: ${{ needs.release_admission.outputs.artifact_digest }}
++      ADMISSION_ARTIFACT_ID: ${{ needs.release_admission.outputs.artifact_id }}
++      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      ADMISSION_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++      NATIVE_CACHE_HANDOFF: ${{ needs.macos.outputs.cache_handoff }}
++      NATIVE_PACKAGE_BINARY_PINS: ${{ needs.macos.outputs.package_binary_pins }}
++      NATIVE_PACKAGE_PAYLOAD_ID: ${{ needs.macos.outputs.package_payload_id }}
++      NATIVE_PACKAGE_PAYLOAD_SHA256: ${{ needs.macos.outputs.package_payload_sha256 }}
++      NATIVE_RECEIPT_ARTIFACT_DIGEST: ${{ needs.macos.outputs.receipt_artifact_digest }}
++      NATIVE_RECEIPT_ARTIFACT_ID: ${{ needs.macos.outputs.receipt_artifact_id }}
++      AGENT_ARTIFACT_DIGEST: ${{ needs.agent_macos.outputs.artifact_digest }}
++      AGENT_ARTIFACT_ID: ${{ needs.agent_macos.outputs.artifact_id }}
++      AGENT_RECORD_SHA256: ${{ needs.agent_macos.outputs.record_sha256 }}
++      AGENT_TREE_SHA256: ${{ needs.agent_macos.outputs.tree_sha256 }}
++      SMOKE_ARTIFACT_DIGEST: ${{ needs.agent_macos_smoke.outputs.artifact_digest }}
++      SMOKE_ARTIFACT_ID: ${{ needs.agent_macos_smoke.outputs.artifact_id }}
++      SMOKE_SHA256: ${{ needs.agent_macos_smoke.outputs.smoke_sha256 }}
++      SMOKE_TREE_SHA256: ${{ needs.agent_macos_smoke.outputs.tree_sha256 }}
++    steps:
++      - *control
++      - name: Check out the admitted candidate commit as data
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: ${{ needs.admit.outputs.source_commit }}
++          path: candidate
++          persist-credentials: false
++      - name: Assemble and measure the same-run DMG package inputs
++        id: assemble
++        env:
++          INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py assemble
++      - name: Upload only the explicit DMG package inputs
++        id: upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-package-inputs-dmg
++          path: |
++            ${{ steps.assemble.outputs.publish }}/stage-manifest.json
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error
++      - name: Validate the upload identity and emit the per-lane pins
++        id: pins
++        env:
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
++          INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++        run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
++
+   linux_tar_input:
+     name: Produce and verify the private Linux tarball
+     # The tarball is a release format, not part of an ordinary direct dispatch.
+     # It waits only for the verified Linux payload, protected admission and the
+     # versioned enable switch. The protected approval environment is referenced
+     # only on this job, so a disabled policy skips it without scheduling a
+     # deployment or reading its secrets.
+     needs: [linux_tar_policy, linux_build_payload, release_admission]
+     if: >-
+       needs.linux_tar_policy.result == 'success' &&

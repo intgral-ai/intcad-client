@@ -1,0 +1,2417 @@
+5e7cdccb Refresh indexed deferred write and status hashes
+f921f162 Preserve existing edit refusals and verify the handoff to reload
+7c38c084 Keep deferred Work Items results owning their checkout
+72afe79d Reproduce ownership and ordering gaps during deferred settlement
+ desktop/SOURCES.tsv                                |  12 +-
+ .../solidcraft/src/assistant_web/goal_tests.rs     | 109 ++++++++++-
+ .../src/assistant_web/work_items_record_tests.rs   |  50 ++++-
+ .../assets/locales/pending/work-items-record.json  |   2 +
+ .../crates/project/src/work_items/contribution.rs  |  16 +-
+ desktop/crates/ui-egui/src/file_tree.rs            |   5 +-
+ desktop/crates/ui-egui/src/lib.rs                  |  17 +-
+ desktop/crates/ui-egui/src/save_job.rs             |  86 ++++++---
+ desktop/crates/ui-egui/src/tickets.rs              | 106 ++++++-----
+ desktop/crates/ui-egui/src/tickets/contribution.rs |   8 +-
+ desktop/crates/ui-egui/src/tickets/goal.rs         | 108 ++++++-----
+ .../ui-egui/src/tickets/work_items_record.rs       | 210 +++++++++++++++------
+ desktop/crates/ui-egui/src/toolbar.rs              |  16 +-
+ 13 files changed, 544 insertions(+), 201 deletions(-)
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index ef40fc43..8b6ccb0d 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -482,21 +482,21 @@ crates/ui-egui/src/drag_extrude.rs	b3c1277408971a2d00266bcc1ed8084367d0f9d58995c
+ crates/ui-egui/src/drag_snap.rs	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	2d0a0e9f77ef1ba7b50818a933cca26d7cb48ccc6a2098e9cf11fd01565fc047	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/easyprint_ui.rs	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	31444483b3addfe2d1ca56ba0310838d65d3fc07c80b3a8d44b9ed89a433b4de	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_clipboard.rs	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	d26a7c96cd7b5281d0c6d777fd0970df25b1c634999b5fa26cc532e84b2b7f9e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/edit_in_place.rs	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	0af84bbba6c086bcf227d6adeedf6e5c62275f383e13bee46cfaf7b68c15f0c7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/execution_guard.rs	afe6fccddca8362e06fd3eefa09844fc95bfa4de4017580c50ee09d15323566f	a5be37bb999b05cd643f6e5e586faa15bb26c62ac3ff74bb8acc1ff322cb1a61	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/expression_complete.rs	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	e857507ecad9d38765b2993ed1af50c05a1b27a0c6a10ee48251015ee36276b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/extrude_preview.rs	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	9b87c59b0b462fd5f7c1775573966360e33766627897c7f15a876a5d5c89352e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/feature_edit.rs	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	21a348c454b1cd4c9b4507858d2201c8856d4b3ba5a78a433a732161d9435b47	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/file_load.rs	592e7b46b998b5dbb801ed0b054e85ea87e0e84988904b6d021cf2a8f422b995	ee448d8fc79725d16b0458097325d3a7b609d150402e1e28851921e03adc7825	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; optional render-provider inheritance at actual UI new/open/import/sample call sites
+ crates/ui-egui/src/file_picker.rs	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	923ba159fd4ed496ae14d0585d8e9f69a85c56121c3f45391acfedf560d57526	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	a5c1c86a799abd0ce5bb80cd127b513b566c3741093d30bf0bec558f08c03c56	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
++crates/ui-egui/src/file_tree.rs	a4c36c0fa9135fa0c1784ccfdd0c44ae634e11f5705ec62b4dd6ca1a4f752934	260cc0adc835c6e3db700cbbc025248ce9190fa2b3465f97325d16319f7d2406	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/file_tree_panel.rs	9a7e1ec5da2142b1fd686d8e613a180138ea3b8dc166e822b51692b98a6bb4a5	043079ebb7530b6d015e6796371459e2aeca04be289768ed2b7c7e9ab530090b	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; Client #123 Windows says Recycle Bin, macOS and Linux say Trash, each in its own words
+ crates/ui-egui/src/fonts.rs	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	0b5362eaedaca8217c1cce9b252bb2a1863f6f69b06b754b9a34b24b6e954e81	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame.rs	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	a9fe1b44cf5053d5a236467ff07625286e6a50b1f0abd63a5679def7cd01cf7b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_rate.rs	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	74be85484e0826bf4a02a27c8e31452eb641142df16dc3b00e3f957974a21f8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/frame_watch.rs	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	d9b0756ef61f4420a256066a2f43f5927f37c8b32a40942aad13476847b02961	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gizmo.rs	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	a2f58bb1284b6a4b3ae477134f69305d4b88a41af7bdf95296f8835dd3e48c57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/gpu.rs	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	ba801bbef23f5a5df17906a5a972baa35f41e75668d8eb8c6d408a829f247e57	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/help.rs	bf8605c5ea7f7ff3d49974009cf3642e75124141d2d1d88861f4fcc5063514d3	d2bae9436c03679df33b75d4fb641867cbec9627ce2d429131b9187a628eb580	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private native Agent configuration dependency wiring; INT-1501 approved Client-authored attribution wording embeds the shared statement, prefixes the clipboard text, labels the preserved Engine text as historical upstream and keeps the separate GUI notices unchanged
+ crates/ui-egui/src/history_rows.rs	0b29dc28ca8bca353ffa64abbfc3bf513fc2fab366c917283a6edb22a05c624b	0b29dc28ca8bca353ffa64abbfc3bf513fc2fab366c917283a6edb22a05c624b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/hole_place.rs	4da7a1e418692f4b4604a95baaab878ff4ac6d7960c62032d8799ff479bde995	4da7a1e418692f4b4604a95baaab878ff4ac6d7960c62032d8799ff479bde995	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -509,21 +509,21 @@ crates/ui-egui/src/icons.rs	18c5aae86a1a5775cfabd6f5e5e24e1229de83d2372aa279d4fc
+ crates/ui-egui/src/inference.rs	21cad4bc7bd6d57d977355601347c1c82571f3b1c94d6f85465b0133512ce135	21cad4bc7bd6d57d977355601347c1c82571f3b1c94d6f85465b0133512ce135	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/input_provenance.rs	dfcc2a7356f67e365ebda66afc4e080add4a8879c0abb99ec8e24710dbee4e32	d835353e014fd2e3750a56fc92fe0672fe5b9833e672ac1d9673766c051a4359	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/insert_handles.rs	3894c5c510e06087732a57089e4a675c8a3d387485226b7527119ca585df5ea4	3894c5c510e06087732a57089e4a675c8a3d387485226b7527119ca585df5ea4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/install.rs	fac4f8aa83299118ea0b4edbe5c341eb86df0b6df17edb774e86d60fff3f5f9f	fac4f8aa83299118ea0b4edbe5c341eb86df0b6df17edb774e86d60fff3f5f9f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/issue_report.rs	ed86b302002c798d0fe931a9911a02ef97b054934232500775b50a773ba3432e	603d42dbcbbef8c76288a013e211a39b20c81a3db8077738a8b083cc29766ab2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/issue_report/form.rs	5646ce062e785f9b497f9aa0c7226e7a226f24952ba2d5acf590fee8085a2a77	5646ce062e785f9b497f9aa0c7226e7a226f24952ba2d5acf590fee8085a2a77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/joint_drag.rs	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a793ae9b10fe953cf1	09042eed1bd8f3b07e5ce2a73287f4ec0ef9e4b9dc7ea6a793ae9b10fe953cf1	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/joint_handles.rs	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	6f488ef227d346c16f1db7cffd854b4b132387d7fe7c3c7654a57ad025a48c97	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/keymap.rs	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	023f9957670832404ae75d0776cfbaf9594f83117f5314f8fe275462fd64406d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/length_input.rs	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	0aa31863a76d6b240dfb60889291402d8bab414d94eb84b8e741271c90e40fef	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	e43719b66a4be52f383f6b3a5a56c9f321f71650b89ca930d5f1e4c764cde5a5	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
++crates/ui-egui/src/lib.rs	5db1cbbaf208c1f0d321ba8e2dc0c1e6ab8c865374a79fbe09d1a1cdb7f52cab	99e49e1dc371f54e4fbd6d26aed5258111233ec945d2f17cb88463a350a1ab5f	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate
+ crates/ui-egui/src/linked_source.rs	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	9bb0b9a15fec31db25eae5d7bb503d6d2b71b3ecc1eeb204fc4650d1867e6144	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_card_review.rs	a70088a89cdb2f319a01007a5019f08314bd58ddbfb3eeeae835d1885fb06b91	7f0b7610560958b29e24d3d069ebcc2931e76b5e34db74de63f44cf436809c0d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/material_editor.rs	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	61baeca296b925ae708ee80de114760cab6f0a7dbf874e21163a14c06f326603	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mesh_lod.rs	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	106f4ed236893f8d24a36ec39696952b56b94390000fc17c2570ebbcdc2e7290	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/messages.rs	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	c3cef5ab661e20753e067acf063efe56a42b015fc1ef709c94a7a91d4c7588dc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/motion.rs	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	d22307020dfa353ae40fa9ad77db5e2fd84e001f79dba9180003e97978a4dfa5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/mouse_gesture.rs	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	aad7c1ddd9d36447604375cd65988c7de40f2791f27e482d509f1cde7fbe9131	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/move_preview.rs	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	c7c161f5743144f15f6d61d1b31a9c319b44930149932c5a1d652f64b1415d5e	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation.rs	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	f7e3c048baca7db693d099bfdc5545a42a5eb8076950f7189c8401d26a313a8d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/navigation_bar.rs	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	ca83f5a3f6b62f7f1f9bc925106a183a214d121693c98c5402ba19d4a3cdacb6	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -592,21 +592,21 @@ crates/ui-egui/src/render_workspace_ribbon.rs	d5d789a1917e5c099bb7258a4d47349bb1
+ crates/ui-egui/src/render_workspace_setups.rs	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	18117ae93cd91cb9f923f192b66737340d5f692abdaa502add852585103be703	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shot.rs	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	1ebbe70e478443d14a11330f1ceb5bb032f587c744ab15fc064db28a6142c368	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_shots.rs	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	ed774b8b85cff230b6592b322bebda67870fd4356b08f9a1411c9e687664049c	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_studio.rs	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	a6a24fe5ba950f5f04ab1dd5991ed6d459efa34386805d643aadb7a15e6e666d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_thumbnails.rs	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	bd90e2fda23d93c0a8c97c4a52fd978a0f3cf373582ed3486f99fdbbd5da561a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/render_workspace_transport.rs	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	dbbbd50db767ca940c98fb49a0684f56e84960190ebe5c83bb53d32d8d5fc6ab	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/resume_ui.rs	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	abb46e874d09cdce51f0ed11e9c6479c4ead4edd3266ae594ea5e45b57589216	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/right_rail.rs	7ac4fc0b8fe695e137f716f7a41376ffd0d7a347b47c28c43acc1342bab96f79	232826ee83e625ce9f288447926a87d7e6574162afcd1b43030471be6329be4e	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/rule_editor.rs	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	a59295cd347182a4563ead08c284d592a811e01d87a31747cced2ce29b04aff5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/runtime_terms.rs	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	10d22ce8bec5b02dac9fb64850fe3fc58f04d6768789600d45ff110133822600	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	3cbde29d9765dd8c7aff2f847cec98404981481ab77e58f263549fd85733b0f2	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/save_job.rs	4560172451fa5adb4cdb7a0234335580fd861c5583ff7c1f1ea933ae049ea25c	183c49b51ccfd2431c93916d66295db2e7cf0c0108012003382f067f176fa0e0	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scenario.rs	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	867f3bb8d33dd9c63e21e9080b3ba8bba5c8434eb2f6a6e34011534cdec44049	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/scene_palette.rs	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	3d7e4c598d998573971bf3a52c352813d42b90cd7a1d8d7816b7e9caa732066f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/select_other.rs	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	1be26ea34f01059fa5cac8011a7eea61ca0001c74acb7c6c93e5846a1f61ed55	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/selection.rs	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	9ea88c7a3aee16463955da7675f097b0450c9a04fe14882314e36abb8af2f56b	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/semantic_content.rs	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	36f5b68e09dd9fc3e62025dcb61b8fabe19fac7d1d2aec97be1beab2ef2302bc	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/settings_profiles.rs	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	6b8e74b5fa49a266116c5ee1f861ee4203c6a68f2194d218937236fc376dcb77	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shell.rs	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	da8a6dba3acae5acbf428f1610dd67b1a5e711f354bfe0d2499390daa18ec350	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/shortcut_box.rs	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	7f8dec71fda7381023fff61c1f44cb0caba75387b44aaf0d180a10b5282f4677	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch3d.rs	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	11eaa89a92508793d7f7b2f9cc724c80d78030fef91090ab2cb135ece8cd9feb	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/sketch_attachment_ui.rs	41c7ebff0acf5cd63a1c6910f284ca1ed5ba871f0cb6c34bca047784253f2d8d	95f408229234af4bd6d55d6d6f0498ef50c5e046d19df00c220ad3900c56fd00	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -629,28 +629,28 @@ crates/ui-egui/src/smart_extrude.rs	fb37afd634004e547223972246163926a4fdc02e4776
+ crates/ui-egui/src/space_mouse.rs	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	25f793cbd7f036d7cb8428551ef9d47ca382f8c2f8ffe81be6f6bac1750addb4	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_calibration.rs	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	b9858ae6174606ec44f9e2f7a9867500b773524ab7803e3e5239c174bd35ee07	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_model.rs	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	43d85ff7aa21846ecbbd3d5d223f97b29b87fada6a728696a2b506cc6a6b0c49	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/space_mouse_offer.rs	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	59c628093c5bbd8f4955e1d55ce8ac555c563d4aec0dcd051fc67dce10dc54e7	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/stand_up.rs	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	64b74bb29369be0555a61ee78af72a9876eaff8a20a7aec12ec1571097c36905	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/status_bar.rs	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	7761721796dc2befce28cfcaef6aa46acbd445c6c03d48c920e504094a7b7ea5	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465cb5f90bb51f9c564	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	17f3b8e819057ba1eb3b071ad4ef3d83e4718b440ac112248b35d1e47ef0ea30	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	22b81625639dbbb977dc44f660dca5701014b5e2b6093b1d9904ac4bec0238d8	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left/plan.rs	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	d9651f50b9795f7de6ca4350a75e81035a9a55f417dcb0f92b73085c2fc6fd26	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/titlebar.rs	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	f637853865ab646e3d35f1850225eb37b965cac7edec9ef5e56917da99463952	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_cursor.rs	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	a054052ae9e837e58d95edc77b5270d67c0170498510e2b3ce39982e87afec2d	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tool_modifiers.rs	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	232e59baac32d12e2c2c84989052ee83749b6f353fc59eb139208f0d05a06635	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	0543a1e165dd36ef342489c163aef4db40b5e9444ad55101147c5174c8e044dc	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
++crates/ui-egui/src/toolbar.rs	1425c789d45617b1e55c7b2d60597ed98170cf5e643b0e9ba462a6b18398a397	89c8eaea6df992a2f6b266d2dcb1844dcc207ef33cec7e6c82b70b615908732a	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/toolbar_custom.rs	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	8f6c5e7d46d64e558be8551cde6872eb877ccbb0e56b28d349ffcbe813a4b850	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/tools.rs	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	af94bcded5bfad0b88e921de132f88a196c45199fba794fa095ce730d4766743	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/actions.rs	a4f6a165225527ad9bef40e56f91fe992285ee0695c5603aaac8f44243b02620	4f87863d5b5d216fa5e5a71a9a0f5403139f0bc9489f8d758ee6c65132608f88	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/assistant.rs	312c8ae49eae32c914f333735174385ca4a3d6a1e406fc8aae107cf199f39229	312c8ae49eae32c914f333735174385ca4a3d6a1e406fc8aae107cf199f39229	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/assistant_entry.rs	24ccf990c5e1c547078fe6e7ff93ed3e0d1d9f0f39693fdcf8ee3288ff2c89c3	24ccf990c5e1c547078fe6e7ff93ed3e0d1d9f0f39693fdcf8ee3288ff2c89c3	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/attention.rs	b6cea2bb0519ee3a22d8c2d170a2a386dbd8a9bbdaa195bd40fefed5b7614211	b6cea2bb0519ee3a22d8c2d170a2a386dbd8a9bbdaa195bd40fefed5b7614211	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/checks.rs	9ad5cc435161114a9fd373aaa1bd06d4e4568f6afac18f284ff1256a9777e9c8	9ad5cc435161114a9fd373aaa1bd06d4e4568f6afac18f284ff1256a9777e9c8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/choice.rs	96e594309c01c00dd9cb6e854fa66edd63fbd7f625e75e2e7f891c01111f31d8	96e594309c01c00dd9cb6e854fa66edd63fbd7f625e75e2e7f891c01111f31d8	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/color.rs	a9d23ee9aa7fafeda27e8a0113805a52a10b5594a2376e54b9756db619144ecf	a9d23ee9aa7fafeda27e8a0113805a52a10b5594a2376e54b9756db619144ecf	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/ui_kit/compare.rs	60cd5b930a9429150c51637158c00ce97460b2959d2ef94d5731fb9fcf1d0df2	60cd5b930a9429150c51637158c00ce97460b2959d2ef94d5731fb9fcf1d0df2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1239,21 +1239,21 @@ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883c
+ assets/locales/pending/work-items-copy.json	-	ad96ecbf2cb56bd1f65e26e83eefb5220554946d1cde6c47471576e0ac444946	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	70684156601a1959c668cdf44d2a075fe057dcce85e3935b4e31fea8ca341a31	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-goal.json	-	cec2ef71790bb8bd6d78fe5a6135d6b9662c1bba4fd9f422068c8223537f2353	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-guards.json	-	354773b44b2c5440f087a943b661f8542d371011a2cadd7b6a92cb21626bb282	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-history.json	-	f7004f8a899cce63e826feea1048ea0a5e141931eec9fde8fa664cc593ddcb22	locally-authored	Client #101 Client-authored pending locale overlay; Work Items delivery history labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items delivery history labels; visible merge-parent and checkout words replaced by version and open-project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-notice.json	-	53ee11facab1c61524c7b8ae3b90ff5f5798d5e67bf4d75f5eac49bc93e92b81	locally-authored	Client #101 Client-authored pending locale overlay; terminal Work Items write notice words in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-preferences.json	-	ddce31d437984dcef8585c8afdaa0cec11f11c93980fb0a3151bc99f159af8d4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items Tickets layout preference labels and note in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-project.json	-	4ecd69b57c5fd8a8f5f889751812e9a21227f25a2523382db63a62650b05f8c1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items project setup and baseline labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items project setup and baseline labels; the branch guidance no longer says "check out", reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-read-only.json	-	ebd4bef040613594ac76f0d86ad4c18592b6d8d654d11880b355b5581137e52f	locally-authored	Client #101 Client-authored pending locale overlay; Work Items read-only panel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items read-only panel labels; visible project and saved-state words replace checkout jargon, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-record.json	-	de8f512b30009d391c2dcdcd9d383c061137c64fc4433b5f8c63520f28ab46a3	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-record.json	-	230fc1b746621b7bb342ede4dec19b9d7187709f210ea6c65847e0be9f9664a4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items saved-changes banner, record status and lock recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items saved-changes banner, record status, signed-out record guidance and lock/recovery labels, including the running recovery status, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-requirement.json	-	63052cf0d552a102032685c97d9aebb8d19479785ae0ed32747d0b9f8b75e17c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	46776f0befe66e5c2594ca5d28b50797655441dd5c3196443a6380865b4a4adc	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-snapshot.json	-	42f4b6ba4089138709c65caf3cf65728d2d149b446ec2c70c05dad6b49533836	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ crates/ui-egui/tests/locale_ids.rs	-	284342fc675cf0529db89e9fe66aeb0673ea41228ca7916b5ea1589e64a543f7	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	e0754709f9feea0110b56a2671330fd40aa405f4d7937cc82fb2c9742c956368	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 1503ae42..bad66287 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -5039,57 +5039,156 @@ fn a_proven_replacement_releases_the_old_checkouts_panel_goal_hold() {
+     while ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal") && Instant::now() < until {
+         goal.state();
+         std::thread::yield_now();
+     }
+     let held = ui::tickets::test_goal_held_at(&goal.app, &goal.root, "goal");
+     std::fs::rename(&goal.root, &replacement.root).unwrap();
+     std::fs::rename(&away, &goal.root).unwrap();
+     assert!(!held, "the replacement inherited a goal hold (context {context})");
+ }
+ 
++#[test]
++fn an_installed_delivery_waits_to_reload_while_the_project_is_unreadable() {
++    let mut fixture = Goal::with_branches(&[]);
++    let uid = fixture.app.session.uid;
++    let (_, _, _, installed) = deliver_checked_out_change(&mut fixture);
++    assert!(ui::tickets::test_reload_pending(&fixture.app));
++    let context = fixture.state()["workItemsContext"].clone();
++    let manifest = fixture.root.join(".intcad/project.toml");
++    let original = std::fs::read(&manifest).unwrap();
++    std::fs::write(&manifest, b"[incomplete").unwrap();
++    assert!(fixture.send(json!({"type": "ticket_work_items_refresh", "context": context})).is_err());
++    for _ in 0..3 {
++        ui::tickets::tick(&mut fixture.app);
++        fixture.app.logic(&fixture.ctx);
++        assert_eq!(fixture.app.session.uid, uid, "the reload started while identity was unknown");
++        assert!(!ui::save_job::start(&mut fixture.app, "file.save", json!({})));
++        assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
++    }
++    std::fs::write(&manifest, original).unwrap();
++    let until = Instant::now() + Duration::from_secs(5);
++    while fixture.app.session.uid == uid {
++        assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})));
++        assert!(ui::tickets::test_save_blocked(
++            &fixture.app, "file.save_as", &json!({"path": fixture.root.join("nested/Copy.sc")}),
++        ));
++        fixture.app.logic(&fixture.ctx);
++        ui::tickets::tick(&mut fixture.app);
++        assert!(Instant::now() < until, "the delivery failed to reload after the project came back");
++        std::thread::yield_now();
++    }
++    settle_delivery_reload(&mut fixture);
++    assert_design_matches(&fixture, &installed);
++}
++
+ #[test]
+ fn an_unreadable_manifest_does_not_lose_a_started_delivery_completion() {
++    check_deferred_delivery_change(false, false, false);
++}
++
++#[test]
++fn an_unreadable_manifest_keeps_the_design_owned_through_undo_and_reload() {
++    check_deferred_delivery_change(true, false, false);
++}
++
++#[test]
++fn a_deferred_restore_does_not_replace_a_newer_same_account_receipt() {
++    check_deferred_delivery_change(false, true, false);
++}
++
++#[test]
++fn an_unreadable_project_can_save_a_copy_outside_while_the_delivery_is_deferred() {
++    check_deferred_delivery_change(false, false, true);
++}
++
++fn check_deferred_delivery_change(undo: bool, newer_receipt: bool, save_copy: bool) {
+     let mut fixture = Goal::new();
+     let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+     settle_delivery_reload(&mut fixture);
+     let history = open_goal_history(&mut fixture, &delivery);
+-    let preview = restore_preview(&mut fixture, &history);
++    let preview = if undo { delivery_preview(&mut fixture, &history) }
++        else { restore_preview(&mut fixture, &history) };
+     prepare_notice_change(&mut fixture, preview);
+     let release = ui::tickets::test_stall_next_tickets_worker();
+     let until = Instant::now() + Duration::from_secs(15);
+     while !ui::tickets::goal_publishing(&fixture.app) {
+         fixture.web.logic(&mut fixture.app, &fixture.ctx);
+         fixture.web.finish_goal_frame(&mut fixture.app, &fixture.ctx);
+         assert!(Instant::now() < until, "restore did not reach publication");
+     }
+     release.send(()).unwrap();
+     fixture.ready();
+     let restored = fixture.git.resolve(DELIVERY_REF).unwrap();
+     assert_ne!(restored, delivery);
+     let manifest = fixture.root.join(".intcad/project.toml");
+     let original = std::fs::read(&manifest).unwrap();
+     std::fs::write(&manifest, b"[incomplete").unwrap();
+     ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+     let hidden = fixture.state();
+     assert!(hidden["workItemsNotice"]["primaryAction"].is_null());
++    let inside = fixture.root.join("Another.sc");
++    let outside = fixture.root.with_extension("copy.sc");
++    if !newer_receipt {
++        assert!(ui::tickets::goal_publishing(&fixture.app), "the finished write no longer owns the checkout");
++        for (command, params) in [("file.save", json!({})), ("file.save_as", json!({"path": inside}))] {
++            assert!(!ui::save_job::start(&mut fixture.app, command, params));
++            assert!(fixture.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("cannot be read")));
++        }
++        assert!(!ui::tickets::test_save_blocked(&fixture.app, "file.save_as", &json!({"path": outside})));
++        assert!(ui::tickets::test_edit_blocked_path(&fixture.app, &fixture.root.join("Box.sc")));
++        for (command, params) in [
++            ("solid.sphere", json!({"diameter": 9})), ("edit.undo", json!({})), ("edit.redo", json!({})),
++        ] {
++            assert_eq!(fixture.app.run(command, params).unwrap_err(), "a file operation is in progress");
++        }
++    }
++    if save_copy {
++        let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
++        assert!(ui::save_job::start(&mut fixture.app, "file.save_as", json!({"path": outside})));
++        ui::save_job::tick(&mut fixture.app, true);
++        assert!(outside.is_file());
++        assert_eq!(std::fs::read(fixture.root.join("Box.sc")).unwrap(), installed);
++        assert!(ui::tickets::goal_publishing(&fixture.app), "the copy released the original checkout");
++        std::fs::remove_file(outside).unwrap();
++        std::fs::write(&manifest, original).unwrap();
++        return;
++    }
+     std::fs::write(&manifest, original).unwrap();
++    if newer_receipt {
++        ui::tickets::test_write_notice(&mut fixture.app, "deliver", "recorded");
++    }
++    let installed = std::fs::read(fixture.root.join("Box.sc")).unwrap();
++    let expected_uid = fixture.app.session.uid;
+     let until = Instant::now() + Duration::from_secs(3);
+     loop {
+         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+-        let state = fixture.state();
+-        if state["workItemsNotice"]["operation"] == "file_restored" {
+-            assert_eq!(state["workItemsNotice"]["commit"], restored);
++        fixture.state();
++        ui::tickets::tick(&mut fixture.app);
++        if !newer_receipt && fixture.app.session.uid == expected_uid {
++            assert!(ui::tickets::test_save_blocked(&fixture.app, "file.save", &json!({})),
++                "saving was admitted before the installed design reloaded");
++        }
++        fixture.app.logic(&fixture.ctx);
++        if fixture.app.session.uid != expected_uid && fixture.app.file_load.idle() {
+             break;
+         }
+-        assert!(Instant::now() < until, "a started restore was lost: {}", state["workItemsNotice"]);
++        assert!(Instant::now() < until, "a started delivery change did not reload");
+         std::thread::yield_now();
+     }
++    assert_design_matches(&fixture, &installed);
++    let state = fixture.state();
++    if newer_receipt {
++        assert_eq!(state["workItemsNotice"]["commit"], "test-commit");
++    } else {
++        assert_eq!(state["workItemsNotice"]["commit"], restored);
++        assert_eq!(state["workItemsNotice"]["operation"], if undo { "delivery_undone" } else { "file_restored" });
++    }
+ }
+ 
+ #[test]
+ fn signing_back_into_the_same_account_does_not_restore_its_write_admission() {
+     let mut goal = failed_delivery_with_journal();
+     let account = goal.app.account.view().account_label.clone().unwrap();
+     let journal = std::fs::read_dir(goal.git.private("journal").unwrap()).unwrap()
+         .next().unwrap().unwrap().path();
+     goal.app.account = ui::account::State::with_port(Box::new(Account::lifecycle(
+         "", ui::account::LifecycleEvent::SignedOut,
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 6227fca1..6c12c280 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -375,51 +375,76 @@ fn a_late_recovery_queues_its_reload_for_its_admitted_root_only() {
+     let state = host.state();
+     assert!(state["workItemsUnrecorded"]["error"].is_null(), "{state}");
+     std::fs::remove_dir_all(root_b).unwrap();
+ }
+ 
+ #[test]
+ fn an_unreadable_checkout_defers_a_recovery_result_and_its_reload() {
+     let mut host = Host::new("recovery-unreadable");
+     host.context();
+     let root_a = host.root.clone();
++    let old_uid = host.app.session.uid;
+     ui::tickets::test_mark_goal_uncertain(&mut host.app, "goal");
+     assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+     ui::tickets::test_set_recovery_worker_outcomes(&root_a, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted {
+             action: "late-unreadable".into(), paths: vec!["Box.sc".into()],
+         },
+     ]);
+     let gate = ui::tickets::test_stall_next_recovery_worker();
+     ui::tickets::test_start_recovery_worker(&mut host.app, &host.ctx).unwrap();
+-    let (root_b, _) = open_second_project(&mut host.app);
+     let manifest = root_a.join(".intcad/project.toml");
+     let original = std::fs::read(&manifest).unwrap();
++    let installed = design_bytes(11.0);
++    std::fs::write(&host.design, &installed).unwrap();
+     std::fs::write(&manifest, b"[incomplete").unwrap();
+     gate.send(()).unwrap();
+     let deadline = Instant::now() + Duration::from_secs(15);
+-    while ui::tickets::work_items_recovery_busy(&host.app) {
++    while ui::tickets::test_recovery_worker_running(&host.app) {
+         host.app.logic(&host.ctx);
+         assert!(Instant::now() < deadline, "the recovery worker did not finish");
+         std::thread::yield_now();
+     }
+     assert!(ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+     assert!(ui::tickets::test_pending_reload_roots(&host.app).is_empty());
++    assert!(ui::tickets::work_items_recovery_busy(&host.app));
++    assert!(!ui::save_job::start(&mut host.app, "file.save", json!({})));
++    assert!(!ui::save_job::start(&mut host.app, "file.save_as", json!({"path": root_a.join("Copy.sc")})));
++    assert!(ui::tickets::test_edit_blocked_path(&host.app, &host.design));
++    assert_eq!(host.app.run("edit.undo", json!({})).unwrap_err(), "a file operation is in progress");
++    let (root_b, _) = open_second_project(&mut host.app);
+     std::fs::write(manifest, original).unwrap();
+     let deadline = Instant::now() + Duration::from_secs(5);
+     while !ui::tickets::test_pending_reload_roots(&host.app).contains(&root_a) {
++        assert!(ui::tickets::test_save_blocked(
++            &host.app, "file.save_as", &json!({"path": root_a.join("Copy.sc")}),
++        ));
+         host.app.logic(&host.ctx);
+         assert!(Instant::now() < deadline, "the deferred recovery did not queue its reload");
+         std::thread::yield_now();
+     }
+     assert!(!ui::tickets::test_goal_held_at(&host.app, &root_a, "goal"));
+     assert!(!ui::tickets::test_pending_reload_roots(&host.app).contains(&root_b));
++    activate_root(&mut host.app, &root_a);
++    let deadline = Instant::now() + Duration::from_secs(10);
++    while host.app.session.uid == old_uid || !host.app.file_load.idle() {
++        assert!(ui::tickets::test_save_blocked(
++            &host.app, "file.save_as", &json!({"path": root_a.join("Copy.sc")}),
++        ));
++        ui::tickets::tick(&mut host.app);
++        host.app.logic(&host.ctx);
++        assert!(Instant::now() < deadline, "the installed design did not reload");
++        std::thread::yield_now();
++    }
++    let mut expected = solidcraft_engine::io::read_design(&installed).unwrap();
++    expected.name.clone_from(&host.app.session.doc.name);
++    assert_eq!(solidcraft_engine::io::write_design(&host.app.session.doc), solidcraft_engine::io::write_design(&expected));
+     std::fs::remove_dir_all(root_b).unwrap();
+ }
+ 
+ #[test]
+ fn a_late_lock_recovery_queues_its_reload_for_its_admitted_root_only() {
+     let mut host = Host::new("lock-late-root");
+     let root_a = host.root.clone();
+     ui::tickets::test_set_lock_worker_outcomes(&root_a, vec![
+         intcad_project::work_items::Recovery::PublicationRestored {
+             action: "late-lock".into(), paths: vec!["Box.sc".into()],
+@@ -1946,20 +1971,41 @@ fn a_record_worker_git_read_failure_leaves_an_unrelated_journal() {
+     host.wait_record();
+     std::fs::rename(hidden, git).unwrap();
+     let state = host.state();
+     assert_eq!(state["workItemsRecord"]["reason"]["situation"], "incomplete", "{}", state["workItemsRecord"]);
+     for _ in 0..3 { host.state(); }
+     assert!(journal.exists(), "a Git read failure admitted recovery");
+     assert_eq!(host.head(), tip);
+     assert_eq!(std::fs::read(&host.design).unwrap(), bytes);
+ }
+ 
++#[test]
++fn a_record_worker_cannot_commit_into_a_replacement_checkout() {
++    let mut host = Host::new("record-replaced");
++    let context = host.context();
++    let replacement = Host::new("record-replacement");
++    let replacement_head = replacement.head();
++    std::fs::write(&replacement.design, design_bytes(11.0)).unwrap();
++    let (release, wait) = std::sync::mpsc::channel();
++    ui::save_job::test_record_worker_hooks(move || wait.recv().unwrap(), || {});
++    host.send(json!({"type":"ticket_work_items_record_now","context":context})).unwrap();
++    let away = host.root.with_extension("record-away");
++    std::fs::rename(&host.root, &away).unwrap();
++    std::fs::rename(&replacement.root, &host.root).unwrap();
++    release.send(()).unwrap();
++    host.wait_record();
++    let actual = host.head();
++    std::fs::rename(&host.root, &replacement.root).unwrap();
++    std::fs::rename(away, &host.root).unwrap();
++    assert_eq!(actual, replacement_head, "the old worker recorded the replacement's design");
++}
++
+ #[test]
+ fn a_disconnected_record_worker_admits_its_own_root() {
+     let mut host = Host::new("record-disconnect");
+     let context = host.context();
+     let root_a = host.root.clone();
+     let before = host.head();
+     host.change_design();
+     let bytes_a = solidcraft_engine::io::write_design(&host.app.session.doc);
+     std::fs::write(&host.design, &bytes_a).unwrap();
+     let (release, wait) = std::sync::mpsc::channel();
+diff --git a/desktop/assets/locales/pending/work-items-record.json b/desktop/assets/locales/pending/work-items-record.json
+index 9e00ce04..d4522f1b 100644
+--- a/desktop/assets/locales/pending/work-items-record.json
++++ b/desktop/assets/locales/pending/work-items-record.json
+@@ -16,20 +16,21 @@
+     "ui.work_items_record_current": "Current blob",
+     "ui.work_items_record_manual": "Recovery needs attention; the saved bytes are kept here:",
+     "ui.work_items_record_recovery_error": "Saved changes could not be checked: {reason}",
+     "ui.work_items_record_sign_in": "Sign in to record saved changes",
+     "ui.work_items_lock_notice": "Another Work Items write is running or was interrupted.",
+     "ui.work_items_lock_recover": "Recover",
+     "ui.work_items_record_sign_in_summary": "You are not signed in.",
+     "ui.work_items_record_sign_in_next": "Sign in to record this saved change.",
+     "ui.work_items_recovery_running": "Checking unfinished work…",
+     "ui.work_items_owner_operation_save": "Wait for the recording to finish before saving this design.",
++    "ui.work_items_owner_operation_unreadable": "The project folder cannot be read right now. When it is readable again, the app can finish reloading the design. You can save a copy outside this project or close the design and reopen it once the folder is back.",
+     "ui.work_items_owner_operation_wait": "Wait for the current recording to finish.",
+     "ui.work_items_session_edit_busy": "Finish the current design change before recording.",
+     "ui.work_items_owner_operation_edit": "Wait for the recording to finish before changing this design.",
+     "ui.work_items_reload_failed": "The installed change could not be reloaded. Reopen the design to use the installed file.",
+     "ui.work_items_reload_retrying": "The installed change did not load; trying again…"
+   },
+   "zh": {
+     "ui.work_items_record_recording": "正在本地记录…",
+     "ui.work_items_record_recorded": "已在本地记录 {commit}",
+     "ui.work_items_record_no_change": "没有需要记录的更改",
+@@ -46,17 +47,18 @@
+     "ui.work_items_record_current": "当前数据对象",
+     "ui.work_items_record_manual": "恢复需要处理；保存的字节保留在：",
+     "ui.work_items_record_recovery_error": "无法检查已保存的更改：{reason}",
+     "ui.work_items_record_sign_in": "登录后记录已保存的更改",
+     "ui.work_items_lock_notice": "另一个工作项写入正在进行或已中断。",
+     "ui.work_items_lock_recover": "恢复",
+     "ui.work_items_record_sign_in_summary": "当前未登录。",
+     "ui.work_items_record_sign_in_next": "请登录以记录此已保存的更改。",
+     "ui.work_items_recovery_running": "正在检查未完成的工作…",
+     "ui.work_items_owner_operation_save": "请等待记录完成后再保存此设计。",
++    "ui.work_items_owner_operation_unreadable": "目前无法读取项目文件夹。文件夹恢复可读后，应用才能完成设计的重新加载。你可以在项目外保存副本，或关闭设计，等待文件夹恢复后重新打开。",
+     "ui.work_items_owner_operation_wait": "请等待当前记录完成。",
+     "ui.work_items_session_edit_busy": "请先完成当前的设计更改，再进行记录。",
+     "ui.work_items_owner_operation_edit": "请等待记录完成后再更改此设计。",
+     "ui.work_items_reload_failed": "无法重新加载已安装的更改。请重新打开设计以使用已安装的文件。",
+     "ui.work_items_reload_retrying": "已安装的更改未能加载；正在重试…"
+   }
+ }
+diff --git a/desktop/crates/project/src/work_items/contribution.rs b/desktop/crates/project/src/work_items/contribution.rs
+index 7b78a0a6..e3fb148a 100644
+--- a/desktop/crates/project/src/work_items/contribution.rs
++++ b/desktop/crates/project/src/work_items/contribution.rs
+@@ -199,38 +199,45 @@ impl ContributionStartJob {
+ 
+     pub fn request(&self) -> &ContributionStartRequest {
+         &self.request
+     }
+ 
+     pub fn root(&self) -> &Path {
+         self.git.root()
+     }
+ 
+     pub fn run(self) -> ContributionStartCompletion {
++        self.run_verified(|_| true)
++    }
++
++    /// The native worker checks the checkout it captured before taking the writer lock
++    /// and again after the store is opened, before creating any Git objects or refs.
++    pub fn run_verified(self, verify: impl Fn(&Path) -> bool) -> ContributionStartCompletion {
+         let mut may_have_written = false;
+         let result = (|| {
+             let task_ref = WorkItems::task_ref_for(&self.request.item);
+             let current = self.git.ref_target(&task_ref)?;
+             if current.as_deref() != Some(self.request.task_tip.as_str()) {
+                 return Err(stale(
+                     "the task branch moved since the copy was shown; refresh Tickets before starting a contribution",
+                 ));
+             }
+             let plan = plan_contribution(
+                 &self.git,
+                 &self.request.item,
+                 &self.request.label,
+                 Some(&self.request.directory),
+             )?;
+             start_contribution_tracked(&self.git, &plan,
+                 |git, directory, branch| git.worktree_add_branch(directory, branch),
+                 || may_have_written = true,
++                verify,
+             )
+         })();
+         ContributionStartCompletion { request: self.request, result, may_have_written }
+     }
+ }
+ 
+ /// Validate and propose a contribution. This reads Git and the filesystem only.
+ pub fn plan_contribution(
+     git: &Git,
+     item_id: &str,
+@@ -287,47 +294,51 @@ pub fn start_contribution(
+     start_contribution_with(git, plan, |git, directory, branch| {
+         git.worktree_add_branch(directory, branch)
+     })
+ }
+ 
+ fn start_contribution_with(
+     git: &Git,
+     plan: &ContributionPlan,
+     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+ ) -> Result<ContributionStarted, ContributionError> {
+-    start_contribution_tracked(git, plan, add_worktree, || {})
++    start_contribution_tracked(git, plan, add_worktree, || {}, |_| true)
+ }
+ 
+ fn start_contribution_tracked(
+     git: &Git,
+     plan: &ContributionPlan,
+     add_worktree: impl FnOnce(&Git, &Path, &str) -> Result<(), GitError>,
+     begin: impl FnOnce(),
++    verify: impl Fn(&Path) -> bool,
+ ) -> Result<ContributionStarted, ContributionError> {
+     format::safe_id(&plan.item).map_err(|error| refused(super::RefusalReason::ItemUnavailable, error.to_string()))?;
+     let label = clean_label(&plan.label)?;
+     let canonical_task = WorkItems::task_ref_for(&plan.item);
+     if plan.task_ref != canonical_task {
+         return Err(refused(super::RefusalReason::CheckoutChanged, "the plan names a different Work Item task branch"));
+     }
+     let prefix = format!("refs/heads/work/{}/", plan.item);
+     if !plan.reference.starts_with(&prefix)
+         || plan.reference[prefix.len()..].is_empty()
+         || plan.reference[prefix.len()..].contains('/')
+     {
+         return Err(refused(super::RefusalReason::InvalidInput, "the contribution branch name is not one Work Item contribution"));
+     }
+     git.text(&["check-ref-format", &plan.reference])?;
+     // A cheap first look, so an obviously bad folder is refused before taking the writer lock.
+     validate_directory(git, &plan.directory)?;
+     #[cfg(test)]
+     tests::before_lock_gate();
++    if !verify(git.root()) {
++        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
++    }
+     let _lock = Lock::acquire(git)?;
+     // The folder is re-validated under the lock. Between the first look and this point another
+     // start may have created and registered its worktree here; that copy must be left alone.
+     let (directory, existed) = validate_directory(git, &plan.directory)?;
+     action::require_no_unfinished_action(git)?;
+     if git.is_partial_clone()? {
+         return Err(refused(super::RefusalReason::ProjectUnavailable, "starting a contribution requires a complete local repository"));
+     }
+     let configuration = git.unsafe_configuration()?;
+     if !configuration.is_empty() {
+@@ -338,20 +349,23 @@ fn start_contribution_tracked(
+     match current {
+         Some(tip) if tip == plan.task_tip => {}
+         Some(_) => {
+             return Err(stale(
+                 "the task branch moved since the copy was shown; refresh Tickets before starting a contribution",
+             ));
+         }
+         None => return Err(refused(super::RefusalReason::ItemUnavailable, "the Work Item has no local task branch to contribute to")),
+     }
+     let store = WorkItems::open(git.root())?;
++    if !verify(store.git().root()) {
++        return Err(refused(super::RefusalReason::CheckoutChanged, "the project checkout changed before creating the contribution"));
++    }
+     let item = store.load_at(&plan.item, &plan.task_tip)?;
+     if item.key != plan.key {
+         return Err(stale(
+             "the Work Item changed since the copy was planned; refresh Tickets before starting a contribution",
+         ));
+     }
+     let design = primary_design(git, &plan.task_tip)?;
+     if git.ref_target(&plan.reference)?.is_some() {
+         return Err(refused(
+             super::RefusalReason::AlreadyDone,
+diff --git a/desktop/crates/ui-egui/src/file_tree.rs b/desktop/crates/ui-egui/src/file_tree.rs
+index f29dcc0e..a07a38ed 100644
+--- a/desktop/crates/ui-egui/src/file_tree.rs
++++ b/desktop/crates/ui-egui/src/file_tree.rs
+@@ -1705,25 +1705,24 @@ pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
+             app.set_status(message, true);
+         }
+     }
+ }
+ 
+ /// Save every open design with unsaved work inside `paths` under a free name outside them, so a
+ /// delete can remove the originals without losing work. Each design's tab follows its copy.
+ /// Answers the copies made, or the failures that stopped the delete.
+ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize, String> {
+     // A publication or recovery owns this checkout: do not write a stale dirty design beside it.
+-    if let Some(owner) = crate::tickets::work_items_running_owner(app)
+-        && crate::documents::open_sessions(app).into_iter().any(|session| {
++    if crate::documents::open_sessions(app).into_iter().any(|session| {
+             session.is_dirty()
+                 && session.path.as_deref().is_some_and(|path| {
+-                    intcad_project::path::relative_within(std::path::Path::new(path), &owner).is_some()
++                    crate::tickets::work_items_edit_blocked_path(app, std::path::Path::new(path))
+                 })
+         })
+     {
+         return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
+     }
+     let mut copies = Vec::new();
+     for session in crate::documents::open_sessions(app) {
+         if !session.is_dirty() {
+             continue;
+         }
+diff --git a/desktop/crates/ui-egui/src/lib.rs b/desktop/crates/ui-egui/src/lib.rs
+index 543a1296..deed04ac 100644
+--- a/desktop/crates/ui-egui/src/lib.rs
++++ b/desktop/crates/ui-egui/src/lib.rs
+@@ -1503,26 +1503,36 @@ impl SolveApp {
+             let scope = self.work_item_editor_scope();
+             return solidcraft_engine::io::vfs::scoped(scope, || self.run_resolved(id, params));
+         }
+         self.run_resolved(id, params)
+     }
+ 
+     fn run_resolved(&mut self, id: &str, params: Value) -> Result<Value, String> {
+         if solidcraft_engine::panels::commands::is_command(id) {
+             return self.run_panel_command(id, &params).map_err(solidcraft_engine::panels::commands::error_text);
+         }
++        let save = matches!(id, "file.save" | "file.save_as");
++        let navigation = matches!(id, "doc.open" | "doc.close");
++        if save {
++            if let Some(reason) = crate::tickets::work_items_save_block_reason(self, id, &params) {
++                return Err(crate::i18n::format(reason, &[]));
++            }
++        }
+         if self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+-            || crate::tickets::work_items_publication_busy(self)
+-            || crate::tickets::work_items_recovery_busy(self)
++            || (!save && !navigation
++                && (crate::tickets::work_items_publication_busy(self) || crate::tickets::work_items_recovery_busy(self)))
+         {
+             return Err("a file operation is in progress".into());
+         }
++        if !save && !navigation && crate::tickets::work_items_edit_blocked(self) {
++            return Err(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
++        }
+         // The editor's own marker moves come through here, so only Undo, Redo and Play close it.
+         if matches!(id, "edit.undo" | "edit.redo" | "timeline.play") {
+             self.close_editor_for_history()?;
+         }
+         // Commands may start only detected slicers and the programs the user added under Custom….
+         if matches!(id, "file.save_mesh" | "file.send_to_slicer") {
+             solidcraft_engine::slicers::set_chosen_programs(&self.preferences.custom_slicers);
+         }
+         self.session.set_validation(self.preferences.validation);
+         if id == "timeline.play" {
+@@ -3742,21 +3752,22 @@ impl SolveApp {
+         for _ in 0..PER_FRAME {
+             // A file loading, a save being written, an agent's design change computing, or the
+             // agent cursor acting one out: commands that change the design wait their turn (the
+             // window, inspection and screenshots still answer, #1989). `engine.script` runs
+             // directly, past `SolveApp::run`'s guard, so without the save here it changed the
+             // design the save was taken up for (#6003).
+             let waits =
+                 self.file_load.busy() || self.file_picker.is_some() || self.saving.is_some()
+                 || self.control_job.is_some() || self.agent.busy()
+                 || crate::tickets::work_items_publication_busy(self)
+-                || crate::tickets::work_items_recovery_busy(self);
++                || crate::tickets::work_items_recovery_busy(self)
++                || crate::tickets::work_items_edit_blocked(self);
+             // A screenshot waiting for an opened design to be meshed holds what came after it.
+             let shot_waits = open_meshing::active(self) && self.control_held.front().is_some_and(|r| r.method == "ui.screenshot");
+             // Held requests go first, in order, once nothing makes them wait.
+             let held = if waits || shot_waits { None } else { self.control_held.pop_front() };
+             let Some(mut req) = held.or_else(|| rx.as_ref().and_then(|rx| rx.try_recv().ok())) else { break };
+             if req.refuse_cancelled_chat() {
+                 continue;
+             }
+             if let Err(error) = execution_guard::admit(self, &mut req) {
+                 let _ = req.reply.send(execution_guard::refusal_json(&error));
+diff --git a/desktop/crates/ui-egui/src/save_job.rs b/desktop/crates/ui-egui/src/save_job.rs
+index 6baabcd8..32d572ac 100644
+--- a/desktop/crates/ui-egui/src/save_job.rs
++++ b/desktop/crates/ui-egui/src/save_job.rs
+@@ -110,21 +110,21 @@ impl RecordTask {
+             Self::Resnapshot { path, .. } => Some(path.to_string_lossy().into_owned()),
+             Self::Current(_) => None,
+         }
+     }
+ }
+ 
+ struct RecordReply {
+     task: RecordTask,
+     root: PathBuf,
+     path: Option<String>,
+-    outcome: intcad_project::work_items::RecordOutcome,
++    outcome: Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError>,
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ struct RunningRecord {
+     result: std::sync::mpsc::Receiver<RecordReply>,
+     root: crate::tickets::WorkItemsRootKey,
+     path: Option<String>,
+     generation: u64,
+     account: crate::tickets::AccountEpoch,
+ }
+@@ -179,22 +179,22 @@ impl RecordState {
+ /// taken up by [`tick`] (true: it is under way); in the browser, or when no thread can start, it
+ /// runs here and is finished on return (false).
+ pub fn start(app: &mut SolveApp, command: &'static str, mut params: Value) -> bool {
+     if let Err(error) = app.guard_work_item_save(command, &mut params) {
+         app.set_status(error, true);
+         return false;
+     }
+     // While a publication or recovery worker owns this checkout, a save would race the
+     // publication's bytes and could land after its verification. Refuse every save entry point.
+     #[cfg(not(target_arch = "wasm32"))]
+-    if crate::tickets::work_items_save_blocked(app, command, &params) {
+-        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
++    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, command, &params) {
++        app.set_status(crate::i18n::format(reason, &[]), true);
+         return false;
+     }
+     // An assembly reading its links for a part edited in place takes them up when the read is
+     // done: a save before then would record a design that is about to change as saved.
+     if let Some(name) = crate::edit_in_place::refreshing_assembly(app) {
+         app.set_status(crate::i18n::format("ui.edit_in_place_save_waits", &[("name", &name)]), true);
+         return false;
+     }
+     #[cfg(not(target_arch = "wasm32"))]
+     if app.saving.is_none() && app.file_picker.is_none() && !app.file_load.busy() {
+@@ -382,40 +382,52 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
+     }
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::WorkItemsRootKey) {
+     let (tx, rx) = std::sync::mpsc::channel();
+     let generation = app.save_record.generation;
+     let account = crate::tickets::work_items_account_epoch(app);
+     let root = task.root();
+     let path = task.path();
++    if crate::tickets::work_items_checkout_is_owned(app, &captured) {
++        report_for_checkout(app, RecordStatus {
++            root, path, view: RecordStateView::NotRecorded {
++                reason: crate::i18n::format("ui.work_items_owner_operation_wait", &[]),
++                situation: intcad_project::work_items::Situation::Busy,
++                retryable: true,
++                identity: false,
++            },
++        }, captured);
++        return;
++    }
+     if !crate::tickets::work_items_verify_checkout(app, &captured) {
+         report_for_checkout(app, RecordStatus {
+             root, path, view: RecordStateView::NotRecorded {
+                 reason: "the project checkout could not be verified".into(),
+                 situation: intcad_project::work_items::Situation::Slow,
+                 retryable: true,
+                 identity: false,
+             },
+         }, captured);
+         return;
+     }
+     #[cfg(feature = "test-support")]
+     let hooks = TEST_RECORD_HOOKS.take();
++    let checkout = captured.clone();
+     let spawned = std::thread::Builder::new().name("work-item-record".into()).spawn(move || {
+         #[cfg(feature = "test-support")]
+         let after = hooks.map(|(before, after)| {
+             before();
+             after
+         });
+-        let reply = run_record_task(task);
++        let reply = RecordReply { root: task.root(), path: task.path(), outcome: run_record_task(&task, &checkout), task };
+         #[cfg(feature = "test-support")]
+         if let Some(after) = after { after(); }
+         let _ = tx.send(reply);
+     });
+     match spawned {
+         Ok(_) => {
+             app.save_record.running = Some(RunningRecord { result: rx, root: captured, path, generation, account });
+         }
+         Err(error) => {
+             crate::tickets::work_items_record_read_again(app);
+@@ -511,136 +523,162 @@ pub fn tick_record(app: &mut SolveApp, wait: bool) {
+           }
+         };
+         complete_record(app, reply, run.root, run.account);
+         if !wait {
+             return;
+         }
+     }
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+-fn run_record_task(task: RecordTask) -> RecordReply {
++fn run_record_task(
++    task: &RecordTask, checkout: &crate::tickets::WorkItemsRootKey,
++) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
+     use intcad_project::work_items::{Git, RecordOutcome, record_current, snapshot_saved, unfinished_action, unrecorded_changes};
+-    let root = task.root();
+-    let path = task.path();
+-    let outcome = match task.clone() {
+-        RecordTask::Snapshot(snapshot) => run_snapshot(&snapshot),
+-        RecordTask::Resnapshot { root, path } => match snapshot_saved(&path) {
+-            Ok(Some(snapshot)) if same_checkout(&snapshot.root, &root) => run_snapshot(&snapshot),
++    let outcome = match task {
++        RecordTask::Snapshot(snapshot) => run_snapshot(snapshot, checkout)?,
++        RecordTask::Resnapshot { root, path } => match snapshot_saved(path) {
++            Ok(Some(snapshot)) if same_checkout(&snapshot.root, root) => run_snapshot(&snapshot, checkout)?,
+             Ok(Some(_)) => RecordOutcome::Superseded,
+             Ok(None) => RecordOutcome::NotRecorded {
+                 published: false,
+                 reason: "the saved design is not in a usable Work Items repository".into(),
+                 situation: intcad_project::work_items::Situation::ProjectUnusable,
+                 retryable: false,
+                 identity: false,
+             },
+             Err(error) => RecordOutcome::NotRecorded {
+                 published: false,
+                 reason: error.to_string(),
+                 situation: intcad_project::work_items::PageError::of_action(&error).situation(),
+                 retryable: true,
+                 identity: error.is_identity(),
+             },
+         },
+-        RecordTask::Current(root) => match Git::open(&root) {
++        RecordTask::Current(root) => match Git::open(root) {
+             Ok(git) => {
++                if !checkout.verifies_opened(git.root()) {
++                    return Err(crate::tickets::work_items_checkout_changed_error());
++                }
+                 // Read the banner's list again right before recording: only tracked modifications
+                 // returned here may ever be passed to `record_current`.
+                 let paths = unrecorded_changes(&git);
+                 if paths.is_empty() && !unfinished_action(&git) {
+                     RecordOutcome::NoChange
+                 } else {
++                    if !checkout.verifies_opened(git.root()) {
++                        return Err(crate::tickets::work_items_checkout_changed_error());
++                    }
+                     // An unfinished journal hides the path list; `record_current` reports the
+                     // recovery refusal instead of pretending there was nothing to record.
+                     record_current(&git, &paths)
+                 }
+             }
+             Err(error) => RecordOutcome::NotRecorded {
+                 published: false,
+                 reason: error.to_string(),
+                 situation: intcad_project::work_items::PageError::of_git(&error).situation(),
+                 retryable: true,
+                 identity: false,
+             },
+         },
+     };
+-    RecordReply { task, root, path, outcome }
++    Ok(outcome)
+ }
+ 
+ /// Record one saved snapshot. A retryable refusal takes one fresh snapshot, but only while the
+ /// same branch is still checked out; the fresh snapshot must hold the same bytes, or the newer
+ /// save records itself (`Superseded`). A changed checkout is never adopted on another branch.
+ #[cfg(not(target_arch = "wasm32"))]
+-fn run_snapshot(snapshot: &intcad_project::work_items::SavedSnapshot) -> intcad_project::work_items::RecordOutcome {
++fn run_snapshot(
++    snapshot: &intcad_project::work_items::SavedSnapshot, checkout: &crate::tickets::WorkItemsRootKey,
++) -> Result<intcad_project::work_items::RecordOutcome, intcad_project::work_items::PageError> {
+     use intcad_project::work_items::{Git, RecordOutcome, record_saved, snapshot_saved};
+     let Ok(git) = Git::open(&snapshot.root) else {
+-        return RecordOutcome::NotRecorded {
++        return Ok(RecordOutcome::NotRecorded {
+             published: false,
+             reason: "the saved design belongs to a checkout that is no longer readable".into(),
+             situation: intcad_project::work_items::Situation::ProjectUnusable,
+             retryable: false,
+             identity: false,
+-        };
++        });
+     };
++    if !checkout.verifies_opened(git.root()) {
++        return Err(crate::tickets::work_items_checkout_changed_error());
++    }
+     let message = format!("Save {}", snapshot.path);
+     let outcome = record_saved(&git, snapshot, &message);
+-    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return outcome };
++    let RecordOutcome::NotRecorded { retryable: true, .. } = outcome else { return Ok(outcome) };
+     let same_branch = git.branch().ok()
+         .is_some_and(|branch| format!("refs/heads/{branch}") == snapshot.branch_ref);
+     if !same_branch {
+-        return outcome;
++        return Ok(outcome);
+     }
+     let path = snapshot.root.join(&snapshot.path);
+-    match snapshot_saved(&path) {
++    Ok(match snapshot_saved(&path) {
+         // The branch can change between the check above and this fresh snapshot. A snapshot on
+         // another branch is not the one the save was taken on: never record it there.
+         Ok(Some(fresh)) if fresh.blob == snapshot.blob && fresh.branch_ref == snapshot.branch_ref => {
++            if !checkout.verifies_opened(&fresh.root) {
++                return Err(crate::tickets::work_items_checkout_changed_error());
++            }
+             record_saved(&git, &fresh, &message)
+         }
+         Ok(Some(_)) => RecordOutcome::Superseded,
+         Ok(None) => outcome,
+         Err(error) => RecordOutcome::NotRecorded {
+             published: false,
+             reason: error.to_string(),
+             situation: intcad_project::work_items::PageError::of_action(&error).situation(),
+             retryable: true,
+             identity: error.is_identity(),
+         },
+-    }
++    })
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets::WorkItemsRootKey, account: crate::tickets::AccountEpoch) {
++    let outcome = match reply.outcome {
++        Ok(outcome) => outcome,
++        Err(error) => {
++            report_for_checkout(app, RecordStatus {
++                root: reply.root, path: reply.path,
++                view: RecordStateView::NotRecorded {
++                    reason: error.details().to_owned(), situation: error.situation(), retryable: false, identity: false,
++                },
++            }, root);
++            return;
++        }
++    };
+     let identity = matches!(
+-        &reply.outcome,
++        &outcome,
+         intcad_project::work_items::RecordOutcome::NotRecorded { identity: true, .. }
+     );
+     if identity {
+         app.save_record.identity_retry = Some(reply.task.clone());
+     }
+-    let view = match &reply.outcome {
++    let view = match &outcome {
+         intcad_project::work_items::RecordOutcome::Recorded { commit, warning, .. } => {
+             RecordStateView::Recorded { commit: commit.clone(), warning: warning.clone() }
+         }
+         intcad_project::work_items::RecordOutcome::NoChange => RecordStateView::NoChange,
+         intcad_project::work_items::RecordOutcome::Superseded => RecordStateView::Superseded,
+         intcad_project::work_items::RecordOutcome::NotRecorded { reason, situation, retryable, identity, .. } => {
+             RecordStateView::NotRecorded {
+                 reason: reason.clone(),
+                 situation: *situation,
+                 retryable: *retryable,
+                 identity: *identity,
+             }
+         }
+     };
+-    let write = crate::tickets::WriteReport::record(root.clone(), Ok(&reply.outcome), account);
++    let write = crate::tickets::WriteReport::record(root.clone(), Ok(&outcome), account);
+     let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
+     report_for_checkout(app, status, root);
+     crate::tickets::work_items_record_write_finished(app, write);
+     if let Some((task, checkout)) = app.save_record.queued.take() {
+         spawn_record(app, task, checkout);
+     }
+ }
+ 
+ /// Show the last outcome beside the save's own status, and in the Work Items page.
+ fn report(app: &mut SolveApp, status: RecordStatus) {
+@@ -957,21 +995,21 @@ mod tests {
+         let bad = h.dir.join("missing").join("x.solidcraft");
+         super::start(&mut h.app, "file.save_as", json!({"path": bad.to_string_lossy()}));
+         super::tick(&mut h.app, true);
+         assert!(h.app.session.is_dirty() && h.app.status.as_ref().is_some_and(|(_, _, error)| *error));
+     }
+ 
+     fn reply(outcome: intcad_project::work_items::RecordOutcome) -> super::RecordReply {
+         let root = std::env::temp_dir();
+         super::RecordReply {
+             task: super::RecordTask::Current(root.clone()), root,
+-            path: Some("Box.sc".into()), outcome,
++            path: Some("Box.sc".into()), outcome: Ok(outcome),
+         }
+     }
+ 
+     #[test]
+     fn a_recorded_warning_is_kept_on_the_page_and_in_the_status() {
+         let mut h = crate::scenario::Harness::new();
+         super::complete_record(&mut h.app, reply(intcad_project::work_items::RecordOutcome::Recorded {
+             commit: "abcdef1234567".into(), tree: "tree".into(), paths: vec!["Box.sc".into()],
+             warning: Some("the commit landed but its journal could not be removed; run recover before recording again".into()),
+         }), crate::tickets::WorkItemsRootKey::new(&std::env::temp_dir()), crate::tickets::AccountEpoch::default());
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index c80b7e2d..3e978c8f 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -404,20 +404,30 @@ pub(crate) fn work_items_readable_checkout(app: &SolveApp) -> Option<&WorkItemsR
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_verify_checkout(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+     matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Current)
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_checkout_was_replaced(app: &mut SolveApp, checkout: &WorkItemsRootKey) -> bool {
+     matches!(work_items_record::verify_checkout(app, checkout), work_items_record::Identity::Different(_))
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn work_items_checkout_changed_error() -> intcad_project::work_items::PageError {
++    work_items_record::changed_checkout()
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn work_items_checkout_is_owned(app: &SolveApp, checkout: &WorkItemsRootKey) -> bool {
++    work_items_record::unsettled_writes(app).any(|(owned, _)| owned == checkout)
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_record_write_finished(app: &mut SolveApp, report: WriteReport) {
+     work_items_record::write_finished(app, report);
+ }
+ 
+ /// Exercise notice wording independently of Git's ability to produce a particular result.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_write_notice(app: &mut SolveApp, operation: &str, outcome: &str) {
+     test_write_notice_for_target(app, operation, outcome, "refs/heads/main");
+ }
+@@ -574,66 +584,57 @@ pub(crate) fn goal_quit_intent(app: &mut SolveApp) {
+ 
+ /// Whether a detached Tickets review result is ready for the native owner.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn goal_completion_ready(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.completion_ready()
+ }
+ 
+ /// Whether an owner-admitted publication still owns the affected design.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_publication_busy(app: &SolveApp) -> bool {
+-    app.tickets.work_items_goal.publishing()
++    work_items_record::unsettled_writes(app).any(|(_, kind)| {
++        matches!(kind, work_items_record::WriteOwner::Publication | work_items_record::WriteOwner::Report)
++    })
+ }
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub(crate) fn work_items_publication_busy(_app: &SolveApp) -> bool { false }
+ 
+ /// Whether any Tickets review or publication worker occupies the slot, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn goal_busy(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.busy()
+ }
+ 
+ /// Whether an owner-admitted publication worker is running, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn goal_publishing(app: &SolveApp) -> bool {
+-    app.tickets.work_items_goal.publishing()
++    work_items_record::unsettled_writes(app).any(|(_, kind)| kind == work_items_record::WriteOwner::Publication)
+ }
+ 
+ /// Poll every record/recovery worker from the always-run frame path, not only the Tickets frame.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn poll_record_background(app: &mut SolveApp, ctx: &egui::Context) {
+     work_items_record::poll_identities(app, Some(ctx));
+     work_items_record::poll_background(app);
+     settle_pending_reloads(app);
+ }
+ 
+ /// Whether the page's Recover action is running on a worker, for the host and tests.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub fn work_items_recovery_busy(app: &SolveApp) -> bool {
+     work_items_record::recovery_busy(app)
+ }
+ 
+-/// The checkout a recovery or lock-recovery worker owns, if one is running.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(crate) fn work_items_recovery_root(app: &SolveApp) -> Option<std::path::PathBuf> {
+-    work_items_record::recovery_owner_root(app)
+-}
+-
+-/// The checkout of a running publication or recovery worker.
+-#[cfg(not(target_arch = "wasm32"))]
+-pub(crate) fn work_items_running_owner(app: &SolveApp) -> Option<std::path::PathBuf> {
+-    if let Some(root) = work_items_recovery_root(app) {
+-        Some(root)
+-    } else {
+-        app.tickets.work_items_goal.publishing_root()
+-    }
++#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
++pub fn test_recovery_worker_running(app: &SolveApp) -> bool {
++    work_items_record::test_recovery_worker_running(app)
+ }
+ 
+ /// A checkout path key: existing roots are canonical, so equal checkouts share one entry.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn canonical_root(root: &std::path::Path) -> PathBuf {
+     std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+ }
+ 
+ /// Whether two roots name the same checkout, tolerating a resolved or unresolved spelling.
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -732,90 +733,97 @@ pub(crate) fn queue_reload_paths(app: &mut SolveApp, root: &std::path::Path, pat
+     let cancel = !busy.is_empty()
+         && busy.len() == busy_total
+         && busy.iter().all(|path| reloads.contains(path) && owned(path));
+     crate::file_tree::admit_reload_install(app, root, cancel);
+     app.tickets.queue_reload_paths(root, paths, sessions, stale);
+ }
+ 
+ /// Whether a save would write a design that a publication, recovery or its queued reload owns.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_save_blocked(app: &SolveApp, command: &str, params: &serde_json::Value) -> bool {
++    work_items_save_block_reason(app, command, params).is_some()
++}
++
++#[cfg(not(target_arch = "wasm32"))]
++pub(crate) fn work_items_save_block_reason(app: &SolveApp, command: &str, params: &serde_json::Value) -> Option<&'static str> {
+     let target = if command == "file.save_as" {
+         params.get("path").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from)
+     } else {
+         app.session.path.as_deref().map(std::path::PathBuf::from)
+     };
+     // The two conditions are independent: another checkout's writer must not mask a reload that
+     // still owns this save's destination.
+-    if let Some(root) = work_items_running_owner(app)
+-        && match &target {
+-            Some(path) => intcad_project::path::relative_within(path, &root).is_some(),
+-            // An unsaved design in this project would be written into the same checkout.
+-            None => app.tickets.root.as_ref().is_some_and(|project| roots_match(project, &root)),
+-        }
++    let target = target.as_deref();
++    let owners = || work_items_record::unsettled_writes(app).filter(|(checkout, _)| {
++        let active_destination = target.is_none()
++            || target == app.session.path.as_deref().map(std::path::Path::new);
++        (active_destination && app.tickets.root.as_ref().is_some_and(|project| roots_match(project, checkout)))
++            || target.is_some_and(|path| intcad_project::path::relative_within(path, checkout).is_some())
++    });
++    let unreadable = owners().any(|(checkout, _)| work_items_record::unverified(app, checkout));
++    if unreadable || (pending_reload_owns(app, target)
++        && work_items_record::unverified_reload_destination(app, target))
+     {
+-        return true;
++        return Some("ui.work_items_owner_operation_unreadable");
+     }
+-    pending_reload_owns(app, target.as_deref())
++    (owners().next().is_some() || pending_reload_owns(app, target))
++        .then_some("ui.work_items_owner_operation_save")
+ }
+ 
+ /// Whether a queued design reload covers the project this save would write.
+ #[cfg(not(target_arch = "wasm32"))]
+ fn pending_reload_owns(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
+     if app.tickets.pending_reloads.is_empty() {
+         return false;
+     }
+-    let project = |path: &std::path::Path| {
+-        intcad_project::project::Project::locate(path)
+-            .or_else(|| path.parent().map(std::path::Path::to_path_buf))
+-    };
+-    let target_project = target.and_then(project)
+-        .or_else(|| app.tickets.root.clone())
+-        .or_else(|| app.file_tree.root.clone());
++    if let Some(path) = target {
++        return app.tickets.pending_reloads.keys().any(|checkout| {
++            intcad_project::path::relative_within(path, checkout).is_some()
++        });
++    }
++    let target_project = app.tickets.root.as_ref().or(app.file_tree.root.as_ref());
+     let Some(target_project) = target_project else { return false };
+-    let target_project = canonical_root(&target_project);
+-    app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
++    let target_project = canonical_root(target_project);
++    app.tickets.pending_reloads.contains_key(&target_project)
++        || app.tickets.pending_reloads.keys().any(|root| roots_match(root, &target_project))
+ }
+ 
+ /// Whether a direct UI model edit would change a design that a running publication or recovery
+ /// owns. Background navigation and discard actions are never blocked by this.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_edit_blocked(app: &SolveApp) -> bool {
+     app.session.path.as_deref().is_some_and(|path| {
+         work_items_edit_blocked_path(app, std::path::Path::new(path))
+     })
+ }
+ 
+ /// Whether an edit or file write at this exact destination is under an owner or pending reload.
+ #[cfg(not(target_arch = "wasm32"))]
+ pub(crate) fn work_items_edit_blocked_path(app: &SolveApp, path: &std::path::Path) -> bool {
+-    if let Some(root) = work_items_running_owner(app)
+-        && intcad_project::path::relative_within(path, &root).is_some()
+-    {
+-        return true;
+-    }
+-    pending_reload_owns(app, Some(path))
++    work_items_record::unsettled_writes(app).any(|(checkout, _)| {
++        intcad_project::path::relative_within(path, checkout).is_some()
++    }) || pending_reload_owns(app, Some(path))
+ }
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub(crate) fn work_items_edit_blocked(_app: &SolveApp) -> bool { false }
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub(crate) fn work_items_edit_blocked_path(_app: &SolveApp, _path: &std::path::Path) -> bool { false }
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub(crate) fn work_items_save_blocked(
+     _app: &SolveApp, _command: &str, _params: &serde_json::Value,
+ ) -> bool { false }
+ 
+ #[cfg(target_arch = "wasm32")]
+-pub(crate) fn work_items_running_owner(_app: &SolveApp) -> Option<std::path::PathBuf> { None }
++pub(crate) fn work_items_save_block_reason(_app: &SolveApp, _command: &str, _params: &serde_json::Value) -> Option<&'static str> { None }
+ 
+ #[cfg(target_arch = "wasm32")]
+ pub fn work_items_recovery_busy(_app: &SolveApp) -> bool { false }
+ 
+ /// Stall the next recovery worker before it runs, for host tests.
+ #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+ pub fn test_stall_next_recovery_worker() -> std::sync::mpsc::Sender<()> {
+     work_items_record::test_gate()
+ }
+ 
+@@ -2161,20 +2169,23 @@ fn pump_current_pending_reload(app: &mut SolveApp) {
+     let key = match root(app) {
+         Some(_) => work_items_record::readable_checkout(app).and_then(|checkout| {
+             app.tickets.pending_reloads.keys().find(|path| checkout.matches_path_spelling(path)).cloned()
+         }),
+         // With no open design, a single pending checkout can still finish its one automatic
+         // reopen; several roots wait for an explicit choice to avoid opening another project.
+         None if app.tickets.pending_reloads.len() == 1 => app.tickets.pending_reloads.keys().next().cloned(),
+         None => None,
+     };
+     let Some(key) = key else { return };
++    if work_items_record::unverified_reload_root(app, &key) {
++        return;
++    }
+     if let Some(mut entry) = app.tickets.pending_reloads.get(&key).cloned() {
+         reload_after_delivery_entry(app, &key, &mut entry);
+         if let Some(current) = app.tickets.pending_reloads.get_mut(&key) {
+             current.attempted = entry.attempted;
+             current.reported = entry.reported;
+             current.sessions = entry.sessions;
+             current.stale = entry.stale;
+         }
+     }
+     settle_pending_reloads(app);
+@@ -2225,21 +2236,21 @@ fn reload_settled_for_root(app: &SolveApp, root: &std::path::Path, entry: &Pendi
+ #[cfg(not(target_arch = "wasm32"))]
+ fn settle_pending_reloads(app: &mut SolveApp) {
+     let roots: Vec<(PathBuf, PendingReload)> = app.tickets.pending_reloads.iter()
+         .map(|(root, entry)| (root.clone(), PendingReload {
+             paths: entry.paths.clone(), sessions: entry.sessions.clone(),
+             attempted: entry.attempted.clone(), reported: entry.reported.clone(),
+             stale: entry.stale.clone(),
+         }))
+         .collect();
+     for (root, entry) in roots {
+-        if reload_settled_for_root(app, &root, &entry) {
++        if !work_items_record::unverified_reload_root(app, &root) && reload_settled_for_root(app, &root, &entry) {
+             app.tickets.pending_reloads.remove(&root);
+         }
+     }
+ }
+ 
+ /// Queue the same guarded reload for the host tests (for the active checkout).
+ #[cfg(feature = "test-support")]
+ pub fn test_reload_after_delivery(app: &mut SolveApp, paths: &[String]) {
+     if let Some(root) = root(app) {
+         let key = canonical_root(&root);
+@@ -2525,21 +2536,21 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsRecord": crate::save_job::record_page(app),
+             "workItemsUnrecorded": work_items_record::page(app),
+             "workItemsNotice": notice.first,
+             "workItemsAdditionalNotices": notice.additional,
+             "workItemsRecordedNotice": notice.recorded,
+             "expanded": app.tickets.work_items.has_open_comparison(),
+             "workItemsThirdEditor": third_editor, "workItemsThirdRetained": app.tickets.third_retained,
+             "workItemsThirdBusy": app.tickets.third_editor.is_some(),
+             "workItemsHistoryBusy": app.tickets.work_items_history.is_some(),
+             "workItemsGoalPage": goal.page(),
+-            "workItemsGoalBusy": goal.busy(),
++            "workItemsGoalBusy": goal.busy() || work_items_publication_busy(app),
+             "workItemsGoal": goal.reply(false),
+             "workItemsGoalUncertain": goal.uncertain(&work_items),
+             "workItemsContributionPage": contribution.page(),
+             "workItemsContributionPlan": contribution.plan(),
+             "workItemsContribution": contribution.started(),
+             "workItemsContributionOpenError": contribution.open_error(),
+             "workItemsDeliveryChange": goal.reply(true),
+             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
+             "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
+             "workItemsSnapshotRefusals": app.tickets.work_items_snapshot.refusals(),
+@@ -2923,20 +2934,31 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     }
+     let review = goal::Operation::from_wire(kind);
+     if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
+         return Err("unknown Tickets review action".into());
+     }
+     if kind.starts_with("ticket_work_items_") && !work_items_record::verify_shown_checkout(app) {
+         answer(app, (n, ask, false));
+         ctx.request_repaint();
+         return Err("the project checkout could not be verified; check it again".into());
+     }
++    if matches!(kind,
++        "ticket_work_items_delivery_confirm" | "ticket_work_items_compare_publish"
++        | "ticket_work_items_contribution_start" | "ticket_work_items_create" | "ticket_work_items_edit"
++        | "ticket_work_items_comment" | "ticket_work_items_requirement_add"
++        | "ticket_work_items_setup" | "ticket_work_items_identity")
++        && work_items_record::shown_write_unsettled(app)
++    {
++        answer(app, (n, ask, false));
++        ctx.request_repaint();
++        return Err(crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]));
++    }
+     if let Some(operation) = contribution::Operation::from_wire(kind) {
+         let result = contribution::receive(app, ctx, operation, &action);
+         ctx.request_repaint();
+         return result;
+     }
+     observe_work_items(app);
+     if let Some(operation) = review {
+         let result = goal::receive(app, ctx, operation, &action);
+         answer(app, (n, ask, result.is_ok()));
+         ctx.request_repaint();
+diff --git a/desktop/crates/ui-egui/src/tickets/contribution.rs b/desktop/crates/ui-egui/src/tickets/contribution.rs
+index ad2d2879..84968d1e 100644
+--- a/desktop/crates/ui-egui/src/tickets/contribution.rs
++++ b/desktop/crates/ui-egui/src/tickets/contribution.rs
+@@ -451,22 +451,26 @@ pub(super) fn receive(
+                     });
+                     return Err(message);
+                 }
+             };
+             app.tickets.work_items_contribution.started = Some(StartReply::Pending {
+                 request: request.into(), item: item.into(),
+             });
+             let request = Request {
+                 context: context.into(), item: item.into(), request: request.into(), kind: Kind::Start,
+             };
+-            let write = (RootKey::new(job.root()), super::work_items_record::account_epoch(app));
+-            spawn(&mut app.tickets, request, ctx, move || Completion::Start(job.run()), Some(write));
++            let checkout = super::work_items_record::readable_checkout(app).cloned()
++                .ok_or("the project checkout could not be verified")?;
++            let write = (checkout.clone(), super::work_items_record::account_epoch(app));
++            spawn(&mut app.tickets, request, ctx, move || {
++                Completion::Start(job.run_verified(|path| checkout.verifies_opened(path)))
++            }, Some(write));
+             Ok(())
+         }
+         Operation::Open => {
+             let result = (|| -> Result<(), String> {
+                 let (design, directory) = if !request.is_empty() {
+                     let started = app.tickets.work_items
+                         .contribution_design(&context, &item, request)
+                         .map_err(|error| error.to_string())?;
+                     (started.design, started.directory)
+                 } else {
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index b63dfadb..c607eb65 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -5,21 +5,21 @@ use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, sync::mpsc, thread,
+ use intcad_project::work_items::panel::{
+     DeliveryChange, DeliveryChangeConfirmCompletion, DeliveryChangeOutcome, DeliveryChangePreview, DeliveryChangePreviewCompletion,
+     DeliveryChangePublicationCompletion, DeliveryChangePublicationJob, DeliveryChangeWrite, GoalClosure, GoalConfirmCompletion, GoalPublication, GoalPublicationCompletion,
+     GoalPublicationJob, GoalReceipt, GoalReviewCompletion, GoalReviewView, read_goal_history,
+ };
+ use intcad_project::work_items::{PageError, RefusalReason};
+ use serde::Serialize;
+ use serde_json::Value;
+ 
+ use super::{SolveApp, pass_host, root, snapshot, tickets};
+-use super::work_items_record::{RootKey, WriteReport, write_finished};
++use super::work_items_record::{AccountEpoch, CompletionStamp, RootKey, WriteReport, apply_write_report, capture_completion};
+ 
+ // An accepted ID may be replayed after its reply is gone. Never evict a live
+ // generation's IDs; a new page generation revokes their entire IPC scope.
+ const MAX_REQUESTS_PER_GENERATION: usize = 512;
+ 
+ // Host tests stall a worker before it runs, so owner progress and interleavings are observed
+ // without timing a real Git command.
+ #[cfg(feature = "test-support")]
+ static TEST_WORKER_GATES: std::sync::Mutex<Vec<mpsc::Receiver<()>>> = std::sync::Mutex::new(Vec::new());
+ 
+@@ -65,21 +65,21 @@ fn take_test_gate() -> Option<mpsc::Receiver<()>> {
+ }
+ 
+ #[derive(Default)]
+ pub(super) struct State {
+     epoch: u64,
+     ready: bool,
+     visible: bool,
+     live: Option<Live>,
+     checkout: Option<RootKey>,
+     worker: Option<Worker>,
+-    deferred_publications: Vec<Worker>,
++    deferred_publications: Vec<CompletedPublication>,
+     accepted: BTreeSet<String>,
+     reply: Option<Reply>,
+     // Keep a hold even if the person leaves this checkout and returns in the
+     // same desktop session. History is read-only and never lifts the hold.
+     uncertain: BTreeMap<(RootKey, String), Uncertain>,
+     delivery_holds: BTreeMap<(RootKey, String), DeliveryChangeOutcome>,
+ }
+ 
+ #[derive(Clone, PartialEq, Eq)]
+ struct Live {
+@@ -96,33 +96,28 @@ pub(super) struct Uncertain {
+ 
+ impl State {
+     pub(super) fn page(&self) -> Option<String> {
+         self.ready.then(|| self.epoch.to_string())
+     }
+ 
+     pub(super) fn busy(&self) -> bool {
+         self.worker.is_some()
+     }
+ 
+-    /// An owner-admitted publication worker still owns the affected design and result.
+-    pub(super) fn publishing(&self) -> bool {
+-        self.worker.as_ref().is_some_and(|worker| worker.protected)
+-    }
+-
+     pub(super) fn completion_ready(&self) -> bool {
+         self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished())
+     }
+ 
+-    /// The checkout an owner-admitted publication owns, fixed at admission.
+-    pub(super) fn publishing_root(&self) -> Option<PathBuf> {
++    /// A publication owns its checkout from admission through settlement.
++    pub(super) fn unsettled_checkouts(&self) -> impl Iterator<Item = &RootKey> {
+         self.worker.as_ref().filter(|worker| worker.protected)
+-            .and_then(|worker| worker.root.as_ref()).map(|key| key.as_path().to_owned())
++            .and_then(|worker| worker.root.as_ref()).into_iter().chain(self.deferred_checkouts())
+     }
+ 
+     pub(super) fn uncertain(&self, snapshot: &Value) -> Option<&Uncertain> {
+         let item = snapshot.get("detail")?.get("id")?.as_str()?;
+         self.hold(item)
+     }
+ 
+     pub(super) fn reply(&self, delivery: bool) -> Option<&Reply> {
+         self.reply.as_ref().filter(|reply| reply.request.delivery() == delivery)
+     }
+@@ -141,25 +136,25 @@ impl State {
+         self.delivery_holds.get(&(self.checkout.as_ref()?.clone(), target.to_owned()))
+     }
+ 
+     pub(super) fn clear_delivery_holds(&mut self, checkout: &RootKey) {
+         self.delivery_holds.retain(|(held, _), _| held != checkout);
+     }
+ 
+     pub(super) fn clear_checkout_holds(&mut self, checkout: &RootKey) {
+         self.clear_delivery_holds(checkout);
+         self.uncertain.retain(|(held, _), _| held != checkout);
+-        self.deferred_publications.retain(|worker| worker.root.as_ref() != Some(checkout));
++        self.deferred_publications.retain(|result| &result.checkout != checkout);
+     }
+ 
+     pub(super) fn deferred_checkouts(&self) -> impl Iterator<Item = &RootKey> {
+-        self.deferred_publications.iter().filter_map(|worker| worker.root.as_ref())
++        self.deferred_publications.iter().map(|result| &result.checkout)
+     }
+ 
+     fn hold(&self, item: &str) -> Option<&Uncertain> {
+         self.uncertain.get(&(self.checkout.as_ref()?.clone(), item.to_owned()))
+     }
+ }
+ 
+ #[derive(Clone, PartialEq, Eq, Serialize)]
+ struct Request {
+     context: String,
+@@ -197,20 +192,30 @@ enum Outcome {
+ }
+ 
+ enum Completion {
+     Review(GoalReviewCompletion),
+     Confirm(GoalConfirmCompletion),
+     Publish(GoalPublicationCompletion),
+     History(Result<Vec<GoalClosure>, PageError>),
+     DeliveryPreview(DeliveryChangePreviewCompletion),
+     DeliveryConfirm(DeliveryChangeConfirmCompletion),
+     DeliveryPublish(DeliveryChangePublicationCompletion),
++    PublicationRefused(PageError),
++}
++
++struct CompletedPublication {
++    checkout: RootKey,
++    account: AccountEpoch,
++    request: Request,
++    completion: Completion,
++    notice: Option<PublicationNotice>,
++    stamp: CompletionStamp,
+ }
+ 
+ struct Worker {
+     thread: thread::JoinHandle<()>,
+     result: mpsc::Receiver<Completion>,
+     epoch: u64,
+     /// The account generation that admitted this worker.
+     account: super::work_items_record::AccountEpoch,
+     request: Request,
+     /// An admitted publication runs to completion and is reconciled even if the view is gone.
+@@ -363,41 +368,49 @@ fn pin_is_selected(state: &super::State, request: &Request) -> bool {
+ pub(super) fn visibility(app: &mut SolveApp, shown: bool) {
+     let was_visible = std::mem::replace(&mut app.tickets.work_items_goal.visible, shown);
+     if was_visible && !visible(app) {
+         invalidate(&mut app.tickets);
+     }
+ }
+ 
+ /// Reap exactly one finished, owner-admitted publication on the always-run path. Unadmitted
+ /// preparations are never completed here: they belong to the visible page's own frame.
+ pub(super) fn poll_protected(app: &mut SolveApp, ctx: &egui::Context) {
+-    use super::work_items_record::{Identity, unverified, verify_checkout};
+-    for worker in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
+-        let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
+-        if unverified(app, checkout) {
+-            app.tickets.work_items_goal.deferred_publications.push(worker);
+-        } else {
+-            complete_publication(app, worker);
++    use super::work_items_record::{Identity, recheck_deferred, verify_checkout};
++    for result in std::mem::take(&mut app.tickets.work_items_goal.deferred_publications) {
++        match recheck_deferred(app, &result.checkout) {
++            Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(result),
++            Identity::Current => apply_publication(app, result),
++            Identity::Different(_) => {}
+         }
+     }
+     let Some(worker) = app.tickets.work_items_goal.worker.as_ref().filter(|worker| worker.protected) else {
+         return;
+     };
+     if !worker.thread.is_finished() {
+         ctx.request_repaint_after(Duration::from_millis(50));
+         return;
+     }
+-    let worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
+-    let checkout = worker.root.as_ref().expect("protected worker owns a checkout");
+-    match verify_checkout(app, checkout) {
+-        Identity::Current => complete_publication(app, worker),
+-        Identity::Unknown => app.tickets.work_items_goal.deferred_publications.push(worker),
++    let mut worker = app.tickets.work_items_goal.worker.take().expect("observed protected goal worker");
++    let completion = worker.result.try_recv().unwrap_or_else(|_| {
++        worker.unavailable.take().expect("an admitted publication has an unavailable result")
++    });
++    let result = CompletedPublication {
++        checkout: worker.root.expect("an admitted publication has a checkout"),
++        account: worker.account, request: worker.request, completion,
++        notice: worker.notice, stamp: capture_completion(app),
++    };
++    let refused = matches!(result.completion, Completion::PublicationRefused(_));
++    match verify_checkout(app, &result.checkout) {
++        Identity::Current => apply_publication(app, result),
++        Identity::Unknown if !refused => app.tickets.work_items_goal.deferred_publications.push(result),
++        Identity::Unknown => apply_publication(app, result),
+         Identity::Different(_) => {}
+     }
+     ctx.request_repaint();
+ }
+ 
+ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool) {
+     let shown = visible(app) && !closing(app, ctx);
+     if !shown && app.tickets.work_items_goal.reply.is_some() {
+         invalidate(&mut app.tickets);
+     }
+@@ -535,65 +548,62 @@ fn complete(app: &mut SolveApp, worker: Worker, ctx: &egui::Context) {
+                 Err(result) => {
+                     // The publication job was never started by this branch. A refused
+                     // confirmation is a read; only the later `DeliveryPublish` result admits
+                     // recovery for its root.
+                     if let Some(root) = state.work_items_goal.checkout.clone() {
+                         record_delivery_publication(state, &result, &root);
+                     }
+                     Admitted::Reply(Outcome::DeliveryResult { result })
+                 }
+             },
+-            Completion::Publish(_) | Completion::DeliveryPublish(_) => return,
++            Completion::Publish(_) | Completion::DeliveryPublish(_) | Completion::PublicationRefused(_) => return,
+         }
+     };
+     match admitted {
+         Admitted::Reply(outcome) => {
+             app.tickets.work_items_goal.reply = Some(Reply { request: worker.request, outcome });
+             super::work_items_record::read_again(app);
+         }
+         Admitted::Goal(job) => {
+-            let root = RootKey::new(job.root());
++            let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
++                publication_did_not_start(app, worker.request);
++                return;
++            };
+             let unavailable = Completion::Publish(job.unavailable());
+             spawn_publication(app, ctx, worker.request, root, move || Completion::Publish(job.run()), unavailable, None);
+         }
+         Admitted::Delivery(job) => {
+-            let root = RootKey::new(job.root());
++            let Some(root) = super::work_items_record::readable_checkout(app).cloned() else {
++                publication_did_not_start(app, worker.request);
++                return;
++            };
+             let unavailable = Completion::DeliveryPublish(job.unavailable());
+             let notice = publication_notice(&app.tickets, job.write());
+             spawn_publication(app, ctx, worker.request, root, move || Completion::DeliveryPublish(job.run()), unavailable, Some(notice));
+         }
+     }
+ }
+ 
+-/// The owner takes an admitted publication's result exactly once. It is reconciled even when the
+-/// page left the view: an uncertain result keeps its hold, and a checked-out delivery queues its
+-/// guarded reload. The page text is set only while its own pending reply is still current.
+-fn complete_publication(app: &mut SolveApp, mut worker: Worker) {
+-    // The typed unavailable outcome of an admitted publication is Uncertain.
+-    let completion = worker.result.try_recv().unwrap_or_else(|_| {
+-        worker.unavailable.take().expect("an admitted publication has an unavailable result")
+-    });
+-    let root = worker.root.expect("an admitted publication has a checkout");
+-    apply_publication(app, worker.request, completion, root, worker.account, worker.notice);
+-}
+-
+ /// The owner takes one admitted publication result. `request` is the page's corroborating
+ /// request; reconciliation does not depend on the view still showing it.
+-fn apply_publication(
+-    app: &mut SolveApp, request: Request, completion: Completion, root: RootKey,
+-    account: super::work_items_record::AccountEpoch,
+-    publication_notice: Option<PublicationNotice>,
+-) {
++fn apply_publication(app: &mut SolveApp, result: CompletedPublication) {
++    let CompletedPublication { checkout: root, request, completion, notice: publication_notice, account, stamp } = result;
+     pass_host(app);
+     let state = &mut app.tickets;
+     let mut reload = None;
+     let (outcome, report) = match completion {
++        Completion::PublicationRefused(error) => {
++            if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
++                state.work_items_goal.reply = Some(Reply { request, outcome: Outcome::Failed { error } });
++            }
++            return;
++        }
+         Completion::Publish(result) => {
+             let publication = state.work_items.complete_goal_publication(result);
+             record_goal_publication(state, &request.item, &publication, &root);
+             let report = WriteReport::goal(root.clone(), &publication, account);
+             (Outcome::Publication { publication }, report)
+         }
+         Completion::DeliveryPublish(result) => {
+             let result = state.work_items.complete_delivery_change_publication(result);
+             let notice = publication_notice.and_then(|notice| delivery_change_notice(notice, &result));
+             if let DeliveryChangeOutcome::Recorded { paths, .. } = &result
+@@ -608,21 +618,21 @@ fn apply_publication(
+         Completion::Review(_) | Completion::Confirm(_) | Completion::History(_)
+         | Completion::DeliveryPreview(_) | Completion::DeliveryConfirm(_) => return,
+     };
+     if state.work_items_goal.reply.as_ref().is_some_and(|reply| reply.request == request) {
+         state.work_items_goal.reply = Some(Reply { request, outcome });
+     }
+     if let Some((root, paths)) = reload {
+         crate::tickets::queue_reload_paths(app, &root, paths);
+     }
+     // A revoked page reply loses only its text; the hold and reload above remain recorded.
+-    write_finished(app, report);
++    apply_write_report(app, report, stamp);
+ }
+ 
+ fn publication_did_not_start(app: &mut SolveApp, request: Request) {
+     let error = PageError::refused(RefusalReason::TryAgain, "the publication worker could not start; nothing was changed");
+     let outcome = if request.delivery() {
+         Outcome::DeliveryResult { result: DeliveryChangeOutcome::Refused { error, identity: false } }
+     } else {
+         Outcome::Publication { publication: GoalPublication::Refused { error, identity: false } }
+     };
+     app.tickets.work_items_goal.reply = Some(Reply { request, outcome });
+@@ -726,29 +736,35 @@ fn spawn_publication(
+         // The worker never started: no write may be admitted.
+         publication_did_not_start(app, request);
+         return;
+     }
+     let (send, result) = mpsc::channel();
+     let repaint = ctx.clone();
+     #[cfg(feature = "test-support")]
+     let gate = take_test_gate();
+     #[cfg(feature = "test-support")]
+     let panic_root = root.as_path().to_owned();
++    let checkout = root.clone();
+     let thread = thread::Builder::new().name("work-item-publication".into()).spawn(move || {
+         #[cfg(feature = "test-support")]
+         if let Some(gate) = gate { let _ = gate.recv(); }
+         #[cfg(feature = "test-support")]
+         if take_test_panic_publication(&panic_root) {
+             repaint.request_repaint();
+             panic!("test publication worker stopped without a result");
+         }
+-        let _ = send.send(run());
++        let completion = if checkout.verifies_opened(checkout.as_path()) {
++            run()
++        } else {
++            Completion::PublicationRefused(super::work_items_record::changed_checkout())
++        };
++        let _ = send.send(completion);
+         repaint.request_repaint();
+     });
+     let epoch = app.tickets.work_items_goal.epoch;
+     app.tickets.work_items_goal.reply = Some(Reply { request: request.clone(), outcome: Outcome::Pending });
+     let account = super::work_items_record::account_epoch(app);
+     match thread {
+         Ok(thread) => app.tickets.work_items_goal.worker = Some(Worker {
+             thread, result, epoch, account, request, protected: true, root: Some(root), unavailable: Some(unavailable), notice,
+         }),
+         Err(_) => publication_did_not_start(app, request),
+diff --git a/desktop/crates/ui-egui/src/tickets/work_items_record.rs b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+index 57d4b411..4b5cbf99 100644
+--- a/desktop/crates/ui-egui/src/tickets/work_items_record.rs
++++ b/desktop/crates/ui-egui/src/tickets/work_items_record.rs
+@@ -48,20 +48,25 @@ impl RootKey {
+ 
+     fn identity(&self) -> &std::path::Path {
+         #[cfg(windows)]
+         { &self.identity }
+         #[cfg(not(windows))]
+         { &self.path }
+     }
+ 
+     pub(crate) fn as_path(&self) -> &std::path::Path { &self.path }
+ 
++    /// A path-based worker must prove the same valid project after opening it.
++    pub(crate) fn verifies_opened(&self, path: &std::path::Path) -> bool {
++        self.project_id.is_some() && Self::new(path) == *self
++    }
++
+     pub(super) fn matches_path_spelling(&self, path: &std::path::Path) -> bool {
+         #[cfg(windows)]
+         {
+             intcad_project::path::plain_path(path).is_ok_and(|path| {
+                 self.identity == PathBuf::from(path.to_string_lossy().replace('\\', "/").to_lowercase())
+             })
+         }
+         #[cfg(not(windows))]
+         { self.path == path }
+     }
+@@ -157,20 +162,21 @@ struct RecoveryRun {
+ 
+ struct RecoveryReply {
+     result: Result<Vec<Recovery>, PageError>,
+     may_have_written: bool,
+ }
+ 
+ struct RecoverySettlement {
+     root: RootKey,
+     account: AccountEpoch,
+     reply: RecoveryReply,
++    stamp: CompletionStamp,
+ }
+ 
+ /// The Inspect action reading the reported paths on a worker, so the window never waits on Git.
+ pub struct InspectRun {
+     root: RootKey,
+     started: std::time::Instant,
+     ctx: egui::Context,
+     result: std::sync::mpsc::Receiver<InspectReply>,
+ }
+ 
+@@ -304,29 +310,46 @@ pub struct State {
+     /// The page's lock Recover action, proving and retiring a writer marker on a worker.
+     locking: Option<RecoveryRun>,
+     /// Host tests: outcomes the next allowed scan applies instead of reading a journal.
+     #[cfg(feature = "test-support")]
+     pub test_recovery: Option<Vec<Recovery>>,
+     /// The last terminal result of a write in each project. It outlives the view that reported
+     /// it: a reload, a tab switch, a context bump and a hidden panel do not clear it.
+     notices: BTreeMap<RootKey, ProjectNotices>,
+     shown_root: Option<RootKey>,
+     checkout_cache: CheckoutCache,
+-    deferred_writes: Vec<WriteReport>,
++    next_completion: u64,
++    deferred_writes: Vec<(WriteReport, CompletionStamp)>,
+     deferred_recoveries: Vec<RecoverySettlement>,
+ }
+ 
+ /// The account generation that earned a write. A job captures it when it starts; a completion
+ /// from another account may report its bytes but cannot admit recovery under the new session.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+ pub struct AccountEpoch(u64);
+ 
++#[derive(Clone, Copy)]
++pub(super) struct CompletionStamp {
++    sequence: u64,
++    at: u64,
++}
++
++pub(super) fn capture_completion(app: &mut SolveApp) -> CompletionStamp {
++    let next = &mut app.tickets.work_items_record.next_completion;
++    *next = next.checked_add(1).expect("Work Items completion sequence exhausted");
++    CompletionStamp { sequence: *next, at: notice_now() }
++}
++
++pub(super) fn changed_checkout() -> PageError {
++    PageError::refused(RefusalReason::CheckoutChanged, "the project checkout changed before the recording began")
++}
++
+ pub(crate) fn account_epoch(app: &SolveApp) -> AccountEpoch {
+     app.tickets.work_items_record.account_epoch
+ }
+ 
+ /// What a write-shaped request actually did. `started` means it was admitted and a worker for
+ /// `root` began; it may have written. Refusals, spawn failures and read-only replies set false.
+ pub struct WriteReport {
+     root: RootKey,
+     started: bool,
+     account: AccountEpoch,
+@@ -446,55 +469,59 @@ pub struct WriteNotice {
+     pub target: String,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub error: Option<PageError>,
+ }
+ 
+ #[derive(Default)]
+ struct ProjectNotices {
+     warnings: Vec<NoticeEntry>,
+     warnings_overflow: bool,
+     recorded: Option<NoticeEntry>,
++    latest_result: Option<(AccountEpoch, u64)>,
+ }
+ 
+ const MAX_UNVERIFIED_NOTICES: usize = 4;
+ 
+ impl ProjectNotices {
+-    fn add_warning(&mut self, notice: WriteNotice, account: AccountEpoch) {
+-        if let Some(index) = self.warnings.iter().position(|entry| entry.notice.target == notice.target) {
+-            if self.warnings[index].account > account {
++    fn add_warning(&mut self, entry: NoticeEntry) {
++        if let Some(index) = self.warnings.iter().position(|old| old.notice.target == entry.notice.target) {
++            if self.warnings[index].order > entry.order {
+                 self.warnings_overflow = true;
+                 return;
+             }
+             self.warnings.remove(index);
+         }
+-        // Within an account, display results in reverse completion order. A late
+-        // result from an earlier account cannot displace a newer account's warning.
+-        let index = self.warnings.partition_point(|entry| entry.account > account);
+-        self.warnings.insert(index, NoticeEntry::new(notice, account));
++        // Display time is distinct from retention priority: keep newer account
++        // evidence when space runs out, but list the kept results by completion.
++        let index = self.warnings.partition_point(|old| old.order.1 > entry.order.1);
++        self.warnings.insert(index, entry);
+         if self.warnings.len() > MAX_UNVERIFIED_NOTICES {
+-            self.warnings.truncate(MAX_UNVERIFIED_NOTICES);
++            let oldest = self.warnings.iter().enumerate().min_by_key(|(_, entry)| entry.order)
++                .expect("the warning list exceeded its limit").0;
++            self.warnings.remove(oldest);
+             self.warnings_overflow = true;
+         }
+     }
+ }
+ 
+ struct NoticeEntry {
+     notice: WriteNotice,
+-    account: AccountEpoch,
++    order: (AccountEpoch, u64),
+     /// Facts and wording stay stable until the locale changes. Only action availability
+     /// is derived from live state each frame.
+     cached_page: RefCell<Option<(&'static str, Value)>>,
+ }
+ 
+ impl NoticeEntry {
+-    fn new(notice: WriteNotice, account: AccountEpoch) -> Self {
+-        Self { notice, account, cached_page: RefCell::new(None) }
++    fn new(mut notice: WriteNotice, account: AccountEpoch, stamp: CompletionStamp) -> Self {
++        notice.at = stamp.at;
++        Self { notice, order: (account, stamp.sequence), cached_page: RefCell::new(None) }
+     }
+ }
+ 
+ impl WriteNotice {
+     fn message_ids(&self) -> (&'static str, &'static str) {
+         use NoticeOperation::*;
+         use NoticeOutcome::*;
+         let headline = match (self.operation, self.outcome) {
+             (Delivered, Recorded) => "ui.work_items_notice_delivered",
+             (DeliveryUndone, Recorded) => "ui.work_items_notice_undone",
+@@ -597,101 +624,123 @@ pub fn read_again(app: &mut SolveApp) {
+     app.tickets.work_items_record.scanned = None;
+     app.tickets.work_items_record.inspect = None;
+ }
+ 
+ /// The one entry point for a write-shaped result. A started write admits its own root's first
+ /// real rescan and invalidates only that root's decisions, and only under the account that
+ /// earned it. Everything else behaves exactly like a read. A started write's terminal notice is
+ /// kept even when its account has since changed: the bytes are a fact about the project, not an
+ /// admission to act under the new account.
+ pub fn write_finished(app: &mut SolveApp, report: WriteReport) {
++    let stamp = capture_completion(app);
+     match verify_checkout(app, &report.root) {
+-        Identity::Current => apply_write_report(app, report),
+-        Identity::Unknown if report.started => app.tickets.work_items_record.deferred_writes.push(report),
++        Identity::Current => apply_write_report(app, report, stamp),
++        Identity::Unknown if report.started => app.tickets.work_items_record.deferred_writes.push((report, stamp)),
+         _ => {}
+     }
+ }
+ 
+-fn apply_write_report(app: &mut SolveApp, report: WriteReport) {
++pub(super) fn apply_write_report(app: &mut SolveApp, report: WriteReport, stamp: CompletionStamp) {
+     let WriteReport { root, started, account, notice, effect } = report;
+     if account != account_epoch(app) {
+         if started && let Some(notice) = notice {
+             let project = app.tickets.work_items_record.notices.entry(root).or_default();
+-            if notice.outcome == NoticeOutcome::Recorded {
+-                if project.recorded.as_ref().is_none_or(|entry| entry.account <= account) {
+-                    project.recorded = Some(NoticeEntry::new(notice, account));
++            let entry = NoticeEntry::new(notice, account, stamp);
++            if entry.notice.outcome == NoticeOutcome::Recorded {
++                if project.latest_result.is_none_or(|order| order <= entry.order) {
++                    project.latest_result = Some(entry.order);
++                    project.recorded = Some(entry);
+                 }
+             } else {
+-                project.add_warning(notice, account);
++                project.add_warning(entry);
+             }
+         }
+         return;
+     }
+     if !matches!(effect, WriteEffect::NoticeOnly) {
+         read_again(app);
+     }
+     if started {
+-        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account);
++        update_notices(&mut app.tickets.work_items_record, &root, notice, effect, account, stamp);
+     }
+     if !started || matches!(effect, WriteEffect::NoticeOnly) {
+         return;
+     }
+     let state = &mut app.tickets.work_items_record;
+     state.restore_confirm.remove(&root);
+     state.discard_confirm.remove(&root);
+     state.pending_recovery.insert(root);
+ }
+ 
+ pub(super) fn report_new_notice_only_write(
+     app: &mut SolveApp, completion: Option<intcad_project::work_items::panel::CompletedPanelWrite>, account: AccountEpoch,
+ ) {
+     if let Some(completion) = completion {
+         write_finished(app, WriteReport::notice_only(RootKey::new(completion.root()), true, account));
+     }
+ }
+ 
+-fn update_notices(state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect, account: AccountEpoch) {
+-    match notice {
+-        Some(notice) => {
+-            let project = state.notices.entry(root.clone()).or_default();
+-            if notice.outcome == NoticeOutcome::Recorded {
+-                project.recorded = Some(NoticeEntry::new(notice, account));
+-            } else {
+-                project.recorded = None;
+-                project.add_warning(notice, account);
+-            }
+-        }
+-        None if !matches!(effect, WriteEffect::ResolveJournal) => {
+-            if let Some(project) = state.notices.get_mut(root) {
+-                project.recorded = None;
+-            }
+-        }
+-        None => {}
++fn update_notices(
++    state: &mut State, root: &RootKey, notice: Option<WriteNotice>, effect: WriteEffect,
++    account: AccountEpoch, stamp: CompletionStamp,
++) {
++    if notice.is_none() && matches!(effect, WriteEffect::ResolveJournal) {
++        return;
++    }
++    let project = state.notices.entry(root.clone()).or_default();
++    let order = (account, stamp.sequence);
++    let notice = notice.map(|notice| NoticeEntry::new(notice, account, stamp));
++    let (recorded, warning) = match notice {
++        Some(entry) if entry.notice.outcome == NoticeOutcome::Recorded => (Some(entry), None),
++        warning => (None, warning),
++    };
++    if project.latest_result.is_none_or(|latest| latest <= order) {
++        project.latest_result = Some(order);
++        project.recorded = recorded;
++    }
++    if let Some(warning) = warning {
++        project.add_warning(warning);
+     }
+ }
+ 
+ fn shown_checkout(app: &mut SolveApp) -> Option<RootKey> {
+     super::root(app);
+     readable_checkout(app).cloned()
+ }
+ 
+ pub(super) fn readable_checkout(app: &SolveApp) -> Option<&RootKey> {
+     let state = &app.tickets.work_items_record;
+     state.shown_root.as_ref().filter(|key| {
+         key.project_id.is_some() && !state.checkout_cache.unavailable.contains(key)
+     })
+ }
+ 
+ pub(super) fn unverified(app: &SolveApp, checkout: &RootKey) -> bool {
+     app.tickets.work_items_record.checkout_cache.unavailable.contains(checkout)
+ }
+ 
++pub(super) fn unverified_reload_destination(app: &SolveApp, target: Option<&std::path::Path>) -> bool {
++    let state = &app.tickets.work_items_record;
++    state.checkout_cache.unavailable.iter().any(|checkout| {
++        app.tickets.pending_reloads.keys().any(|path| checkout.matches_path_spelling(path))
++            && target.map_or_else(
++                || state.shown_root.as_ref() == Some(checkout),
++                |path| intcad_project::path::relative_within(path, checkout).is_some(),
++            )
++    })
++}
++
++pub(super) fn unverified_reload_root(app: &SolveApp, path: &std::path::Path) -> bool {
++    app.tickets.work_items_record.checkout_cache.unavailable.iter()
++        .any(|checkout| checkout.matches_path_spelling(path))
++}
++
+ pub(super) fn checkout_path(app: &SolveApp) -> Option<&std::path::Path> {
+     readable_checkout(app).map(RootKey::as_path)
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_submit_notice(app: &mut SolveApp, root: &std::path::Path, notice: WriteNotice) {
+     let report = WriteReport::journal(RootKey::new(root), true, account_epoch(app), Some(notice));
+     write_finished(app, report);
+ }
+ 
+@@ -866,21 +915,21 @@ fn retire_checkout(app: &mut SolveApp, old: &RootKey, new: &RootKey) {
+     let state = &mut app.tickets.work_items_record;
+     let shown = state.shown_root.as_ref() == Some(old);
+     // The same tab is still open. A replaced directory does not earn a project-open scan.
+     rebind_open_checkout(state, old, new);
+     state.project_open.remove(old);
+     state.pending_recovery.remove(old);
+     state.restore_confirm.remove(old);
+     state.discard_confirm.remove(old);
+     state.notices.remove(old);
+     state.owner_errors.remove(old);
+-    state.deferred_writes.retain(|report| &report.root != old);
++    state.deferred_writes.retain(|(report, _)| &report.root != old);
+     state.deferred_recoveries.retain(|settlement| &settlement.root != old);
+     if state.deferred_root.as_ref() == Some(old) {
+         state.deferred_root = None;
+         state.deferred_since = None;
+         state.wait = None;
+     }
+     if state.inspecting.as_ref().is_some_and(|run| &run.root == old) {
+         state.inspecting = None;
+     }
+     app.tickets.work_items.clear_recovery_holds(old);
+@@ -927,39 +976,43 @@ fn apply_identity(app: &mut SolveApp, checkout: &RootKey, identity: &Identity) {
+ pub(super) fn verify_checkout(app: &mut SolveApp, checkout: &RootKey) -> Identity {
+     let identity = checkout.verify();
+     let cache = &mut app.tickets.work_items_record.checkout_cache;
+     cache.revision = cache.revision.wrapping_add(1);
+     apply_identity(app, checkout, &identity);
+     identity
+ }
+ 
+ fn settle_deferred(app: &mut SolveApp) {
+     if !app.tickets.work_items_record.deferred_writes.is_empty() {
+-        for report in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
+-            if unverified(app, &report.root) {
+-                app.tickets.work_items_record.deferred_writes.push(report);
+-            } else {
+-                apply_write_report(app, report);
++        for (report, stamp) in std::mem::take(&mut app.tickets.work_items_record.deferred_writes) {
++            match recheck_deferred(app, &report.root) {
++                Identity::Unknown => app.tickets.work_items_record.deferred_writes.push((report, stamp)),
++                Identity::Current => apply_write_report(app, report, stamp),
++                Identity::Different(_) => {}
+             }
+         }
+     }
+     if !app.tickets.work_items_record.deferred_recoveries.is_empty() {
+         for settlement in std::mem::take(&mut app.tickets.work_items_record.deferred_recoveries) {
+-            if unverified(app, &settlement.root) {
+-                app.tickets.work_items_record.deferred_recoveries.push(settlement);
+-            } else {
+-                settle_recovery(app, settlement);
++            match recheck_deferred(app, &settlement.root) {
++                Identity::Unknown => app.tickets.work_items_record.deferred_recoveries.push(settlement),
++                Identity::Current => settle_recovery(app, settlement),
++                Identity::Different(_) => {}
+             }
+         }
+     }
+ }
+ 
++pub(super) fn recheck_deferred(app: &mut SolveApp, checkout: &RootKey) -> Identity {
++    if unverified(app, checkout) { Identity::Unknown } else { verify_checkout(app, checkout) }
++}
++
+ pub(super) fn verify_shown_checkout(app: &mut SolveApp) -> bool {
+     super::root(app);
+     let Some(checkout) = app.tickets.work_items_record.shown_root.clone() else { return true };
+     matches!(verify_checkout(app, &checkout), Identity::Current)
+ }
+ 
+ /// External changes do not change the open-path set. Verify captured keys on one bounded,
+ /// asynchronous probe; ordinary frames only receive results and compare in-memory paths.
+ pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
+     let cache = &mut app.tickets.work_items_record.checkout_cache;
+@@ -988,23 +1041,26 @@ pub(super) fn poll_identities(app: &mut SolveApp, ctx: Option<&egui::Context>) {
+     let now = Instant::now();
+     if let Some(next) = state.checkout_cache.next_check
+         && now < next
+     {
+         if let Some(ctx) = ctx {
+             ctx.request_repaint_after(next - now);
+         }
+         return;
+     }
+     let checks: BTreeSet<_> = state.open_roots.iter()
+-        .chain(state.deferred_writes.iter().map(|report| &report.root))
++        .chain(state.deferred_writes.iter().map(|(report, _)| &report.root))
+         .chain(state.deferred_recoveries.iter().map(|settlement| &settlement.root))
+         .chain(app.tickets.work_items_goal.deferred_checkouts())
++        .chain(state.checkout_cache.known.values().filter(|checkout| {
++            app.tickets.pending_reloads.keys().any(|path| checkout.matches_path_spelling(path))
++        }))
+         .cloned().collect();
+     if checks.is_empty() {
+         return;
+     }
+     if let Some(ctx) = ctx {
+         ctx.request_repaint_after(IDENTITY_INTERVAL);
+     }
+     let cache = &mut state.checkout_cache;
+     cache.next_check = Some(now + IDENTITY_INTERVAL);
+     let (send, result) = mpsc::channel();
+@@ -1329,21 +1385,21 @@ pub fn page(app: &SolveApp) -> Value {
+     let restore = shown.and_then(|root| state.restore_confirm.get(root));
+     let discard = shown.and_then(|root| state.discard_confirm.get(root));
+     json!({
+         "paths": state.paths,
+         "manual": state.manual,
+         "inspect": state.inspect,
+         "error": active_error,
+         "lock": state.lock,
+         "recovered": state.recovered,
+         "recoveryWait": state.wait,
+-        "recoveryRunning": state.recovering.is_some() || state.inspecting.is_some() || state.locking.is_some(),
++        "recoveryRunning": recovery_busy(app) || state.inspecting.is_some(),
+         "recoveryArchives": state.archives,
+         "restoreConfirm": restore,
+         "discardConfirm": discard,
+     })
+ }
+ 
+ /// New narrow page routes. They are not Engine commands and never reachable through
+ /// `engine.execute`, the Assistant, the control channel or MCP. Every one requires the same
+ /// signed-in native host as a Work Items comment (`workItemsCanComment`): the account port is
+ /// installed and the host carries a non-empty account. The page supplies no identity.
+@@ -1361,20 +1417,22 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, action: &Val
+         };
+         let error = PageError::refused(RefusalReason::SignIn, error);
+         app.tickets.work_items_record.error = Some(error.clone());
+         return Err(error.details().to_string());
+     }
+     let owner_gated = matches!(
+         kind,
+         "ticket_work_items_record_retry" | "ticket_work_items_record_now"
+             | "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run"
+             | "ticket_work_items_lock_recover" | "ticket_work_items_recovery_force"
++            | "ticket_work_items_recovery_restore" | "ticket_work_items_recovery_keep"
++            | "ticket_work_items_recovery_discard"
+     );
+     if owner_gated && owner_operation_busy(app) {
+         let error = owner_wait();
+         app.tickets.work_items_record.error = Some(error.clone());
+         return Err(error.details().to_string());
+     }
+     let save_gated = matches!(
+         kind,
+         "ticket_work_items_record_inspect" | "ticket_work_items_recovery_run" | "ticket_work_items_lock_recover"
+     );
+@@ -1589,22 +1647,27 @@ fn start_recovery(app: &mut SolveApp, ctx: &egui::Context, kind: RecoveryKind) -
+             };
+             #[cfg(not(feature = "test-support"))]
+             let injected: Option<Vec<Recovery>> = None;
+             let mut may_have_written = false;
+             let result = if let Some(outcomes) = injected {
+                 may_have_written = true;
+                 Ok(outcomes)
+             } else {
+                 WorkItems::open_bounded(&root, std::time::Instant::now() + std::time::Duration::from_secs(60), 2048)
+                     .map_err(|error| PageError::of_store_read(&error))
+-                    .and_then(|store| intcad_project::work_items::recover_tracked(store.git(), || may_have_written = true)
+-                        .map_err(|error| PageError::of_action(&error)))
++                    .and_then(|store| {
++                        if !root.verifies_opened(store.git().root()) {
++                            return Err(changed_checkout());
++                        }
++                        intcad_project::work_items::recover_tracked(store.git(), || may_have_written = true)
++                            .map_err(|error| PageError::of_action(&error))
++                    })
+             };
+             let _ = send.send(RecoveryReply { result, may_have_written });
+             repaint.request_repaint();
+         }
+     });
+     match spawned {
+         Ok(_) => {
+             let state = &mut app.tickets.work_items_record;
+             *kind.run_slot(state) = Some(RecoveryRun { root, result, account });
+             state.error = None;
+@@ -1633,32 +1696,33 @@ fn poll_recovery_kind(app: &mut SolveApp, kind: RecoveryKind) {
+     let Some(run) = slot.as_ref() else { return };
+     let reply = match run.result.try_recv() {
+         Ok(reply) => reply,
+         Err(TryRecvError::Empty) => return,
+         Err(TryRecvError::Disconnected) => RecoveryReply {
+             result: Err(PageError::incomplete("the recovery worker stopped")),
+             may_have_written: true,
+         },
+     };
+     let RecoveryRun { root, account, .. } = slot.take().expect("polled a running recovery");
++    let stamp = capture_completion(app);
+     let identity = verify_checkout(app, &root);
+-    let settlement = RecoverySettlement { root, account, reply };
++    let settlement = RecoverySettlement { root, account, reply, stamp };
+     match identity {
+         Identity::Current => settle_recovery(app, settlement),
+         Identity::Unknown => app.tickets.work_items_record.deferred_recoveries.push(settlement),
+         Identity::Different(_) => {}
+     }
+ }
+ 
+ fn settle_recovery(app: &mut SolveApp, settlement: RecoverySettlement) {
+-    let RecoverySettlement { root, account, reply } = settlement;
+-    apply_write_report(app, WriteReport::recovery(root.clone(), reply.may_have_written, account));
++    let RecoverySettlement { root, account, reply, stamp } = settlement;
++    apply_write_report(app, WriteReport::recovery(root.clone(), reply.may_have_written, account), stamp);
+     let current = shown_checkout(app);
+     let current_account = account == account_epoch(app);
+     match reply.result {
+         Ok(outcomes) => {
+             // Proven success: only this checkout's holds may be released.
+             if current_account {
+                 resolve_recovery_holds(&mut app.tickets, &root);
+             }
+             // Installed paths belong to the checkout that admitted the recovery, even when the
+             // page has moved to another project.
+@@ -1713,21 +1777,21 @@ pub(crate) fn test_age_inspect(app: &mut SolveApp) {
+         run.started = std::time::Instant::now() - std::time::Duration::from_secs(61);
+     }
+ }
+ 
+ #[cfg(feature = "test-support")]
+ pub(super) fn test_age_recovery_wait(app: &mut SolveApp) {
+     app.tickets.work_items_record.deferred_since = Some(std::time::Instant::now() - std::time::Duration::from_secs(31));
+ }
+ 
+ pub(super) fn recovery_busy(app: &SolveApp) -> bool {
+-    app.tickets.work_items_record.recovering.is_some()
++    unsettled_writes(app).any(|(_, kind)| kind == WriteOwner::Recovery)
+ }
+ 
+ /// The page's **Recover anyway** action: run recovery despite a writer that has not settled.
+ fn force_recovery(app: &mut SolveApp, ctx: &egui::Context) -> Result<(), PageError> {
+     let checkout = shown_checkout(app);
+     let waited = app.tickets.work_items_record.deferred_since
+         .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(30))
+         && app.tickets.work_items_record.deferred_root.as_ref() == checkout.as_ref();
+     if !waited {
+         return Err(PageError::refused(RefusalReason::WaitForSave, "Recovery has not waited 30 seconds for the save or file load"));
+@@ -1912,30 +1976,52 @@ pub(crate) fn poll_background(app: &mut SolveApp) {
+ }
+ 
+ /// The one owner-operation refusal shared by record, inspect, lock recovery and confirmation
+ /// routes while a publication or recovery worker runs.
+ fn owner_wait() -> PageError {
+     PageError::refused(RefusalReason::WaitForOperation, crate::i18n::format_reading("ui.work_items_owner_operation_wait", &[]))
+ }
+ 
+ /// Whether a publication or recovery worker currently owns the checkout.
+ pub(crate) fn owner_operation_busy(app: &SolveApp) -> bool {
+-    app.tickets.work_items_record.recovering.is_some()
+-        || app.tickets.work_items_record.inspecting.is_some()
+-        || app.tickets.work_items_record.locking.is_some()
+-        || crate::tickets::work_items_publication_busy(app)
++    app.tickets.work_items_record.inspecting.is_some() || unsettled_writes(app).next().is_some()
+ }
+ 
+-/// The checkout a recovery or lock-recovery worker owns, if one is running.
+-pub(crate) fn recovery_owner_root(app: &SolveApp) -> Option<PathBuf> {
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(super) enum WriteOwner { Publication, Recovery, Report }
++
++/// Every checkout whose started write has yet to hand ownership to the reload guard.
++/// A result leaving its worker slot is not a release. Only owner-thread settlement
++/// (with any reload queued in that call) or a proven replacement ends ownership.
++pub(super) fn unsettled_writes(app: &SolveApp) -> impl Iterator<Item = (&RootKey, WriteOwner)> {
+     let state = &app.tickets.work_items_record;
+-    state.recovering.as_ref().or(state.locking.as_ref()).map(|run| run.root.as_path().to_owned())
++    let recovery = state.recovering.iter().chain(&state.locking).map(|run| &run.root)
++        .chain(state.deferred_recoveries.iter().map(|result| &result.root));
++    let reports = state.deferred_writes.iter()
++        .filter(|(report, _)| !matches!(report.effect, WriteEffect::NoticeOnly))
++        .map(|(report, _)| (&report.root, WriteOwner::Report));
++    app.tickets.work_items_goal.unsettled_checkouts().map(|checkout| (checkout, WriteOwner::Publication))
++        .chain(recovery.map(|checkout| (checkout, WriteOwner::Recovery)))
++        .chain(reports)
++        .filter(|(checkout, _)| {
++            state.checkout_cache.known.get(checkout.identity()).is_none_or(|known| known == *checkout)
++        })
++}
++
++pub(super) fn shown_write_unsettled(app: &SolveApp) -> bool {
++    let shown = app.tickets.work_items_record.shown_root.as_ref();
++    unsettled_writes(app).any(|(checkout, _)| Some(checkout) == shown)
++}
++
++#[cfg(feature = "test-support")]
++pub(super) fn test_recovery_worker_running(app: &SolveApp) -> bool {
++    app.tickets.work_items_record.recovering.is_some()
+ }
+ 
+ /// Whether the page's Inspect action is running on a worker.
+ #[cfg(any(test, feature = "test-support"))]
+ pub(crate) fn inspect_busy(app: &SolveApp) -> bool {
+     app.tickets.work_items_record.inspecting.is_some()
+ }
+ 
+ /// Whether the page's lock Recover action is running on a worker.
+ #[cfg(any(test, feature = "test-support"))]
+diff --git a/desktop/crates/ui-egui/src/toolbar.rs b/desktop/crates/ui-egui/src/toolbar.rs
+index c40a7280..37f709b5 100644
+--- a/desktop/crates/ui-egui/src/toolbar.rs
++++ b/desktop/crates/ui-egui/src/toolbar.rs
+@@ -953,24 +953,28 @@ pub(crate) fn save_copy(app: &mut SolveApp) {
+     save_as_named(app, &name, solidcraft_engine::io::DESIGN_EXT);
+ }
+ 
+ /// Save As offers the open file's own name, not the name stored in the design (#8329).
+ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
+     let name = app.session.save_as_name();
+     save_as_named(app, &name, extension);
+ }
+ 
+ fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
+-    if crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({})) {
+-        app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
+-        crate::documents::saved_for_close(app);
+-        return;
++    if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save_as", &json!({})) {
++        app.set_status(crate::i18n::format(reason, &[]), true);
++        // The picker itself writes nothing. During an unreadable-project wait it
++        // can offer a copy elsewhere; the chosen destination is checked on return.
++        if reason != "ui.work_items_owner_operation_unreadable" {
++            crate::documents::saved_for_close(app);
++            return;
++        }
+     }
+     let name = format!("{name}.{extension}");
+     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {
+         // A save under way answers a closing tab when it ends.
+         if let Some(path) = path
+             && crate::save_job::start(app, "file.save_as", json!({"path": path}))
+         {
+             return;
+         }
+         crate::documents::saved_for_close(app);
+@@ -3494,21 +3498,23 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
+             && (crate::tickets::work_items_save_blocked(app, "file.save", &json!({}))
+                 || app.file_load.busy_paths().any(|path| {
+                     crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({ "path": path }))
+                 }));
+         let save_key = ctx.input(|input| input.events.iter().chain(input.raw.events.iter()).any(|event| matches!(
+             event,
+             egui::Event::Key { key: egui::Key::S, pressed: true, repeat: false, modifiers, .. }
+                 if modifiers.command
+         )));
+         if owner_blocks_save && save_key {
+-            app.set_status(crate::i18n::format("ui.work_items_owner_operation_save", &[]), true);
++            let reason = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({}))
++                .unwrap_or("ui.work_items_owner_operation_save");
++            app.set_status(crate::i18n::format(reason, &[]), true);
+         }
+         return;
+     }
+     if crate::viewport_status::enabled(app)
+         && (app.esc_handled || app.escape_owner.is_some())
+         && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+     {
+         return;
+     }
+     // File is a custom Area, so it must claim Escape before the underlying editors and

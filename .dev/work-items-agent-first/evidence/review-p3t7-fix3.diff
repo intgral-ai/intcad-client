@@ -1,0 +1,560 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index d65b2947..d8cd4f3f 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -3467,16 +3467,27 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
+ const DELIVERY_REF: &str = "refs/heads/main";
+ 
+ fn delivered_history() -> (Goal, Value) {
+-    use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
++    use intcad_project::work_items::{actor, format::{self, Event}, integrate::Integration};
+     let mut fixture = Goal::new();
+     let git = fixture.git.clone();
+     let base = git.resolve(DELIVERY_REF).unwrap();
++    let actor = intcad_project::work_items::Actor::human("original").unwrap();
+     let review = Integration::start(&fixture.root, GOAL_REF, "main").unwrap()
+-        .finish_review(Some("goal"), &intcad_project::work_items::Actor::human("original").unwrap(), "review\n").unwrap();
+-    let delivery = deliver::deliver(&fixture.root, &Confirm {
+-        item: "goal".into(), source: fixture.tip.clone(), target_ref: DELIVERY_REF.into(), target: base.clone(),
+-        candidate: review.tree, review: review.review,
+-    }, &intcad_project::work_items::Actor::human("original").unwrap(), "approved").unwrap();
++        .finish_review(Some("goal"), &actor, "review\n").unwrap();
++    // These history fixtures need a recorded goal result, not the acceptance gate's verdict.
++    // Record the same receipt the goal writer records for this candidate on the destination.
++    let mut receipt = Event::new("delivery", actor.label().to_string(), None);
++    receipt.extra = serde_json::from_value(json!({
++        "actor_provenance": "reported_unverified", "source_ref": GOAL_REF, "item": "goal",
++        "source": fixture.tip, "target_ref": DELIVERY_REF, "target": base,
++        "candidate": review.tree, "decision": "approved",
++    })).unwrap();
++    let path = Item::event_path("goal", &format::new_id());
++    let tree = git.tree_from(Some(&review.tree),
++        &[(path, Some(format::event_bytes(&receipt).unwrap()))]).unwrap();
++    let message = actor::attributed_message("Work Items: deliver goal to main", &actor).unwrap();
++    let delivery = git.commit_object(&tree, &review.parents, &message).unwrap();
++    git.text(&["update-ref", DELIVERY_REF, &delivery, &base]).unwrap();
+     git.text(&["checkout", "--detach", &base]).unwrap();
+     let context = fixture.state()["workItemsContext"].clone();
+     fixture.post(json!({"type":"ticket_work_items_refresh","context":context}));
+@@ -3489,7 +3500,7 @@ fn delivered_history() -> (Goal, Value) {
+         std::thread::yield_now();
+     }
+     fixture.post(json!({"type":"ticket_work_items_history_read","context":context,
+-        "item":"goal","target":DELIVERY_REF,"tip":delivery.commit}));
++        "item":"goal","target":DELIVERY_REF,"tip":delivery}));
+     let history = loop {
+         ui::tickets::poll_background(&mut fixture.app, &fixture.ctx);
+         let history = fixture.state()["workItems"]["history"].clone();
+diff --git a/desktop/crates/project/src/work_items/deliver.rs b/desktop/crates/project/src/work_items/deliver.rs
+index e65b1af4..eaa94aa1 100644
+--- a/desktop/crates/project/src/work_items/deliver.rs
++++ b/desktop/crates/project/src/work_items/deliver.rs
+@@ -39,6 +39,11 @@ pub enum DeliveryError {
+     MissingCandidate(String),
+     /// The same source's earlier delivery to this target is still undone.
+     Undone { source: String, target: String },
++    /// The item belongs to a goal through its parent links, so it leaves only with that goal.
++    ItemInGoal { title: String, kind: &'static str },
++    /// The delivery adds or changes a goal's definition relative to the destination, so it
++    /// carries the goal's own work; that leaves only through the goal's acceptance page.
++    GoalWorkNotAccepted { title: String },
+     /// A path could not be restored.
+     Unresolved(Vec<String>),
+     Io(String),
+@@ -64,6 +69,14 @@ impl fmt::Display for DeliveryError {
+                 f,
+                 "this task's delivery was undone for {source} to {target}; change the task and review it again, or restore the delivered files from its history"
+             ),
++            Self::ItemInGoal { title, kind } => write!(
++                f,
++                "This {kind} is part of the goal ‘{title}’. Merge it into the goal, then accept the goal."
++            ),
++            Self::GoalWorkNotAccepted { title } => write!(
++                f,
++                "This change includes work of the goal ‘{title}’ that has not been accepted. Merge it into the goal, then accept the goal."
++            ),
+             Self::Unresolved(paths) => write!(
+                 f,
+                 "the operation still has unresolved paths: {}",
+@@ -327,16 +340,23 @@ fn deliver_with_review_held(
+             Err(CheckError::Missing(_)) if !required => continue,
+             Err(error) => return Err(delivery_check(error)),
+         };
+-        if item.kind == "goal" && shown.is_some() && goal_pins.is_none() {
++        if item.kind == "goal" && goal_pins.is_none() {
+             return Err(invalid("open the goal's acceptance review to deliver it"));
+         }
+         if let Some(title) = delivery_goal_ancestor(&reads, revision, &item).map_err(delivery_check)? {
+             let kind = if item.kind == "ticket" { "ticket" } else { "Work Item" };
+-            return Err(invalid(format!("This {kind} is part of the goal ‘{title}’. Merge it into the goal, then accept the goal.")));
++            return Err(DeliveryError::ItemInGoal { title, kind });
+         }
+     }
+-    for path in super::action::checkout_write_set(git, &target_tip, &frozen.tree)? {
+-        safe_path(&path)?;
++    let write_set = super::action::checkout_write_set(git, &target_tip, &frozen.tree)?;
++    for path in &write_set {
++        safe_path(path)?;
++    }
++    if goal_pins.is_none()
++        && let Some(title) = delivery_goal_write(&reads, &frozen.tree, &target_tip, &write_set)
++            .map_err(delivery_check)?
++    {
++        return Err(DeliveryError::GoalWorkNotAccepted { title });
+     }
+     if let Some(shown) = shown {
+         if shown != &frozen || frozen.source_ref != format!("refs/heads/task/{}", confirm.item) {
+@@ -520,6 +540,28 @@ pub(super) fn delivery_goal_ancestor(
+     Ok(None)
+ }
+ 
++/// The goal whose definition this delivery adds or changes relative to the destination.
++///
++/// A ticket can be created from whatever branch is open, including a goal's own copy, and a
++/// copy has no parent link to refuse it. The change set still names every Work Item record it
++/// writes, so a goal definition in it is the goal's work; that leaves only through the goal's
++/// acceptance page. No history walk: only the candidate and destination trees are read.
++fn delivery_goal_write(
++    git: &Git, candidate: &str, destination: &str, write_set: &[String],
++) -> Result<Option<String>, CheckError> {
++    for path in write_set {
++        let Some(id) = format::definition_id(path) else { continue };
++        for revision in [candidate, destination] {
++            match check::read_definition_at(git, revision, id) {
++                Ok((item, _)) if item.kind == "goal" => return Ok(Some(item.title)),
++                Ok(_) | Err(CheckError::Missing(_)) => {}
++                Err(error) => return Err(error),
++            }
++        }
++    }
++    Ok(None)
++}
++
+ /// Deliver one goal's frozen review, but only to the delivery target a person set.
+ ///
+ /// The review must have been frozen from `refs/heads/task/<goal>` into that target. The gate is
+diff --git a/desktop/crates/project/src/work_items/format.rs b/desktop/crates/project/src/work_items/format.rs
+index b629b043..d2c7acaa 100644
+--- a/desktop/crates/project/src/work_items/format.rs
++++ b/desktop/crates/project/src/work_items/format.rs
+@@ -304,6 +304,13 @@ pub fn event_bytes(event: &Event) -> Result<Vec<u8>, FormatError> {
+     Ok(bytes)
+ }
+ 
++/// The id of a definition path, when it is exactly `.intcad/work-items/<id>/item.json`.
++pub fn definition_id(path: &str) -> Option<&str> {
++    let rest = path.strip_prefix(&format!(".intcad/{ROOT}/"))?;
++    let id = rest.strip_suffix(&format!("/{ITEM_FILE}"))?;
++    (!id.is_empty() && !id.contains('/')).then_some(id)
++}
++
+ /// The id of an event file path, when it is under the item's event directory.
+ pub fn event_id(path: &str, item_id: &str) -> Option<String> {
+     let prefix = Item::event_dir(item_id);
+@@ -440,6 +447,15 @@ mod tests {
+         assert_eq!(next_key("goal", &["G02".into()]), "G03");
+     }
+ 
++    #[test]
++    fn definition_paths_are_identified_by_the_item_directory() {
++        let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
++        assert_eq!(definition_id(&Item::path(id)), Some(id));
++        assert_eq!(definition_id(&Item::event_path(id, "e1")), None);
++        assert_eq!(definition_id(".intcad/work-items/import/x.json"), None);
++        assert_eq!(definition_id(&format!(".intcad/work-items/{id}/events/notes/item.json")), None);
++    }
++
+     #[test]
+     fn event_paths_are_identified_by_the_directory() {
+         let id = "aa9994ea-90ae-44e2-ba69-2189ecab382d";
+diff --git a/desktop/crates/project/src/work_items/integrate.rs b/desktop/crates/project/src/work_items/integrate.rs
+index f535b891..477eedb8 100644
+--- a/desktop/crates/project/src/work_items/integrate.rs
++++ b/desktop/crates/project/src/work_items/integrate.rs
+@@ -118,7 +118,8 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
+             DeliveryError::Io(message) => Self::Io(message),
+             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),
+             other @ (DeliveryError::MissingCandidate(_) | DeliveryError::Stale { .. }
+-                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked) => {
++                | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
++                | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. }) => {
+                 Self::Invalid(other.to_string())
+             }
+         }
+diff --git a/desktop/crates/project/src/work_items/panel.rs b/desktop/crates/project/src/work_items/panel.rs
+index 0bf6eeaa..ae0152ee 100644
+--- a/desktop/crates/project/src/work_items/panel.rs
++++ b/desktop/crates/project/src/work_items/panel.rs
+@@ -109,11 +109,15 @@ impl ComparisonFailure {
+     }
+ 
+     pub fn from_delivery(error: super::deliver::DeliveryError) -> Self {
+-        Self {
+-            identity: error.is_identity(),
+-            error: PageError::new(Situation::from(&error), error.to_string()),
+-            delivery_attempt: None,
+-        }
++        use super::deliver::DeliveryError;
++        let page = match &error {
++            DeliveryError::ItemInGoal { title, .. } => super::PageError::refused_title(
++                super::RefusalReason::ItemInGoal, title, error.to_string()),
++            DeliveryError::GoalWorkNotAccepted { title } => super::PageError::refused_title(
++                super::RefusalReason::GoalWork, title, error.to_string()),
++            _ => PageError::new(Situation::from(&error), error.to_string()),
++        };
++        Self { identity: error.is_identity(), error: page, delivery_attempt: None }
+     }
+ }
+ 
+@@ -3066,6 +3070,33 @@ mod tests {
+         assert!(panel.snapshot.as_ref().unwrap().comparison_error.is_none());
+     }
+ 
++    #[test]
++    fn goal_work_refusals_name_the_goal_in_plain_words() {
++        use crate::work_items::deliver::DeliveryError;
++        let child = ComparisonFailure::from_delivery(DeliveryError::ItemInGoal {
++            title: "Ship the bracket".into(), kind: "ticket",
++        });
++        assert_eq!(child.error.localized(false), (
++            "This Work Item is part of the goal \u{2068}Ship the bracket\u{2069}.".to_string(),
++            "Add it to the goal, then accept the goal.".to_string(),
++        ));
++        assert_eq!(child.error.localized(true).0,
++            "此工作项属于目标 \u{2068}Ship the bracket\u{2069}。");
++        assert_eq!(child.error.situation(), Situation::Refused);
++        assert_eq!(child.error.details(),
++            "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
++        let work = ComparisonFailure::from_delivery(DeliveryError::GoalWorkNotAccepted {
++            title: "Ship the bracket".into(),
++        });
++        assert_eq!(work.error.localized(false).0,
++            "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
++        assert_eq!(work.error.localized(true), (
++            "此更改包含目标 \u{2068}Ship the bracket\u{2069} 尚未验收的工作。".to_string(),
++            "请将其添加到目标中，然后验收目标。".to_string(),
++        ));
++        assert_eq!(work.error.situation(), Situation::Refused);
++    }
++
+     #[test]
+     fn identity_refusals_stay_typed_through_the_project_wrappers() {
+         let identity = || GitError::Identity("configure user.name and user.email".into());
+diff --git a/desktop/crates/project/src/work_items/situation.rs b/desktop/crates/project/src/work_items/situation.rs
+index 26489923..f6459008 100644
+--- a/desktop/crates/project/src/work_items/situation.rs
++++ b/desktop/crates/project/src/work_items/situation.rs
+@@ -368,6 +368,10 @@ pub enum RefusalReason {
+     ConfirmReplacement,
+     /// A merge parent must be chosen.
+     SelectMainline,
++    /// The item belongs to a goal, so the goal must accept it first.
++    ItemInGoal,
++    /// The change carries a goal's own work, so the goal must accept it first.
++    GoalWork,
+     /// Entered information is missing or invalid.
+     InvalidInput,
+     /// A specific reason was not recorded.
+@@ -424,6 +428,8 @@ impl RefusalReason {
+             Self::TryAgain => "try_again",
+             Self::ConfirmReplacement => "confirm_replacement",
+             Self::SelectMainline => "select_mainline",
++            Self::ItemInGoal => "item_in_goal",
++            Self::GoalWork => "goal_work",
+             Self::InvalidInput => "invalid_input",
+             Self::Unspecified => "unspecified",
+         }
+@@ -477,6 +483,8 @@ impl RefusalReason {
+             "try_again" => Self::TryAgain,
+             "confirm_replacement" => Self::ConfirmReplacement,
+             "select_mainline" => Self::SelectMainline,
++            "item_in_goal" => Self::ItemInGoal,
++            "goal_work" => Self::GoalWork,
+             "invalid_input" => Self::InvalidInput,
+             "unspecified" => Self::Unspecified,
+             _ => return None,
+@@ -650,6 +658,14 @@ impl RefusalReason {
+                 "No version is selected.",
+                 "尚未选择版本。",
+             ),
++            Self::ItemInGoal => (
++                "This Work Item is part of the goal {file}.",
++                "此工作项属于目标 {file}。",
++            ),
++            Self::GoalWork => (
++                "This change includes work of the goal {file} that has not been accepted.",
++                "此更改包含目标 {file} 尚未验收的工作。",
++            ),
+             Self::InvalidInput => (
+                 "Some information is missing or not valid.",
+                 "部分信息缺失或无效。",
+@@ -823,6 +839,10 @@ impl RefusalReason {
+                 "Choose the first version to keep the current side.",
+                 "请选择第一个版本以保留当前侧。",
+             ),
++            Self::ItemInGoal | Self::GoalWork => (
++                "Add it to the goal, then accept the goal.",
++                "请将其添加到目标中，然后验收目标。",
++            ),
+             Self::InvalidInput => (
+                 "Check what you entered, then try again.",
+                 "请检查输入内容，然后重试。",
+@@ -863,7 +883,7 @@ impl Situation {
+ }
+ 
+ impl RefusalReason {
+-    pub const ALL: [Self; 48] = [
++    pub const ALL: [Self; 50] = [
+         Self::SaveOrDiscardChanges, Self::FinishEditing, Self::WaitForSave, Self::SignIn,
+         Self::AlreadyDone, Self::Folder, Self::FileChanged, Self::LineEndings, Self::PersonOnly,
+         Self::CloseComparison, Self::SelectItem, Self::ProjectUnavailable, Self::CheckoutChanged,
+@@ -875,6 +895,7 @@ impl RefusalReason {
+         Self::NameTaken, Self::ChooseEachFile, Self::NothingToRecord, Self::NothingToRecover,
+         Self::ItemNoLongerListed, Self::ComparisonClosed, Self::SelectVersion, Self::CannotUndo,
+         Self::NotReady, Self::TryAgain, Self::ConfirmReplacement, Self::SelectMainline,
++        Self::ItemInGoal, Self::GoalWork,
+         Self::InvalidInput, Self::Unspecified,
+     ];
+ 
+@@ -886,6 +907,7 @@ impl RefusalReason {
+             | Self::ChooseEachFile | Self::SelectVersion | Self::CannotUndo
+             | Self::ConfirmReplacement | Self::SelectMainline | Self::InvalidInput
+             | Self::ContributionLabel | Self::NameTaken
++            | Self::ItemInGoal | Self::GoalWork
+             | Self::SavedNotRecordedNoRetry | Self::SavedDesignName | Self::PublishOpenTask | Self::RecordNowNoRetry | Self::RecordOpenDesign
+             | Self::RecordUnfinishedProject => Action::None,
+             Self::RecordUnverified | Self::RecordFilesIncomplete => Action::Recover,
+@@ -967,24 +989,32 @@ pub struct FileName(String);
+ impl FileName {
+     pub fn new(path: &str) -> Option<Self> {
+         let file = path.rsplit(['/', '\\']).next().unwrap_or(path).trim();
+-        let file: String = file.chars()
+-            .filter(|character| {
+-                !character.is_control()
+-                    && !matches!(*character,
+-                        '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+-                        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+-            })
+-            .take(128)
+-            .collect();
++        let file: String = file.chars().filter(|character| !is_hidden(*character)).take(128).collect();
+         let file = file.trim();
+         (!file.is_empty() && file != "." && file != "..").then(|| Self(file.to_owned()))
+     }
+ 
++    /// A Work Item title as one display name. A title is text, not a path: separators stay,
++    /// while control and bidi formatting characters are removed so it cannot break the sentence.
++    pub fn title(title: &str) -> Option<Self> {
++        let title: String = title.chars().filter(|character| !is_hidden(*character)).take(200).collect();
++        let title = title.trim();
++        (!title.is_empty()).then(|| Self(title.to_owned()))
++    }
++
+     pub fn as_str(&self) -> &str {
+         &self.0
+     }
+ }
+ 
++/// Characters that would break a one-line display name: control codes and bidi overrides.
++fn is_hidden(character: char) -> bool {
++    character.is_control()
++        || matches!(character,
++            '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
++            | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
++}
++
+ /// One page error: a typed situation, an optional closed-set refusal, the one action it offers,
+ /// and the exact original text behind it. Fields are private: summaries and next steps cannot be
+ /// supplied at runtime.
+@@ -1053,6 +1083,17 @@ impl PageError {
+         }
+     }
+ 
++    /// A rule refusal that names one Work Item title, which is text rather than a file path.
++    pub fn refused_title(reason: RefusalReason, title: &str, details: impl Into<String>) -> Self {
++        Self {
++            situation: Situation::Refused,
++            refusal: Some(reason),
++            action: reason.action(),
++            file: FileName::title(title),
++            details: details.into(),
++        }
++    }
++
+     /// A write may have been only partly done; the notice offers Recover.
+     pub fn incomplete(details: impl Into<String>) -> Self {
+         Self::new(Situation::Incomplete, details)
+@@ -1496,6 +1537,9 @@ impl From<&DeliveryError> for Situation {
+             DeliveryError::Lock(error) => Situation::of_lock(error),
+             DeliveryError::Invalid(_) => Situation::Unknown,
+             DeliveryError::Undone { .. } => Situation::DeliveryUndone,
++            DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {
++                Situation::Refused
++            }
+             DeliveryError::Io(_) => Situation::Incomplete,
+             DeliveryError::Stale { .. } | DeliveryError::MissingCandidate(_) => Situation::Changed,
+             DeliveryError::Unresolved(_) => Situation::ForeignChanges,
+@@ -1595,6 +1639,21 @@ mod tests {
+         assert!(error.details.contains("C:\\work\\Box.sc"));
+     }
+ 
++    #[test]
++    fn a_work_item_title_is_one_display_name_with_its_own_words() {
++        let error = PageError::refused_title(
++            RefusalReason::GoalWork,
++            "Ship 2/3 bracket\u{202E}",
++            "details",
++        );
++        let (summary, next) = error.localized(false);
++        assert_eq!(summary, "This change includes work of the goal \u{2068}Ship 2/3 bracket\u{2069} that has not been accepted.");
++        assert_eq!(next, "Add it to the goal, then accept the goal.");
++        assert_eq!(error.localized(true).0, "此更改包含目标 \u{2068}Ship 2/3 bracket\u{2069} 尚未验收的工作。");
++        assert_eq!(FileName::title("Ship\nbracket").unwrap().as_str(), "Shipbracket");
++        assert!(FileName::title(" \u{2066} ").is_none(), "a title of nothing but hidden characters names nothing");
++    }
++
+     #[test]
+     fn a_real_locked_index_is_busy() {
+         let root = scratch_repo();
+diff --git a/desktop/crates/project/tests/page_error_summary.rs b/desktop/crates/project/tests/page_error_summary.rs
+index e2920ddb..267a11d4 100644
+--- a/desktop/crates/project/tests/page_error_summary.rs
++++ b/desktop/crates/project/tests/page_error_summary.rs
+@@ -552,6 +552,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
+         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
+         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
++        DeliveryError::ItemInGoal { title: text.clone(), kind: "ticket" },
++        DeliveryError::GoalWorkNotAccepted { title: text.clone() },
+     ];
+     for error in &delivery_all {
+         let page = PageError::new(Situation::from(error), error.to_string());
+@@ -567,7 +569,8 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
+             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
+             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
+             | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
+-            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked => {}
++            | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked
++            | DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {}
+         }
+     }
+     for error in &delivery_all { delivery_exhaustive(error); }
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index fc10e987..988280a5 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -414,7 +414,113 @@ fn panel_accept_delivery_child_cannot_use_legacy_delivery() {
+     let confirm = Confirm { item: child.into(), review: candidate.review, source: child_tip, target: project.base.clone(),
+         target_ref: "refs/heads/main".into(), candidate: candidate.tree };
+     let result = deliver(&project.root, &confirm, &human_actor(), "approved");
+-    assert!(result.is_err(), "panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
++    let error = result.expect_err("panel_accept_delivery: a child cannot publish the goal's inherited measured miss");
++    assert_eq!(error.to_string(), "This ticket is part of the goal ‘Ship the bracket’. Merge it into the goal, then accept the goal.");
++    assert_eq!(project.git.resolve("main").unwrap(), project.base);
++}
++
++#[test]
++fn panel_accept_delivery_parentless_ticket_cannot_deliver_a_goal_copy() {
++    use intcad_project::work_items::{Confirm, deliver::deliver};
++    let project = Project::new("parentless-goal-copy");
++    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
++    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
++    let ticket_tip = project.task("t01", &goal_tip, &ticket, human());
++    let candidate = project.freeze("t01", "refs/heads/main");
++    assert!(project.git.blob(&candidate.tree, &Item::path(GOAL)).unwrap().is_some(),
++        "the fixture's ticket copy carries the goal definition");
++    let confirm = Confirm { item: "t01".into(), review: candidate.review, source: ticket_tip.clone(),
++        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
++    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
++        .expect_err("panel_accept_delivery: a parentless copy of the goal cannot deliver the goal's work");
++    assert!(error.to_string().contains("Ship the bracket"), "{error}");
++    assert_eq!(project.git.resolve("main").unwrap(), project.base, "the refusal wrote nothing");
++    assert_eq!(project.git.resolve("refs/heads/task/t01").unwrap(), ticket_tip);
++}
++
++#[test]
++fn panel_accept_delivery_reparented_ticket_cannot_deliver_a_goal_copy() {
++    use intcad_project::work_items::{Confirm, deliver::deliver};
++    let project = Project::new("reparented-goal-copy");
++    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
++    project.task(TICKET, &goal_tip, &ticket(GOAL), human());
++    let mut detached = ticket(GOAL);
++    detached.links.clear();
++    let ticket_tip = project.advance(TICKET,
++        &[(Item::path(TICKET), Some(format::item_bytes(&detached).unwrap()))],
++        "Work Items: remove the parent", human());
++    let candidate = project.freeze(TICKET, "refs/heads/main");
++    let confirm = Confirm { item: TICKET.into(), review: candidate.review, source: ticket_tip.clone(),
++        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
++    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
++        .expect_err("panel_accept_delivery: removing the parent link cannot let the goal's copy leave");
++    assert!(error.to_string().contains("Ship the bracket"), "{error}");
++    assert_eq!(project.git.resolve("main").unwrap(), project.base);
++    assert_eq!(project.git.resolve(&WorkItems::task_ref_for(TICKET)).unwrap(), ticket_tip);
++}
++
++#[test]
++fn panel_accept_delivery_goal_cannot_use_legacy_delivery() {
++    use intcad_project::work_items::{Confirm, deliver::deliver};
++    let project = Project::new("goal-legacy-delivery");
++    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
++    let candidate = project.freeze(GOAL, "refs/heads/main");
++    let confirm = Confirm { item: GOAL.into(), review: candidate.review, source: goal_tip.clone(),
++        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
++    let error = deliver(&project.root, &confirm, &human_actor(), "approved")
++        .expect_err("panel_accept_delivery: a goal is delivered only through its acceptance page");
++    assert!(error.to_string().contains("acceptance"), "{error}");
++    assert_eq!(project.git.resolve("main").unwrap(), project.base);
++    assert_eq!(project.git.resolve(&WorkItems::task_ref_for(GOAL)).unwrap(), goal_tip);
++}
++
++#[test]
++fn panel_accept_delivery_standalone_ticket_still_delivers() {
++    use intcad_project::work_items::{Confirm, deliver::deliver};
++    let project = Project::new("standalone-ticket");
++    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
++    let ticket_tip = project.task("t01", &project.base, &ticket, human());
++    let candidate = project.freeze("t01", "refs/heads/main");
++    let confirm = Confirm { item: "t01".into(), review: candidate.review, source: ticket_tip,
++        target: project.base.clone(), target_ref: "refs/heads/main".into(), candidate: candidate.tree };
++    let delivery = deliver(&project.root, &confirm, &human_actor(), "approved").unwrap();
++    assert_eq!(project.git.resolve("main").unwrap(), delivery.commit, "a task made from the destination still delivers");
++    assert_eq!(project.git.tree_from(Some(&delivery.commit), &[(delivery.receipt.clone(), None)]).unwrap(),
++        confirm.candidate);
++    let receipt = format::parse_event(&project.git.blob(&delivery.commit, &delivery.receipt).unwrap().unwrap()).unwrap();
++    assert_eq!(receipt.extra["source"], confirm.source, "the receipt names the delivered task version");
++}
++
++#[test]
++fn panel_accept_delivery_goal_work_refusal_is_plain_text() {
++    use intcad_project::work_items::panel::Panel;
++    let project = Project::new("goal-work-plain-text");
++    let goal_tip = project.task(GOAL, &project.base, &goal(&[], Some("refs/heads/main")), human());
++    let ticket = Item::new("t01".into(), "ticket", "Rework the bracket".into());
++    project.task("t01", &goal_tip, &ticket, human());
++    let host = Host { enabled: true, account: Some(Person {
++        account: "alice".into(), name: "Alice".into(),
++    }), ..Default::default() };
++    let mut panel = Panel::default();
++    panel.observe(Some(&project.root));
++    let context = panel.context();
++    assert!(panel.open(&context, "t01"));
++    if let Some(job) = panel.take_read_job() {
++        assert!(panel.complete_read(job.run()));
++    }
++    panel.start_delivery(&host, &context, "refs/heads/main", &project.base).unwrap();
++    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    let review = view["comparison"]["id"].as_str().unwrap().to_string();
++    panel.prepare_comparison(&host, &context, &review).unwrap();
++    let view = serde_json::to_value(panel.snapshot().unwrap()).unwrap();
++    let tree = view["comparison"]["candidate"]["tree"].as_str().unwrap();
++    let failure = panel.confirm_delivery_failure(&host, &context, &review, &project.base, tree)
++        .expect_err("panel_accept_delivery: the page refuses the same goal work the writer refuses");
++    let (summary, next) = failure.error.localized(false);
++    assert_eq!(summary, "This change includes work of the goal \u{2068}Ship the bracket\u{2069} that has not been accepted.");
++    assert_eq!(next, "Add it to the goal, then accept the goal.");
++    assert_eq!(failure.error.situation().code(), "refused", "{}", failure.error.details());
++    assert!(failure.error.details().contains("Ship the bracket"), "{:?}", failure.error.details());
+     assert_eq!(project.git.resolve("main").unwrap(), project.base);
+ }
+ 

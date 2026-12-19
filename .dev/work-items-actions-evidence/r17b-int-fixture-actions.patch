@@ -1,0 +1,523 @@
+--- a/check-panel.mjs
++++ b/check-panel.mjs
+@@ -13,8 +13,10 @@
+     if (['work-items-goal.json', 'work-items-snapshot.json', 'work-items-shell.json'].includes(file) && error.code === 'ENOENT') return '{"en":{},"zh":{}}'; // old bundle/catalog RED replay
+     throw error;
+   }))));
+-const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) =>
+-  [key.slice(3).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
++const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) => {
++  const name = key.slice(3).replace(/_plain$/, '');
++  return [name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value];
++}));
+ const labels = {
+   workItemsDefRecorded: 'Work Item definition recorded locally.',
+ };
+@@ -111,7 +113,7 @@
+     await focus(button('New Work Item'));
+     await button('New Work Item').click();
+     await focus(title);
+-    await page.getByText(/exclusive editing access/).waitFor();
++    await page.getByText(/Only write when no other program is editing this project folder/).waitFor();
+     await title.fill('Standalone requirement');
+     await description.fill('Pinned text');
+     await page.getByRole('combobox').selectOption('requirement');
+@@ -140,7 +142,7 @@
+     await page.getByText('The last operation did not finish.', { exact: true }).waitFor();
+     await verify('native uncertainty gives recovery guidance before the separately labeled diagnosis', async () => {
+       const alert = page.getByRole('alert').filter({ hasText: 'The last operation did not finish.' });
+-      await alert.getByText(/Use Refresh to check the local branch/).waitFor();
++      await alert.getByText(/Use Refresh to check the project/).waitFor();
+       await alert.getByRole('button', { name: 'Technical details (for reporting a problem)', exact: true }).waitFor();
+       await alert.getByText(/Use Recover to finish it/).waitFor();
+     });
+@@ -287,7 +289,7 @@
+     await reply(edit.request, 'edit', 'refused', { error: failure('refused', 'test refused', 'Resolve the issue described above, then try again.', 'test refused') });
+     await page.getByText('test refused', { exact: true }).first().waitFor();
+     await reply(edit.request, 'edit', 'refused', { identity: true, error: failure('identity', 'Your name and email for version records are missing.', 'Enter your name and email, then try again.', 'Git has no author identity') });
+-    const definitionIdentity = button('Set Git name and email');
++    const definitionIdentity = button('Set name and email for version records');
+     await definitionIdentity.focus();
+     await page.keyboard.press('Enter');
+     assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '1' });
+@@ -353,7 +355,7 @@
+         'Your name and email for version records are missing.', 'Enter your name and email, then try again.',
+         'Git has no author identity: configure user.name and user.email') } });
+       await page.getByText('Your name and email for version records are missing.', { exact: true }).waitFor();
+-      await button('Set Git name and email').click();
++      await button('Set name and email for version records').click();
+       assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '2' });
+       await push({ workItems: { ...state, comparisonError: null, comparisonIdentity: false } });
+     });
+@@ -456,7 +458,7 @@
+       state.comment = { request, item: detail.id, status: 'refused', identity: true, error: failure('identity', 'Your name and email for version records are missing.', 'Enter your name and email, then try again.', 'test refused comment') };
+       await push();
+       await page.getByText('Your name and email for version records are missing.', { exact: true }).waitFor();
+-      const commentIdentity = button('Set Git name and email');
++      const commentIdentity = button('Set name and email for version records');
+       await commentIdentity.focus();
+       await page.keyboard.press('Enter');
+       assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '6' });
+@@ -531,7 +533,7 @@
+       assert.equal(await loadBranches.isDisabled(), true);
+       state.detail = { ...idle, historyTargets: { status: 'pending', context: '8', item: detail.id, generation: '1' } };
+       await ack(picker, true);
+-      await page.getByRole('status').getByText('Reading local branches…').waitFor();
++      await page.getByRole('status').getByText("Reading the project's saved versions…").waitFor();
+       await page.clock.runFor(11_000);
+       assert.equal(await loadBranches.isDisabled(), true);
+       state.detail = { ...idle, historyTargets: { status: 'ready', branches: [pin, updated] } };
+@@ -579,8 +581,8 @@
+       for (const [status, message] of [
+         ['limited', 'The history check reached its read limit. Results are not complete.'],
+         ['incomplete', 'The history check could not be completed.'],
+-        ['empty', 'No verified delivery receipts at this branch tip.'],
+-        ['stale', 'The selected branch moved or disappeared. Reload local branches and choose a pin again.'],
++        ['empty', 'No verified delivery records at this version.'],
++        ['stale', 'The selected version moved or disappeared. Reload the versions and choose one again.'],
+       ]) {
+         const request = await inspectAgain();
+         state.history = nextScan(status);
+@@ -625,9 +627,9 @@
+       await zhOpen.click();
+       let picker = await lastAction('targets');
+       for (const [status, message] of [
+-        ['unavailable', '无法读取本地分支。'],
+-        ['limited', '分支读取已达到限制，无法列出完整的分支。'],
+-        ['empty', '没有可供检查的本地分支。'],
++        ['unavailable', '无法读取项目的已保存版本。'],
++        ['limited', '版本列表读取已达到限制，无法列出完整列表。'],
++        ['empty', '没有可供检查的已保存版本。'],
+       ]) {
+         state.detail = { ...idle, historyTargets: { status } };
+         await push({ ...zh, answered: [{ ask: picker.ask, ok: true }] });
+@@ -724,7 +726,7 @@
+       await historyOpen.click();
+       const picker = await lastAction('targets');
+       assert.equal(picker.ask, retained.ask);
+-      await page.getByRole('status').getByText('Reading local branches…').waitFor();
++      await page.getByRole('status').getByText("Reading the project's saved versions…").waitFor();
+       state.detail = { ...idle, historyTargets: { status: 'ready', branches: [pin] } };
+       await push({ answered: [retained, newAnswer(picker)] });
+       await branch.selectOption({ label: pin.reference });
+@@ -745,7 +747,7 @@
+       await page.getByRole('status').getByText('Checking delivery receipts…').waitFor();
+       state.history = { ...scan, context: '11', status: 'empty' };
+       await push({ answered: [retained, pickerAck, newAnswer(read, 104)] });
+-      await page.getByRole('status').getByText('No verified delivery receipts at this branch tip.', { exact: true }).waitFor();
++      await page.getByRole('status').getByText('No verified delivery records at this version.', { exact: true }).waitFor();
+     });
+     await verify('WebView restart: comparison keeps its bounded pending guard until the current acknowledgement', async () => {
+       const retained = oldAnswer(1);
+@@ -961,7 +963,7 @@
+       }, workItemsSnapshotRefusals: [{ page: preview.page, request: 'late-snapshot', snapshot: null, status: 'busy' }],
+       workItemsSnapshotRefusalOverflow: true });
+       await verify('undo readiness updates the mounted live status and focuses it', async () => {
+-        await region.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        await region.getByRole('status').getByText('Preview ready. Review the selected evidence before confirming.').waitFor();
+         assert.equal(await undoStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
+       });
+       for (const text of [pin.reference, pin.tip, receipt.commit, receipt.path, receipt.target, receipt.source]) {
+@@ -969,7 +971,7 @@
+       }
+       assert.deepEqual(await region.locator('ol li').allTextContents(), [`Version 1: ${receipt.target}`, `Version 2: ${receipt.source}`]);
+       const confirm = button('Confirm delivery undo');
+-      const exclusive = page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' });
++      const exclusive = page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' });
+       await exclusive.check();
+       assert.equal(await confirm.isDisabled(), true, 'exclusive access does not select a parent');
+       const mainline = page.getByRole('combobox', { name: 'Which version to keep' });
+@@ -1015,7 +1017,7 @@
+       assert.equal(await mainline.count(), 0);
+       await verify('keyboard restore survives removal of the form and reaches confirmation from the live status', async () => {
+         assert.ok(restoreStatus, 'the live status exists before the form submits');
+-        await restoreRegion.getByRole('status').getByText('Preview ready. Review the pinned evidence before confirming.').waitFor();
++        await restoreRegion.getByRole('status').getByText('Preview ready. Review the selected evidence before confirming.').waitFor();
+         assert.equal(await restoreStatus.evaluate(el => el.isConnected && el === document.activeElement), true);
+         await page.keyboard.press('Tab');
+         await focus(exclusive);
+@@ -1029,7 +1031,7 @@
+       assert.equal(restoration.mainline, undefined);
+       await answer(restoration, 'delivery_confirm', 'delivery_result', { result: { status: 'uncertain',
+         target: pin.reference, commit: updated.tip, error: failure('interrupted', 'The last operation did not finish.', 'Use Recover to finish it.', 'native diagnostic') } });
+-      await restoreRegion.getByRole('status').getByText('The change may have been recorded. Inspect the local branch. Do not retry.').waitFor();
++      await restoreRegion.getByRole("status").getByText("The change may have been recorded. Inspect the project's history. Do not retry.").waitFor();
+       await verify('uncertain restore names the affected delivery change commit, not a closure', async () => {
+         await restoreRegion.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
+         assert.equal(await restoreRegion.getByText('Closure commit', { exact: true }).count(), 0);
+@@ -1041,7 +1043,7 @@
+         await page.getByRole('status').getByText('Delivery change commit', { exact: true }).waitFor();
+       });
+       await push({ ...hold, strings: { ...strings, ...chinese } });
+-      await page.getByRole('status').getByText('此更改可能已记录。请检查本地分支，不要重试。').waitFor();
++      await page.getByRole('status').getByText('此更改可能已记录。请检查项目历史，不要重试。').waitFor();
+       await verify('persistent Chinese uncertainty never labels the delivery commit as a closure', async () => {
+         await page.getByRole('status').getByText('交付更改提交', { exact: true }).waitFor();
+         assert.equal(await page.getByRole('status').getByText(chinese.workItemsGoalCommit, { exact: true }).count(), 0);
+@@ -1115,7 +1117,7 @@
+         error: failure('identity', 'Your name and email for version records are missing.', 'Enter your name and email, then try again.',
+           'Git has no author identity: configure user.name and user.email') } });
+       await page.getByText('Your name and email for version records are missing.', { exact: true }).waitFor();
+-      await button('Set Git name and email').click();
++      await button('Set name and email for version records').click();
+       assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '13' });
+       await closeGoal.click();
+     });
+@@ -1129,7 +1131,7 @@
+       const next = await startGoal();
+       assert.notEqual(next.request, missed.request);
+       await goalReply(missed, 'review', 'ready', { review: goalReview });
+-      await page.getByText('Checking the pinned goal…').waitFor();
++      await page.getByText('Checking the selected goal version…').waitFor();
+       await goalReply(next, 'review', 'ready', { review: { ...goalReview, check: null, canConfirm: false, reasons: ['unsupported obligation'] } });
+       await page.getByText('Not checked — unsupported or uncovered', { exact: true }).waitFor();
+       await page.getByText('unsupported obligation', { exact: true }).waitFor();
+@@ -1176,7 +1178,7 @@
+       assert.equal(fresh.page, '2');
+       assert.notEqual(fresh.request, previous.request);
+       await goalReply(previous, 'review', 'ready', { review: goalReview }, { workItemsGoalPage: '2' });
+-      await page.getByText('Checking the pinned goal…').waitFor();
++      await page.getByText('Checking the selected goal version…').waitFor();
+       assert.equal(await goalConfirm.count(), 0);
+       await goalReply(fresh, 'review', 'ready', { review: goalReview }, { workItemsGoalPage: '2' });
+       await goalConfirm.click();
+@@ -1255,12 +1257,12 @@
+           'Your name and email for version records are missing.', 'Enter your name and email, then try again.',
+           'Git has no author identity: configure user.name and user.email') } } });
+       await page.getByText('Your name and email for version records are missing.', { exact: true }).waitFor();
+-      await button('Set Git name and email').click();
++      await button('Set name and email for version records').click();
+       assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '14' });
+       await button('Close delivery review').click();
+       for (const [status, message] of [
+         ['no_change', 'No change was needed. Nothing was recorded.'],
+-        ['stale', 'The pinned history or open project is no longer current. Nothing was recorded. Reload local branches and choose a pin again.'],
++        ['stale', 'The chosen history or open project is no longer current. Nothing was recorded. Reload the versions and choose one again.'],
+       ]) {
+         await button('Review delivery undo').click();
+         const { request, context, item, tip } = (await sent('ticket_work_items_delivery_change_preview')).at(-1);
+@@ -1346,7 +1348,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(await latest('preview'), 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = await latest('confirm');
+       const result = { status: 'recorded', target: pin.reference, commit: updated.tip };
+@@ -1372,7 +1374,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(await latest('preview'), 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = await latest('confirm');
+       const commit = '7'.repeat(40);
+@@ -1412,7 +1414,7 @@
+         ] };
+       await resultReply({ status: 'ready', view });
+       for (const text of ['Undo', pin.tip, commit, activity.path, 'Box.sc',
+-        'No Work Item definition exists at this result commit. This undo removed the item\'s first delivery.',
++        "No Work Item definition exists in this resulting version. This undo removed the item's first delivery.",
+         'Recorded evidence applicability', 'Portable volume check claim', 'Locally recomputed: miss', 'Stale: input blobs changed',
+         'Reported, not verified: no local evidence commit', 'Each actor is the one recorded in the claim; it is reported, not verified.']) {
+         await region.getByText(text, { exact: true }).first().waitFor();
+@@ -1501,7 +1503,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(preview, 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm one-file restore').press('Enter');
+       const confirm = (await sent('ticket_work_items_delivery_change_confirm')).at(-1);
+       const commit = '9'.repeat(40);
+@@ -1552,9 +1554,9 @@
+       view.definition = null;
+       await push({ ...recorded, workItemsSnapshot: { kind: 'result', page: third.page, request: third.request, status: 'ready', view } });
+       await region.getByText('Partial restore of one file', { exact: true }).waitFor();
+-      await region.getByText('No Work Item definition exists at this result commit. The restore changed only the selected file.', { exact: true }).waitFor();
++      await region.getByText('No Work Item definition exists in this resulting version. The restore changed only the selected file.', { exact: true }).waitFor();
+       assert.equal(await region.getByText('Undo', { exact: true }).count(), 0);
+-      assert.equal(await region.getByText("No Work Item definition exists at this result commit. This undo removed the item's first delivery.", { exact: true }).count(), 0);
++      assert.equal(await region.getByText("No Work Item definition exists in this resulting version. This undo removed the item's first delivery.", { exact: true }).count(), 0);
+       // A locally recomputed check with no measurement is not the goal "not checked" state.
+       view.evidence = [{ path: '.intcad/work-items/local-id/events/unmeasured.json', kind: 'check_measurement',
+         actor: 'intcad.engine', actorProvenance: 'reported_unverified', candidate: null, requirement: null,
+@@ -1567,7 +1569,7 @@
+         workItemsSnapshot: { kind: 'result', page: third.page, request: third.request, status: 'ready', view } });
+       const chineseRegion = page.getByRole('region', { name: '结果版本（只读）' });
+       await chineseRegion.getByText('恢复单个文件（部分恢复）', { exact: true }).waitFor();
+-      await chineseRegion.getByText('此结果提交中没有工作项定义。此次恢复仅更改了选定的文件。', { exact: true }).waitFor();
++      await chineseRegion.getByText('此结果版本中没有工作项定义。此次恢复仅更改了选定的文件。', { exact: true }).waitFor();
+       await chineseRegion.getByText('已在本地重新计算：无法测量（未检查）', { exact: true }).waitFor();
+       await push({ ...recorded, workItemsSnapshot: null });
+     });
+@@ -1583,7 +1585,7 @@
+         context: action.context, item: action.item, tip: action.tip, request: action.request, operation, status, ...fields,
+       } });
+       await answer(preview, 'delivery_preview', 'delivery_ready', { review });
+-      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local repository.' }).check();
++      await page.getByRole('checkbox', { name: 'I have exclusive editing access to this local project.' }).check();
+       await button('Confirm delivery undo').press('Enter');
+       const confirm = (await sent('ticket_work_items_delivery_change_confirm')).at(-1);
+       const recorded = commit => ({ ...shown, workItemsCanComment: false, workItemsDeliveryChange: {
+--- a/check-record.mjs
++++ b/check-record.mjs
+@@ -10,14 +10,18 @@
+ const locales = process.argv[3] ? resolve(process.argv[3]) : resolve(dist, '../../../assets/locales/pending');
+ const catalogFiles = ['work-items-shell.json', 'work-items-project.json', 'work-items-definition.json', 'work-items-history.json',
+   'work-items-goal.json', 'work-items-snapshot.json', 'work-items-read-only.json', 'work-items-record.json', 'work-items-errors.json',
+-  'work-items-guards.json'];
++  'work-items-guards.json', 'work-items-notice.json'];
+ const catalogs = await Promise.all(catalogFiles.map(async file =>
+   JSON.parse(await readFile(resolve(locales, file), 'utf8').catch(error => {
+     if (error.code === 'ENOENT') return '{"en":{},"zh":{}}'; // old bundle/catalog RED replay
+     throw error;
+   }))));
+-const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) =>
+-  [key.slice(3).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
++const ticketStrings = language => Object.fromEntries(catalogs.flatMap(catalog => Object.entries(catalog[language])).map(([key, value]) => {
++  // The plain-wording pass renamed catalog keys with a _plain suffix; the page keeps its
++  // stable camelCase word names, so the fixture does the same.
++  const name = key.slice(3).replace(/_plain$/, '');
++  return [name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value];
++}));
+ const generic = async language => Object.fromEntries(Object.entries(JSON.parse(await readFile(resolve(dist, `../../../assets/locales/${language}.json`), 'utf8')))
+   .filter(([key]) => key.startsWith('ui.'))
+   .map(([key, value]) => [key.slice(3).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
+@@ -89,9 +93,9 @@
+ 
+     await push({ workItemsRecord: { status: 'recorded', path: 'Box.sc', commit: 'abcdef1234567', shortCommit: 'abcdef1' } });
+     assert.equal(await recordLine.getAttribute('role'), 'status');
+-    await recordLine.getByText('Recorded locally abcdef1', { exact: true }).waitFor();
++    await recordLine.getByText('Recorded locally.', { exact: true }).waitFor();
+     await push({ language: 'zh', strings: chinese, workItemsRecord: { status: 'recorded', path: 'Box.sc', commit: 'abcdef1234567', shortCommit: 'abcdef1' } });
+-    await recordLine.getByText('已在本地记录 abcdef1', { exact: true }).waitFor();
++    await recordLine.getByText('已在本地记录。', { exact: true }).waitFor();
+     await push({ language: 'en', strings });
+ 
+     await push({ workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: notRecorded, retryable: true, identity: false } });
+@@ -144,13 +148,13 @@
+     await recordLine.getByText(identityFailure.summary, { exact: true }).waitFor();
+     assert.equal(await button('Retry').count(), 0, 'identity is not a plain retry');
+     assert.equal(await button('Recover').count(), 0, 'identity does not offer recovery');
+-    assert.equal(await recordLine.getByRole('button', { name: 'Set Git name and email', exact: true }).count(), 1);
+-    const identity = button('Set Git name and email');
++    assert.equal(await recordLine.getByRole('button', { name: 'Set name and email for version records', exact: true }).count(), 1);
++    const identity = button('Set name and email for version records');
+     await identity.focus();
+     await page.keyboard.press('Enter');
+     assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '1' });
+ 
+-    await push({ workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: interrupted, retryable: false, identity: false } });
++    await push({ workItemsRecord: { status: 'unverified', path: null, reason: interrupted } });
+     await recordLine.getByText(interrupted.summary, { exact: true }).waitFor();
+     assert.equal(await button('Retry').count(), 0, 'a recovery refusal is not a plain retry');
+     assert.equal(await recordLine.getByRole('button', { name: 'Recover', exact: true }).count(), 1);
+@@ -158,10 +162,12 @@
+     await page.keyboard.press('Enter');
+     assert.deepEqual((await sent('ticket_work_items_recovery_run')).at(-1), { type: 'ticket_work_items_recovery_run', context: '1' });
+ 
+-    await push({ workItemsRecord: { status: 'recorded', path: 'Box.sc', commit: 'abcdef1234567', shortCommit: 'abcdef1',
+-      warning: { situation: 'interrupted', summary: 'The last operation did not finish.', next: 'Use Recover to finish it.',
++    await push({ workItemsRecord: { status: 'recordedIncomplete', path: 'Box.sc',
++      warning: { situation: 'incomplete', action: 'recover', summary: 'Your change was recorded, but some project files may be incomplete.',
++        next: 'Use Recover to check before trying again.',
+         details: 'the commit landed but its journal could not be removed; run recover before recording again' } } });
+-    await recordLine.getByText('The last operation did not finish.', { exact: true }).waitFor();
++    await recordLine.getByText('Your change was recorded, but some project files may be incomplete.', { exact: true }).waitFor();
++    assert.equal(await recordLine.getByText('Recorded locally.', { exact: true }).count(), 0);
+ 
+     await push({
+       workItemsRecord: null,
+@@ -229,7 +235,10 @@
+ 
+     await recordLine.getByText('You are not signed in.', { exact: true }).waitFor();
+     await recordLine.getByText('Sign in to record this saved change.', { exact: true }).waitFor();
+-    await push({ workItemsCanComment: false, workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: notRecorded, retryable: false, identity: false } });
++    await push({ workItemsCanComment: false, workItemsRecord: { status: 'notRecorded', path: 'Box.sc',
++      reason: failure('not_recorded', 'Your change was saved but could not be recorded.',
++        'Save the design again, then try recording it.', notRecorded.details, 'none'),
++      retryable: false, identity: false } });
+     assert.equal(await button('Sign in to record saved changes').count(), 0, 'a nonretryable failure does not ask for sign-in');
+     assert.equal(await button('Retry').count(), 0, 'a nonretryable failure offers no retry');
+     await push({ workItemsCanComment: true, workItemsRecord: null });
+@@ -251,44 +260,141 @@
+     assert.equal((await sent('ticket_work_items_recovery_run')).length, beforeRecover, 'a read retry never recovers');
+     await push({ workItems: { context: '1', items: [], detail: null, error: null } });
+ 
+-    // Every typed action the page can receive reaches the matching route; none is ignored.
+-    for (const [action, route, label] of [
+-      ['recover', 'ticket_work_items_recovery_run', 'Recover'],
+-      ['retry', 'ticket_work_items_record_retry', 'Retry'],
+-      ['retry_read', 'ticket_work_items_refresh', 'Try again'],
+-      ['refresh', 'ticket_work_items_refresh', 'Refresh'],
+-      ['record_now', 'ticket_work_items_record_now', 'Record now'],
+-      ['sign_in', 'ticket_work_items_sign_in', 'Sign in to record saved changes'],
+-      ['identity', 'ticket_work_items_identity', 'Set Git name and email'],
++    // Every typed action the page can receive reaches exactly one matching route. Compare the
++    // entire posted delta, not only the route's last message.
++    for (const [action, route, label, expected] of [
++      ['recover', 'ticket_work_items_recovery_run', 'Recover', { type: 'ticket_work_items_recovery_run', context: '1' }],
++      ['retry', 'ticket_work_items_record_retry', 'Retry', { type: 'ticket_work_items_record_retry', context: '1' }],
++      ['retry_read', 'ticket_work_items_refresh', 'Try again', { type: 'ticket_work_items_refresh', context: '1' }],
++      ['refresh', 'ticket_work_items_refresh', 'Refresh', { type: 'ticket_work_items_refresh', context: '1' }],
++      ['record_now', 'ticket_work_items_record_now', 'Record now', { type: 'ticket_work_items_record_now', context: '1' }],
++      ['sign_in', 'ticket_work_items_sign_in', 'Sign in to record saved changes', { type: 'ticket_work_items_sign_in' }],
++      ['identity', 'ticket_work_items_identity', 'Set name and email for version records', { type: 'ticket_work_items_identity', context: '1' }],
+     ]) {
+       await push({ workItems: { context: '1', items: [], detail: null, error: failure('unknown', 'A read failed.', 'Try again.', action, action) } });
+       const notice = page.locator('div[role="alert"]').filter({ hasText: 'A read failed.' });
+       const control = notice.getByRole('button', { name: label, exact: true });
+       assert.equal(await control.count(), 1, `${action} has its one control`);
+-      const before = (await sent(route)).length;
++      const start = await page.evaluate(() => window.messages.length);
+       await control.focus();
+       await page.keyboard.press('Enter');
+-      assert.equal((await sent(route)).length, before + 1, `${action} reaches ${route}`);
++      assert.deepEqual(await page.evaluate(start => window.messages.slice(start), start), [expected],
++        `${action} posts exactly its one route message`);
+       await push({ workItems: { context: '1', items: [], detail: null, error: null } });
+     }
+     const noAction = failure('unknown', 'A read failed.', 'Nothing to retry.', 'no action', 'none');
+     await push({ workItems: { context: '1', items: [], detail: null, error: noAction } });
+     const noNotice = page.locator('div[role="alert"]').filter({ hasText: 'A read failed.' });
+-    for (const label of ['Retry', 'Try again', 'Refresh', 'Record now', 'Recover', 'Set Git name and email']) {
++    for (const label of ['Retry', 'Try again', 'Refresh', 'Record now', 'Recover', 'Set name and email for version records']) {
+       assert.equal(await noNotice.getByRole('button', { name: label, exact: true }).count(), 0, `none never offers ${label}`);
+     }
++    const noneStart = await page.evaluate(() => window.messages.length);
++    assert.deepEqual(await page.evaluate(start => window.messages.slice(start), noneStart), [], 'none posts nothing');
+     await push({ workItems: { context: '1', items: [], detail: null, error: null } });
+ 
++    // A failed Record now (no saved design path) never offers the saved-design Retry.
++    await push({ workItemsRecord: { status: 'notRecorded', path: null, retryable: true, identity: false,
++      reason: failure('not_recorded', 'Record now did not record the project changes.',
++        'Refresh to check the project, then try again.', 'the project is not clean', 'none') } });
++    assert.equal(await button('Retry').count(), 0, 'a failed Record now never offers Retry');
++    await recordLine.getByText('Record now did not record the project changes.', { exact: true }).waitFor();
++    await push({ workItemsRecord: { status: 'superseded', path: null } });
++    await recordLine.getByText('This design changed again before it could be recorded. Save it again.', { exact: true }).waitFor();
++    await push({ workItemsRecord: null });
++
++    // A recovery already running disables the notice's Recover, and its running state stays visible.
++    await push({ workItemsOwned: true, workItemsUnrecorded: { paths: [], manual: [], inspect: null, error: null, recoveryRunning: true },
++      workItems: { context: '1', items: [], detail: null, error: failure('interrupted', 'The last operation did not finish.',
++        'Use Recover to finish it.', 'recovery worker owns the slot', 'recover') } });
++    assert.equal(await button('Recover').isDisabled(), true, 'a running recovery disables the notice Recover');
++    await banner.locator('[data-work-items-recovery-running]').waitFor();
++    await push({ workItemsOwned: false, workItemsUnrecorded: null, workItems: { context: '1', items: [], detail: null, error: null } });
++
++    // Signed out, write notices lead to the sign-in route instead of a control the host refuses.
++    for (const action of ['retry', 'recover']) {
++      await push({ workItemsCanComment: false,
++        workItems: { context: '1', items: [], detail: null, error: failure('unknown', 'A write failed.', 'Try again.', action, action) } });
++      const notice = page.locator('div[role="alert"]').filter({ hasText: 'You are not signed in.' });
++      assert.equal(await notice.getByRole('button', { name: action === 'retry' ? 'Retry' : 'Recover', exact: true }).count(), 0,
++        `signed out, ${action} is not offered`);
++      const signIn = notice.getByRole('button', { name: 'Sign in to record saved changes', exact: true });
++      assert.equal(await signIn.count(), 1);
++      const start = await page.evaluate(() => window.messages.length);
++      await signIn.focus();
++      await page.keyboard.press('Enter');
++      assert.deepEqual(await page.evaluate(start => window.messages.slice(start), start),
++        [{ type: 'ticket_work_items_sign_in' }], `signed out, ${action} leads only to sign-in`);
++    }
++    await push({ workItemsCanComment: true, workItems: { context: '1', items: [], detail: null, error: null } });
++
+     // recoveryRunning from the native page is visible, and native recovery actions cannot be
+     // submitted twice while a worker owns the slot.
+     const recoveryState = { paths: [], manual: [], inspect: null, error: null, recoveryRunning: true,
+       recoveryWait: { waiting: true, canForce: true } };
+-    await push({ workItemsUnrecorded: recoveryState });
++    await push({ workItemsOwned: true, workItemsUnrecorded: recoveryState });
+     await banner.locator('[data-work-items-recovery-running]').getByText('Checking unfinished work…', { exact: true }).waitFor();
+     assert.equal(await button('Recover anyway').isDisabled(), true, 'a running recovery is not submitted twice');
+     await push({ language: 'zh', strings: chinese, workItemsUnrecorded: recoveryState });
+     await banner.locator('[data-work-items-recovery-running]').getByText('正在检查未完成的工作…', { exact: true }).waitFor();
+-    await push({ language: 'en', strings, workItemsUnrecorded: null });
++    await push({ language: 'en', strings, workItemsOwned: false, workItemsUnrecorded: null });
++
++    for (const [language, words, warningTitle, recordedTitle] of [
++      ['en', strings, 'Change needs checking', 'Last change'],
++      ['zh', chinese, '更改需要检查', '最近一次更改'],
++    ]) {
++      const notice = {
++        root: '/recorded-project', operation: 'delivered', item: 'goal', paths: [],
++        at: 0, receiptPath: '', summary: language === 'en' ? 'Check it' : '请检查',
++      };
++      const warning = index => ({
++        ...notice, commit: `attempt-${index}`, headline: `release-${index}`,
++        target: `refs/heads/release-${index}`, outcome: 'uncertain', title: warningTitle,
++        primaryAction: index === 5 ? 'recover' : null,
++      });
++      const ownerReason = language === 'en' ? 'Wait for recovery to finish in another open project.' : '请等待另一个已打开项目中的恢复完成。';
++      await push({ language, strings: words, workItemsOwned: true, workItemsOwnerReason: ownerReason,
++        workItemsNotice: warning(5),
++        workItemsAdditionalNotices: [warning(4), warning(3), { ...warning(2), moreUnverified: words.workItemsNoticeMoreUnverified }],
++        workItemsRecordedNotice: { ...notice, headline: language === 'en' ? 'Delivery' : '交付',
++          title: recordedTitle, outcome: 'recorded', commit: 'recorded' },
++        workItemsRecord: { status: 'notRecorded', path: 'Box.sc', reason: notRecorded, retryable: true, identity: false },
++        workItemsUnrecorded: { ...recoveryState, paths: ['Box.sc'] },
++      });
++      const cards = page.locator('[data-work-items-notice]');
++      await cards.last().getByRole('heading', { name: recordedTitle, exact: true }).waitFor();
++      assert.equal(await cards.count(), 5);
++      assert.deepEqual(await cards.getByRole('heading').allTextContents(),
++        [warningTitle, warningTitle, warningTitle, warningTitle, recordedTitle]);
++      assert.deepEqual(await cards.locator('h2 + p').allTextContents(),
++        ['release-5', 'release-4', 'release-3', 'release-2', language === 'en' ? 'Delivery' : '交付']);
++      const overflow = page.getByText(words.workItemsNoticeMoreUnverified, { exact: true });
++      assert.equal(await overflow.count(), 1);
++      assert.equal(await overflow.isVisible(), true);
++      const primary = page.locator('[data-primary-action]');
++      assert.equal(await primary.count(), 1);
++      assert.equal(await primary.isDisabled(), true);
++      assert.equal(await recordLine.getByRole('button', { name: words.workItemsRecordRetry, exact: true }).isDisabled(), true);
++      assert.equal(await banner.getByRole('button', { name: words.workItemsRecordNow, exact: true }).isDisabled(), true);
++      assert.equal(await cards.locator('[data-notice-details]').count(), 0);
++      await push({ workItemsOwned: false, workItemsOwnerReason: null, workItemsUnrecorded: null });
++      await primary.click();
++      assert.deepEqual((await sent('ticket_work_items_recovery_run')).at(-1),
++        { type: 'ticket_work_items_recovery_run', context: '1' });
++      await push({ workItemsCanComment: false, workItemsAccountEntry: true });
++      const terminal = cards.first();
++      assert.equal(await terminal.getByText(notice.summary, { exact: true }).isVisible(), true);
++      assert.equal(await terminal.getByRole('button', { name: words.workItemsNoticeRecover, exact: true }).count(), 0);
++      const signIn = terminal.getByRole('button', { name: words.workItemsRecordSignIn, exact: true });
++      const start = await page.evaluate(() => window.messages.length);
++      await signIn.press('Enter');
++      assert.deepEqual(await page.evaluate(start => window.messages.slice(start), start),
++        [{ type: 'ticket_work_items_sign_in' }]);
++      await push({ workItemsAccountEntry: false });
++      assert.equal(await signIn.count(), 0);
++      await terminal.getByText(words.workItemsSignInUnavailable, { exact: true }).waitFor();
++      await push({ workItemsCanComment: true, workItemsAccountEntry: true, workItemsOwned: true, workItemsOwnerReason: ownerReason });
++      await page.getByText(ownerReason, { exact: true }).waitFor();
++    }
+ 
+     assert.deepEqual(remotes, []);
+     console.log('PASS: Work Items record status and saved-changes banner in English and Chinese, with keyboard Retry / Record now / Recover, every typed notice action, a read-only retry that never records, and a visible recovery worker');
+--- a/check-contribution.mjs
++++ b/check-contribution.mjs
+@@ -180,7 +180,7 @@
+     await push({ workItemsContribution: { status: 'refused', request: refusedStart.request, item: 't01', identity: true,
+       error: failure('identity', 'Your name and email for version records are missing.', 'Enter your name and email, then try again.',
+         'Git has no author identity: configure user.name and user.email') } });
+-    const identity = button('Set Git name and email');
++    const identity = button('Set name and email for version records');
+     await identity.focus();
+     await page.keyboard.press('Enter');
+     assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '1' });
+--- a/check-requirement.mjs
++++ b/check-requirement.mjs
+@@ -151,7 +151,7 @@
+       error: failure('identity', 'Your name and email for version records are missing.', 'Enter your name and email, then try again.',
+         'Git has no author identity'),
+     } } });
+-    await button('Set Git name and email').click();
++    await button('Set name and email for version records').click();
+     assert.deepEqual((await sent('ticket_work_items_identity')).at(-1), { type: 'ticket_work_items_identity', context: '1' });
+     await button('Cancel').click();
+ 

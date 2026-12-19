@@ -1,0 +1,190 @@
+From 7ffa1a79c9172645979b284e0d6ab8c17c7ebbb3 Mon Sep 17 00:00:00 2001
+From: OpenCode <opencode@localhost>
+Date: Sat, 12 Dec 2026 11:50:18 -0600
+Subject: [PATCH] test: replay corrected sibling and clean manifest fixtures on
+ the pre-fix product (local evidence only)
+
+---
+ .../src/assistant_web/goal_tests.rs           | 51 ++++++++++++++-----
+ .../crates/project/src/work_items/action.rs   | 25 +++++----
+ 2 files changed, 55 insertions(+), 21 deletions(-)
+
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index 6faed66..1247ff6 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -622,7 +622,7 @@ fn a_cross_project_reload_applies_the_changed_box_bytes() {
+     let changed = write_changed_box(&goal, 12, 7, 3);
+     let main_before = goal.git.resolve("refs/heads/main").unwrap();
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec![rel.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "changed-box".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     let (root_b, _) = open_second_project(&mut goal.app);
+     ui::tickets::tick(&mut goal.app);
+@@ -655,7 +655,7 @@ fn a_pending_reload_in_one_project_is_not_masked_by_an_owner_in_another() {
+     let root_a = goal.root.clone();
+     let path_a = root_a.join("Box.sc").to_string_lossy().into_owned();
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec![path_a.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "reload-a".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     let (root_b, _) = open_second_project(&mut goal.app);
+     let gate = ui::tickets::test_stall_next_recovery_worker();
+@@ -683,7 +683,7 @@ fn a_dirty_design_keeps_its_reload_prompt_and_an_explicit_keep_releases_the_guar
+     assert!(goal.app.session.is_dirty());
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+         intcad_project::work_items::Recovery::PublicationCompleted {
+-            action: "dirty-reload".into(), paths: vec![path.clone()],
++            action: "dirty-reload".into(), paths: vec!["Box.sc".into()],
+         },
+     ]);
+     ui::tickets::tick(&mut goal.app);
+@@ -739,7 +739,7 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
+     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+     let install1 = write_changed_box(&goal, 12, 7, 3);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-1".into(), paths: vec![path.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-1".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     ui::tickets::tick(&mut goal.app);
+     assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1, "install 1 asks to reload");
+@@ -752,8 +752,14 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
+     let install2 = write_changed_box(&goal, 14, 8, 4);
+     assert_ne!(install1, install2);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec![path.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "install-2".into(), paths: vec!["Box.sc".into()] },
+     ]);
++    // The tab opened between installs is explicitly closed by the person; that explicit
++    // decision must settle its side while Box's install-2 prompt still requires an answer.
++    let other_index = ui::documents::open_sessions(&goal.app).into_iter()
++        .position(|session| session.path.as_deref() == Some(goal.root.join("Other.sc").to_string_lossy().as_ref()))
++        .expect("the intervening tab is open");
++    ui::documents::close(&mut goal.app, other_index, true);
+     ui::tickets::tick(&mut goal.app);
+     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+         "install 2 was not guarded after install 1's Keep");
+@@ -781,11 +787,18 @@ fn a_keep_is_only_for_one_install_and_the_next_install_prompts_again() {
+ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
+     let mut goal = Goal::with_branches(&[]);
+     let path = goal.root.join("Box.sc").to_string_lossy().into_owned();
+-    let (other_path, _) = open_project_tab(&mut goal, "Other.sc");
++    let (other_path, sibling_before) = open_project_tab(&mut goal, "Other.sc");
++    // Measure the inactive clean sibling; dirty the active Box tab instead.
++    ui::documents::switch(&mut goal.app, 0);
++    assert_eq!(goal.app.session.path.as_deref(), Some(goal.root.join("Box.sc").to_string_lossy().as_ref()));
+     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    let sibling = ui::documents::open_sessions(&goal.app).into_iter()
++        .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
++        .expect("the clean sibling is open");
++    assert!(!sibling.is_dirty(), "the measured sibling must start clean");
+     write_changed_box(&goal, 12, 7, 3);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec![path.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "sibling".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     ui::tickets::tick(&mut goal.app);
+     let until = Instant::now() + Duration::from_secs(20);
+@@ -794,10 +807,13 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
+         assert!(Instant::now() < until, "the clean sibling did not reload");
+         std::thread::yield_now();
+     }
++    assert_eq!(ui::tickets::test_reload_queue(&goal.app).len(), 1,
++        "the dirty Box prompt is the only outstanding question");
+     let sibling_uid = ui::documents::open_sessions(&goal.app).into_iter()
+         .find(|session| session.path.as_deref() == Some(other_path.to_string_lossy().as_ref()))
+         .map(|session| session.uid)
+         .expect("the clean sibling is open");
++    assert_ne!(sibling_uid, sibling_before, "the clean sibling reloaded exactly once");
+     for _ in 0..3 {
+         ui::tickets::tick(&mut goal.app);
+         while !goal.app.file_load.idle() {
+@@ -817,10 +833,9 @@ fn a_clean_sibling_reloads_once_while_a_dirty_prompt_remains() {
+ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
+     let mut goal = Goal::with_branches(&[]);
+     let path = goal.root.join("Box.sc");
+-    let rel = path.to_string_lossy().into_owned();
+     let install = write_changed_box(&goal, 12, 7, 3);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "unreadable".into(), paths: vec![rel.clone()] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "unreadable".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     use std::os::unix::fs::PermissionsExt;
+     let original_mode = std::fs::metadata(&path).unwrap().permissions();
+@@ -834,11 +849,23 @@ fn a_failed_reload_keeps_the_guard_and_does_not_retry_endlessly() {
+     }
+     assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root),
+         "a failed load was treated as a successful reload because the tab was absent");
+-    assert!(!ui::save_job::start(&mut goal.app, "file.save", json!({})),
+-        "a save was allowed over the installed bytes after the reload failed");
++    let installed = path.to_string_lossy().into_owned();
++    assert!(!ui::save_job::start(&mut goal.app, "file.save_as",
++        json!({"path": installed, "overwrite": true})),
++        "Save As overwrote the installed bytes after the reload failed");
++    // One automatic retry is allowed, then the guard stays until the person reopens it.
++    ui::tickets::tick(&mut goal.app);
++    assert!(goal.app.status.as_ref().is_some_and(|(text, _, _)| text.contains("could not be reloaded")),
++        "the failed reload did not make its one automatic reopen attempt");
++    while !goal.app.file_load.idle() {
++        goal.app.logic(&goal.ctx);
++        assert!(Instant::now() < until, "the retrying load never ended");
++        std::thread::yield_now();
++    }
+     ui::tickets::tick(&mut goal.app);
+     goal.app.logic(&goal.ctx);
+     assert!(!goal.app.file_load.busy(), "the failed reload retried endlessly");
++    assert!(ui::tickets::test_pending_reload_roots(&goal.app).contains(&goal.root));
+     std::fs::set_permissions(&path, original_mode).unwrap();
+     ui::tickets::test_open_design(&mut goal.app, &path);
+     while !goal.app.file_load.idle() {
+@@ -859,7 +886,7 @@ fn a_direct_file_tree_copy_waits_for_a_pending_reload() {
+     goal.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+     write_changed_box(&goal, 12, 7, 3);
+     ui::tickets::test_apply_recovery(&mut goal.app, vec![
+-        intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec![path] },
++        intcad_project::work_items::Recovery::PublicationCompleted { action: "copy-guard".into(), paths: vec!["Box.sc".into()] },
+     ]);
+     let error = ui::tickets::test_file_tree_save_copies(&mut goal.app, std::slice::from_ref(&goal.root))
+         .expect_err("the file tree copied a design over a pending installed reload");
+diff --git a/desktop/crates/project/src/work_items/action.rs b/desktop/crates/project/src/work_items/action.rs
+index 8e52e25..76b72a6 100644
+--- a/desktop/crates/project/src/work_items/action.rs
++++ b/desktop/crates/project/src/work_items/action.rs
+@@ -5315,17 +5315,24 @@ pub(super) mod tests {
+     }
+ 
+     #[test]
+-    fn a_exhausted_manifest_read_is_a_typed_error_not_a_complete_list() {
+-        let (parent, root, design) = scratch_project("manifest-budget");
++    fn a_manifest_lookup_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
++        let (parent, root, _) = scratch_project("manifest-lookup-budget");
+         let git = Git::open(&root).unwrap();
+-        let mut bytes = std::fs::read(&design).unwrap();
+-        bytes.extend_from_slice(b"\n");
+-        std::fs::write(&design, &bytes).unwrap();
+-        // status, HEAD, manifest tree entry, then the manifest blob: three commands stop before
+-        // the blob read, which must not silently become “no JSON designs”.
++        // No dirty design exists; status (1) and HEAD (2) fit, the manifest tree lookup (3)
++        // does not. Nothing later can mask this as an empty complete list.
++        let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 2);
++        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest lookup looked complete");
++        assert!(matches!(error, GitError::ReadLimited), "{error:?}");
++        std::fs::remove_dir_all(parent).unwrap();
++    }
++
++    #[test]
++    fn a_manifest_blob_budget_exhaustion_is_a_typed_error_on_a_clean_project() {
++        let (parent, root, _) = scratch_project("manifest-blob-budget");
++        let git = Git::open(&root).unwrap();
++        // status (1), HEAD (2) and the manifest lookup (3) fit; its blob (4) does not.
+         let read = git.bounded_reads(std::time::Instant::now() + std::time::Duration::from_secs(60), 3);
+-        let result = try_unrecorded_changes(&read);
+-        let error = result.expect_err("an exhausted manifest read looked complete");
++        let error = try_unrecorded_changes(&read).expect_err("an exhausted manifest blob read looked complete");
+         assert!(matches!(error, GitError::ReadLimited), "{error:?}");
+         std::fs::remove_dir_all(parent).unwrap();
+     }
+-- 
+2.55.0
+

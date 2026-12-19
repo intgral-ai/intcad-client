@@ -1,0 +1,504 @@
+diff --git a/desktop/SOURCES.tsv b/desktop/SOURCES.tsv
+index c2b09e81..b5828efa 100644
+--- a/desktop/SOURCES.tsv
++++ b/desktop/SOURCES.tsv
+@@ -322,7 +322,7 @@ packages/assistant-web/THIRD-PARTY-NOTICES.txt	e25aed0503e1c97da0b34d4230a2ba754
+ packages/assistant-web/dist/CommitMono-400-Regular.woff2	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	b68e6356452ce46e936ea4e17619fc616b03d390b66d6d011b433f7f7aeab565	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/CommitMono-700-Regular.woff2	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	7a9524b392e72906c80d0dccd86b80fba53e3a2dab6bcdf40d6fb3e3ab0bd44d	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/MonaSans-VariableFont_wdth-wght.ttf	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+-packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	b5267b50f8db50e60451af0650c367675a2125021164030f91cfadb5a93f675b	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
++packages/assistant-web/dist/assistant.js	5fb30df02c03fe650bf9cd9b5e02ff1e547d16da282c9cab0d9d0d27fcff1fae	4d48dcfad5aa5eee61fb3f29936e01410050e1c5e57ee37110cb946d91c32630	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ packages/assistant-web/dist/index.html	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98	verbatim	team-confirmed frozen desktop frontend distribution; notices retained
+ packages/assistant-web/dist/style.css	b42a7a7a50e020bcf5a41004a98e98c56ab3b95b46c62c0d8172b01b28531ebc	02c0e1db2c29e61375c0715e2b7b90494cd1043048b675a97816f406ef4bf2e6	derived	working bundle rebuilt from the reviewed page source and pinned Mastra checkout under the confirmed private scope; notices retained
+ crates/account-native/src/account_paths.rs	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	462ad0c770d788a829a5621ede8348304e9f9b49152f327555dc341d3426c38f	verbatim	Private desktop account migration: crates/account-native/src/account_paths.rs; no Server or contract-vector payload
+@@ -360,7 +360,7 @@ crates/entitlement/src/ports.rs	9cff2214c485d409fcef9617f769cbd28d1748541eb94041
+ crates/entitlement/src/tests.rs	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	a3769aad4a26069e61107938c813815adb20bbb4a35da069a853eef3e75fa26c	verbatim	Private desktop account migration: crates/engine/src/entitlement/tests.rs; no Server or contract-vector payload
+ crates/entitlement/src/types.rs	fb465de8a6720800db334d9e68af699483c7730425be4a02c165cbd03a4463f8	f1784887475e92ac74ece96828c75e87fad1ae1d54cfd17ffb9dd141db9e693e	derived	Private desktop account migration: crates/engine/src/entitlement/types.rs; no Server or contract-vector payload
+ crates/entitlement/Cargo.toml	-	40e37b27cd3907a6fdf7feee83841bec6f6be3bdabc6ec240300fe00fde4cc31	locally-authored	Private entitlement crate manifest; no frozen source counterpart
+-crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	08892899dac51ddfaa2fb2827871074fa7d17ff5573e2dd92cceec1d1db88a1d	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
++crates/ui-egui/Cargo.toml	c0722d1eee1475e04b3bd1d359f160c029ecbd41f6d0c6a9cf5b01ff14ddfc10	e59246ce063c0bf45811264b0403376e75e35f9e4b86225d7d203657e9564728	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private UI manifest: publish=false, accepted intcad-entitlement edge, imported agent-task edges, withheld mcp edge and test-only dev-dependencies omitted; private native Agent configuration dependency wiring; private project command and host state wiring; private native MCP compile and preference wiring; private DFM worker wiring
+ crates/ui-egui/build.rs	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	f6c9a9ba044d37ee3ca5e442fc94fc65506a5316fd7954f407aa1c2449638d8f	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/access.rs	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	00374913a26132b9f785ef9e89389be1ec080b3c5f3ead4286d0119822b6cf0a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/account/mod.rs	29a4cf2d4d1b602ba5a63358a1d72f5c90ca331cf16660d4164e336bd4a2e04f	aa438b9d1b7371dfe63c1de31a70995e2e3a236aaca569307d862781b170b0f7	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; entitlement namespace routed to accepted private intcad-entitlement crate; Client #122 notices kept as message id and arguments, worded when shown
+@@ -636,7 +636,7 @@ crates/ui-egui/src/test_boat.rs	10b68e7e6a68e6ba8dde87662226e39859f8f4780161e465
+ crates/ui-egui/src/theme.rs	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	b420137d13c25aabf79f3e56ad1a685769c924c413c51a373daae83d9f72d280	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_files.rs	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	fa0bb47437bc380ffc47445e6ac3b1142de6ec829480abdbab0a34af93e20be0	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/theme_options.rs	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	b955df34731d4d9b4bf0e5b9abf8d32fa78d438e70459ab976a69b5b262d695a	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+-crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	aeef52adeb7cb8ac91b2b00fbd1ac54606b430f429e95e3df0fb144d08763763	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
++crates/ui-egui/src/tickets.rs	60d812dc73d9cb47d683f9938587c278b12c675d3bd4e7c70ac844844fa94491	8bf377a54882e601e4b23c213f81b1203ac4d69c665a76fa0265f940b163db03	derived	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off; private project command and host state wiring; Client #122 reading-order text for web views and the Assistant; Client #122 notices kept as message id and arguments, worded when shown; Client #101 Work Items panel and page strings, all worded in reading order
+ crates/ui-egui/src/tickets/goal.rs	-	b0039da494022febeacb7086bed51b443e83eac95c4af9a59ad7d6540f494e56	locally-authored	Client #101 first-party Work Items goal review and publication coordination; no donor imports
+ crates/ui-egui/src/timeline.rs	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	10e97282055374561f0c333c19231a975ae8480a38c53fb6ad4f4ea3ea6b6195	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+ crates/ui-egui/src/timeline_left.rs	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	a6a3fd71fe0779b02bbfa1db91b3770eb48ef5ed8f5cfc33b11fa0074e35d4b2	verbatim	original INT-1501 migration scope: first-party Client production source; repo MIT OR Apache-2.0; no new legal sign-off
+@@ -1238,10 +1238,10 @@ assets/locales/pending/issue115-account-and-right-rail.json	-	35f2ebb96f5be7a6ef
+ assets/locales/pending/issue115-tickets.json	-	535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04	locally-authored	Client #115 Client-authored pending locale overlay; Tickets view and host labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the page and host source and not yet reviewed by native speakers; the held part-tickets.json overlay in LOCALE-ATTRIBUTION.md is not restored; no donor imports
+ assets/locales/pending/work-items-contribution.json	-	09540773219bb856e4d0b12f2737aae6e1e793d31c528402e4815492dead8331	locally-authored	Client #101 Client-authored pending locale overlay; Work Items contribution form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-discard.json	-	a5f8b0800af39103cfb59f9a53f883ca899f6458c110c695a262e9f2f788f7d1	locally-authored	Client #101 Client-authored pending locale overlay; Work Items unfinished-delivery discard action, confirmation and cancel labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+-assets/locales/pending/work-items-copy.json	-	f8c91739ccbaeb7f70f2cf30bf0221bfd003553d30bb91c86ccfa32bb906a13e	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
++assets/locales/pending/work-items-copy.json	-	adf76b0b7452ba63bb051a13321d873c8d50fe0af3b3f536429282e913dbd2a4	locally-authored	Client #101 Client-authored pending locale overlay; Work Items copy region and contribution-by labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; R16c contribution and open-copy reading labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers.
+ assets/locales/pending/work-items-definition.json	-	fc416bb24b2f591a648562e7ef3753fee9a90e8718ad5e530b8d70e1f0077f6d	locally-authored	Client #101 Client-authored pending locale overlay; Work Items definition form labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-errors.json	-	3eae3b16adbfb399f0ef4bdc12dc8e4422a7229d6b2194ba8fe2147019b043f7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items technical-details disclosure and copy labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items technical-details disclosure, copy and read-only retry labels; the unused legacy read wording is removed, reviewed as source text during the r15 plain-wording pass.
+-assets/locales/pending/work-items-goal.json	-	8c3528d7c41689bc94b9aa90d27decd163e1935f0907133a8f53202a184c3c53	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-goal.json	-	9e4e181998e35240de04bb0b85524e7f09594edf42d0c1190ceeeccd451c5eff	locally-authored	Client #101 Client-authored pending locale overlay; Work Items goal review labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items goal review labels and messages; goal recording guidance avoids checkout jargon, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/work-items-inbox.json	-	856775ea79dd6804209c076b7b444dbbe22ec27f1a6a9bc9ef91ee23f1b956fc	locally-authored	Client #158 pending locale overlay for goal inbox response messages in en and zh; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-window-action.json	-	e4ef896b986415db912ea45c1be2185ef3f0f6edb5152708fb9b37e2aaae1ffe	locally-authored	Client #154 Client-authored pending Work Items window action refusal words in en and zh; no donor imports
+ assets/locales/pending/work-items-guards.json	-	a5f8d0d35067543181139d42ee1424397b978e7fb7950ed8e31cf9b0b651739c	locally-authored	Client #101 Client-authored pending locale overlay; Work Items window guard and recovery labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+@@ -1254,14 +1254,14 @@ assets/locales/pending/work-items-record.json	-	e1bd0c8aab76715ac9d8c9457f28633b
+ assets/locales/pending/work-items-requirement.json	-	f275d777a9cb82ff66ea29de94aa5f685ff13be7d8995a610a38b88be01d17e9	locally-authored	Client #101 Client-authored pending locale overlay; Work Items requirement form labels and messages in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-shell.json	-	98539560d365a1646407ce66044f5d6a872cdc84569e336d39ebc285739cda45	locally-authored	Client #101 Client-authored pending locale overlay; Work Items shell labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports
+ assets/locales/pending/work-items-signed-out.json	-	7207ace9442c3863e09d0a2515ddd013c3b33201b504044ae1fd5fb9bafa5fd0	locally-authored	Client-authored Tickets read-only message in en, ar, he, ja, vi, and zh; no donor imports
+-assets/locales/pending/work-items-snapshot.json	-	8e0971993be300f95c382206201df099705dbf059a1dbc9b063bc8dbbb4a0772	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
++assets/locales/pending/work-items-snapshot.json	-	59b4eda631781c0688ec43b7d99fdabd36c97e899304dc7b5574ef4965033de7	locally-authored	Client #101 Client-authored pending locale overlay; Work Items snapshot and result labels in en and zh, written with an AI coding agent from the page and host source and not yet reviewed by native speakers; other locales fall back to English; no donor imports; Work Items snapshot and result labels; parent and checkout words replaced by version and project words, reviewed as source text during the r15 plain-wording pass.
+ assets/locales/pending/issue123-assistant.json	-	ddc47f6d3bc52a2224e4a9850d459be2bbf25bc976fea22ec8aeefefaa8051ce	locally-authored	Client #123 Client-authored pending locale overlay; Assistant labels and messages (page, panel, agents, connections, runtime, AI errors, next steps, preferences) in en, ar, he, ja, vi and zh, written with AI coding agents from the UI and page source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+ assets/locales/pending/issue123-panels.json	-	c7560cb5ffab3cb2dd992a52981dd29e2ce7c9517a49fb056b6b0792ce005de2	locally-authored	Client #123 Client-authored pending locale overlay; Files panel and file tree, DFM review and the Assistant page's DFM check card, New Project dialog, project settings, surface dialogs, update verification and preference labels and messages in en, ar, he, ja, vi and zh, written with AI coding agents from the UI source and not yet reviewed by native speakers; the held overlays in LOCALE-ATTRIBUTION.md stay held; no donor imports
+-crates/ui-egui/tests/locale_ids.rs	-	ae1b2493f8df0d47eb58b6c4ea74872eb3ff6c8cf1629da8fdcb69e588661ba5	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
++crates/ui-egui/tests/locale_ids.rs	-	75887bdc7b2d1a696cb2b4a936e5d1b784e71c29b1afba72805835de5e02f550	locally-authored	Client #115 guard: every account, right-rail and Tickets message id the UI source requests is defined in the merged en, ar, he, ja, vi and zh catalogs with the placeholders its English text and the pages need; no frozen fixture; Client #123 extended to the Assistant's ids and the project panels' ids; the scan reads whole ids, dotted ids included, and Phrase::with calls
+ crates/ui-egui/tests/notice_words.rs	-	15d315cb5c7a694139518c3e7aecadd9046ea79dbd424a5c54cfbaaf0f05770b	locally-authored	Client #122 guard: the conversation's notices keep their message id and arguments and are worded when shown, in display order for egui and in reading order for the Assistant page; no notice is worded before it is shown
+ crates/ui-egui/tests/web_text_order.rs	-	dfafebd2373b1c74b204d6ba6bef52a7cc8b958afbe226d4ef47bbe96972c59f	locally-authored	Client #122 guard: the Tickets and Assistant pages get Hebrew and Arabic words in reading order, tickets.rs words nothing in display order, and both lookups agree where nothing is right to left; no frozen fixture; command labels and review steps on the Assistant page; what the Tickets actions send and a cancelled permission; Client #101 Work Items page strings and desktop action page keys
+ apps/solidcraft/src/assistant_ticket_writes_tests.rs	-	5cb61ff4f5ecb56c42d9a73be135516ee6d9526f92b3a1a9ec59e5662b125261	locally-authored	Client v0.1.4 D1 guard: the desktop command guard refuses the in-app Assistant's ticket, goal and Work Items writes from a chat turn while nobody is signed in to Intcad, alone, batched, scripted and nested, with or without expectedDocument; reads, requests without a chat turn and signed-in turns are unchanged; synthetic headless requests, no frozen fixture
+-apps/solidcraft/src/tickets_signed_out_tests.rs	-	5db4401274dd693221d6b45012120a7022ca4dab29a813bc680bc31ce8cf2df2	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
++apps/solidcraft/src/tickets_signed_out_tests.rs	-	a4984b9b67e8f8993bd827cc53dfcd570805bc8e7ba77fa5ad8977aa1d73efcd	locally-authored	Headless Tickets page authorization tests on synthetic local legacy and Work Items projects; no frozen fixture
+ packaging/env.sh	716fe98e7911e2aa379a7e245be4451a04c35ccec1fcc47c1829d39e4b933809	865ae939eccd4c78cb33a4fb915f31150b26cd74a7d28a47bce9c70f624dccf5	derived	INT-1501 approved private Linux source intake; frozen Git blob 7f694b8e7cb9a45b4a673fdef0f57b2563f6964c; private desktop workspace resolution without writes; contain manifest and prerequisite paths
+ packaging/linux/package.sh	81132c8d3bacab431567c0ad71d1d9fb21ed6cefb1cb530e71749331db3f9422	374164e71459c3276979d1038f43a4b0ceb92243b5966a5fdd3ec7823c8217ac	derived	INT-1501 approved private Linux source intake; frozen Git blob f69da06b36a69422cd859a51b1b5e8022e04137f; contained read-only input preflight, diagnostic target exclusion and unconditional packaging hold
+ packaging/linux/nfpm.yaml	23b1009dbfeb8cbcad86e082b3fd520ca151c379246c0ea1cb97507eeed90dba	426b54ec32199d14c260bdcd52b231594387c99ebf846fe00b83ef3744f7db7f	derived	INT-1501 approved private Linux source intake; frozen Git blob 53c69cfd23233b1b83adefda41f5bad4d29c497e; deb/rpm file layout, dependencies and install hooks; INT-1501 approved attribution wording replaces the broad description claim, adds the shared statement equivalent and removes the product-level licence field
+@@ -1293,7 +1293,7 @@ assets/platforms/macos/dmg/settings.py	2a6bdadf4689c143d0ca23168c2432a07ff5f7fa8
+ assets/platforms/macos/dmg/layout.json	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	858cc4c5b0507a172c15cc417be4d12d6d06712b97f21bad3441564bd97c0acd	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original disk image layout data; see packaging/macos/PROVENANCE.md
+ assets/platforms/macos/dmg/background.tiff	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	d3ccf92566e5c3a20dcf1a488765a9c831610f3e399f36b68faf2ae75cf3a312	verbatim	SolidCraft contributors, MIT OR Apache-2.0; original 1x and 2x blueprint artwork drawn with IBM Plex Sans/Mono; see packaging/macos/PROVENANCE.md
+ assets/icons/app/macos/exports/icon.icns	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	1495eafb378fff226251c727cc0850536880e29d8d5b40dff10077fe2795e595	verbatim	Intgral brand asset; V22 compact-integrated I mark used with permission; see packaging/macos/PROVENANCE.md
+-packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	28d282485e7cab3d44b0949f02b12d0d9232729ccab9c00d42b5b41c458f8b39	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
++packages/assistant-web/inventory.json	01523a49af13f13bc4aba83d5c8399425c4c38fc7d372c69a690c1e03f0e5a0c	713516326c2bc5a4a3b70df9720fc08c055fc714593c9fc4aba1a69f0617cf93	derived	Private Assistant frontend metadata; frozen Mastra pin and dependency licence records, no runtime approval; see packaging/macos/PROVENANCE.md
+ packages/mastra-runtime/agent/agent.mjs	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	c254828b201475b7339de44985455e39e331db63f5270ecc21ff3429af95b87b	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/brief.mjs	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	02455492d6bd6d5a5aa800eba976e952373aba8314122440e59d825e93f68c73	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+ packages/mastra-runtime/agent/cad.mjs	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	413939f8eccc03c8700e9eb47c9ebb64a4c410240856329df80c3456c2346ab5	verbatim	Approved private source intake only; attribution and exclusions in packaging/mastra/AGENT-SOURCE-INTAKE.md
+diff --git a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+index 0e4c5d99..db0d5034 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/work_items_record_tests.rs
+@@ -1169,7 +1169,11 @@ fn panel_save_failure_tracks_the_save_as_destination() {
+     let status = ui::save_job::record_status(&host.app).unwrap();
+     assert_eq!(status.root, host.root);
+     assert_eq!(status.path.as_deref(), untitled_destination.to_str());
+-    assert!(!host.app.status.as_ref().unwrap().0.contains(untitled_destination.to_str().unwrap()));
++    assert!(host.state()["workItemsRecord"].is_null(),
++        "an untitled design has no project file, so the panel shows no banner for it");
++    let message = host.app.status.as_ref().unwrap().0.clone();
++    assert!(!message.contains(untitled_destination.to_str().unwrap()), "the native message names no path");
++    assert!(message.starts_with("Save As:"), "the native message names the failed save: {message}");
+ }
+ 
+ #[test]
+@@ -2283,7 +2287,9 @@ fn tickets_page_words_avoid_git_jargon_in_delivery_and_history_labels() {
+         "workItemsDeliveryFrozen", "workItemsDeliveryNoChanges", "workItemsDeliveryModels",
+         "workItemsDeliveryValidated", "workItemsHistoryScope", "workItemsHistoryBranch",
+         "workItemsHistoryChoose", "workItemsHistoryReload", "workItemsHistoryPresent",
+-        "workItemsHistoryAbsent"];
++        "workItemsHistoryAbsent", "workItemsGoalPresent", "workItemsGoalAbsent",
++        "workItemsCopyEditing", "workItemsSnapshotScope", "workItemsResultScope",
++        "workItemsSnapshotEmpty", "workItemsResultEmpty"];
+     for key in keys {
+         let text = strings[key].as_str().unwrap_or_else(|| panic!("{key} is missing"));
+         let lower = text.to_lowercase();
+diff --git a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+index a803fd26..25cc5dce 100644
+--- a/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
++++ b/desktop/apps/solidcraft/src/tickets_signed_out_tests.rs
+@@ -14,7 +14,7 @@ const WRITES: &[&str] = &[
+     "ticket_work_items_decision_choose",
+     "ticket_work_items_delegate_goal", "ticket_work_items_resume_goal", "ticket_work_items_requirement_write",
+     "ticket_work_items_create", "ticket_work_items_edit", "ticket_work_items_comment",
+-    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_prepare",
++    "ticket_work_items_requirement_add", "ticket_work_items_compare", "ticket_work_items_compare_choose", "ticket_work_items_compare_prepare",
+     "ticket_work_items_compare_publish", "ticket_work_items_delivery_open", "ticket_work_items_delivery_confirm",
+     "ticket_work_items_third_open", "ticket_work_items_third_import",
+     "ticket_work_items_contribution_start", "ticket_work_items_goal_confirm",
+diff --git a/desktop/assets/locales/pending/work-items-copy.json b/desktop/assets/locales/pending/work-items-copy.json
+index 79f14e69..e4cadb0d 100644
+--- a/desktop/assets/locales/pending/work-items-copy.json
++++ b/desktop/assets/locales/pending/work-items-copy.json
+@@ -8,7 +8,6 @@
+     "ui.work_items_copy_editing_contribution": "Editing {label}'s contribution to {key} · {root}",
+     "ui.work_items_copy_editing_unnamed": "Editing an unnamed contribution to {key} · {root}",
+     "ui.work_items_copy_editing_result": "Editing the shared result of {key}",
+-    "ui.work_items_copy_editing_branch": "Editing branch {branch} (not a Work Item)",
+     "ui.work_items_copy_detached": "Detached at {commit} — read-only",
+     "ui.work_items_copy_reading": "Reading the open copy…",
+     "ui.work_items_contribution_unnamed": "Unnamed contribution {contribution}",
+@@ -24,7 +23,6 @@
+     "ui.work_items_copy_editing_contribution": "正在编辑 {label} 对 {key} 的贡献 · {root}",
+     "ui.work_items_copy_editing_unnamed": "正在编辑 {key} 的一个未命名贡献 · {root}",
+     "ui.work_items_copy_editing_result": "正在编辑 {key} 的共享结果",
+-    "ui.work_items_copy_editing_branch": "正在编辑分支 {branch}（不是工作项）",
+     "ui.work_items_copy_detached": "分离头指针于 {commit} — 只读",
+     "ui.work_items_copy_reading": "正在读取当前副本…",
+     "ui.work_items_contribution_unnamed": "未命名贡献 {contribution}",
+diff --git a/desktop/assets/locales/pending/work-items-goal.json b/desktop/assets/locales/pending/work-items-goal.json
+index d9528f0c..9b739639 100644
+--- a/desktop/assets/locales/pending/work-items-goal.json
++++ b/desktop/assets/locales/pending/work-items-goal.json
+@@ -153,8 +153,8 @@
+     "ui.work_items_goal_historical_check": "Recomputed check for this historical closure",
+     "ui.work_items_goal_applicable": "This historical evidence applies to the selected version",
+     "ui.work_items_goal_not_applicable": "This historical evidence does not apply to the selected version",
+-    "ui.work_items_goal_present": "Original records match at the selected tip",
+-    "ui.work_items_goal_absent": "Original records are missing or changed at the selected tip",
++    "ui.work_items_goal_present": "The original records match this version.",
++    "ui.work_items_goal_absent": "The original records are missing or were changed for this version.",
+     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
+     "ui.work_items_goal_current_tip": "Now displayed goal commit"
+   },
+@@ -312,8 +312,8 @@
+     "ui.work_items_goal_historical_check": "为此历史达成记录重新计算的检查",
+     "ui.work_items_goal_applicable": "此历史记录适用于所选版本",
+     "ui.work_items_goal_not_applicable": "此历史记录不适用于所选版本",
+-    "ui.work_items_goal_present": "原始记录在所选提交中一致",
+-    "ui.work_items_goal_absent": "原始记录在所选提交中缺失或已更改",
++    "ui.work_items_goal_present": "原始记录与此版本一致。",
++    "ui.work_items_goal_absent": "此版本的原始记录缺失或已被更改。",
+     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
+     "ui.work_items_goal_current_tip": "当前显示的目标提交"
+   }
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+index 13c1fd97..b5138d76 100644
+--- a/desktop/assets/locales/pending/work-items-snapshot.json
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -3,7 +3,7 @@
+     "ui.work_items_snapshot_open": "View delivered model (read-only)",
+     "ui.work_items_snapshot_heading": "Delivered model (read-only)",
+     "ui.work_items_snapshot_close": "Close delivered model",
+-    "ui.work_items_snapshot_scope": "This is the model as delivered. Turning it here leaves your open design unchanged.",
++    "ui.work_items_snapshot_scope": "Show a model from this delivered version. Turning it here leaves your open design unchanged.",
+     "ui.work_items_snapshot_commit": "Delivery commit",
+     "ui.work_items_snapshot_model": "Model at delivery",
+     "ui.work_items_snapshot_choose": "Choose a model",
+@@ -12,7 +12,7 @@
+     "ui.work_items_snapshot_reading": "Reading the exact delivery snapshot…",
+     "ui.work_items_snapshot_building": "Preparing the selected historical model…",
+     "ui.work_items_snapshot_ready": "The delivered model is ready to view.",
+-    "ui.work_items_snapshot_empty": "No model files were identified in this delivery.",
++    "ui.work_items_snapshot_empty": "This delivered version has no model file that can be shown here.",
+     "ui.work_items_snapshot_stale": "This snapshot selection expired. Return to delivery history and select a verified receipt again.",
+     "ui.work_items_snapshot_busy": "Another Tickets operation is still running.",
+     "ui.work_items_snapshot_limited": "The snapshot reached its read limit.",
+@@ -32,7 +32,7 @@
+     "ui.work_items_result_inspect": "Inspect resulting version (read-only)",
+     "ui.work_items_result_heading": "Resulting version (read-only)",
+     "ui.work_items_result_close": "Close resulting version",
+-    "ui.work_items_result_scope": "This shows the version after the change. Your open design stays unchanged while you look.",
++    "ui.work_items_result_scope": "Show a model from the version after the change. Your open design stays unchanged while you look.",
+     "ui.work_items_result_operation": "Recorded operation",
+     "ui.work_items_result_undo": "Undo",
+     "ui.work_items_result_partial": "Partial restore of one file",
+@@ -62,7 +62,7 @@
+     "ui.work_items_result_reading": "Reading the recorded result…",
+     "ui.work_items_result_building": "Preparing the selected result model…",
+     "ui.work_items_result_ready": "Fixed isometric view ready. This is not an interactive CAD view.",
+-    "ui.work_items_result_empty": "No model files were identified in this result.",
++    "ui.work_items_result_empty": "This version has no model file that can be shown here.",
+     "ui.work_items_result_stale": "This result inspection expired. Refresh and inspect the new recorded change from delivery history.",
+     "ui.work_items_result_busy": "Another Tickets operation is still running.",
+     "ui.work_items_result_limited": "The result view reached its read limit. No result is shown.",
+@@ -79,7 +79,7 @@
+     "ui.work_items_snapshot_open": "查看交付模型（只读）",
+     "ui.work_items_snapshot_heading": "交付的模型（只读）",
+     "ui.work_items_snapshot_close": "关闭交付的模型",
+-    "ui.work_items_snapshot_scope": "这是交付时的模型。在这里旋转模型不会更改当前打开的设计。",
++    "ui.work_items_snapshot_scope": "查看此交付版本中的模型。在这里旋转模型不会更改当前打开的设计。",
+     "ui.work_items_snapshot_commit": "交付提交",
+     "ui.work_items_snapshot_model": "交付时的模型",
+     "ui.work_items_snapshot_choose": "选择模型",
+@@ -88,7 +88,7 @@
+     "ui.work_items_snapshot_reading": "正在读取指定的交付快照……",
+     "ui.work_items_snapshot_building": "正在准备选定的历史模型……",
+     "ui.work_items_snapshot_ready": "可以查看交付的模型了。",
+-    "ui.work_items_snapshot_empty": "此交付中未识别到模型文件。",
++    "ui.work_items_snapshot_empty": "此交付版本没有可在此显示的模型文件。",
+     "ui.work_items_snapshot_stale": "此快照选择已失效。请返回交付历史并重新选择已验证的回执。",
+     "ui.work_items_snapshot_busy": "另一项工作项操作仍在运行。",
+     "ui.work_items_snapshot_limited": "快照读取已达到限制。",
+@@ -108,7 +108,7 @@
+     "ui.work_items_result_inspect": "查看结果版本（只读）",
+     "ui.work_items_result_heading": "结果版本（只读）",
+     "ui.work_items_result_close": "关闭结果版本",
+-    "ui.work_items_result_scope": "这里显示更改后的版本。查看时不会改变当前打开的设计。",
++    "ui.work_items_result_scope": "查看更改后版本中的模型。查看时不会改变当前打开的设计。",
+     "ui.work_items_result_operation": "已记录的操作",
+     "ui.work_items_result_undo": "撤销",
+     "ui.work_items_result_partial": "恢复单个文件（部分恢复）",
+@@ -138,7 +138,7 @@
+     "ui.work_items_result_reading": "正在读取已记录的结果……",
+     "ui.work_items_result_building": "正在准备选定的结果模型……",
+     "ui.work_items_result_ready": "固定等轴测视图已就绪。这不是可交互的 CAD 视图。",
+-    "ui.work_items_result_empty": "此结果中未识别到模型文件。",
++    "ui.work_items_result_empty": "此版本没有可在此显示的模型文件。",
+     "ui.work_items_result_stale": "此结果检查已失效。请刷新后从交付历史重新检查新记录的结果版本。",
+     "ui.work_items_result_busy": "另一项工作项操作仍在运行。",
+     "ui.work_items_result_limited": "结果视图已达到读取限制，不会显示结果。",
+diff --git a/desktop/crates/project/src/work_items/panel_goal.rs b/desktop/crates/project/src/work_items/panel_goal.rs
+index f2d2aeb4..64d845b0 100644
+--- a/desktop/crates/project/src/work_items/panel_goal.rs
++++ b/desktop/crates/project/src/work_items/panel_goal.rs
+@@ -322,18 +322,17 @@ fn closed_delivery_evidence(git: &Git, item: &str, receipt: &super::deliver::Rec
+     let source = receipt.event.extra.get("source")?.as_str()?;
+     let tree = receipt.event.extra.get("candidate")?.as_str()?;
+     let target = receipt.event.extra.get("target_ref")?.as_str()?;
++    // A receipt that did not name the closure commit cannot prove which closure it used: the
++    // current branch tip may have moved. Say the evidence is unavailable instead of guessing.
+     let pinned = receipt.event.extra.get("closure_commit");
+-    let tip = match pinned {
+-        Some(pin) => pin.as_str()?.to_owned(),
+-        None => git.ref_target(&WorkItems::task_ref_for(item)).ok()??,
+-    };
++    let tip = pinned?.as_str()?.to_owned();
+     let tip = check::exact_commit(git, &tip).ok()?;
+     let recorded_parents = check::raw_commit_parents(git, &receipt.commit).ok()?;
+     // Older receipts did not name the closure commit. Accept a unique historic
+     // closure only when the same source, target, parents and candidate tree match.
+     let mut matches = read_closure_evidence_at(git, item, &tip).ok()?.into_iter().filter(|closure| {
+         closure.status == ClosureEvidenceStatus::Verified && closure.candidate_tree == tree
+-            && (pinned.is_none() || closure.commit == tip)
++            && closure.commit == tip
+             && super::deliver::read_review_record(git, &closure.review).is_ok_and(|review| {
+                 review.source == source && review.target_ref == target && review.parents == recorded_parents
+             })
+@@ -391,7 +390,7 @@ fn recorded_delivery_verdict(
+             Some(DeliveryEvidenceVerdict::Accepted),
+         ("pending", None, None, kinds::RequirementState::Pending) =>
+             Some(DeliveryEvidenceVerdict::Unchecked),
+-        ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked), kinds::RequirementState::Confirmed) => {
++        ("waived", Some(decision), None | Some(CheckResult::Miss | CheckResult::NotChecked | CheckResult::Manual), kinds::RequirementState::Confirmed) => {
+             format::safe_id(decision).ok()?;
+             let (actor, reason) = waiver_version.and_then(|version| recorded_delivery_waiver(git, version, tree, &row.id, decision))
+                 .map_or((None, None), |choice| (Some(choice.by), Some(choice.reason)));
+diff --git a/desktop/crates/project/tests/work_items_closure.rs b/desktop/crates/project/tests/work_items_closure.rs
+index 988280a5..e35be5de 100644
+--- a/desktop/crates/project/tests/work_items_closure.rs
++++ b/desktop/crates/project/tests/work_items_closure.rs
+@@ -672,8 +672,8 @@ fn panel_delivery_result_an_agent_closes_and_delivers_when_everything_passes() {
+         "panel_delivery_result: deliver the checks from the matching verified goal closure");
+     assert!(evidence["rows"].as_array().unwrap().iter().all(|row| row["kind"] == "measured"), "{evidence}");
+     history.event.extra.remove("closure_commit");
+-    let legacy = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
+-    assert_eq!(legacy, evidence, "older receipts still match the exact verified closure");
++    assert!(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history).is_none(),
++        "an unpinned legacy receipt says its evidence is unavailable");
+     assert_eq!(receipt.extra["candidate"], json!(candidate.tree));
+     assert_eq!(receipt.extra["target_ref"], "refs/heads/main");
+     assert_eq!(receipt.extra["source"], json!(goal_tip));
+@@ -965,6 +965,52 @@ fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiv
+     assert_eq!(evidence["rows"][0]["actor"], "alice");
+ }
+ 
++#[test]
++fn panel_delivery_result_does_not_guess_an_unpinned_legacy_closure() {
++    let project = Project::new("unpinned-closure");
++    let (_, candidate) = build_passing(&project, "refs/heads/main", false);
++    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
++    let mut event = project.receipt(&delivery);
++    assert!(event.extra.remove("closure_commit").is_some(), "the delivery pinned its closure");
++    let parents = project.git.parents(&delivery.commit).unwrap();
++    let tree = project.git.tree_from(Some(&candidate.tree),
++        &[(delivery.receipt.clone(), Some(format::event_bytes(&event).unwrap()))]).unwrap();
++    let legacy = project.git.commit_object(&tree, &parents, "Test legacy receipt\n").unwrap();
++    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
++        &project.git, GOAL, "refs/heads/main", &legacy).unwrap().unwrap();
++    assert!(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history).is_none(),
++        "an unpinned legacy receipt says its evidence is unavailable instead of guessing a closure");
++}
++
++#[test]
++fn panel_delivery_result_reads_a_manual_waiver_from_its_decision() {
++    let project = Project::new("manual-waiver");
++    let manual = "surface-finish";
++    let tip = project.task(manual, &project.base, &confirmed(manual, kinds::Constraint::Manual), human());
++    project.task(GOAL, &tip, &goal(&[manual], Some("refs/heads/main")), human());
++    let candidate = project.freeze(GOAL, "refs/heads/main");
++    let opened = project.store.open_decision(&agent_actor(), "Return the finish", "",
++        &[GOAL.to_string(), manual.to_string()],
++        vec![kinds::Alternative { id: "a1".into(), title: "Return it".into(),
++            candidate: Some(candidate.commit.clone()), review: Some(candidate.review.clone()),
++            note: "inspected by hand".into() }]).unwrap();
++    let decision = opened.item.id.clone();
++    project.store.choose_decision(&human_actor(), &decision, &opened.commit, "a1",
++        "the finish is acceptable",
++        Some(kinds::Waiver { candidate_tree: candidate.tree.clone(), requirements: vec![manual.to_string()] })).unwrap();
++    close_goal(&project.root, &agent_actor(), GOAL, &candidate.review).unwrap();
++    let delivery = deliver_goal(&project.root, &agent_actor(), GOAL, &candidate.review, &project.base).unwrap();
++    let history = intcad_project::work_items::deliver::latest_receipt_for_tip(
++        &project.git, GOAL, "refs/heads/main", &delivery.commit).unwrap().unwrap();
++    let evidence = serde_json::to_value(intcad_project::work_items::panel::delivery_evidence(&project.git, GOAL, &history)).unwrap();
++    let row = evidence["rows"].as_array().unwrap().first()
++        .unwrap_or_else(|| panic!("panel_delivery_result: the manual waiver row is kept: {evidence}"));
++    assert_eq!(row["kind"], "waived", "{evidence}");
++    assert_eq!(row["actor"], "alice", "the waiver names who decided");
++    assert_eq!(row["reason"], "the finish is acceptable", "the waiver names the recorded reason");
++}
++
+ #[test]
+ fn a_changed_candidate_cannot_reuse_a_waiver() {
+     let project = Project::new("changed-waiver");
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index a0daf930..a7f0ca98 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -4419,7 +4419,6 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsCopyEditingContribution", "ui.work_items_copy_editing_contribution"),
+         ("workItemsCopyEditingUnnamed", "ui.work_items_copy_editing_unnamed"),
+         ("workItemsCopyEditingResult", "ui.work_items_copy_editing_result"),
+-        ("workItemsCopyEditingBranch", "ui.work_items_copy_editing_branch"),
+         ("workItemsCopyDetached", "ui.work_items_copy_detached"),
+         ("workItemsCopyReading", "ui.work_items_copy_reading"),
+         ("workItemsContributionUnnamed", "ui.work_items_contribution_unnamed"),
+diff --git a/desktop/crates/ui-egui/tests/locale_ids.rs b/desktop/crates/ui-egui/tests/locale_ids.rs
+index 9af46b78..33890390 100644
+--- a/desktop/crates/ui-egui/tests/locale_ids.rs
++++ b/desktop/crates/ui-egui/tests/locale_ids.rs
+@@ -125,7 +125,7 @@ type Catalog = BTreeMap<String, String>;
+ /// Static labels and evidence fields of the normal views, deferred to the new panel. They are
+ /// not failure, refusal, waiting or next-step messages.
+ const DEFERRED_KEYS: &[&str] = &[
+-    "ui.work_items_copy_editing_branch", "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
++    "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
+     "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
+     "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
+     "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",
+diff --git a/desktop/packages/assistant-web/inventory.json b/desktop/packages/assistant-web/inventory.json
+index 1b91e5c8..2fae2fbc 100644
+--- a/desktop/packages/assistant-web/inventory.json
++++ b/desktop/packages/assistant-web/inventory.json
+@@ -1551,8 +1551,8 @@
+       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
+     },
+     "assistant.js": {
+-      "bytes": 2037111,
+-      "sha256": "4bf7d0ea091e79dc5894cbfe65272c967ab59513dbf07cf22a2ea7e267161208"
++      "bytes": 2037317,
++      "sha256": "4d48dcfad5aa5eee61fb3f29936e01410050e1c5e57ee37110cb946d91c32630"
+     },
+     "index.html": {
+       "bytes": 822,
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 47171dc9..56176e34 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -589,7 +589,7 @@ type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close'
+   | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
+ 
+ type WorkItemsCopyString = `workItemsCopy${'Region' | 'EditingContribution' | 'EditingUnnamed' | 'EditingResult'
+-  | 'EditingBranch' | 'Detached' | 'Reading'}`;
++  | 'Detached' | 'Reading'}`;
+ 
+ type WorkItemsContributionString = `workItemsContribution${'Unnamed' | 'By' | 'InWindow' | 'Reading'}`;
+ 
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+index d43f44b5..ae895887 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsGoalView.tsx
+@@ -167,9 +167,14 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
+ }
+ 
+ function Technical({ words, children }: { words: Words; children: React.ReactNode }) {
+-  return <details className="space-y-1 text-xs">
++  const details = useRef<HTMLDetailsElement>(null);
++  return <details ref={details} className="space-y-1 text-xs">
+     <summary className="cursor-pointer">{words.workItemsTechnicalDetails}</summary>
+     {children}
++    <button type="button" className="mt-1 underline underline-offset-2"
++      onClick={() => post({ type: 'copy', text: details.current?.innerText ?? '' })}>
++      {words.workItemsTechnicalCopy}
++    </button>
+   </details>;
+ }
+ 
+diff --git a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+index 7ba44de6..38b7be1b 100644
+--- a/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
++++ b/desktop/packages/assistant-web/tools/work-items-browser/check-panel.mjs
+@@ -502,3 +502,88 @@ await fixture(async function aDeliveredGoalKeepsNewWorkAvailable(page, push, lan
+   assert.equal(await create.isEnabled(), true,
+     'aDeliveredGoalKeepsNewWorkAvailable: New goal stays usable after the first delivery');
+ });
++
++await fixture(async function noTechnicalTextOutsideDisclosure(page, push, language, strings) {
++  const hostile = ['refs/heads/hostile-branch-7719', 'deadbeefcafe7719', '/private/hostile/path-7719'];
++  const comparison = { id: 'cmp', item: 'bracket', sourceRef: hostile[0], sourceTip: hostile[1],
++    targetRef: 'refs/heads/hostile-target-7719', targetTip: hostile[1], base: hostile[1],
++    conflicts: [], choicesLocked: false, candidate: null, published: false, formalDelivery: false, deliveryBlocked: false };
++  const detail = { id: 'bracket', definition: { kind: 'ticket', title: 'Bracket' }, locations: [],
++    events: [{ type: 'comment', actor: 'hostile-account-7719', text: 'a note' }], error: null };
++  await push({ workItems: { context: '1', items: [{ id: 'bracket', kind: 'ticket', title: 'Bracket', locations: [] }],
++      detail, comparison, error: null },
++    workItemsSelfActor: { human: 'me', agent: null } });
++  const body = async () => page.locator('body').innerText();
++  for (const value of [...hostile, 'hostile-target-7719', 'hostile-account-7719']) {
++    assert.equal((await body()).includes(value), false,
++      `noTechnicalTextOutsideDisclosure: ${value} stays inside the technical details`);
++  }
++  const details = page.getByRole('button', { name: strings.workItemsTechnicalDetails });
++  assert.equal(await details.count() > 0, true, 'noTechnicalTextOutsideDisclosure: technical details are present');
++  for (let index = 0; index < await details.count(); index += 1) await details.nth(index).click();
++  const copy = page.getByRole('button', { name: strings.workItemsTechnicalCopy });
++  assert.equal(await copy.count() > 0, true, 'noTechnicalTextOutsideDisclosure: the open details offer Copy');
++  for (let index = 0; index < await copy.count(); index += 1) await copy.nth(index).click();
++  const copied = await page.evaluate(() => window.messages.filter(message => message.type === 'copy'));
++  assert.equal(copied.some(message => message.text.includes(hostile[0])), true,
++    'noTechnicalTextOutsideDisclosure: Copy carries the technical value');
++});
++
++async function openAcceptance(page, push, strings, review) {
++  const goal = { goal: 'bracket', seen: 'goal-tip', title: 'Finish the bracket', requirements: [], tasks: [],
++    outcome: { kind: 'closed' }, target: { name: 'main', tip: 'target-tip' }, designPath: 'Bracket.sc' };
++  const pin = { reference: 'refs/heads/task/bracket', tip: 'goal-tip' };
++  const workItems = { context: '1', items: [], error: null, detail: { id: 'bracket',
++    definition: { kind: 'goal', title: 'Finish the bracket' }, locations: [pin], editTarget: pin, events: [] } };
++  const inbox = { loaded: true, generation: 9, goals: [goal], requests: [] };
++  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page' });
++  await page.getByRole('button', { name: strings.workItemsAcceptReview, exact: true }).click();
++  const sent = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_goal_accept_review'));
++  await push({ workItems, workItemsInbox: inbox, workItemsGoalPage: 'page',
++    workItemsGoal: { ...sent, operation: 'accept_review', status: 'acceptance_ready', review } });
++  return page.locator('[data-work-items-review]');
++}
++
++await fixture(async function oneVisiblePrimaryAt1024x720(page, push, language, strings) {
++  await page.setViewportSize({ width: 1024, height: 720 });
++  const rows = Array.from({ length: 24 }, (_, index) => ({
++    id: `row-${index}`, title: `Inspect detail ${index}`, verdict: 'uncovered', manual: true,
++  }));
++  const review = { id: 'frozen', item: 'bracket', tip: 'goal-tip', title: 'Finish the bracket',
++    mainDestination: true, destinationTip: 'target-tip', canAccept: true, rows };
++  const shell = await openAcceptance(page, push, strings, review);
++  const primary = shell.locator('button[type=submit]');
++  assert.equal(await primary.count(), 1, 'oneVisiblePrimaryAt1024x720: exactly one primary action');
++  await page.mouse.move(512, 420);
++  await page.mouse.wheel(0, 6000);
++  const box = await primary.boundingBox();
++  assert.equal(!!box && box.y + box.height > 720 * 0.6, true,
++    'oneVisiblePrimaryAt1024x720: the primary stays in view at the bottom');
++  assert.equal(!!box && box.x + box.width > 1024 * 0.45, true,
++    'oneVisiblePrimaryAt1024x720: the primary stays at the bottom-right');
++});
++
++await fixture(async function goalJourneyByWheelTabEnter(page, push, language, strings) {
++  await page.setViewportSize({ width: 1024, height: 720 });
++  const rows = Array.from({ length: 24 }, (_, index) => ({
++    id: `row-${index}`, title: `Inspect detail ${index}`, verdict: 'pass', manual: false,
++  }));
++  const manual = { id: 'finish', title: 'Inspect finish', verdict: 'uncovered', manual: true };
++  const review = { id: 'frozen', item: 'bracket', tip: 'goal-tip', title: 'Finish the bracket',
++    mainDestination: true, destinationTip: 'target-tip', canAccept: true, rows: [...rows, manual] };
++  const shell = await openAcceptance(page, push, strings, review);
++  await page.mouse.move(512, 360);
++  await page.mouse.wheel(0, 4000);
++  await shell.getByRole('checkbox', { name: 'Inspect finish', exact: true }).check();
++  const primary = shell.locator('button[type=submit]');
++  let reached = false;
++  for (let step = 0; step < 40 && !reached; step += 1) {
++    await page.keyboard.press('Tab');
++    reached = await page.evaluate(() => document.activeElement?.getAttribute('type') === 'submit'
++      && document.activeElement?.closest('[data-work-items-review]') !== null);
++  }
++  assert.equal(reached, true, 'goalJourneyByWheelTabEnter: Tab reaches the one primary action');
++  await page.keyboard.press('Enter');
++  const submitted = await page.evaluate(() => window.messages.find(message => message.type === 'ticket_work_items_accept_deliver'));
++  assert.equal(!!submitted, true, 'goalJourneyByWheelTabEnter: Enter submits the reviewed action');
++});

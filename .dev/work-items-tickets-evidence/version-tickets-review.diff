@@ -1,0 +1,1260 @@
+diff --git a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+index b38b8e5..6ee77bb 100644
+--- a/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
++++ b/desktop/apps/solidcraft/src/assistant_web/goal_tests.rs
+@@ -270,7 +270,7 @@ fn tickets_goal_host_retired_history_cannot_replace_a_new_ready_review() {
+ 
+ const DELIVERY_REF: &str = "refs/heads/main";
+ 
+-fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++fn delivered_history() -> (Goal, Value) {
+     use intcad_project::work_items::{deliver::{self, Confirm}, integrate::Integration};
+     let mut fixture = Goal::new();
+     let git = fixture.git.clone();
+@@ -301,26 +301,200 @@ fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
+         assert!(Instant::now() < until, "receipt scan did not complete: {history}");
+         std::thread::yield_now();
+     };
+-    before(&mut fixture);
++    (fixture, history)
++}
++
++fn delivery_preview(fixture: &mut Goal, history: &Value) -> Value {
+     let page = fixture.state()["workItemsGoalPage"].clone();
+-    let preview = json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":context,
+-        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":delivery.commit,"request":"delivery-review",
+-        "commit":delivery.commit,"receiptPath":delivery.receipt,"change":{"operation":"undo"}});
+-    fixture.post(preview);
++    let receipt = &history["receipts"][0];
++    json!({"type":"ticket_work_items_delivery_change_preview", "page":page, "context":history["context"],
++        "generation":history["generation"], "item":"goal","target":DELIVERY_REF,"tip":history["tip"],"request":"delivery-review",
++        "commit":receipt["commit"],"receiptPath":receipt["path"],"change":{"operation":"undo"}})
++}
++
++fn prepare_delivery(before: impl FnOnce(&mut Goal)) -> (Goal, String, Value) {
++    let (mut fixture, history) = delivered_history();
++    before(&mut fixture);
++    let preview = delivery_preview(&mut fixture, &history);
++    let tip = preview["tip"].as_str().unwrap().to_owned();
++    fixture.post(preview.clone());
+     assert_eq!(fixture.state()["workItemsDeliveryChange"]["status"], "pending", "native preview was not admitted");
+     fixture.settle();
+     let state = fixture.state();
+     assert_eq!(state["workItemsDeliveryChange"]["status"], "delivery_ready", "{state}");
+     let view = &state["workItemsDeliveryChange"]["review"];
+-    assert_eq!(view["commit"], delivery.commit);
+-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit);
+-    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":page, "context":context,
+-        "item":"goal","tip":delivery.commit,"request":"delivery-confirm","review":view["id"],"exclusive":true});
+-    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    assert_eq!(view["commit"], tip);
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip);
++    let confirm = delivery_confirm(&preview, view);
+     fixture.post(confirm.clone());
+     fixture.ready();
+-    assert_eq!(git.resolve(DELIVERY_REF).unwrap(), delivery.commit, "worker must not publish");
+-    (fixture, delivery.commit, confirm)
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), tip, "worker must not publish");
++    (fixture, tip, confirm)
++}
++
++fn delivery_confirm(preview: &Value, view: &Value) -> Value {
++    let mut confirm = json!({"type":"ticket_work_items_delivery_change_confirm", "page":preview["page"], "context":preview["context"],
++        "item":"goal","tip":preview["tip"],"request":"delivery-confirm","review":view["id"],"exclusive":true});
++    if view["parents"].as_array().unwrap().len() == 2 { confirm["mainline"] = 1.into(); }
++    confirm
++}
++
++#[test]
++fn tickets_delivery_host_rejects_undocumented_goal_delivery_aliases() {
++    let (mut fixture, history) = delivered_history();
++    let preview = delivery_preview(&mut fixture, &history);
++    let mut alias = preview.clone();
++    alias["type"] = "ticket_work_items_goal_delivery_preview".into();
++    fixture.post(alias);
++    let result = fixture.state();
++    assert_eq!(result["workItemsGoalBusy"], false, "alias started a worker");
++    assert!(result["workItemsDeliveryChange"].is_null(), "alias changed the review");
++    fixture.post(preview.clone()); // Same ID: the alias must not have consumed it.
++    fixture.settle();
++    let ready = fixture.state()["workItemsDeliveryChange"].clone();
++    assert_eq!(ready["status"], "delivery_ready");
++    let mut close = preview.clone();
++    close["type"] = "ticket_work_items_goal_delivery_close".into();
++    fixture.post(close);
++    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "close alias dismissed the review");
++    let confirm = delivery_confirm(&preview, &ready["review"]);
++    let mut alias = confirm.clone();
++    alias["type"] = "ticket_work_items_goal_delivery_confirm".into();
++    fixture.post(alias);
++    assert_eq!(fixture.state()["workItemsGoalBusy"], false, "confirm alias started a worker");
++    assert_eq!(fixture.state()["workItemsDeliveryChange"], ready, "confirm alias consumed the review");
++    fixture.frame(vec![], false, |_| {});
++    assert_eq!(fixture.git.resolve(DELIVERY_REF).unwrap(), preview["tip"]);
++    fixture.post(confirm); // Same ID and review remain usable on the documented route.
++    fixture.ready();
++    fixture.frame(vec![], false, |_| {});
++    assert_eq!(fixture.state()["workItemsDeliveryChange"]["result"]["status"], "recorded");
++}
++
++#[test]
++fn tickets_snapshot_host_keeps_open_design_save_and_assistant_target_live() {
++    use ui::agent_chat::skill::{Binding, Skill, SkillSupport};
++    // Optional isolated run; the default host test needs neither a window nor
++    // a renderer. Do not install a process-wide GPU during ordinary tests.
++    let require_gpu = std::env::var_os("INTCAD_TEST_SNAPSHOT_GPU").is_some();
++    if require_gpu {
++        let renderer = solidcraft_gpu::capture::shared().expect("headless GPU capture requested");
++        eprintln!("headless snapshot capture renderer: {}", renderer.renderer());
++        solidcraft_engine::capture::install(std::sync::Arc::new(move |scene, camera, width, height| {
++            renderer.rgba(scene, camera, width, height)
++                .map(|rgba| solidcraft_engine::capture::Picture { rgba, renderer: renderer.renderer() })
++                .map_err(|error| error.to_string())
++        }));
++    }
++    let (mut fixture, history) = delivered_history();
++    let live_path = fixture.root.join("Box.sc");
++    let live_path = live_path.to_str().unwrap();
++    // Open through the real SolveApp file path, not by swapping a Panel or session.
++    fixture.app.session.path = None;
++    fixture.app.open_path(live_path);
++    fixture.app.session.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
++    let stamp = fixture.app.session.document_stamp();
++    let live_design = solidcraft_engine::io::write_design(&fixture.app.session.design());
++    let open_docs = ui::documents::open_sessions(&fixture.app).len();
++    let head = fixture.git.resolve("HEAD").unwrap();
++    let file_before = std::fs::read(live_path).unwrap();
++    fixture.app.agent_chat.skill_binding = Some(Binding::new(
++        Skill::Anatomy, stamp.document_id.clone(), stamp.revision, "test-model", "test-connection", vec!["sphere".into()], SkillSupport::Supported,
++    ));
++    fixture.app.agent_chat.input = "Keep this live draft".into();
++    fixture.app.account = ui::account::State::default();
++    fixture.frame(vec![], false, |_| {});
++    let state = fixture.state();
++    assert_eq!(state["workItemsCanComment"], false);
++    let page = &state["workItemsGoalPage"];
++    let context = &state["workItemsContext"];
++    let receipt = &history["receipts"][0];
++    let open = json!({"type":"ticket_work_items_snapshot_open","page":page,"context":context,"item":"goal",
++        "generation":history["generation"],"commit":receipt["commit"],"receiptPath":receipt["path"],"request":"inventory"});
++    let mut wrong = open.clone();
++    wrong["request"] = "not-a-receipt".into();
++    wrong["receiptPath"] = "Box.sc".into();
++    fixture.post(wrong);
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "refused");
++    assert_eq!(fixture.state()["workItemsSnapshotBusy"], false);
++    fixture.post(open.clone());
++    let pending = fixture.state()["workItemsSnapshot"].clone();
++    assert_eq!(pending["status"], "pending");
++    let mut overlap = open.clone();
++    overlap["request"] = "overlap".into();
++    fixture.post(overlap);
++    assert_eq!(fixture.state()["workItemsSnapshot"], pending, "a second request displaced the running inventory");
++    settle_snapshot(&mut fixture);
++    let view = fixture.state()["workItemsSnapshot"]["view"].clone();
++    assert_eq!(view["definition"]["title"], "Bounded volume");
++    assert!(view["activity"].as_array().unwrap().iter().any(|entry| entry["event"]["type"] == "delivery"));
++    let pin = &view["request"];
++    assert_eq!(pin, &pending["pin"]);
++    assert_eq!(pin["commit"], receipt["commit"]);
++    assert_eq!(view["models"][0]["path"], "Box.sc");
++    let mut model = json!({"type":"ticket_work_items_snapshot_model","page":page,"context":context,
++        "snapshot":pin["id"],"path":"Box.sc","request":"model"});
++    let mut wrong_model = model.clone();
++    wrong_model["snapshot"] = "other-native-id".into();
++    fixture.post(wrong_model);
++    assert!(fixture.state()["workItemsSnapshot"]["model"].is_null());
++    fixture.post(model.clone());
++    let pending_model = fixture.state()["workItemsSnapshot"]["model"].clone();
++    assert_eq!(pending_model["status"], "pending");
++    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":"obsolete","snapshot":"inventory"}));
++    assert_eq!(fixture.state()["workItemsSnapshot"]["model"], pending_model, "obsolete context closed the live request");
++    settle_snapshot(&mut fixture);
++    let result = fixture.state()["workItemsSnapshot"]["model"].clone();
++    assert_eq!(result["pin"], pending_model["pin"]);
++    assert_eq!(result["pin"]["snapshot"], *pin);
++    assert_eq!(result["pin"]["model"], view["models"][0]);
++    if result["status"] == "ready" {
++        assert!(result["png"].as_str().unwrap().starts_with("iVBORw0KGgo"));
++        eprintln!("native owner captured a historical PNG");
++    } else {
++        assert!(!require_gpu, "GPU capture was requested: {result}");
++        assert_eq!(result["status"], "render_failed", "headless renderer failure must not be reported as unsupported: {result}");
++        eprintln!("headless native render unavailable: {}", result["error"]);
++    }
++    model["request"] = "late-model".into();
++    fixture.post(model.clone());
++    fixture.post(json!({"type":"ticket_work_items_snapshot_close","page":page,"context":context,"snapshot":"inventory"}));
++    assert_eq!(fixture.state()["workItemsSnapshotBusy"], true, "close cannot release a still-owned worker");
++    settle_snapshot(&mut fixture);
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "late model reopened a closed view");
++    fixture.post(open.clone());
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "a retired open must not restart");
++    let mut next = open.clone();
++    next["request"] = "inventory-again".into();
++    fixture.post(next.clone());
++    assert_eq!(fixture.state()["workItemsSnapshot"]["status"], "pending");
++    fixture.post(json!({"type":"ready"}));
++    settle_snapshot(&mut fixture);
++    fixture.post(next);
++    assert!(fixture.state()["workItemsSnapshot"].is_null(), "reload retired the pending request and page");
++    assert_eq!(ui::documents::open_sessions(&fixture.app).len(), open_docs);
++    let after = fixture.app.session.document_stamp();
++    assert_eq!((after.document_id, after.revision), (stamp.document_id.clone(), stamp.revision));
++    assert_eq!(fixture.app.session.path.as_deref(), Some(live_path));
++    assert!(fixture.app.session.is_dirty());
++    assert_eq!(fixture.app.agent_chat.input, "Keep this live draft");
++    let binding = fixture.app.agent_chat.skill_binding.as_ref().unwrap();
++    assert!(!binding.is_stale(&stamp.document_id, stamp.revision));
++    assert_eq!((&*binding.model, &*binding.connection, &binding.selection[..]), ("test-model", "test-connection", &["sphere".to_owned()][..]));
++    assert_eq!(fixture.git.resolve("HEAD").unwrap(), head);
++    assert_eq!(std::fs::read(live_path).unwrap(), file_before);
++    fixture.app.run("file.save", json!({})).unwrap();
++    let saved = solidcraft_engine::io::read_design(&std::fs::read(live_path).unwrap()).unwrap();
++    assert_eq!(solidcraft_engine::io::write_design(&saved), live_design);
++}
++
++fn settle_snapshot(fixture: &mut Goal) {
++    let deadline = Instant::now() + Duration::from_secs(15);
++    while fixture.state()["workItemsSnapshotBusy"] == true {
++        fixture.frame(vec![], false, |_| {});
++        assert!(Instant::now() < deadline, "snapshot worker did not settle");
++        std::thread::yield_now();
++    }
+ }
+ 
+ #[test]
+diff --git a/desktop/crates/ui-egui/src/tickets.rs b/desktop/crates/ui-egui/src/tickets.rs
+index 20ff57d..7f497e2 100644
+--- a/desktop/crates/ui-egui/src/tickets.rs
++++ b/desktop/crates/ui-egui/src/tickets.rs
+@@ -27,6 +27,8 @@ use crate::i18n::{format as trf, tr};
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ mod goal;
++#[cfg(not(target_arch = "wasm32"))]
++mod snapshot;
+ 
+ #[cfg(not(target_arch = "wasm32"))]
+ struct WorkItemsPicture {
+@@ -70,6 +72,8 @@ pub struct State {
+     #[cfg(not(target_arch = "wasm32"))]
+     work_items_goal: goal::State,
+     #[cfg(not(target_arch = "wasm32"))]
++    work_items_snapshot: snapshot::State,
++    #[cfg(not(target_arch = "wasm32"))]
+     third_editor: Option<intcad_project::work_items::panel::ThirdEditorProcess>,
+     #[cfg(not(target_arch = "wasm32"))]
+     third_retained: Option<String>,
+@@ -1265,6 +1269,9 @@ const VIEW_PICTURE: (u32, u32) = (1280, 800);
+ pub fn page_state(app: &mut SolveApp) -> String {
+     let _language = crate::i18n::scope(&app.preferences.language);
+     observe_work_items(app);
++    if app.tickets.work_items_snapshot.open() {
++        goal::observe(app);
++    }
+     let third_editor = app.tickets.third_editor.as_mut()
+         .filter(|editor| app.tickets.work_items.comparison_matches(editor.context(), Some(editor.comparison())))
+         .map(|editor| editor.status().unwrap_or(intcad_project::work_items::panel::ThirdEditorStatus::Running));
+@@ -1286,6 +1293,8 @@ pub fn page_state(app: &mut SolveApp) -> String {
+             "workItemsGoalUncertain": goal.uncertain(&work_items),
+             "workItemsDeliveryChange": goal.reply(true),
+             "workItemsDeliveryHold": goal.delivery_hold(&work_items),
++            "workItemsSnapshot": app.tickets.work_items_snapshot.reply(),
++            "workItemsSnapshotBusy": app.tickets.work_items_snapshot.busy(),
+             "answered": app.tickets.answered.iter().map(|(n, ask, ok)| serde_json::json!({"n": n, "ask": ask, "ok": ok})).collect::<Vec<_>>(),
+             "workItems": work_items, "tickets": [], "selected": null, "record": [], "error": null,
+         }).to_string();
+@@ -1565,18 +1574,22 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
+     let action: serde_json::Value = serde_json::from_str(message).map_err(|error| format!("not JSON: {error}"))?;
+     let ask = action.get("ask").and_then(serde_json::Value::as_u64);
+     let kind = action.get("type").and_then(serde_json::Value::as_str).ok_or("no type")?;
++    let review = goal::Operation::from_wire(kind);
++    if review.is_none() && (kind.starts_with("ticket_work_items_goal_") || kind.starts_with("ticket_work_items_delivery_change_")) {
++        return Err("unknown Tickets review action".into());
++    }
+     observe_work_items(app);
+-    if let Some(operation) = kind.strip_prefix("ticket_work_items_goal_") {
++    if let Some(operation) = review {
+         let result = goal::receive(app, ctx, operation, &action);
+         ctx.request_repaint();
+         return result;
+     }
+-    if let Some(operation @ ("preview" | "confirm" | "close")) = kind.strip_prefix("ticket_work_items_delivery_change_") {
+-        let result = goal::receive(app, ctx, &format!("delivery_{operation}"), &action);
++    if kind.starts_with("ticket_work_items_snapshot_") {
++        let result = snapshot::receive(app, ctx, action);
+         ctx.request_repaint();
+         return result;
+     }
+-    if app.tickets.work_items_goal.busy()
++    if (app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy())
+         && matches!(kind, "ticket_work_items_history_targets" | "ticket_work_items_history_read"
+             | "ticket_work_items_compare" | "ticket_work_items_delivery_open")
+     {
+@@ -2280,6 +2293,34 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
+         ("workItemsHistoryAbsent", "ui.work_items_history_absent"),
+         ("workItemsHistoryUndone", "ui.work_items_history_undone"),
+         ("workItemsHistoryNotUndone", "ui.work_items_history_not_undone"),
++        ("workItemsSnapshotOpen", "ui.work_items_snapshot_open"),
++        ("workItemsSnapshotHeading", "ui.work_items_snapshot_heading"),
++        ("workItemsSnapshotClose", "ui.work_items_snapshot_close"),
++        ("workItemsSnapshotScope", "ui.work_items_snapshot_scope"),
++        ("workItemsSnapshotCommit", "ui.work_items_snapshot_commit"),
++        ("workItemsSnapshotModel", "ui.work_items_snapshot_model"),
++        ("workItemsSnapshotChoose", "ui.work_items_snapshot_choose"),
++        ("workItemsSnapshotPath", "ui.work_items_snapshot_path"),
++        ("workItemsSnapshotPicture", "ui.work_items_snapshot_picture"),
++        ("workItemsSnapshotReading", "ui.work_items_snapshot_reading"),
++        ("workItemsSnapshotBuilding", "ui.work_items_snapshot_building"),
++        ("workItemsSnapshotReady", "ui.work_items_snapshot_ready"),
++        ("workItemsSnapshotEmpty", "ui.work_items_snapshot_empty"),
++        ("workItemsSnapshotStale", "ui.work_items_snapshot_stale"),
++        ("workItemsSnapshotBusy", "ui.work_items_snapshot_busy"),
++        ("workItemsSnapshotLimited", "ui.work_items_snapshot_limited"),
++        ("workItemsSnapshotIncomplete", "ui.work_items_snapshot_incomplete"),
++        ("workItemsSnapshotUnsupported", "ui.work_items_snapshot_unsupported"),
++        ("workItemsSnapshotRefused", "ui.work_items_snapshot_refused"),
++        ("workItemsSnapshotRenderFailed", "ui.work_items_snapshot_render_failed"),
++        ("workItemsSnapshotDefinition", "ui.work_items_snapshot_definition"),
++        ("workItemsSnapshotActivity", "ui.work_items_snapshot_activity"),
++        ("workItemsSnapshotNoActivity", "ui.work_items_snapshot_no_activity"),
++        ("workItemsSnapshotNotices", "ui.work_items_snapshot_notices"),
++        ("workItemsSnapshotNoticesOverflow", "ui.work_items_snapshot_notices_overflow"),
++        ("workItemsSnapshotJsonBlobSize", "ui.work_items_snapshot_json_blob_size"),
++        ("workItemsSnapshotJsonParserLimit", "ui.work_items_snapshot_json_parser_limit"),
++        ("workItemsSnapshotJsonUnreadable", "ui.work_items_snapshot_json_unreadable"),
+         ("workItemsChangeUndo", "ui.work_items_change_undo"),
+         ("workItemsChangeRestore", "ui.work_items_change_restore"),
+         ("workItemsChangeClose", "ui.work_items_change_close"),
+diff --git a/desktop/crates/ui-egui/src/tickets/goal.rs b/desktop/crates/ui-egui/src/tickets/goal.rs
+index 99db2ee..3c25948 100644
+--- a/desktop/crates/ui-egui/src/tickets/goal.rs
++++ b/desktop/crates/ui-egui/src/tickets/goal.rs
+@@ -9,7 +9,7 @@ use intcad_project::work_items::panel::{
+ use serde::Serialize;
+ use serde_json::Value;
+ 
+-use super::{SolveApp, pass_host, root, tickets};
++use super::{SolveApp, pass_host, root, snapshot, tickets};
+ 
+ // An accepted ID may be replayed after its reply is gone. Never evict a live
+ // generation's IDs; a new page generation revokes their entire IPC scope.
+@@ -82,12 +82,12 @@ struct Request {
+     item: String,
+     tip: String,
+     request: String,
+-    operation: &'static str,
++    operation: Operation,
+ }
+ 
+ impl Request {
+     fn delivery(&self) -> bool {
+-        self.operation.starts_with("delivery_")
++        matches!(self.operation, Operation::DeliveryPreview | Operation::DeliveryConfirm | Operation::DeliveryClose)
+     }
+ }
+ 
+@@ -136,6 +136,7 @@ fn dismiss(state: &mut super::State) {
+ 
+ pub(super) fn invalidate(state: &mut super::State) {
+     dismiss(state);
++    snapshot::invalidate(state);
+     state.work_items_goal.epoch = state.work_items_goal.epoch.checked_add(1).expect("Tickets page generations exhausted");
+     state.work_items_goal.accepted.clear();
+ }
+@@ -166,17 +167,17 @@ pub(super) fn after_refresh(state: &mut super::State) {
+     }
+ }
+ 
+-fn visible(app: &SolveApp) -> bool {
++pub(super) fn visible(app: &SolveApp) -> bool {
+     app.tickets.work_items_goal.visible
+         && app.tickets.web_host == Some(true)
+         && crate::right_rail::open(app) == Some(crate::right_rail::Item::Tickets)
+ }
+ 
+-fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
++pub(super) fn closing(app: &SolveApp, ctx: &egui::Context) -> bool {
+     app.quit_requested || app.docs.quitting.is_some() || ctx.input(|input| input.viewport().close_requested())
+ }
+ 
+-fn observe(app: &mut SolveApp) {
++pub(super) fn observe(app: &mut SolveApp) {
+     let checkout = root(app);
+     app.tickets.work_items.observe(checkout.as_deref());
+     let actor = if app.account.is_installed() {
+@@ -233,9 +234,10 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, frame_settled: bool)
+     if !shown && app.tickets.work_items_goal.reply.is_some() {
+         invalidate(&mut app.tickets);
+     }
+-    if shown || app.tickets.work_items_goal.busy() {
++    if shown || app.tickets.work_items_goal.busy() || app.tickets.work_items_snapshot.busy() {
+         observe(app);
+     }
++    snapshot::poll(app, ctx, shown, frame_settled);
+     let goal = &mut app.tickets.work_items_goal;
+     if !goal.busy() {
+         return;
+@@ -333,17 +335,29 @@ fn spawn(
+     }
+ }
+ 
+-pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str, action: &Value) -> Result<(), String> {
+-    let operation = match operation {
+-        "review" => "review",
+-        "confirm" => "confirm",
+-        "history" => "history",
+-        "close" => "close",
+-        "delivery_preview" => "delivery_preview",
+-        "delivery_confirm" => "delivery_confirm",
+-        "delivery_close" => "delivery_close",
+-        _ => return Err("unknown Tickets review action".into()),
+-    };
++#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
++#[serde(rename_all = "snake_case")]
++pub(super) enum Operation {
++    Review, Confirm, History, Close, DeliveryPreview, DeliveryConfirm, DeliveryClose,
++}
++
++impl Operation {
++    pub(super) fn from_wire(kind: &str) -> Option<Self> {
++        Some(match kind {
++            "ticket_work_items_goal_review" => Self::Review,
++            "ticket_work_items_goal_confirm" => Self::Confirm,
++            "ticket_work_items_goal_history" => Self::History,
++            "ticket_work_items_goal_close" => Self::Close,
++            "ticket_work_items_delivery_change_preview" => Self::DeliveryPreview,
++            "ticket_work_items_delivery_change_confirm" => Self::DeliveryConfirm,
++            "ticket_work_items_delivery_change_close" => Self::DeliveryClose,
++            _ => return None,
++        })
++    }
++}
++
++pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: Operation, action: &Value) -> Result<(), String> {
++    use Operation::*;
+     observe(app);
+     let field = |key| action.get(key).and_then(Value::as_str).unwrap_or_default();
+     let page = app.tickets.work_items_goal.page();
+@@ -357,7 +371,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     if request.request.is_empty() || request.request.len() > 128 {
+         return Err("invalid Tickets request ID".into());
+     }
+-    if matches!(operation, "close" | "delivery_close") {
++    if matches!(operation, Close | DeliveryClose) {
+         if state.work_items_goal.reply.as_ref().is_some_and(|reply| {
+             reply.request.request == request.request && reply.request.context == request.context
+                 && reply.request.item == request.item && reply.request.tip == request.tip
+@@ -376,6 +390,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     }
+     accepted.insert(request.request.clone());
+     if state.work_items_goal.busy() || state.work_items_history.is_some()
++        || state.work_items_snapshot.busy() || state.work_items_snapshot.open()
+         || state.third_editor.is_some() || state.work_items.has_open_comparison()
+     {
+         if !state.work_items_goal.reply.as_ref().is_some_and(|reply| matches!(reply.outcome, Outcome::Pending)) {
+@@ -388,7 +403,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+     let host = live_host(state);
+     let held = state.work_items_goal.hold(&request.item).is_some();
+     let outcome = match operation {
+-        "delivery_preview" => {
++        DeliveryPreview => {
+             let change: DeliveryChange = serde_json::from_value(action["change"].clone())
+                 .map_err(|_| "invalid delivery change")?;
+             let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok()).is_some_and(|view| {
+@@ -411,7 +426,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 Err(result) => Outcome::DeliveryResult { result },
+             }
+         }
+-        "delivery_confirm" => {
++        DeliveryConfirm => {
+             if !state.work_items_goal.reply(true).is_some_and(|reply| {
+                 reply.request.context == request.context && reply.request.item == request.item && reply.request.tip == request.tip
+                     && matches!(&reply.outcome, Outcome::DeliveryReady { review } if review.id == field("review"))
+@@ -436,7 +451,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 }
+             }
+         }
+-        "review" if !held => {
++        Review if !held => {
+             dismiss(state);
+             match state.work_items.begin_goal_review(&host, &request.context, &request.item, &request.tip) {
+                 Ok(job) => {
+@@ -446,7 +461,7 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 Err(error) => Outcome::Failed { error },
+             }
+         }
+-        "confirm" if !held => {
++        Confirm if !held => {
+             let stale = state.work_items_goal.reply.as_ref().and_then(|reply| match &reply.outcome {
+                 Outcome::Ready { review, stale } if review.id == field("review") && review.context == request.context
+                     && review.item == request.item && review.tip == request.tip && review.tree == field("tree")
+@@ -470,14 +485,14 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, operation: &str,
+                 }
+             }
+         }
+-        "history" if pin_is_selected(state, &request) => {
++        History if pin_is_selected(state, &request) => {
+             let root = state.root.clone().ok_or("the local project is unavailable")?;
+             dismiss(state);
+             let (item, tip) = (request.item.clone(), request.tip.clone());
+             spawn(state, request, ctx, move || Completion::History(read_goal_history(&root, &item, &tip)));
+             return Ok(());
+         }
+-        "history" => Outcome::Stale,
++        History => Outcome::Stale,
+         _ if held => Outcome::Failed { error: "a goal confirmation may have been recorded; do not submit it again".into() },
+         _ => Outcome::Failed { error: "this goal action is not available".into() },
+     };
+diff --git a/desktop/packages/assistant-web/src/host.ts b/desktop/packages/assistant-web/src/host.ts
+index 2a3e86d..9011a80 100644
+--- a/desktop/packages/assistant-web/src/host.ts
++++ b/desktop/packages/assistant-web/src/host.ts
+@@ -517,7 +517,12 @@ export type TicketStringKey =
+   | 'workItemsPreviewUnavailable' | 'workItemsPreviewPending'
+   | 'workItemsThirdOpen' | 'workItemsThirdImport' | 'workItemsThirdCancel' | 'workItemsThirdRunning'
+   | 'workItemsThirdReady' | 'workItemsThirdFailed' | 'workItemsThirdRetained' | 'workItemsThirdChoice'
+-  | WorkItemsGoalString | WorkItemsDeliveryChangeString;
++  | WorkItemsGoalString | WorkItemsDeliveryChangeString | WorkItemsSnapshotString;
++
++type WorkItemsSnapshotString = `workItemsSnapshot${'Open' | 'Heading' | 'Close' | 'Scope' | 'Commit' | 'Model' | 'Choose'
++  | 'Path' | 'Picture' | 'Reading' | 'Building' | 'Ready' | 'Empty' | 'Stale' | 'Busy' | 'Limited' | 'Incomplete'
++  | 'Unsupported' | 'Refused' | 'RenderFailed' | 'Definition' | 'Activity' | 'NoActivity' | 'Notices' | 'NoticesOverflow'
++  | 'JsonBlobSize' | 'JsonParserLimit' | 'JsonUnreadable'}`;
+ 
+ type WorkItemsDeliveryChangeString = `workItemsChange${'Undo' | 'Restore' | 'Close' | 'PreviewRestore' | 'ConfirmUndo'
+   | 'ConfirmRestore' | 'UndoScope' | 'RestoreScope' | 'RestoreWriteScope' | 'Version' | 'ChooseVersion' | 'DeliveryVersion' | 'ParentVersion'
+@@ -598,6 +603,35 @@ type WorkItemsDeliveryChangeAction = WorkItemsGoalRequest & { page: string } & (
+   | { type: 'ticket_work_items_delivery_change_confirm'; review: string; mainline?: 1; exclusive: true }
+   | { type: 'ticket_work_items_delivery_change_close' }
+ );
++export type DeliveredSnapshotPin = { id: string; context: string; generation: string; item: string; commit: string; receiptPath: string };
++export type DeliveredModel = { path: string; mode: string; object: string };
++type DeliveredSnapshotError = { status: 'stale' | 'busy' } |
++  { status: 'limited' | 'incomplete' | 'unsupported' | 'refused'; error: string };
++type DeliveredModelPin = { id: string; snapshot: DeliveredSnapshotPin; model: DeliveredModel };
++type DeliveredModelReply = { request: string } & (
++  | { pin: DeliveredModelPin; status: 'pending' }
++  | { pin: DeliveredModelPin; status: 'ready'; png: string }
++  | { pin: DeliveredModelPin; status: 'render_failed'; error: string }
++  | ({ pin: DeliveredModelPin | null } & DeliveredSnapshotError)
++);
++interface DeliveredSnapshotView {
++  request: DeliveredSnapshotPin;
++  definition: NonNullable<NonNullable<WorkItemsSnapshot['detail']>['definition']>;
++  activity: { path: string; event: { type: string; actor: string; text?: string } }[];
++  models: DeliveredModel[];
++  notices: { path: string; status: 'limited' | 'unclassified'; reason: 'json_blob_size' | 'json_parser_limit' | 'json_unreadable' }[];
++  noticesOverflow: boolean;
++}
++export type DeliveredSnapshotReply = { page: string; request: string; model?: DeliveredModelReply | null } & (
++  | { status: 'pending'; pin: DeliveredSnapshotPin }
++  | { status: 'ready'; view: DeliveredSnapshotView }
++  | DeliveredSnapshotError
++);
++type DeliveredSnapshotAction = { page: string; context: string } & (
++  | ({ type: 'ticket_work_items_snapshot_open'; request: string } & Omit<DeliveredSnapshotPin, 'id' | 'context'>)
++  | { type: 'ticket_work_items_snapshot_model'; request: string; snapshot: string; path: string }
++  | { type: 'ticket_work_items_snapshot_close'; snapshot: string }
++);
+ type WorkItemsHistoryRequest = { context: string; item: string; generation: string };
+ export type WorkItemsHistoryTargets =
+   | { status: 'idle' | 'empty' | 'limited' | 'unavailable' }
+@@ -690,7 +724,7 @@ export type WorkItemsComparisonOpen =
+   | { type: 'ticket_work_items_delivery_open'; context: string; target: string; targetTip: string };
+ 
+ type WorkItemsPanelAction = (
+-  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction
++  | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | DeliveredSnapshotAction
+   | { type: 'ticket_work_items_history_close'; context: string }
+   | { type: 'ticket_work_items_open'; context: string; id: string }
+   | { type: 'ticket_work_items_refresh' | 'ticket_work_items_close'; context: string }
+@@ -724,6 +758,8 @@ export interface TicketsState {
+   workItemsGoalUncertain?: WorkItemsGoalUncertain | null;
+   workItemsDeliveryChange?: WorkItemsDeliveryChangeReply | null;
+   workItemsDeliveryHold?: WorkItemsDeliveryHold | null;
++  workItemsSnapshot?: DeliveredSnapshotReply | null;
++  workItemsSnapshotBusy?: boolean;
+   workItemsThirdEditor?: WorkItemsThirdEditor | null;
+   workItemsThirdBusy?: boolean;
+   workItemsThirdRetained?: string | null;
+diff --git a/desktop/packages/assistant-web/src/tickets/View.tsx b/desktop/packages/assistant-web/src/tickets/View.tsx
+index b131f7e..f6a170e 100644
+--- a/desktop/packages/assistant-web/src/tickets/View.tsx
++++ b/desktop/packages/assistant-web/src/tickets/View.tsx
+@@ -118,6 +118,7 @@ export function Tickets({ state }: { state: TicketsState }) {
+     goalPage={state.workItemsGoalPage} goalBusy={state.workItemsGoalBusy === true}
+     goalReply={state.workItemsGoal} goalUncertain={state.workItemsGoalUncertain}
+     deliveryReply={state.workItemsDeliveryChange} deliveryHold={state.workItemsDeliveryHold}
++    snapshotReply={state.workItemsSnapshot} snapshotBusy={state.workItemsSnapshotBusy === true}
+     thirdEditor={state.workItemsThirdEditor} thirdBusy={state.workItemsThirdBusy} thirdRetained={state.workItemsThirdRetained} />;
+   return <LegacyTickets key={state.workItemsContext} state={state} />;
+ }
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+index 1cbf0e8..cdfc4e9 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsHistoryView.tsx
+@@ -1,9 +1,11 @@
+ import { ChevronLeft, RefreshCw } from 'lucide-react';
+ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+ import { Button } from '@/ds/components/Button';
+-import { ask, ticketAnswer } from '../host';
++import { ask, post, ticketAnswer } from '../host';
+ import type { TicketRequest, TicketsState, WorkItemDefinitionPin, WorkItemsHistoryReceipt, WorkItemsSnapshot } from '../host';
+ import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDeliveryChangeView';
++import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
++import type { SnapshotAttempt } from './WorkItemsSnapshotView';
+ 
+ type Words = TicketsState['strings'];
+ type Picker = { status: 'starting'; request: TicketRequest | null } | { status: 'accepted' | 'unavailable' };
+@@ -11,10 +13,12 @@ type Scan = { status: 'starting'; request: TicketRequest; previous?: string }
+   | { status: 'accepted'; generation: string }
+   | { status: 'unavailable' };
+ 
+-export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold, onClose }: {
++export function WorkItemsHistoryView({ view, item, busy, words, answers, page, reviewBusy, signedIn, nativeReply, nativeHold,
++  snapshotReply, snapshotBusy, onClose }: {
+   view: WorkItemsSnapshot; item: string; busy: boolean; words: Words; answers: TicketsState['answered']; onClose: () => void;
+   page: TicketsState['workItemsGoalPage']; reviewBusy: boolean; signedIn: boolean;
+   nativeReply: TicketsState['workItemsDeliveryChange']; nativeHold: TicketsState['workItemsDeliveryHold'];
++  snapshotReply: TicketsState['workItemsSnapshot']; snapshotBusy: boolean;
+ }) {
+   const { context } = view;
+   const heading = useRef<HTMLHeadingElement>(null);
+@@ -25,11 +29,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+   const [review, setReview] = useState<{
+     operation: 'undo' | 'restore'; receipt: WorkItemsHistoryReceipt; page: string; generation: string;
+   } | null>(null);
++  const [snapshot, setSnapshot] = useState<SnapshotAttempt | null>(null);
+   const [pinExpired, setPinExpired] = useState(false);
+   const markPinExpired = useCallback(() => setPinExpired(true), []);
+   const returnFromReview = useRef(false);
+   const reviewButtons = useRef(new Map<string, HTMLButtonElement>());
+   const triggerKey = useRef('');
++  const snapshotButtons = useRef(new Map<string, HTMLButtonElement>());
++  const snapshotFocus = useRef<string | null>(null);
+   const loadTargets = useCallback(() => {
+     setPicker({ status: 'starting', request: ask({ type: 'ticket_work_items_history_targets', context, item }) });
+     setSelected(null);
+@@ -76,6 +83,23 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     && result.context === context && result.item === item && result.target === pin.reference && result.tip === pin.tip ? result : null;
+   const active = signedIn && page && history?.status === 'receipts' && review?.page === page
+     && review.generation === history.generation ? review : null;
++  const activeSnapshot = page && history?.status === 'receipts' && snapshot?.page === page
++    && snapshot.generation === history.generation && !pinExpired
++    && history.receipts.some(receipt => receipt.commit === snapshot.commit && receipt.path === snapshot.receiptPath) ? snapshot : null;
++  useLayoutEffect(() => {
++    if (snapshot && !activeSnapshot) setSnapshot(null);
++    if (!activeSnapshot && snapshotFocus.current) {
++      const trigger = snapshotButtons.current.get(snapshotFocus.current);
++      const focused = document.activeElement;
++      // Restore the entry, or the history heading while a closed worker still
++      // owns the slot. Never steal focus once the person has moved elsewhere.
++      if (focused === document.body || focused === heading.current) {
++        if (trigger && !trigger.disabled) trigger.focus();
++        else heading.current?.focus();
++      }
++      if (!snapshotBusy) snapshotFocus.current = null;
++    }
++  }, [snapshot, activeSnapshot, snapshotBusy]);
+   useLayoutEffect(() => {
+     if (review && !active) {
+       returnFromReview.current = true;
+@@ -89,13 +113,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     }
+   }, [active, review]);
+   const start = () => {
+-    if (!pin || busy || reviewBusy || pinExpired || scan?.status === 'starting' || history?.status === 'pending' || history?.status === 'stale') return;
++    if (!pin || busy || reviewBusy || snapshotBusy || pinExpired || scan?.status === 'starting'
++      || history?.status === 'pending' || history?.status === 'stale') return;
+     setScan({ status: 'starting', previous: result?.generation,
+       request: ask({ type: 'ticket_work_items_history_read', context, item, target: pin.reference, tip: pin.tip }) });
+   };
+   const pendingTargets = picker.status === 'starting' || targets?.status === 'pending';
+   const pendingScan = scan?.status === 'starting' || history?.status === 'pending';
+-  const locked = busy || reviewBusy || pendingTargets || pendingScan;
++  const locked = busy || reviewBusy || snapshotBusy || pendingTargets || pendingScan;
+   const hold = nativeHold && nativeHold.target === pin?.reference ? nativeHold : null;
+   const pickerMessage = pendingTargets ? words.workItemsHistoryTargetsPending
+     : picker.status === 'unavailable' || !targets || targets.status === 'idle' || targets.status === 'unavailable' ? words.workItemsHistoryTargetsUnavailable
+@@ -108,10 +133,14 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+     : history?.status === 'empty' ? words.workItemsHistoryEmpty : null;
+   return (
+     <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+-      <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
++      {!activeSnapshot && <header className="flex h-12 shrink-0 items-center border-b border-border px-3">
+         <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsHistoryClose}</Button>
+-      </header>
+-      {active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
++      </header>}
++      {activeSnapshot ? <WorkItemsSnapshotView key={activeSnapshot.request} attempt={activeSnapshot}
++        busy={snapshotBusy} words={words} nativeReply={snapshotReply} onClose={() => {
++          post({ type: 'ticket_work_items_snapshot_close', page: activeSnapshot.page, context, snapshot: activeSnapshot.request });
++          setSnapshot(null);
++        }} /> : active && pin ? <WorkItemsDeliveryChangeView context={context} page={active.page} item={item}
+         target={pin.reference} tip={pin.tip} generation={active.generation} receipt={active.receipt} operation={active.operation}
+         busy={reviewBusy} words={words} nativeReply={nativeReply} onPinExpired={markPinExpired} onClose={() => {
+           returnFromReview.current = true;
+@@ -151,8 +180,19 @@ export function WorkItemsHistoryView({ view, item, busy, words, answers, page, r
+         </div>
+         {history?.status === 'receipts' && <ul className="space-y-2">
+           {history.receipts.map(receipt => <Receipt key={`${receipt.commit}/${receipt.path}`} receipt={receipt} words={words}>
+-            {signedIn && page && <div className="flex flex-wrap gap-2">
+-              {(['undo', 'restore'] as const).map(operation => {
++            {page && <div className="flex flex-wrap gap-2">
++              <Button size="sm" variant="ghost" disabled={locked || pinExpired} ref={element => {
++                const key = `${receipt.commit}/${receipt.path}`;
++                if (element instanceof HTMLButtonElement) snapshotButtons.current.set(key, element);
++                else snapshotButtons.current.delete(key);
++              }} onClick={() => {
++                const attempt = { page, context, item, generation: history.generation, commit: receipt.commit,
++                  receiptPath: receipt.path, request: snapshotRequestId() };
++                snapshotFocus.current = `${receipt.commit}/${receipt.path}`;
++                setSnapshot(attempt);
++                post({ type: 'ticket_work_items_snapshot_open', ...attempt });
++              }}>{words.workItemsSnapshotOpen}</Button>
++              {signedIn && (['undo', 'restore'] as const).map(operation => {
+                 const key = `${receipt.commit}/${receipt.path}/${operation}`;
+                 return <Button key={operation} size="sm" variant="ghost"
+                   ref={element => {
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+index a12ed5d..4b19d8e 100644
+--- a/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsView.tsx
+@@ -13,8 +13,8 @@ import { WorkItemDefinitionForm } from './WorkItemDefinitionForm';
+ import type { DefinitionEditor } from './WorkItemDefinitionForm';
+ import { DefinitionNotice } from './WorkItemDefinitionMessages';
+ 
+-export function WorkItemsView({ view, words, canComment, historyBusy, answers, thirdEditor, thirdBusy, thirdRetained,
+-  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold }: {
++export function WorkItemsView({ view, words, canComment, historyBusy: scanBusy, answers, thirdEditor, thirdBusy, thirdRetained,
++  goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotBusy }: {
+   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean;
+   historyBusy: boolean;
+   answers: TicketsState['answered'];
+@@ -22,7 +22,9 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   goalPage: TicketsState['workItemsGoalPage']; goalBusy: boolean;
+   goalReply: TicketsState['workItemsGoal']; goalUncertain: TicketsState['workItemsGoalUncertain'];
+   deliveryReply: TicketsState['workItemsDeliveryChange']; deliveryHold: TicketsState['workItemsDeliveryHold'];
++  snapshotReply: TicketsState['workItemsSnapshot']; snapshotBusy: boolean;
+ }) {
++  const historyBusy = scanBusy || snapshotBusy;
+   const { context, detail, items } = view;
+   const byId = new Map(items.map(row => [row.id, row]));
+   const prefixCounts = new Map<string, number>();
+@@ -153,8 +155,9 @@ export function WorkItemsView({ view, words, canComment, historyBusy, answers, t
+   }, [view.comparison?.id]);
+   if (view.comparison && !editor) return <WorkItemsComparisonView view={view.comparison} context={context} words={words}
+     canChoose={canComment} error={view.comparisonError} thirdEditor={thirdEditor} thirdBusy={thirdBusy} thirdRetained={thirdRetained} />;
+-  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={historyBusy} words={words} answers={answers}
++  if (inHistory) return <WorkItemsHistoryView view={view} item={historyItem} busy={scanBusy} words={words} answers={answers}
+     page={goalPage} reviewBusy={goalBusy} signedIn={canComment} nativeReply={deliveryReply} nativeHold={deliveryHold}
++    snapshotReply={snapshotReply} snapshotBusy={snapshotBusy}
+     onClose={() => {
+       returnFromHistory.current = true;
+       setHistoryItem(null);
+diff --git a/desktop/assets/locales/pending/work-items-snapshot.json b/desktop/assets/locales/pending/work-items-snapshot.json
+new file mode 100644
+index 0000000..ee320b7
+--- /dev/null
++++ b/desktop/assets/locales/pending/work-items-snapshot.json
+@@ -0,0 +1,62 @@
++{
++  "en": {
++    "ui.work_items_snapshot_open": "View delivered model (read-only)",
++    "ui.work_items_snapshot_heading": "Delivered snapshot (read-only)",
++    "ui.work_items_snapshot_close": "Close delivered snapshot",
++    "ui.work_items_snapshot_scope": "Model and Work Item records from the verified delivery commit. The model is shown in a fixed isometric view. Your open design and branch do not change.",
++    "ui.work_items_snapshot_commit": "Delivery commit",
++    "ui.work_items_snapshot_model": "Model at delivery",
++    "ui.work_items_snapshot_choose": "Choose a model",
++    "ui.work_items_snapshot_path": "Model path at delivery",
++    "ui.work_items_snapshot_picture": "Fixed isometric view (read-only)",
++    "ui.work_items_snapshot_reading": "Reading the exact delivery snapshot…",
++    "ui.work_items_snapshot_building": "Preparing the selected historical model…",
++    "ui.work_items_snapshot_ready": "Fixed isometric view ready. This is not an interactive CAD view.",
++    "ui.work_items_snapshot_empty": "No model files were identified in this delivery.",
++    "ui.work_items_snapshot_stale": "This snapshot selection expired. Return to delivery history and select a verified receipt again.",
++    "ui.work_items_snapshot_busy": "Another Tickets operation is still running.",
++    "ui.work_items_snapshot_limited": "The snapshot reached its read limit.",
++    "ui.work_items_snapshot_incomplete": "The local snapshot could not be read completely.",
++    "ui.work_items_snapshot_unsupported": "This model cannot be shown in the read-only viewer.",
++    "ui.work_items_snapshot_refused": "The requested snapshot or model does not match the verified selection.",
++    "ui.work_items_snapshot_render_failed": "The native renderer could not display this model.",
++    "ui.work_items_snapshot_definition": "Work Item definition at delivery",
++    "ui.work_items_snapshot_activity": "Work Item activity at delivery",
++    "ui.work_items_snapshot_no_activity": "No activity was recorded for this Work Item at delivery.",
++    "ui.work_items_snapshot_notices": "Unselectable files",
++    "ui.work_items_snapshot_notices_overflow": "Additional notices were omitted; the model list is complete.",
++    "ui.work_items_snapshot_json_blob_size": "This JSON file exceeds the local read limit.",
++    "ui.work_items_snapshot_json_parser_limit": "This JSON file exceeds the model parser limit.",
++    "ui.work_items_snapshot_json_unreadable": "This JSON file could not be identified as a model."
++  },
++  "zh": {
++    "ui.work_items_snapshot_open": "查看交付模型（只读）",
++    "ui.work_items_snapshot_heading": "交付快照（只读）",
++    "ui.work_items_snapshot_close": "关闭交付快照",
++    "ui.work_items_snapshot_scope": "模型和工作项记录来自已验证的交付提交。模型以固定等轴测视图显示，当前打开的设计和分支不会改变。",
++    "ui.work_items_snapshot_commit": "交付提交",
++    "ui.work_items_snapshot_model": "交付时的模型",
++    "ui.work_items_snapshot_choose": "选择模型",
++    "ui.work_items_snapshot_path": "交付时的模型路径",
++    "ui.work_items_snapshot_picture": "固定等轴测视图（只读）",
++    "ui.work_items_snapshot_reading": "正在读取指定的交付快照……",
++    "ui.work_items_snapshot_building": "正在准备选定的历史模型……",
++    "ui.work_items_snapshot_ready": "固定等轴测视图已就绪。这不是可交互的 CAD 视图。",
++    "ui.work_items_snapshot_empty": "此交付中未识别到模型文件。",
++    "ui.work_items_snapshot_stale": "此快照选择已失效。请返回交付历史并重新选择已验证的回执。",
++    "ui.work_items_snapshot_busy": "另一项工作项操作仍在运行。",
++    "ui.work_items_snapshot_limited": "快照读取已达到限制。",
++    "ui.work_items_snapshot_incomplete": "无法完整读取本地快照。",
++    "ui.work_items_snapshot_unsupported": "此模型无法在只读查看器中显示。",
++    "ui.work_items_snapshot_refused": "请求的快照或模型与已验证的选择不匹配。",
++    "ui.work_items_snapshot_render_failed": "本机渲染器无法显示此模型。",
++    "ui.work_items_snapshot_definition": "交付时的工作项定义",
++    "ui.work_items_snapshot_activity": "交付时的工作项活动",
++    "ui.work_items_snapshot_no_activity": "交付时没有此工作项的活动记录。",
++    "ui.work_items_snapshot_notices": "不可选择的文件",
++    "ui.work_items_snapshot_notices_overflow": "已省略其他提示；模型列表完整。",
++    "ui.work_items_snapshot_json_blob_size": "此 JSON 文件超出本地读取限制。",
++    "ui.work_items_snapshot_json_parser_limit": "此 JSON 文件超出模型解析限制。",
++    "ui.work_items_snapshot_json_unreadable": "无法确认此 JSON 文件是否为模型。"
++  }
++}
+diff --git a/desktop/crates/ui-egui/src/tickets/snapshot.rs b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+new file mode 100644
+index 0000000..0d27831
+--- /dev/null
++++ b/desktop/crates/ui-egui/src/tickets/snapshot.rs
+@@ -0,0 +1,275 @@
++//! Read-only Tickets snapshot workers. Only the native owner can render a
++//! completed scene, and only while its original page and selection are live.
++use std::{collections::BTreeSet, sync::mpsc, thread, time::Duration};
++
++use intcad_project::work_items::panel::{
++    DeliverySnapshotCompletion, DeliverySnapshotError, DeliverySnapshotModelCompletion,
++    DeliverySnapshotModelRequest, DeliverySnapshotRequest, DeliverySnapshotView,
++};
++use serde::{Deserialize, Serialize};
++use serde_json::Value;
++
++use super::{SolveApp, goal};
++
++const MAX_REQUESTS: usize = 512;
++
++#[derive(Default)]
++pub(super) struct State {
++    worker: Option<Worker>,
++    accepted: BTreeSet<String>,
++    reply: Option<Reply>,
++}
++
++impl State {
++    pub(super) fn busy(&self) -> bool { self.worker.is_some() }
++    pub(super) fn open(&self) -> bool { self.reply.is_some() }
++    pub(super) fn reply(&self) -> Option<&Reply> { self.reply.as_ref() }
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct Receipt {
++    item: String,
++    generation: String,
++    commit: String,
++    receipt_path: String,
++}
++
++#[derive(Deserialize)]
++struct Action {
++    page: String,
++    context: String,
++    #[serde(flatten)]
++    operation: Operation,
++}
++
++#[derive(Deserialize)]
++#[serde(tag = "type")]
++enum Operation {
++    #[serde(rename = "ticket_work_items_snapshot_open")]
++    Open { request: String, #[serde(flatten)] receipt: Receipt },
++    #[serde(rename = "ticket_work_items_snapshot_model")]
++    Model { request: String, snapshot: String, path: String },
++    #[serde(rename = "ticket_work_items_snapshot_close")]
++    Close { snapshot: String },
++}
++
++#[derive(Serialize)]
++pub(super) struct Reply {
++    page: String,
++    request: String,
++    #[serde(flatten)]
++    inventory: Inventory,
++    model: Option<ModelReply>,
++}
++
++#[derive(Serialize)]
++#[serde(untagged)]
++enum Inventory {
++    Read(InventoryRead),
++    Failed(DeliverySnapshotError),
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum InventoryRead {
++    Pending { pin: DeliverySnapshotRequest },
++    Ready { view: Box<DeliverySnapshotView> },
++}
++
++#[derive(Serialize)]
++struct ModelReply {
++    request: String,
++    pin: Option<DeliverySnapshotModelRequest>,
++    #[serde(flatten)]
++    outcome: ModelOutcome,
++}
++
++#[derive(Serialize)]
++#[serde(untagged)]
++enum ModelOutcome {
++    Read(ModelRead),
++    Failed(DeliverySnapshotError),
++}
++
++#[derive(Serialize)]
++#[serde(tag = "status", rename_all = "snake_case")]
++enum ModelRead {
++    Pending,
++    Ready { png: String },
++    RenderFailed { error: String },
++}
++
++enum Completion {
++    Inventory(DeliverySnapshotCompletion),
++    Model(DeliverySnapshotModelCompletion),
++}
++
++struct Worker {
++    thread: thread::JoinHandle<()>,
++    result: mpsc::Receiver<Completion>,
++    unavailable: Completion,
++    page: String,
++    request: String,
++}
++
++fn dismiss(state: &mut super::State) {
++    let context = state.work_items.context();
++    state.work_items.close_delivery_snapshot(&context);
++    state.work_items_snapshot.reply = None;
++}
++
++pub(super) fn invalidate(state: &mut super::State) {
++    dismiss(state);
++    state.work_items_snapshot.accepted.clear();
++}
++
++pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context, shown: bool, settled: bool) {
++    let state = &mut app.tickets;
++    if !shown && state.work_items_snapshot.open() {
++        dismiss(state);
++    }
++    let snapshot = &mut state.work_items_snapshot;
++    let Some(worker) = &snapshot.worker else { return };
++    if !worker.thread.is_finished() {
++        ctx.request_repaint_after(Duration::from_millis(50));
++        return;
++    }
++    // Keep even a finished worker in its slot until a visible frame drains
++    // queued close, page reload or selection messages and lays out the rail.
++    if snapshot.open() && !settled {
++        ctx.request_repaint();
++        return;
++    }
++    let worker = snapshot.worker.take().expect("observed delivery snapshot worker");
++    if snapshot.reply.as_ref().is_some_and(|reply| reply.page == worker.page && reply.request == worker.request) {
++        complete(state, worker.result.try_recv().unwrap_or(worker.unavailable));
++    }
++    ctx.request_repaint();
++}
++
++fn complete(state: &mut super::State, result: Completion) {
++    let Some(reply) = &mut state.work_items_snapshot.reply else { return };
++    match result {
++        Completion::Inventory(result) => {
++            reply.inventory = match state.work_items.complete_delivery_snapshot(result) {
++                Ok(view) => Inventory::Read(InventoryRead::Ready { view: Box::new(view) }),
++                Err(error) => Inventory::Failed(error),
++            };
++        }
++        Completion::Model(result) => {
++            let Some(model) = &mut reply.model else { return };
++            model.outcome = match state.work_items.complete_delivery_snapshot_model(result) {
++                Ok(geometry) if Some(&geometry.request) == model.pin.as_ref() => match geometry.picture() {
++                    Ok(picture) => ModelOutcome::Read(ModelRead::Ready { png: picture.png }),
++                    Err(error) => ModelOutcome::Read(ModelRead::RenderFailed { error }),
++                },
++                Ok(_) => ModelOutcome::Failed(DeliverySnapshotError::Stale),
++                Err(error) => ModelOutcome::Failed(error),
++            };
++        }
++    }
++}
++
++fn spawn(state: &mut super::State, ctx: &egui::Context, unavailable: Completion, run: impl FnOnce() -> Completion + Send + 'static) {
++    let (send, result) = mpsc::channel();
++    let ctx = ctx.clone();
++    match thread::Builder::new().name("delivery-snapshot".into()).spawn(move || {
++        let _ = send.send(run());
++        ctx.request_repaint();
++    }) {
++        Ok(thread) => {
++            let snapshot = &mut state.work_items_snapshot;
++            let reply = snapshot.reply.as_ref().expect("delivery snapshot worker has a reply");
++            snapshot.worker = Some(Worker { thread, result, unavailable, page: reply.page.clone(), request: reply.request.clone() });
++        }
++        Err(_) => complete(state, unavailable),
++    }
++}
++
++fn accept(state: &mut State, request: &str) -> Result<bool, String> {
++    if request.is_empty() || request.len() > 128 {
++        return Err("invalid delivery snapshot request ID".into());
++    }
++    if state.accepted.contains(request) {
++        return Ok(false);
++    }
++    if state.accepted.len() == MAX_REQUESTS {
++        return Err("delivery snapshot request limit reached; close and reopen Tickets".into());
++    }
++    Ok(state.accepted.insert(request.into()))
++}
++
++pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, action: Value) -> Result<(), String> {
++    let Action { page, context, operation } = serde_json::from_value(action).map_err(|_| "invalid delivery snapshot action")?;
++    goal::observe(app);
++    let state = &mut app.tickets;
++    if state.work_items_goal.page().as_deref() != Some(&page) || state.work_items.context() != context {
++        return Ok(());
++    }
++    if let Operation::Close { snapshot } = &operation {
++        if state.work_items_snapshot.reply.as_ref().is_some_and(|reply| reply.request == *snapshot) {
++            dismiss(state);
++        }
++        return Ok(());
++    }
++    if !goal::visible(app) || goal::closing(app, ctx) {
++        return Ok(());
++    }
++    let state = &mut app.tickets;
++    let blocked = state.work_items_goal.busy() || state.work_items_goal.reply(true).is_some()
++        || state.work_items_goal.reply(false).is_some() || state.work_items_history.is_some() || state.third_editor.is_some()
++        || state.work_items_picture.is_some() || state.work_items.has_open_comparison();
++    let snapshot = &mut state.work_items_snapshot;
++    match operation {
++        Operation::Open { request, receipt } => {
++            // The occupied worker owns this reply even if the browser requests
++            // another receipt. Close revokes it without releasing the worker.
++            if (snapshot.busy() && snapshot.open()) || !accept(snapshot, &request)? {
++                return Ok(());
++            }
++            let result = if blocked || snapshot.busy() {
++                Err(DeliverySnapshotError::Busy)
++            } else {
++                let selected = state.work_items.snapshot().and_then(|view| serde_json::to_value(view).ok())
++                    .is_some_and(|view| view["detail"]["id"].as_str() == Some(&receipt.item));
++                if !selected {
++                    Err(DeliverySnapshotError::Stale)
++                } else {
++                    state.work_items.begin_delivery_snapshot(&context, &receipt.generation, &receipt.commit, &receipt.receipt_path)
++                }
++            };
++            match result {
++                Ok(job) => {
++                    let pin = job.request().clone();
++                    let unavailable = Completion::Inventory(pin.clone().unavailable());
++                    snapshot.reply = Some(Reply { page, request, inventory: Inventory::Read(InventoryRead::Pending { pin }), model: None });
++                    spawn(state, ctx, unavailable, || Completion::Inventory(job.run()));
++                }
++                Err(error) => {
++                    dismiss(state);
++                    state.work_items_snapshot.reply = Some(Reply { page, request, inventory: Inventory::Failed(error), model: None });
++                }
++            }
++        }
++        Operation::Model { request, snapshot: id, path } => {
++            if snapshot.busy() || !snapshot.reply.as_ref().is_some_and(|reply| {
++                matches!(&reply.inventory, Inventory::Read(InventoryRead::Ready { view }) if view.request.id == id)
++            }) || !accept(snapshot, &request)? {
++                return Ok(());
++            }
++            let reply = snapshot.reply.as_mut().expect("live delivery snapshot");
++            match if blocked { Err(DeliverySnapshotError::Busy) } else { state.work_items.begin_delivery_snapshot_model(&context, &id, &path) } {
++                Ok(job) => {
++                    let pin = job.request().clone();
++                    let unavailable = Completion::Model(pin.clone().unavailable());
++                    reply.model = Some(ModelReply { request, pin: Some(pin), outcome: ModelOutcome::Read(ModelRead::Pending) });
++                    spawn(state, ctx, unavailable, || Completion::Model(job.run()));
++                }
++                Err(error) => reply.model = Some(ModelReply { request, pin: None, outcome: ModelOutcome::Failed(error) }),
++            }
++        }
++        Operation::Close { .. } => unreachable!(),
++    }
++    Ok(())
++}
+diff --git a/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+new file mode 100644
+index 0000000..c5578b2
+--- /dev/null
++++ b/desktop/packages/assistant-web/src/tickets/WorkItemsSnapshotView.tsx
+@@ -0,0 +1,149 @@
++import { ChevronLeft } from 'lucide-react';
++import { useLayoutEffect, useRef, useState } from 'react';
++import { Button } from '@/ds/components/Button';
++import { post } from '../host';
++import type { DeliveredModel, DeliveredSnapshotPin, DeliveredSnapshotReply, TicketsState } from '../host';
++
++export type SnapshotAttempt = Omit<DeliveredSnapshotPin, 'id'> & { page: string; request: string };
++type Words = TicketsState['strings'];
++
++export function snapshotRequestId() {
++  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
++}
++
++const style = 'focus-visible:outline-2 focus-visible:outline-border-focus';
++
++export function WorkItemsSnapshotView({ attempt, nativeReply, words, busy, onClose }: {
++  attempt: SnapshotAttempt; nativeReply: DeliveredSnapshotReply | null | undefined; words: Words; busy: boolean; onClose: () => void;
++}) {
++  const { page, request, context, item, generation, commit, receiptPath } = attempt;
++  const heading = useRef<HTMLHeadingElement>(null);
++  const inventoryId = useRef<string>(null);
++  const modelId = useRef<string>(null);
++  const [selected, setSelected] = useState<{ request: string; model: DeliveredModel } | null>(null);
++  const liveSelection = useRef<string>(null);
++  const reply = nativeReply?.page === page && nativeReply.request === request ? nativeReply : null;
++  const inventoryPin = reply?.status === 'ready' ? reply.view.request : reply?.status === 'pending' ? reply.pin : null;
++  const pinned = (pin: DeliveredSnapshotPin | null | undefined) => !!pin?.id && pin.context === context
++    && pin.item === item && pin.generation === generation && pin.commit === commit && pin.receiptPath === receiptPath;
++  const exactInventory = pinned(inventoryPin) && (!inventoryId.current || inventoryPin?.id === inventoryId.current);
++  const view = exactInventory && reply?.status === 'ready' ? reply.view : null;
++  const response = view && selected && reply?.model?.request === selected.request ? reply.model : null;
++  const modelPin = response?.pin;
++  const exactModel = !!modelPin?.id && pinned(modelPin.snapshot) && modelPin.snapshot.id === view?.request.id
++    && modelPin.model.path === selected?.model.path && modelPin.model.mode === selected.model.mode
++    && modelPin.model.object === selected.model.object && (!modelId.current || modelId.current === modelPin.id);
++  // Admission errors have no native model ID because there was no job.
++  const admissionError = response?.pin === null;
++  const modelReply = exactModel || admissionError ? response : null;
++
++  useLayoutEffect(() => { heading.current?.focus(); }, []);
++  useLayoutEffect(() => {
++    if (exactInventory && inventoryPin) inventoryId.current = inventoryPin.id;
++    if (exactModel && modelPin) modelId.current = modelPin.id;
++    if (modelReply && modelReply.status !== 'pending') liveSelection.current = null;
++  }, [exactInventory, inventoryPin, exactModel, modelPin, modelReply]);
++
++  const modelPending = !!selected && (!modelReply || modelReply.status === 'pending');
++  const choose = (path: string) => {
++    const model = view?.models.find(model => model.path === path);
++    if (!view || !model || busy || modelPending || liveSelection.current) return;
++    const request = snapshotRequestId();
++    modelId.current = null;
++    liveSelection.current = request;
++    setSelected({ request, model });
++    post({ type: 'ticket_work_items_snapshot_model', page, context, request, snapshot: view.request.id, path: model.path });
++  };
++  const inventoryError = reply && reply.status !== 'pending' && reply.status !== 'ready' ? reply : null;
++  const status = view
++    ? modelReply ? message(words, modelReply.status) : modelPending ? words.workItemsSnapshotBuilding
++      : view.models.length ? words.workItemsSnapshotChoose : words.workItemsSnapshotEmpty
++    : inventoryError ? message(words, inventoryError.status) : words.workItemsSnapshotReading;
++  const diagnosis = view && modelReply && 'error' in modelReply ? modelReply.error
++    : inventoryError && 'error' in inventoryError ? inventoryError.error : null;
++  const details = view?.definition;
++  return (
++    <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-labelledby="work-items-snapshot"
++      onKeyDown={event => {
++        if (event.key === 'Escape' && !event.defaultPrevented && !(event.target instanceof HTMLSelectElement)) {
++          event.stopPropagation();
++          onClose();
++        }
++      }}>
++      <h1 id="work-items-snapshot" tabIndex={-1} ref={heading} className={`text-lg font-semibold ${style}`}>{words.workItemsSnapshotHeading}</h1>
++      <Button size="sm" variant="ghost" icon={<ChevronLeft />} onClick={onClose}>{words.workItemsSnapshotClose}</Button>
++      <p className="text-sm text-muted-foreground">{words.workItemsSnapshotScope}</p>
++      <dl className="space-y-2">
++        <Field label={words.workItemsSnapshotCommit} value={commit} />
++        <Field label={words.workItemsHistoryPath} value={receiptPath} />
++      </dl>
++      {view && view.models.length > 0 && <div className="space-y-1">
++        <label htmlFor="work-items-snapshot-model" className="block text-xs font-medium">{words.workItemsSnapshotModel}</label>
++        <select id="work-items-snapshot-model" value={selected?.model.path ?? ''} disabled={busy || modelPending}
++          className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${style}`}
++          onChange={event => choose(event.target.value)}>
++          <option value="" disabled>{words.workItemsSnapshotChoose}</option>
++          {view.models.map(model => <option value={model.path} key={model.path}>{model.path}</option>)}
++        </select>
++      </div>}
++      <div role="status" className="space-y-1 text-sm">
++        <p>{status}</p>
++        {diagnosis && <p className="break-all text-xs text-muted-foreground">{diagnosis}</p>}
++      </div>
++      {view && selected && <>
++        <dl className="space-y-2">
++          <Field label={words.workItemsSnapshotPath} value={selected.model.path} />
++          <Field label={words.workItemsGoalBlob} value={selected.model.object} />
++        </dl>
++        {exactModel && modelReply?.status === 'ready' &&
++          <img className="w-full rounded border border-border" draggable={false}
++            src={`data:image/png;base64,${modelReply.png}`} alt={words.workItemsSnapshotPicture} />}
++      </>}
++      {details && <section aria-labelledby="work-items-snapshot-definition" className="space-y-2 rounded-md border border-border p-3">
++        <h2 id="work-items-snapshot-definition" className="text-sm font-semibold">{words.workItemsSnapshotDefinition}</h2>
++        <p className="break-all font-mono text-xs">{[details.kind, details.key, details.id].filter(Boolean).join(' · ')}</p>
++        <p className="break-words text-sm font-medium">{details.title}</p>
++        {details.description && <p className="whitespace-pre-wrap break-words text-sm">{details.description}</p>}
++        {!!details.links?.length && <ul className="space-y-1 text-xs">{details.links.map((link, index) =>
++          <li className="break-all font-mono" key={index}>{link.rel}: {link.id}</li>)}</ul>}
++      </section>}
++      {view && <section aria-labelledby="work-items-snapshot-activity" className="space-y-2 rounded-md border border-border p-3">
++        <h2 id="work-items-snapshot-activity" className="text-sm font-semibold">{words.workItemsSnapshotActivity}</h2>
++        {view.activity.length > 0 ? <ul className="space-y-2">{view.activity.map(({ path, event }) => <li key={path} className="space-y-1 border-t border-border pt-2 text-xs">
++          <p className="break-all font-mono">{path}</p>
++          <p>{event.type}</p>
++          <dl><Field label={words.workItemsHistoryActor} value={event.actor} /></dl>
++          {event.text && <p className="whitespace-pre-wrap break-words">{event.text}</p>}
++        </li>)}</ul> : <p className="text-sm">{words.workItemsSnapshotNoActivity}</p>}
++      </section>}
++      {view && (view.notices.length > 0 || view.noticesOverflow) &&
++        <section className="space-y-2 rounded-md border border-border p-3" aria-labelledby="work-items-snapshot-notices">
++          <h2 id="work-items-snapshot-notices" className="text-sm font-semibold">{words.workItemsSnapshotNotices}</h2>
++          <ul className="space-y-2 text-xs">{view.notices.map(notice => <li className="break-all" key={notice.path}>
++            <p className="whitespace-pre-wrap font-mono">{notice.path}</p>
++            <p>{notice.reason === 'json_blob_size' ? words.workItemsSnapshotJsonBlobSize
++              : notice.reason === 'json_parser_limit' ? words.workItemsSnapshotJsonParserLimit : words.workItemsSnapshotJsonUnreadable}</p>
++          </li>)}</ul>
++          {view.noticesOverflow && <p className="text-sm">{words.workItemsSnapshotNoticesOverflow}</p>}
++        </section>}
++    </section>
++  );
++}
++
++function Field({ label, value }: { label: string; value: string }) {
++  return <div className="text-xs"><dt className="font-medium">{label}</dt><dd className="whitespace-pre-wrap break-all font-mono text-muted-foreground">{value}</dd></div>;
++}
++
++function message(words: Words, status: 'pending' | 'ready' | 'stale' | 'busy' | 'limited' | 'incomplete' | 'unsupported' | 'refused' | 'render_failed') {
++  switch (status) {
++    case 'pending': return words.workItemsSnapshotBuilding;
++    case 'ready': return words.workItemsSnapshotReady;
++    case 'stale': return words.workItemsSnapshotStale;
++    case 'busy': return words.workItemsSnapshotBusy;
++    case 'limited': return words.workItemsSnapshotLimited;
++    case 'incomplete': return words.workItemsSnapshotIncomplete;
++    case 'unsupported': return words.workItemsSnapshotUnsupported;
++    case 'refused': return words.workItemsSnapshotRefused;
++    case 'render_failed': return words.workItemsSnapshotRenderFailed;
++  }
++}

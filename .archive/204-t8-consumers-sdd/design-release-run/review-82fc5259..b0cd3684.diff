@@ -1,0 +1,256 @@
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index f8d90b20..e23c70de 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -1872,16 +1872,23 @@ class LoadInputsTests(SameRunFixture):
+             self.load_inputs("linux")
+ 
+     def test_release_must_call_the_desktop_build_at_its_own_sha(self):
+-        for path, sha_value, ref in (
+-            (f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}", "f" * 40,
+-             "refs/heads/main"),
+-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", "f" * 40,
+-             "refs/heads/main"),
+-            (f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}", self.head_sha,
+-             "refs/heads/other"),
+-        ):
+-            with self.subTest(path=path, sha=sha_value, ref=ref):
++        for case in ("path", "sha", "ref"):
++            with self.subTest(case=case):
+                 self.setUp()
++                if case == "path":
++                    path = f"{package_inputs.CALLED_WORKFLOW}@{'f' * 40}"
++                    sha_value, ref = "f" * 40, "refs/heads/main"
++                    self.assertNotEqual(
++                        path, f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}")
++                elif case == "sha":
++                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
++                    sha_value, ref = "f" * 40, "refs/heads/main"
++                    self.assertNotEqual(sha_value, self.head_sha)
++                else:
++                    path = f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}"
++                    sha_value, ref = self.head_sha, "refs/heads/other"
++                    self.assertEqual(sha_value, self.head_sha)
++                    self.assertNotEqual(ref, "refs/heads/main")
+                 self.run["referenced_workflows"] = [{
+                     "path": path, "sha": sha_value, "ref": ref,
+                 }]
+diff --git a/.github/scripts/release_workflow_rules.py b/.github/scripts/release_workflow_rules.py
+index d9a530ef..ee7b4372 100644
+--- a/.github/scripts/release_workflow_rules.py
++++ b/.github/scripts/release_workflow_rules.py
+@@ -86,7 +86,6 @@ SECRET_READ_ALLOWED = frozenset({
+     ("workflows/desktop-release.yml", "qualify",
+      "secrets.PLATFORM_EVIDENCE_TOKEN"),
+ })
+-_EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+ _SECRET_PROPERTY = re.compile(
+     r"\s*(?:\.\s*(?P<dot>[A-Za-z_][A-Za-z0-9_]*)"
+     r"|\[\s*(?P<quote>['\"])(?P<bracket>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)\s*\])")
+@@ -471,19 +470,82 @@ def retired_approval_mentions(texts):
+             if RETIRED_APPROVAL.search(text) is not None}
+ 
+ 
+-def _expressions(node):
++def _scan_expressions(text, *, name, line):
++    """Return each complete ${{ ... }} body, refusing malformed fragments.
++
++    String literals (GitHub single quotes with '' escapes, and double quotes
++    for the forms this repository writes) are skipped, so ``}}`` or ``${{``
++    inside a string never closes or nests an expression. An unterminated
++    expression or string, a nested open, or an unmatched ``}}`` is refused.
++    """
++    bodies = []
++    index, length = 0, len(text)
++    while index < length:
++        start = text.find("${{", index)
++        stray = text.find("}}", index)
++        if stray != -1 and (start == -1 or stray < start):
++            raise Refused(f"{name}:{line}: unmatched }} outside a GitHub expression")
++        if start == -1:
++            break
++        index = start + 3
++        body_start = index
++        closed = False
++        while index < length:
++            char = text[index]
++            if char == "'":
++                index += 1
++                while True:
++                    if index >= length:
++                        raise Refused(
++                            f"{name}:{line}: unterminated GitHub expression string")
++                    if text[index] == "'":
++                        if index + 1 < length and text[index + 1] == "'":
++                            index += 2
++                            continue
++                        index += 1
++                        break
++                    index += 1
++                continue
++            if char == '"':
++                index += 1
++                while True:
++                    if index >= length:
++                        raise Refused(
++                            f"{name}:{line}: unterminated GitHub expression string")
++                    if text[index] == "\\":
++                        if index + 1 >= length:
++                            raise Refused(
++                                f"{name}:{line}: unterminated GitHub expression string")
++                        index += 2
++                        continue
++                    if text[index] == '"':
++                        index += 1
++                        break
++                    index += 1
++                continue
++            if text.startswith("${{", index):
++                raise Refused(f"{name}:{line}: nested ${{{{ inside GitHub expression")
++            if char == "}" and index + 1 < length and text[index + 1] == "}":
++                bodies.append(text[body_start:index])
++                index += 2
++                closed = True
++                break
++            index += 1
++        if not closed:
++            raise Refused(f"{name}:{line}: unterminated GitHub expression")
++    return bodies
++
++
++def _expressions(name, node):
+     """Yield each GitHub expression in a node; an if condition may omit ${{ }}."""
+-    texts = [node.text]
+-    if node.path and node.path[-1] == "if":
+-        texts.append(node.raw)
+-    for text in dict.fromkeys(texts):
+-        if not text:
+-            continue
+-        bodies = _EXPRESSION.findall(text)
+-        if bodies:
+-            yield from bodies
+-        elif node.path and node.path[-1] == "if":
+-            yield text
++    text = node.text
++    if not text:
++        return
++    bodies = _scan_expressions(text, name=name, line=node.line)
++    if bodies:
++        yield from bodies
++    elif node.path and node.path[-1] == "if":
++        yield text
+ 
+ 
+ def _secret_context_refs(expression):
+@@ -520,7 +582,8 @@ def _secret_context_refs(expression):
+                    and (expression[index].isalnum() or expression[index] == "_")):
+                 index += 1
+             word = expression[start:index]
+-            previous = expression[start - 1] if start > 0 else ""
++            before = expression[:start].rstrip()
++            previous = before[-1] if before else ""
+             if word.lower() == "secrets" and previous != ".":
+                 match = _SECRET_PROPERTY.match(expression, index)
+                 if match is None:
+@@ -548,7 +611,7 @@ def secret_reads(docs):
+             job = (node.path[1]
+                    if node.path[:1] == ("jobs",) and len(node.path) > 1
+                    else None)
+-            for expression in _expressions(node):
++            for expression in _expressions(name, node):
+                 refs = _secret_context_refs(expression)
+                 if refs:
+                     found.setdefault((name, job), set()).update(refs)
+@@ -568,10 +631,13 @@ def unclassified_secret_reads(docs):
+ 
+ def check_secret_reads(docs):
+     """Refuse any unclassified secrets-context reference in release workflows."""
+-    violations = sorted(unclassified_secret_reads(docs))
++    violations = sorted(
++        unclassified_secret_reads(docs),
++        key=lambda item: (item[0], "" if item[1] is None else item[1], item[2]))
+     if violations:
+         raise Refused("unclassified secrets context reference: " + ", ".join(
+-            f"{name}:{job}:{ref}" for name, job, ref in violations))
++            f"{name}:{job if job is not None else '<workflow>'}:{ref}"
++            for name, job, ref in violations))
+     return secret_reads(docs)
+ 
+ 
+diff --git a/.github/scripts/test_release_control_workflows.py b/.github/scripts/test_release_control_workflows.py
+index 878cf880..f32b2d09 100644
+--- a/.github/scripts/test_release_control_workflows.py
++++ b/.github/scripts/test_release_control_workflows.py
+@@ -293,6 +293,72 @@ class SecretRuleTests(unittest.TestCase):
+                     reads, {(self.BUILD, "other"): self.expected_ref(label)})
+                 self.assert_refused(self.BUILD, text)
+ 
++    def test_expression_strings_may_contain_braces_without_hiding_secrets(self):
++        for expression in (
++                "${{ format('}}', secrets.OTHER) }}",
++                "${{ '}}' && secrets.OTHER }}",
++                "${{ format('${{ }}', secrets.OTHER) }}",
++                "${{ 'it''s }} ok' && secrets.OTHER }}"):
++            with self.subTest(expression=expression):
++                text = workflow(job(
++                    "runs-on: x\nenv:\n  TOKEN: " + expression))
++                reads = rules.secret_reads(rules.load({self.BUILD: text}))
++                self.assertIn((self.BUILD, "other"), reads)
++                self.assertIn("secrets.OTHER", reads[(self.BUILD, "other")])
++                self.assert_refused(self.BUILD, text)
++
++    def test_malformed_expressions_and_strings_are_refused_not_skipped(self):
++        for label, value in {
++            "unclosed expression": "${{ secrets.OTHER",
++            "unclosed single string": "${{ 'unclosed }}",
++            "unclosed double string": '${{ "unclosed }}',
++            "unmatched close": "prefix }} ${{ secrets.OTHER }}",
++            "nested open": "${{ format(${{ secrets.OTHER) }}",
++        }.items():
++            with self.subTest(form=label):
++                text = workflow(job(
++                    "runs-on: x\nenv:\n  TOKEN: " + value))
++                with self.assertRaises(Refused):
++                    rules.secret_reads(rules.load({self.BUILD: text}))
++                with self.assertRaises(Refused):
++                    rules.check_secret_reads(rules.load({self.BUILD: text}))
++
++    def test_whitespace_property_access_is_not_misread_as_secrets_context(self):
++        for expression in (
++                "${{ github . secrets }}",
++                "${{ github . SECRETS }}",
++                "${{ steps.x.outputs . secrets }}",
++                "${{ github.secrets }}",
++                "${{ toJSON(github . secrets) }}"):
++            with self.subTest(expression=expression):
++                text = workflow(job(
++                    "runs-on: x\nenv:\n  TOKEN: " + expression))
++                docs = rules.load({self.BUILD: text})
++                self.assertEqual(rules.secret_reads(docs), {})
++                rules.check_secret_reads(docs)
++        # A real secrets context in the same job is still refused.
++        text = workflow(job(
++            "runs-on: x\nenv:\n"
++            "  SAFE: ${{ github . secrets }}\n"
++            "  TOKEN: ${{ secrets.OTHER }}"))
++        self.assert_refused(self.BUILD, text)
++
++    def test_workflow_and_job_violations_sort_and_report_deterministically(self):
++        text = workflow(
++            job("runs-on: x\nenv:\n  TOKEN: ${{ secrets.JOB }}",
++                name="other"),
++            top="env:\n  TOKEN: ${{ secrets.TOP }}\n")
++        docs = rules.load({self.BUILD: text})
++        messages = []
++        for _ in range(2):
++            with self.assertRaises(Refused) as caught:
++                rules.check_secret_reads(docs)
++            messages.append(str(caught.exception))
++        self.assertEqual(messages[0], messages[1])
++        self.assertIn("secrets.TOP", messages[0])
++        self.assertIn("secrets.JOB", messages[0])
++        self.assertIn("<workflow>", messages[0])
++
+     def expected_ref(self, label):
+         return {
+             "uppercase": {"secrets.PLATFORM_EVIDENCE_TOKEN"},

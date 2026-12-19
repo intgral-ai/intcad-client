@@ -1,0 +1,59 @@
+diff --git a/candidate/publication-manifest.json b/candidate/publication-manifest.json
+index 014df56..015a5e3 100644
+--- a/candidate/publication-manifest.json
++++ b/candidate/publication-manifest.json
+@@ -1,14 +1,14 @@
+ {
+   "future/assembly-mates.md": "68e3e911daac3bd9945f1185f9e03364cd9520bf062b4cc0f885e6f28baa1879",
+   "future/assistant-context.md": "f56851e370877f4bd0da54c1ad5ccf8278307a861b14ee16c84c5e6013775fa1",
+   "future/bom-materials.md": "936b1fadf9803070391a047bef72c6fde79924c60e8cea4a226076208798eee1",
+   "future/identity-renewal.md": "6478b7e689cfad1a37e500b1f8bd2dd5d2fc0ada99d84212cfc4faebb2cb3d16",
+-  "future/work-items.md": "ac710bc6dfe7e2e1873dd4aa8017171aad5ce49d2214ea3e9f21416787c0ddd4",
++  "future/work-items.md": "3a9f2cbf163d4c36b319ca788a2cbe7cf5d7758b09bd7da5100e1e79b84f5673",
+   "index.md": "c64ce61e430544cfa49b842068bbca2d5d21f51bdc4f06321fcb0f5e88cf159d",
+   "releases/v0.1.3-distribution.md": "292de686e2fa86d89948a2a0415a59982ce72afc92c153e76e9784c3e50a3a95",
+   "system/agent-runtime.md": "83dd27a72d8b06ccd7cbb9da41931fdc6cdd70af9d47db6ba7895d8ba907e75a",
+   "system/architecture.md": "87f08ace9960d5cae08bda2231e61ef089a42f4e4c5681bcc391264cf9bd0b43",
+   "system/design-files.md": "00d654383550b54d2ff4fdb546c5df2512a0141b8f84329f14979c87587820a5",
+   "system/desktop-contributor-setup.md": "03017db11905c84acd71e28d068fd17ef763ce998f7abdbfd57ea9de414888de",
+   "system/desktop-sign-in.md": "846e1adc44f86c8ef981ce00f7e6407c3bdc2d455ec2efc0c91a15b3ac3905a6",
+   "system/engineering-templates.md": "3f2f8f776c3c2eef5101489e63279986ced46acc9a884ad94280df4b2356394e",
+diff --git a/docs/future/work-items.md b/docs/future/work-items.md
+index d121c10..a2d2a6e 100644
+--- a/docs/future/work-items.md
++++ b/docs/future/work-items.md
+@@ -347,28 +347,30 @@ On **each** platform, a person who did not develop the feature uses a real windo
+ 
+ As of 12 December 2026, [Client PR #145](https://github.com/intgral-ai/intcad-client/pull/145) is an **unmerged foundation** at [`298e46a`](https://github.com/intgral-ai/intcad-client/commit/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1). The [Tickets preference](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/ui-egui/src/prefs.rs#L1336) defaults to off. The [assistant write hold](https://github.com/intgral-ai/intcad-client/blob/298e46a8f10f5c95c3e0093bd4f279854cb7f7c1/desktop/crates/mcp/src/document_guard.rs#L102) remains. The [existing panel audit](https://github.com/intgral-ai/intcad-client/issues/99#issuecomment-7643374928) did not approve that interaction. These are engineering results, not acceptance of the new panel.
+ 
+ | Real window and revision | Observed result |
+ | --- | --- |
+ | [Linux binaries, `b591a09` and `eaeaf11`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7638839686) | Cases 1–9 on `b591a09`: `PASS` except adding and deleting files in case 4 (`FAIL`). Cases 10–11 on `eaeaf11`: delivery, undo and one-file restore `PASS`. |
+ | [Linux binary, `f28d7f8`](https://github.com/intgral-ai/intcad-client/issues/168#issuecomment-7646298007) | Local build, not pushed at test time: wheel scrolling and 3D zoom `PASS`. Keyboard activation unconfirmed. Touch and pen `NOT_RUN`. |
+ | [Windows 11 MSI, `f27bdbc`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7640669372) | Recovery, separate copies, pointer integration and stale-target refusal `PASS`. Goal review and delivery `BLOCKED`. Undo and one-file restore `BLOCKED` because there was no delivery to undo. |
+-| [Windows 11 MSI, `298e46a`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7648828170) | Discarding the unfinished Box delivery and case 10 `PASS`. Case 8 `FAIL` on repeat. Case 11 `FAIL`: undo recorded but the window could not verify it. One-file restore `BLOCKED`. Repeat the unsaved-edit timing check. |
++| [Windows 11 MSI, `298e46a`](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7648828170) | Discarding the unfinished Box delivery `PASS`. Case 8 `FAIL` on repeat. Case 10 delivery `PASS`, but [unsaved edits #169](https://github.com/intgral-ai/intcad-client/issues/169) need a retest: opening review immediately cleared the unsaved marker; waiting preserved the edit. Case 11 `FAIL`: undo recorded but the window could not verify it. One-file restore `BLOCKED`. |
+ 
+ The [corrected browser results](https://github.com/intgral-ai/intcad-client/pull/145#issuecomment-7641530719) are separate from desktop evidence. Before merging the foundation, resolve misleading errors, scrolling and Windows blockers, clear high-priority findings and repeat the affected cases in real windows.
+ 
++**Assistant feature branch, separate from PR #145.** The project layer and its [decision and closure commands at `73bfb0b`](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/src/command/work_items.rs#L46-L72) passed task review. In the project test run at that revision, [window_contract_waiver_round_trip](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/crates/project/tests/work_items_commands.rs#L4798-L4968) passed. The gate reported a measured miss. After a simulated human choice granted a waiver for the exact reviewed design, the agent commands closed and delivered the goal. This test exercises commands, not a desktop conversation. The [headless CLI](https://github.com/intgral-ai/intcad-client/blob/73bfb0b6d8ea2060086dcffdc45b885164ec00df/desktop/apps/solidcraft-cli/src/main.rs#L96) has no signed-in account and cannot write items.
++
+ **Remaining work by dependency:**
+ 
+-1. [Project layer and assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154): review the [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and evidence rules together before enabling writes.
+-2. Connect the signed-in window route, including [recorded assistant saves #158](https://github.com/intgral-ai/intcad-client/issues/158). Do not enable a general write path.
++1. Connect the [assistant workflow #154](https://github.com/intgral-ai/intcad-client/issues/154) to the signed-in window. Keep [item fields #155](https://github.com/intgral-ai/intcad-client/issues/155) and decisions consistent with the project rules.
++2. [Record assistant saves #158](https://github.com/intgral-ai/intcad-client/issues/158) under the bound identity. Do not enable a general write path.
+ 3. Build the goal panel and shared chat cards. Address [project entry #161](https://github.com/intgral-ai/intcad-client/issues/161), [plain-language errors and reviews #162](https://github.com/intgral-ai/intcad-client/issues/162), [Windows focus and menus #167](https://github.com/intgral-ai/intcad-client/issues/167) and [Linux scrolling #168](https://github.com/intgral-ai/intcad-client/issues/168).
+ 4. Run the [assistant cases](#accept-the-assistant-workflow) and [independent UX review](#accept-the-new-panel) on both platforms. Neither has passed on the new panel.
+ 
+-Track the [Windows Git prerequisite #163](https://github.com/intgral-ai/intcad-client/issues/163), [sign-in restoration #164](https://github.com/intgral-ai/intcad-client/issues/164), [temporary directories #165](https://github.com/intgral-ai/intcad-client/issues/165) and [recovery and overlay follow-ups #166](https://github.com/intgral-ai/intcad-client/issues/166) separately.
++Track the [Windows Git prerequisite #163](https://github.com/intgral-ai/intcad-client/issues/163), [sign-in restoration #164](https://github.com/intgral-ai/intcad-client/issues/164), [temporary directories #165](https://github.com/intgral-ai/intcad-client/issues/165), [recovery and overlay follow-ups #166](https://github.com/intgral-ai/intcad-client/issues/166) and [native project setup errors #170](https://github.com/intgral-ai/intcad-client/issues/170) separately. [Undo and restore with LFS-managed files #171](https://github.com/intgral-ai/intcad-client/issues/171) remain unverified. Installing Git LFS does not prove that a restored design opens with its full contents.
+ 
+ Deferred: [additional measurements #156](https://github.com/intgral-ai/intcad-client/issues/156), [unattended agents #157](https://github.com/intgral-ai/intcad-client/issues/157), [Files panel additions and deletions #159](https://github.com/intgral-ai/intcad-client/issues/159) and [designs beyond single primitives #160](https://github.com/intgral-ai/intcad-client/issues/160). Do not assume the app can measure assembly clearance, draft, fillets, mass or arbitrary dimensions. Unsupported conditions still need a person.
+ 
+ #### Implementation status (candidate, 10 December 2026)
+ 
+ Historical evidence only. See the [newer desktop results](#implementation-status) for the foundation.
+ 
+ [Draft Client PR #101](https://github.com/intgral-ai/intcad-client/pull/101) at [`f7b3568`](https://github.com/intgral-ai/intcad-client/commit/f7b35688ed9ec9549b18d047d909643eee9734d8) connects the existing Tickets panel to the Git-backed backend. It is not merged. This section records candidate evidence, not current `develop` behavior, a release or UX approval.
