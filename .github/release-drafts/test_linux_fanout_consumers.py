@@ -708,6 +708,27 @@ class RegisteredFanoutWorkflowTests(unittest.TestCase):
                     base.needs(job),
                     ["linux_tar_input", "release_admission", inputs_name])
 
+    def test_flatpak_job_provisions_pinned_jammy_flatpak_prerequisites_before_build(self):
+        body = JOBS["linux_flatpak"]
+        provision = base.step_block(
+            "linux_flatpak",
+            "Provision and verify the pinned Jammy Flatpak prerequisites",
+        )
+        self.assertIn(
+            "run: python3 -B control/.github/release-drafts/"
+            "flatpak_inputs_workflow.py provision\n", provision)
+        self.assertIn(
+            "          INTCAD_PACKAGE_INPUTS_CONTROL: "
+            "${{ github.workspace }}/control\n", provision)
+        self.assertIn(
+            "          INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: \"true\"\n", provision)
+        for forbidden in ("github.token", "secrets.", "secrets[", "GH_TOKEN",
+                          "candidate", "steps.", "FORMAT_INPUT_PINS"):
+            self.assertNotIn(forbidden, provision)
+        produce = base.step_block(
+            "linux_flatpak", "Produce and verify from the same Linux tar")
+        self.assertLess(body.index(provision), body.index(produce))
+
     def test_flatpak_job_outlasts_its_command_limits_and_transfers(self):
         import re
         import linux_tar_formats as formats
