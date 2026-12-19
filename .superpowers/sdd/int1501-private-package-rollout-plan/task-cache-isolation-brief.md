@@ -1,0 +1,7 @@
+# Cache isolation continuation
+
+Base `6654b22584c03499f9607476dc5fc56810b0c8dd`. Approved design: restore and save in separate fresh trusted jobs; no AWS/OIDC capability in any candidate-capable job. Keep the three platform channels isolated, existing S3 grants, 7-day expiry, no deletion, no cross-repository or ordinary PR cache access. Default off. No live AWS writes or enablement in this slice.
+
+- First remove the unsafe wiring: no `id-token: write`, credential operation, or cloud restore/save invocation in `build`, `windows`, or `macos`. Do not expose an independently reviewed cache interface to candidate scripts via static permissions. Keep ordinary release builds, all package DAG edges and outputs, and the approved tar work unchanged.
+- Preserve reusable offline snapshot verification and pinned wrapper code unless removing a connected unsafe path requires a change. If no private inter-job transfer is yet approved or enforced, fail closed with no cache and no cloud steps rather than publishing unencrypted compiler objects to standard PR-readable artifacts or introducing a bearer credential in the build. Clearly distinguish this safety commit from completed three-platform S3 use.
+- TDD: actual workflow must have no build-side OIDC capability/cloud step even if the three switches are true. Preserve unrelated tar/fan-out and protected admission checks. Run focused tests, actionlint, diff. Commit locally, report the exact removed workflow paths and the next safe wiring seam. No remote changes, AWS calls, active cache test, GUI, release or delegation.

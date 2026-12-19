@@ -1,0 +1,524 @@
+# Review package: 86a67fee9061ce521a2f801237d9c875f8284ec8..aea474a940191276f9d4bc986f0349773e86492e
+
+## Commits
+aea474a ci: require first-attempt historical release producer
+
+## Files changed
+ .github/release-drafts/aggregate_release_draft.py  | 12 ++--
+ .github/release-drafts/release_admission.py        |  8 ++-
+ .../release-drafts/test_aggregate_release_draft.py | 70 ++++++++++++++++++----
+ .../test_release_admission_qualification.py        |  2 +-
+ .../release-drafts/test_verify_release_bytes.py    | 35 ++++++++++-
+ .github/release-drafts/verify_release_bytes.py     |  8 ++-
+ 6 files changed, 115 insertions(+), 20 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/aggregate_release_draft.py b/.github/release-drafts/aggregate_release_draft.py
+index 0adfc5b..4e96ada 100644
+--- a/.github/release-drafts/aggregate_release_draft.py
++++ b/.github/release-drafts/aggregate_release_draft.py
+@@ -1,19 +1,21 @@
+ """Offline entry for the unregistered exact-eight release aggregate.
+ 
+ The historical producer snapshot is supplied by protected control, not by the
+ current run or an offered artifact. --producer, pinned by
+-RELEASE_PRODUCER_SHA256, pins the old repository, run, attempt, workflow, its
+-validity window and the exact historical scheduler bytes in --scheduler. The
+-separate --controller and RELEASE_CONTROLLER_SHA256 pin the admitted binding,
+-release expectations and download observations. The scheduler, controller,
+-binding, receipts and expected run all use that historical identity.
++RELEASE_PRODUCER_SHA256, pins the old repository, run, first attempt, workflow,
++its validity window and the exact historical scheduler bytes in --scheduler.
++The producer must be the first attempt independently of the later decision
++context. The separate --controller and RELEASE_CONTROLLER_SHA256 pin the
++admitted binding, release expectations and download observations. The
++scheduler, controller, binding, receipts and expected run all use that
++historical identity.
+ 
+ The current protected final decision supplies its own repository, workflow ref,
+ workflow SHA, run and attempt through RELEASE_* context. --authority, pinned by
+ RELEASE_AUTHORITY_SHA256, must be freshly selected from independently refreshed
+ authoritative control and must name the active promotion authorization pin.
+ That pin, not a current-run fallback, loads --promotion. The authorization binds
+ the historical producer and the intended final decision context, including the
+ current workflow/run/attempt, and is checked only after the exact-eight receipt
+ and byte checks pass. A superseded or withdrawn active selection refuses an old
+ authorization even if its own window has not expired. After all retained bytes
+diff --git a/.github/release-drafts/release_admission.py b/.github/release-drafts/release_admission.py
+index d3f11ee..9f27e09 100644
+--- a/.github/release-drafts/release_admission.py
++++ b/.github/release-drafts/release_admission.py
+@@ -372,21 +372,27 @@ def admission_record(approved, binding, raw_binding, *, run_id, run_attempt, wor
+             "workflowId": approved.platform_pins.workflow_id,
+             "runId": approved.platform_pins.record.run_id,
+             "gateJobId": approved.platform_pins.gate_job_id,
+             "artifactId": approved.platform_pins.artifact_id,
+             "archiveSha256": approved.platform_pins.archive_sha256,
+         },
+     }
+ 
+ 
+ def provider_fetch(path, limit, token=None):
+-    """Read one bounded fixed-host GitHub API route with only approved redirects."""
++    """Read one bounded fixed-host GitHub API route with only approved redirects.
++
++    The 30-second value bounds individual socket operations and rejects a
++    response whose read returns after that elapsed time. It is not an
++    interruptible total wall-clock deadline; the job timeout remains the outer
++    execution bound.
++    """
+     _require(type(path) is str and path.startswith(_API) and type(limit) is int and limit > 0,
+              "invalid Platform eligibility provider route")
+     if token is None:
+         token = os.environ.get("PLATFORM_EVIDENCE_TOKEN", "")
+     _require(type(token) is str and bool(token), "missing read-only Platform evidence credential")
+     request = Request(f"https://api.github.com/{path}", headers={
+         "Accept": _ACCEPT,
+         "Authorization": f"Bearer {token}",
+         "User-Agent": _USER_AGENT,
+     })
+diff --git a/.github/release-drafts/test_aggregate_release_draft.py b/.github/release-drafts/test_aggregate_release_draft.py
+index 301f518..d372ec3 100644
+--- a/.github/release-drafts/test_aggregate_release_draft.py
++++ b/.github/release-drafts/test_aggregate_release_draft.py
+@@ -19,21 +19,25 @@ AGGREGATE = Path(__file__).with_name("aggregate_release_draft.py").resolve()
+ JOBS = {
+     "windows_msi": "msi", "macos_dmg": "dmg", "linux_deb": "deb", "linux_rpm": "rpm",
+     "linux_appimage": "appimage", "linux_tar": "tar.gz", "linux_arch": "arch",
+     "linux_flatpak": "flatpak",
+ }
+ WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+ 
+ 
+ class DraftAggregateTests(unittest.TestCase):
+     def setUp(self):
++        self.configure(attempt=1)
++
++    def configure(self, *, attempt):
+         self.fixture = fixtures.ReleaseByteTests()
++        self.fixture.run_attempt = attempt
+         self.addCleanup(self.fixture.doCleanups)
+         self.fixture.setUp()
+         fixture = self.fixture
+         out_of_stage = tempfile.TemporaryDirectory()
+         self.addCleanup(out_of_stage.cleanup)
+         self.trusted = Path(out_of_stage.name)
+         self.stage = fixture.independent.parent
+         self.controller = self.trusted / "controller.json"
+         self.scheduler = self.trusted / "scheduler.json"
+         self.producer = self.trusted / "producer.json"
+@@ -230,56 +234,80 @@ class DraftAggregateTests(unittest.TestCase):
+             self.stage, self.producer, self.scheduler, self.controller,
+             self.authority, self.promotion, self.environment(), clock=clock,
+         )
+ 
+     def blocked(self, reason, **override):
+         result = self.readback(**override)
+         self.assertEqual(result.returncode, 1, result.stderr)
+         self.assertIn(reason, result.stderr)
+         self.assertEqual(result.stdout, "")
+ 
+-    def test_old_producer_run_promotes_after_a_later_decision(self):
++    def test_old_first_attempt_producer_promotes_after_a_later_decision(self):
++        self.assertEqual(self.fixture.current, (9101, 1))
+         self.assertNotEqual(self.fixture.current[0], self.decision["runId"])
+         self.assertNotEqual(self.workflow, self.decision["workflowSha"])
+         result = self.readback()
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertIn("8/8 producer receipts; 8 packages and 3 transports", result.stdout)
+-        self.assertIn("producer run 9101/2", result.stdout)
++        self.assertIn("producer run 9101/1", result.stdout)
+         self.assertIn("current decision run 9200/1", result.stdout)
+         self.assertIn("promotion gate satisfied", result.stdout)
+         self.assertIn("frozen source", result.stdout)
+         self.assertIn("no signing, publication or release authorization", result.stdout)
+ 
++    def test_second_attempt_producer_blocks_even_with_coherent_metadata(self):
++        self.configure(attempt=2)
++        fixture = self.fixture
++        self.assertEqual(fixture.current, (9101, 2))
++        self.assertEqual(fixture.expected["run_attempt"], 2)
++        self.assertEqual(json.loads(fixture.independent.read_text())["run_attempt"], 2)
++        self.assertEqual(json.loads((self.stage / "inventory.json").read_text())["runAttempt"], 2)
++        downloads = json.loads(fixture.observations.read_text())
++        transport_name = "fixture-x86_64-pc-windows-msvc.zip"
++        self.assertEqual(downloads[transport_name]["metadata"]["name"],
++                         f"intcad-r9101-a2-{transport_name}")
++        self.assertEqual(self.producer_record["runAttempt"], 2)
++        self.assertEqual(self.admission["runAttempt"], 2)
++        self.assertEqual(self.promotion_record["producer"]["runAttempt"], 2)
++        self.assertEqual(json.loads(self.controller.read_text())["runAttempt"], 2)
++        scheduler = json.loads(self.scheduler.read_text())
++        self.assertEqual(scheduler["admit"]["outputs"]["run_attempt"], "2")
++        for needed in self.needs.values():
++            self.assertEqual(needed["outputs"]["run_attempt"], "2")
++            if "upload_receipt" in needed["outputs"]:
++                self.assertEqual(json.loads(needed["outputs"]["upload_receipt"])["runAttempt"], 2)
++        self.blocked("historical producer run attempt must be the first attempt")
++
+     def test_arbitrary_release_needs_environment_is_not_the_scheduler_snapshot(self):
+         result = self.readback(RELEASE_NEEDS='{"arbitrary":"environment"}')
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertIn("8/8 producer receipts", result.stdout)
+ 
+     def test_missing_receipt_from_each_job_blocks_even_with_local_receipt_file(self):
+         self.assertTrue(self.fixture.receipts.is_file())
+         for job in JOBS:
+             with self.subTest(job=job):
+                 outputs = self.needs[job]["outputs"]
+                 original = outputs.pop("upload_receipt")
+                 self.blocked(f"{job} upload receipt missing")
+                 outputs["upload_receipt"] = original
+ 
+     def test_old_job_status_or_old_receipt_blocks_even_with_unchanged_zip(self):
+         outputs = self.needs["windows_msi"]["outputs"]
+-        outputs["run_attempt"] = "1"
+-        self.blocked("windows_msi run_attempt mismatch")
+         outputs["run_attempt"] = "2"
++        self.blocked("windows_msi run_attempt mismatch")
++        outputs["run_attempt"] = "1"
+         receipt = json.loads(outputs["upload_receipt"])
+         name = receipt["archiveName"]
+         self.assertEqual(receipt["sha256"], fixtures.sha(self.fixture.transports.joinpath(name).read_bytes()))
+         outputs["upload_receipt"] = json.dumps(self.fixture.fixture_receipt(
+-            name, receipt["artifactId"], receipt["sha256"], receipt["runId"], 1,
++            name, receipt["artifactId"], receipt["sha256"], receipt["runId"], 2,
+         ))
+         self.blocked("upload receipt run/attempt mismatch")
+ 
+     def test_receipts_cannot_be_swapped_between_producers(self):
+         self.needs["windows_msi"]["outputs"]["upload_receipt"] = self.needs["macos_dmg"]["outputs"]["upload_receipt"]
+         self.blocked("windows_msi upload receipt transport mismatch")
+ 
+     def test_conflicting_receipts_for_expected_shared_transport_block(self):
+         outputs = self.needs["linux_arch"]["outputs"]
+         receipt = json.loads(outputs["upload_receipt"])
+@@ -339,27 +367,27 @@ class DraftAggregateTests(unittest.TestCase):
+                 file.write_bytes(good + b"\n")
+                 self.blocked(f"{label} digest mismatch")
+                 file.write_bytes(good)
+ 
+     def test_admission_outputs_must_match_the_approved_binding(self):
+         for needed in self.needs.values():
+             needed["outputs"]["binding_sha256"] = fixtures.sha(b"another admission")
+         self.blocked("admit binding does not match independent pin")
+ 
+     def test_stale_controller_or_wrong_workflow_is_refused_even_with_correct_root_pin(self):
+-        for env in ({"GITHUB_RUN_ATTEMPT": "1"}, {"GITHUB_WORKFLOW_SHA": "e" * 40}):
++        for env in ({"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_WORKFLOW_SHA": "e" * 40}):
+             with self.subTest(context=env):
+                 self.issue_controller(**env)
+                 self.blocked("controller context mismatch")
+ 
+     def test_valid_pins_cannot_admit_a_different_binding_context_or_release(self):
+-        self.admit_fixture(self.admission | {"runAttempt": 1})
++        self.admit_fixture(self.admission | {"runAttempt": 2})
+         self.blocked("admission binding context mismatch")
+         self.admit_fixture(self.admission | {"sourceRevision": "f" * 40})
+         self.blocked("release expectations disagree with admission binding")
+ 
+     def test_changed_zip_bytes_block_even_with_all_receipts(self):
+         self.fixture.transport.write_bytes(b"changed bytes")
+         self.blocked("transport digest mismatch")
+ 
+     def test_control_records_require_independent_pins_and_live_outside_stage(self):
+         self.blocked("invalid producer snapshot digest pin", RELEASE_PRODUCER_SHA256="")
+@@ -416,21 +444,22 @@ class DraftAggregateTests(unittest.TestCase):
+             with self.subTest(field=key):
+                 record = deepcopy(original)
+                 record[key] = value
+                 self.producer_record = record
+                 self.publish_producer()
+                 self.blocked(reason)
+         self.producer_record = original
+         self.publish_producer()
+         for key, value, reason in (
+             ("runId", self.fixture.current[0] + 1, "admit run_id mismatch"),
+-            ("runAttempt", self.fixture.current[1] + 1, "admit run_attempt mismatch"),
++            ("runAttempt", self.fixture.current[1] + 1,
++             "historical producer run attempt must be the first attempt"),
+             ("workflowSha", "e" * 40, "controller context mismatch"),
+         ):
+             with self.subTest(identity=key):
+                 record = deepcopy(original)
+                 record[key] = value
+                 self.producer_record = record
+                 self.publish_producer()
+                 self.blocked(reason)
+         self.producer_record = original
+         self.publish_producer()
+@@ -585,21 +614,21 @@ class DraftAggregateTests(unittest.TestCase):
+             clock.after_bytes = True
+             return result
+ 
+         with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+             with self.assertRaisesRegex(
+                 aggregate_module.readback.Blocked, "promotion authority has expired",
+             ):
+                 self.run_aggregate(clock)
+ 
+     def test_final_authority_timestamp_equality_is_expired(self):
+-        base = datetime.now(timezone.utc)
++        base = datetime.now(timezone.utc).replace(microsecond=0)
+         boundary = base + timedelta(seconds=300)
+         self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
+         self.authority_record["expiresAt"] = self.iso(boundary)
+         self.publish_authority()
+ 
+         class Clock:
+             after_bytes = False
+ 
+             def __call__(self):
+                 return boundary if self.after_bytes else base
+@@ -612,21 +641,21 @@ class DraftAggregateTests(unittest.TestCase):
+             clock.after_bytes = True
+             return result
+ 
+         with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+             with self.assertRaisesRegex(
+                 aggregate_module.readback.Blocked, "promotion authority has expired",
+             ):
+                 self.run_aggregate(clock)
+ 
+     def test_final_producer_timestamp_equality_is_expired(self):
+-        base = datetime.now(timezone.utc)
++        base = datetime.now(timezone.utc).replace(microsecond=0)
+         boundary = base + timedelta(seconds=300)
+         self.producer_record["capturedAt"] = self.iso(base - timedelta(seconds=60))
+         self.producer_record["expiresAt"] = self.iso(boundary)
+         self.publish_producer()
+ 
+         class Clock:
+             after_bytes = False
+ 
+             def __call__(self):
+                 return boundary if self.after_bytes else base
+@@ -638,20 +667,41 @@ class DraftAggregateTests(unittest.TestCase):
+             result = original(*args, **kwargs)
+             clock.after_bytes = True
+             return result
+ 
+         with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
+             with self.assertRaisesRegex(
+                 aggregate_module.readback.Blocked, "producer snapshot has expired",
+             ):
+                 self.run_aggregate(clock)
+ 
++    def test_final_clock_is_sampled_once_after_promotion_read(self):
++        events = []
++        original = aggregate_module.readback.pinned_json
++
++        def pinned_json(path, digest, label):
++            result = original(path, digest, label)
++            events.append(("read", label))
++            return result
++
++        def clock():
++            events.append(("clock", None))
++            return datetime.now(timezone.utc)
++
++        with mock.patch.object(aggregate_module.readback, "pinned_json", new=pinned_json):
++            self.run_aggregate(clock)
++        self.assertEqual(events[-1], ("clock", None))
++        self.assertEqual(events.count(("clock", None)), 1)
++        self.assertGreater(
++            events.index(("clock", None)), events.index(("read", "promotion authorization")),
++        )
++
+     def test_superseded_active_selection_refuses_old_authorization_even_if_unexpired(self):
+         self.authority_record["activePromotionSha256"] = fixtures.sha(b"new active selection")
+         self.publish_authority()
+         self.blocked("promotion authorization digest mismatch")
+ 
+     def test_promotion_decision_context_is_bound_separately_from_producer(self):
+         self.decision = self.decision | {"runId": self.decision["runId"] + 1}
+         self.authority_record["decision"] = dict(self.decision)
+         self.publish_authority()
+         self.blocked("promotion authorization decision differs from the current decision")
+diff --git a/.github/release-drafts/test_release_admission_qualification.py b/.github/release-drafts/test_release_admission_qualification.py
+index 921a9ed..a0f865a 100644
+--- a/.github/release-drafts/test_release_admission_qualification.py
++++ b/.github/release-drafts/test_release_admission_qualification.py
+@@ -356,21 +356,21 @@ class ReleaseAdmissionTests(unittest.TestCase):
+                 with patch.object(admission, "build_opener", return_value=opener):
+                     self.assertEqual(
+                         admission.provider_fetch(admission._API + route, limit, token="secret"),
+                         b"bounded payload",
+                     )
+                 self.assertTrue(opener.request.full_url.startswith("https://api.github.com/"))
+                 self.assertEqual(opener.request.get_header("Authorization"), "Bearer secret")
+                 self.assertIsNone(opener.redirect.get_header("Authorization"))
+                 self.assertLessEqual(opener.timeout, 30)
+ 
+-    def test_provider_fetch_bounds_bytes_and_total_deadline(self):
++    def test_provider_fetch_bounds_bytes_and_refuses_a_late_response(self):
+         route = admission._API + "artifacts/15988266976/zip"
+         opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
+         with patch.object(admission, "build_opener", return_value=opener):
+             with self.assertRaises(admission.AdmissionError):
+                 admission.provider_fetch(route, 64 * 1024, token="secret")
+         opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"ok")
+         with patch.object(admission, "build_opener", return_value=opener), \
+                 patch.object(admission.time, "monotonic", side_effect=[0.0, 31.0]):
+             with self.assertRaises(admission.AdmissionError):
+                 admission.provider_fetch(route, 64 * 1024, token="secret")
+diff --git a/.github/release-drafts/test_verify_release_bytes.py b/.github/release-drafts/test_verify_release_bytes.py
+index 0853b82..711e327 100644
+--- a/.github/release-drafts/test_verify_release_bytes.py
++++ b/.github/release-drafts/test_verify_release_bytes.py
+@@ -1,13 +1,14 @@
+ """CLI readback tests using only synthetic bytes and provenance."""
+ 
+ from copy import copy
++from datetime import datetime, timezone
+ import hashlib
+ import io
+ import json
+ import os
+ from pathlib import Path
+ import stat
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+@@ -34,34 +35,36 @@ class StreamingBuffer(io.BytesIO):
+ def fixture_zip(members, compression=ZIP_DEFLATED, *, streaming=False):
+     stream = StreamingBuffer() if streaming else io.BytesIO()
+     with ZipFile(stream, "w", compression=compression) as archive:
+         for name, content in members:
+             info = ZipInfo(name) if isinstance(name, str) else name
+             archive.writestr(info, content, compress_type=compression)
+     return stream.getvalue()
+ 
+ 
+ class ReleaseByteTests(unittest.TestCase):
++    run_attempt = 2
++
+     def setUp(self):
+         scratch = tempfile.TemporaryDirectory()
+         self.addCleanup(scratch.cleanup)
+         root = Path(scratch.name)
+         self.packages = root / "packages"
+         self.transports = root / "transports"
+         self.packages.mkdir()
+         self.transports.mkdir()
+         self.independent = root / "expected.json"
+         self.offer = root / "inventory.json"
+         self.receipts = root / "upload-receipts.json"
+         self.observations = root / "downloads.json"
+ 
+-        release = expected(run_attempt=2)
++        release = expected(run_attempt=self.run_attempt)
+         self.current = release.run_id, release.run_attempt
+         self.repository_id = 8765
+         # Shared Linux transports and distinct Windows/macOS transports.
+         rows = []
+         self.upload_receipts = {}
+         self.downloads = {}
+         self.uploads = {}
+         for target, format_, name, digest, _, _, source in EXPECTED:
+             content = f"package:{target}:{format_}".encode()
+             self.assertEqual(sha(content), digest)
+@@ -290,21 +293,21 @@ class ReleaseByteTests(unittest.TestCase):
+                 record[key] = change
+                 self.save()
+                 self.refuses(reason)
+                 record[key] = original
+ 
+     def test_wrong_upload_repository_is_refused(self):
+         self.upload_receipts[self.transport.name]["repositoryId"] += 1
+         self.save()
+         self.refuses("upload receipt repository mismatch")
+ 
+-    def test_inventory_and_expectations_cannot_be_a_coherent_old_attempt(self):
++    def test_inventory_and_expectations_cannot_be_a_coherent_other_attempt(self):
+         self.refuses("expected run/attempt mismatch", attempt=3)
+         self.inventory["runAttempt"] = 1
+         self.save()
+         self.refuses("inventory run attempt")
+ 
+     def test_inventory_must_still_declare_exactly_eight(self):
+         row = self.inventory["rows"].pop()
+         self.save()
+         self.refuses("exactly eight rows")
+         self.inventory["rows"].extend([row, row])
+@@ -365,10 +368,38 @@ class PayloadReadbackTests(unittest.TestCase):
+         self.assertEqual(
+             read(io.BytesIO(raw), len(raw), ZIP_DEFLATED, len(content)),
+             (sha(content), zlib.crc32(content)),
+         )
+         with self.assertRaisesRegex(verifier.Blocked, "size mismatch"):
+             read(io.BytesIO(raw), len(raw), ZIP_DEFLATED, len(content) - 1)
+         with self.assertRaisesRegex(verifier.Blocked, "incomplete transport ZIP stream"):
+             read(io.BytesIO(raw[:-1]), len(raw) - 1, ZIP_DEFLATED, len(content))
+         with self.assertRaisesRegex(verifier.Blocked, "trailing transport ZIP stream data"):
+             read(io.BytesIO(raw + b"more"), len(raw) + 4, ZIP_DEFLATED, len(content))
++
++
++class ProducerSnapshotTests(unittest.TestCase):
++    NOW = datetime(2026, 12, 6, 0, 1, tzinfo=timezone.utc)
++
++    def record(self, **changes):
++        return {
++            "schemaVersion": 1,
++            "kind": verifier.PRODUCER_KIND,
++            "repositoryId": 8765,
++            "runId": 9101,
++            "runAttempt": 1,
++            "workflowSha": "a" * 40,
++            "capturedAt": "2026-12-06T00:00:00Z",
++            "expiresAt": "2026-12-06T00:05:00Z",
++            "schedulerSha256": sha(b"historical scheduler"),
++        } | changes
++
++    def test_producer_must_be_the_first_attempt_without_a_promotion_context(self):
++        record = self.record()
++        self.assertEqual(verifier.check_producer_snapshot(record, now=self.NOW), {
++            "repositoryId": 8765, "runId": 9101, "runAttempt": 1, "workflowSha": "a" * 40,
++        })
++        for attempt in (2, 3):
++            with self.subTest(attempt=attempt), self.assertRaisesRegex(
++                verifier.Blocked, "historical producer run attempt must be the first attempt",
++            ):
++                verifier.check_producer_snapshot(self.record(runAttempt=attempt), now=self.NOW)
+diff --git a/.github/release-drafts/verify_release_bytes.py b/.github/release-drafts/verify_release_bytes.py
+index eea1bc0..cdb8535 100644
+--- a/.github/release-drafts/verify_release_bytes.py
++++ b/.github/release-drafts/verify_release_bytes.py
+@@ -164,29 +164,35 @@ def _decision(value):
+             "invalid promotion decision fields")
+     require(all(_positive_int(value[key]) for key in ("repositoryId", "runId", "runAttempt"))
+             and type(value["workflowRef"]) is str
+             and WORKFLOW_REF.fullmatch(value["workflowRef"]) is not None
+             and type(value["workflowSha"]) is str
+             and GIT_SHA.fullmatch(value["workflowSha"]) is not None,
+             "invalid promotion decision fields")
+ 
+ 
+ def check_producer_snapshot(record, *, now=None):
+-    """Return the historical producer context from a pinned snapshot record."""
++    """Return the historical producer context from a pinned snapshot record.
++
++    The accepted producer run must be its first attempt. This is a property of
++    the historical release run, not of the later promotion decision context.
++    """
+     require(type(record) is dict and record.keys() == PRODUCER_FIELDS,
+             "invalid producer snapshot fields")
+     require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
+             and record["kind"] == PRODUCER_KIND, "invalid producer snapshot schema")
+     require(all(_positive_int(record[key]) for key in ("repositoryId", "runId", "runAttempt"))
+             and type(record["workflowSha"]) is str
+             and GIT_SHA.fullmatch(record["workflowSha"]) is not None,
+             "invalid producer snapshot identity")
++    require(record["runAttempt"] == 1,
++            "historical producer run attempt must be the first attempt")
+     require(_prefixed_digest(record["schedulerSha256"]),
+             "invalid producer snapshot scheduler digest")
+     captured = _promotion_time(record["capturedAt"], "producer snapshot capture time")
+     expires = _promotion_time(record["expiresAt"], "producer snapshot expiry time")
+     current_time = _clock(now)
+     require(captured < expires, "invalid producer snapshot window")
+     require(captured <= current_time, "producer snapshot capture time is in the future")
+     require(current_time < expires, "producer snapshot has expired")
+     return {key: record[key] for key in CONTEXT_FIELDS}
+ 

@@ -1,0 +1,3284 @@
+a0b9ed6 ci: restore and save local-only sccache snapshots
+ .github/scripts/desktop_build_cache.py       |  825 ++++++++++++------
+ .github/scripts/desktop_build_native.py      |   25 +-
+ .github/scripts/desktop_build_run.py         |   77 +-
+ .github/scripts/test_desktop_build_cache.py  | 1163 +++++++++++++++++---------
+ .github/scripts/test_desktop_build_native.py |   21 +-
+ .github/workflows/desktop-build.yml          |   70 +-
+ 6 files changed, 1428 insertions(+), 753 deletions(-)
+diff --git a/.github/scripts/desktop_build_cache.py b/.github/scripts/desktop_build_cache.py
+index 527cc09..593036d 100644
+--- a/.github/scripts/desktop_build_cache.py
++++ b/.github/scripts/desktop_build_cache.py
+@@ -1,105 +1,122 @@
+-"""Provision pinned sccache and isolate its S3 credentials from build steps.
+-
+-The helper runs in two dedicated workflow steps. ``start`` downloads and
+-verifies the official sccache 0.18.0 asset, obtains a short-lived GitHub OIDC
+-session for the Client cache role, starts the cache server with that session
+-only in the server process, and writes only client-side server location
+-variables to ``GITHUB_ENV``. Clients run in client-side mode, so the compiler
+-stays in the build (and Linux bwrap) process while the daemon is only an S3
+-storage gateway. ``report`` uses those client variables to print JSON
+-statistics and stop the server. No credential is ever written to a file,
+-``GITHUB_OUTPUT``, ``GITHUB_ENV``, or a build child environment.
++"""Restore and save the private sccache snapshot without a cache daemon.
++
++The helper runs in two trusted workflow steps around the build. ``restore``
++provisions the pinned official sccache asset, assumes the Client cache role
++through GitHub OIDC, downloads one bounded snapshot object with the AWS CLI,
++and extracts it into a fresh local sccache directory. ``save`` re-assumes the
++role, writes one bounded tar.gz snapshot, and uploads it with a single
++PutObject. Credentials live only in this process and in the AWS CLI child
++environment; they are never written to a file, ``GITHUB_ENV``,
++``GITHUB_OUTPUT``, or argv, and no process outlives either step.
++
++The build itself uses only local disk. On Linux the compiler and the sccache
++daemon both run inside the existing bwrap sandbox with the cache directory as
++a writable bind. No socket is mounted and no network access is needed. The
++role trusts the protected ``main`` branch, not a specific workflow file.
+ """
+ 
+ from __future__ import annotations
+ 
+ import base64
+ from dataclasses import dataclass
+ from hashlib import sha256
+ import http.client
+ import io
+ import json
+ import os
+ from pathlib import Path, PurePosixPath
+ import re
+ import shutil
+ import ssl
+ import stat
+ import subprocess
+-import sys
+ import tarfile
+ import tempfile
+-import time
+ from urllib.error import HTTPError, URLError
+ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+ from urllib.request import (
+     HTTPRedirectHandler,
+     HTTPSHandler,
+     ProxyHandler,
+     Request,
+     build_opener,
+ )
+ from xml.etree import ElementTree
+ import zipfile
+ 
+ VERSION = "0.18.0"
+ MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+ MAX_BINARY_BYTES = 128 * 1024 * 1024
+ MAX_PROBE_BYTES = 4096
+-MAX_STATS_BYTES = 1024 * 1024
+ MAX_OIDC_BYTES = 32 * 1024
+ MAX_STS_BYTES = 64 * 1024
+-TIMEOUT_SECONDS = 30
+-SERVER_READY_SECONDS = 15
++MAX_AWS_OUTPUT_BYTES = 64 * 1024
++MAX_SNAPSHOT_MEMBERS = 250_000
++MAX_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
++MAX_SNAPSHOT_BYTES = 3 * 1024 * 1024 * 1024
+ CACHE_SIZE = "2G"
+-SERVER_PORT = "4226"
++CACHE_SIZE_BYTES = 2 * 1024 * 1024 * 1024
++MAX_CACHE_BYTES = CACHE_SIZE_BYTES + 256 * 1024 * 1024
++TIMEOUT_SECONDS = 30
++TRANSFER_TIMEOUT_SECONDS = 600
+ 
+ BUCKET = "intgral-intcad-ci-cache-568714296605-eu-west-2"
+ REGION = "eu-west-2"
+ ROLE = "arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache"
+ ROLE_DURATION = 3600
+ STS_ENDPOINT = "https://sts.eu-west-2.amazonaws.com/"
+ AUDIENCE = "sts.amazonaws.com"
++REPOSITORY = "intgral-ai/intcad-client"
+ SUBJECT = "repo:intgral-ai@317688259/intcad-client@1472230509:ref:refs/heads/main"
+ WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main"
+ CALLER_WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+ ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF)
+ REPOSITORY_ID = "1472230509"
+ MAIN_REF = "refs/heads/main"
+ EVENTS = ("workflow_dispatch", "workflow_call")
+ FALLBACK_LINE = (
+     "INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; "
+     "building without compiler cache"
+ )
+-STATS_PREFIX = "INTCAD_SCCACHE_STATS "
++SNAPSHOT_FALLBACK_LINE = (
++    "INTCAD_SCCACHE_FALLBACK snapshot restore failed; "
++    "continuing with an empty local cache"
++)
++SAVE_FALLBACK_LINE = (
++    "INTCAD_SCCACHE_FALLBACK snapshot save skipped; this build stays local-only"
++)
+ CLIENT_KEYS = (
+     "RUSTC_WRAPPER",
+-    "SCCACHE_SERVER_UDS",
+-    "SCCACHE_SERVER_PORT",
+-    "SCCACHE_IDLE_TIMEOUT",
+-    # Client-side mode runs the compiler in the build (and Linux sandbox)
+-    # process; the credentialed daemon is only an S3 storage gateway.
+-    "SCCACHE_CLIENT_SIDE",
++    "SCCACHE_DIR",
++    "SCCACHE_CACHE_SIZE",
++    "SCCACHE_IGNORE_SERVER_IO_ERROR",
+ )
++SWITCHES = {
++    "linux-x64": "INTCAD_DESKTOP_CACHE_LINUX",
++    "windows-x64": "INTCAD_DESKTOP_CACHE_WINDOWS",
++    "macos-arm64": "INTCAD_DESKTOP_CACHE_MACOS",
++}
+ _CREDENTIAL_KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+ _SAFE_ENV_KEYS = (
+     "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
+ )
+ _SHA256 = re.compile(r"[0-9a-f]{64}")
+ _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
+ _SHA40 = re.compile(r"[0-9a-f]{40}")
+ _PRINTABLE = re.compile(r"[\x21-\x7e]{1,4096}")
+ _OIDC_HOST = re.compile(
+     r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*actions\.githubusercontent\.com",
+     re.ASCII,
+ )
++_CONTENT_RANGE = re.compile(r"bytes 0-([0-9]{1,20})/([0-9]{1,20})")
++AWS_CLI = "aws"
+ 
+ 
+ @dataclass(frozen=True)
+ class Asset:
+     url: str
+     archive_sha256: str
+     member: str
+     kind: str
+ 
+ 
+@@ -117,38 +134,28 @@ ASSETS = {
+         "sccache-v0.18.0-x86_64-pc-windows-msvc/sccache.exe",
+         "zip",
+     ),
+     "macos-arm64": Asset(
+         _BASE + "sccache-v0.18.0-aarch64-apple-darwin.tar.gz",
+         "308184519b646f5125289e8515b36f6ca65a13a041923994aebe702348674e8e",
+         "sccache-v0.18.0-aarch64-apple-darwin/sccache",
+         "tar.gz",
+     ),
+ }
+-PREFIXES = {
+-    "linux-x64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "linux-x86_64-ubuntu2204-rust1.99.1-sccache0.18.0/"
+-    ),
+-    "windows-x64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "windows-x86_64-windows2025-rust1.99.1-sccache0.18.0/"
+-    ),
+-    "macos-arm64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "macos-aarch64-macos15-rust1.99.1-sccache0.18.0/"
+-    ),
++SNAPSHOT_ROOT = "client-private/d2/sccache/release-v1/"
++SNAPSHOTS = {
++    platform: f"{SNAPSHOT_ROOT}{platform}/snapshot.tar.gz" for platform in ASSETS
+ }
+ 
+ 
+ class CacheError(ValueError):
+-    """The pinned cache could not be provisioned or started safely."""
++    """The pinned cache could not be provisioned, restored, or saved safely."""
+ 
+ 
+ def _require(condition, message="sccache cache unavailable"):
+     if not condition:
+         raise CacheError(message)
+ 
+ 
+ def _approved_download_url(url):
+     try:
+         target = urlsplit(url)
+@@ -206,95 +213,146 @@ def download_archive(platform, opener=None):
+         raise
+     except (HTTPError, URLError, http.client.HTTPException, OSError, ValueError):
+         raise CacheError("sccache download failed") from None
+     _require(sha256(raw).hexdigest() == asset.archive_sha256, "wrong sccache archive digest")
+     return raw
+ 
+ 
+ def _safe_member_name(name):
+     if type(name) is not str or not name or "\\" in name or "\x00" in name:
+         raise CacheError("invalid sccache member")
+-    relative = PurePosixPath(name)
++    _require(not name.startswith("/"), "unsafe sccache member")
++    parts = name.split("/")
+     _require(
+-        relative.parts
+-        and not relative.is_absolute()
+-        and all(part not in ("", ".", "..") for part in relative.parts),
++        all(part not in ("", ".", "..") for part in parts)
++        and all(":" not in part for part in parts),
+         "unsafe sccache member",
+     )
++    relative = PurePosixPath(name)
++    _require(relative.parts and not relative.is_absolute(), "unsafe sccache member")
+ 
+ 
+-def _tar_member(raw, member_name):
+-    _safe_member_name(member_name)
++def _archive_root(asset):
++    return asset.member.split("/", 1)[0]
++
++
++def _benign_archive_member(asset, name):
++    root = _archive_root(asset)
++    prefix = root + "/"
++    if not name.startswith(prefix):
++        return False
++    base = name[len(prefix):]
++    if "/" in base:
++        return False
++    return base == "README.md" or base.startswith("LICENSE")
++
++
++def _tar_binary(raw, asset):
+     found = None
++    seen = set()
++    root = _archive_root(asset)
+     try:
+         with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+             members = archive.getmembers()
+-            _require(len(members) == 1, "sccache archive must contain exactly one member")
+-            member = members[0]
+-            _require(member.name == member_name, "sccache archive member differs")
+-            _safe_member_name(member.name)
+-            _require(
+-                member.isreg()
+-                and not member.isdir()
+-                and not member.issym()
+-                and not member.islnk(),
+-                "sccache member is not a regular file",
+-            )
+-            _require(0 < member.size <= MAX_BINARY_BYTES, "invalid sccache member size")
+-            source = archive.extractfile(member)
++            _require(0 < len(members) <= 256, "unexpected sccache archive members")
++            for member in members:
++                _require(not member.issym() and not member.islnk() and not member.issparse(),
++                         "sccache member is a link")
++                if member.isdir():
++                    name = member.name[:-1] if member.name.endswith("/") else member.name
++                    _require(member.size == 0, "invalid sccache directory member")
++                    kind = "dir"
++                elif member.isreg():
++                    name = member.name
++                    kind = "file"
++                else:
++                    raise CacheError("sccache member is not a regular file")
++                _safe_member_name(name)
++                _require(name.casefold() not in seen, "duplicate sccache archive member")
++                seen.add(name.casefold())
++                if kind == "dir":
++                    _require(name == root, "unexpected sccache archive directory")
++                    continue
++                _require(0 <= member.size <= MAX_ARCHIVE_BYTES, "invalid sccache member size")
++                if name == asset.member:
++                    _require(member.size <= MAX_BINARY_BYTES, "invalid sccache binary size")
++                    found = member
++                else:
++                    _require(_benign_archive_member(asset, name),
++                             "unexpected sccache archive member")
++            _require(found is not None, "missing sccache binary member")
++            source = archive.extractfile(found)
+             _require(source is not None)
+             with source:
+                 content = source.read(MAX_BINARY_BYTES + 1)
+-            _require(0 < len(content) == member.size <= MAX_BINARY_BYTES)
+-            found = content
++            _require(0 < len(content) == found.size <= MAX_BINARY_BYTES)
+     except CacheError:
+         raise
+     except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
+         raise CacheError("invalid sccache archive") from None
+-    _require(found is not None)
+-    return found
++    return content
+ 
+ 
+-def _zip_member(raw, member_name):
+-    _safe_member_name(member_name)
++def _zip_binary(raw, asset):
+     found = None
++    seen = set()
++    root = _archive_root(asset)
+     try:
+         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+             members = archive.infolist()
+-            _require(len(members) == 1, "sccache archive must contain exactly one member")
+-            member = members[0]
+-            _require(member.filename == member_name, "sccache archive member differs")
+-            _safe_member_name(member.filename)
+-            mode = member.external_attr >> 16
+-            _require(not member.is_dir(), "sccache member is a directory")
+-            _require(stat.S_IFMT(mode) not in (stat.S_IFLNK, stat.S_IFDIR),
+-                     "sccache member is not a regular file")
+-            _require(not member.flag_bits & 1, "encrypted sccache member")
+-            _require(0 < member.file_size <= MAX_BINARY_BYTES, "invalid sccache member size")
+-            content = archive.read(member)
+-            _require(0 < len(content) == member.file_size <= MAX_BINARY_BYTES)
+-            found = content
++            _require(0 < len(members) <= 256, "unexpected sccache archive members")
++            for member in members:
++                _require(not member.flag_bits & 1, "encrypted sccache member")
++                mode = member.external_attr >> 16
++                file_type = stat.S_IFMT(mode)
++                _require(file_type not in (stat.S_IFLNK, stat.S_IFCHR, stat.S_IFBLK,
++                                           stat.S_IFIFO, stat.S_IFSOCK),
++                         "sccache member is a link or special file")
++                if member.is_dir():
++                    name = member.filename[:-1] if member.filename.endswith("/") else member.filename
++                    _require(file_type in (0, stat.S_IFDIR) and member.file_size == 0,
++                             "invalid sccache directory member")
++                    kind = "dir"
++                else:
++                    name = member.filename
++                    _require(file_type in (0, stat.S_IFREG),
++                             "sccache member is not a regular file")
++                    kind = "file"
++                _safe_member_name(name)
++                _require(name.casefold() not in seen, "duplicate sccache archive member")
++                seen.add(name.casefold())
++                if kind == "dir":
++                    _require(name == root, "unexpected sccache archive directory")
++                    continue
++                _require(0 <= member.file_size <= MAX_ARCHIVE_BYTES, "invalid sccache member size")
++                if name == asset.member:
++                    _require(member.file_size <= MAX_BINARY_BYTES, "invalid sccache binary size")
++                    found = member
++                else:
++                    _require(_benign_archive_member(asset, name),
++                             "unexpected sccache archive member")
++            _require(found is not None, "missing sccache binary member")
++            content = archive.read(found)
++            _require(0 < len(content) == found.file_size <= MAX_BINARY_BYTES)
+     except CacheError:
+         raise
+     except (zipfile.BadZipFile, EOFError, OSError, ValueError, UnicodeError):
+         raise CacheError("invalid sccache archive") from None
+-    _require(found is not None)
+-    return found
++    return content
+ 
+ 
+-def _archive_member(raw, platform, member_name=None):
++def _archive_member(raw, platform):
+     _require(platform in ASSETS)
+     asset = ASSETS[platform]
+-    expected = asset.member if member_name is None else member_name
+     if asset.kind == "zip":
+-        return _zip_member(raw, expected)
+-    return _tar_member(raw, expected)
++        return _zip_binary(raw, asset)
++    return _tar_binary(raw, asset)
+ 
+ 
+ def _safe_environment():
+     return {key: os.environ[key] for key in _SAFE_ENV_KEYS if key in os.environ}
+ 
+ 
+ def verify_version(path):
+     """Require an existing wrapper to report exactly sccache 0.18.0."""
+     _probe_version(Path(path))
+ 
+@@ -310,30 +368,29 @@ def _probe_version(path):
+         raise CacheError("sccache version probe failed") from None
+     output = result.stdout
+     _require(
+         result.returncode == 0
+         and 0 < len(output) <= MAX_PROBE_BYTES
+         and output.decode("utf-8", "replace").strip() == f"sccache {VERSION}",
+         "wrong sccache version",
+     )
+ 
+ 
+-def provision_archive(raw, root, platform, *, archive_sha256=None, member_name=None,
+-                      version_probe=None):
++def provision_archive(raw, root, platform, *, archive_sha256=None, version_probe=None):
+     """Verify one exact member and write it into a new private directory."""
+     _require(platform in ASSETS)
+     _require(type(raw) is bytes and 0 < len(raw) <= MAX_ARCHIVE_BYTES)
+     expected_digest = ASSETS[platform].archive_sha256 if archive_sha256 is None else archive_sha256
+     _require(type(expected_digest) is str and _SHA256.fullmatch(expected_digest) is not None)
+     # Verify the complete archive before any parser sees it.
+     _require(sha256(raw).hexdigest() == expected_digest, "wrong sccache archive digest")
+-    content = _archive_member(raw, platform, member_name)
++    content = _archive_member(raw, platform)
+     path = Path(root)
+     _require(path.is_absolute() and not path.is_symlink())
+     if os.path.lexists(path):
+         _require(path.is_dir() and not path.is_symlink() and not any(path.iterdir()),
+                  "sccache target is not a new private directory")
+     else:
+         path.mkdir(mode=0o700)
+     try:
+         path.chmod(0o700)
+         binary = path / ("sccache.exe" if platform == "windows-x64" else "sccache")
+@@ -362,154 +419,251 @@ def provision(platform, parent):
+     """Download, verify, and extract one platform binary under ``parent``."""
+     _require(platform in ASSETS)
+     root = Path(tempfile.mkdtemp(prefix=f"intcad-sccache-{platform}-", dir=parent))
+     try:
+         return provision_archive(download_archive(platform), root, platform)
+     except Exception:
+         shutil.rmtree(root, ignore_errors=True)
+         raise
+ 
+ 
+-def _runtime_directory(platform, runner_temp):
+-    if platform == "windows-x64":
+-        return Path(tempfile.mkdtemp(prefix=f"intcad-sccache-run-{platform}-", dir=runner_temp))
+-    # The Linux sandbox source path must be traversable by the unprivileged
+-    # bwrap process; a private RUNNER_TEMP parent is not.
+-    return Path(tempfile.mkdtemp(prefix=f"intcad-sccache-run-{platform}-", dir="/tmp"))
+-
++def _new_cache_directory(platform, runner_temp):
++    root = Path(tempfile.mkdtemp(prefix=f"intcad-sccache-cache-{platform}-", dir=runner_temp))
++    root.chmod(0o711)
++    cache = root / "cache"
++    cache.mkdir(mode=0o700)
++    # The unprivileged bwrap user must read and write the Linux cache bind.
++    cache.chmod(0o777 if platform == "linux-x64" else 0o700)
++    return cache
+ 
+-def _location(platform, runtime):
+-    if platform == "windows-x64":
+-        return {"SCCACHE_SERVER_PORT": SERVER_PORT}
+-    return {"SCCACHE_SERVER_UDS": str(Path(runtime) / "sccache.sock")}
+ 
+-
+-def server_environment(platform, credentials, wrapper, runtime):
+-    """Build the server-only environment; this is the only credential holder."""
+-    _require(platform in ASSETS)
+-    _require(set(credentials) == set(_CREDENTIAL_KEYS))
+-    _require(all(_PRINTABLE.fullmatch(value) for value in credentials.values()))
+-    runtime = Path(runtime)
+-    wrapper = Path(wrapper)
+-    _require(runtime.is_absolute() and wrapper.is_absolute())
+-    return _safe_environment() | {
+-        "HOME": str(runtime / "home"),
+-        "USERPROFILE": str(runtime / "home"),
+-        "TMPDIR": str(runtime / "tmp"),
+-        "TEMP": str(runtime / "tmp"),
+-        "TMP": str(runtime / "tmp"),
+-        "AWS_ACCESS_KEY_ID": credentials["AWS_ACCESS_KEY_ID"],
+-        "AWS_SECRET_ACCESS_KEY": credentials["AWS_SECRET_ACCESS_KEY"],
+-        "AWS_SESSION_TOKEN": credentials["AWS_SESSION_TOKEN"],
+-        "AWS_REGION": REGION,
+-        "AWS_DEFAULT_REGION": REGION,
+-        "AWS_CONFIG_FILE": os.devnull,
+-        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+-        "AWS_EC2_METADATA_DISABLED": "true",
+-        "SCCACHE_BUCKET": BUCKET,
+-        "SCCACHE_REGION": REGION,
+-        "SCCACHE_S3_USE_SSL": "true",
+-        "SCCACHE_S3_KEY_PREFIX": PREFIXES[platform],
+-        "SCCACHE_S3_RW_MODE": "READ_WRITE",
+-        "SCCACHE_DIR": str(runtime / "cache"),
+-        "SCCACHE_CACHE_SIZE": CACHE_SIZE,
+-        "SCCACHE_IDLE_TIMEOUT": "0",
+-        "RUSTC_WRAPPER": str(wrapper),
+-    } | _location(platform, runtime)
++def _empty_directory(path):
++    path = Path(path)
++    _require(path.is_dir() and not path.is_symlink())
++    for child in path.iterdir():
++        if child.is_symlink() or child.is_file():
++            child.unlink()
++        else:
++            shutil.rmtree(child)
++    _require(not any(path.iterdir()))
+ 
+ 
+-def client_environment(platform, wrapper, runtime):
+-    """Build the credential-free environment that later steps may receive."""
++def _client_environment(platform, wrapper, cache):
+     _require(platform in ASSETS)
+-    runtime = Path(runtime)
+-    _require(runtime.is_absolute() and Path(wrapper).is_absolute())
++    wrapper, cache = Path(wrapper), Path(cache)
++    _require(wrapper.is_absolute() and cache.is_absolute())
++    _require(wrapper.is_file() and not wrapper.is_symlink() and cache.is_dir()
++             and not cache.is_symlink())
+     return {
+         "RUSTC_WRAPPER": str(wrapper),
+-        "SCCACHE_IDLE_TIMEOUT": "0",
+-        "SCCACHE_CLIENT_SIDE": "1",
+-    } | _location(platform, runtime)
+-
+-
+-def _subprocess_environment(extra):
+-    return _safe_environment() | dict(extra)
++        "SCCACHE_DIR": str(cache),
++        "SCCACHE_CACHE_SIZE": CACHE_SIZE,
++        "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++    }
+ 
+ 
+-def _stats_payload(client_env, cwd=None):
+-    wrapper = client_env.get("RUSTC_WRAPPER")
+-    _require(type(wrapper) is str and Path(wrapper).is_absolute())
+-    env = _subprocess_environment(client_env) | {"SCCACHE_NO_DAEMON": "1"}
+-    try:
+-        result = subprocess.run(
+-            [wrapper, "--show-stats", "--stats-format=json"],
+-            cwd=cwd or tempfile.gettempdir(), env=env, stdin=subprocess.DEVNULL,
+-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+-            timeout=TIMEOUT_SECONDS, check=False,
++def _snapshot_parts(name):
++    _safe_member_name(name)
++    return name.split("/")
++
++
++def _validate_snapshot_member(member):
++    _require(not member.issym() and not member.islnk() and not member.issparse(),
++             "snapshot member is a link")
++    if member.isdir():
++        _require(member.size == 0, "invalid snapshot directory member")
++        return "dir"
++    _require(member.isreg(), "snapshot member is not a regular file")
++    _require(0 <= member.size <= MAX_MEMBER_BYTES, "snapshot member size outside limit")
++    return "file"
++
++
++def _snapshot_members(archive):
++    members = []
++    for member in archive:
++        members.append(member)
++        _require(len(members) <= MAX_SNAPSHOT_MEMBERS,
++                 "snapshot member count outside limit")
++    _require(members, "snapshot has no members")
++    return members
++
++
++def _snapshot_paths(members):
++    seen, directories, files, total = set(), set(), {}, 0
++    for member in members:
++        name = member.name
++        kind = _validate_snapshot_member(member)
++        _snapshot_parts(name)
++        _require(name.casefold() not in seen, "duplicate snapshot member")
++        seen.add(name.casefold())
++        if kind == "dir":
++            directories.add(name)
++            continue
++        total += member.size
++        _require(total <= MAX_CACHE_BYTES, "snapshot expands beyond the cache budget")
++        files[name] = member
++    for name in files:
++        parts = name.split("/")
++        for parent in ("/".join(parts[:index]) for index in range(1, len(parts))):
++            _require(parent not in files, "snapshot file is used as a directory")
++    return directories, files
++
++
++def _extract_snapshot_archive(archive, cache):
++    directories, files = _snapshot_paths(_snapshot_members(archive))
++    directory_mode = 0o777 if cache.stat().st_mode & 0o002 else 0o700
++    file_mode = 0o666 if directory_mode == 0o777 else 0o600
++    for name in sorted(directories, key=lambda value: value.count("/")):
++        path = cache.joinpath(*_snapshot_parts(name))
++        path.mkdir(mode=directory_mode, parents=True, exist_ok=True)
++        _require(path.is_dir() and not path.is_symlink())
++    for name, member in sorted(files.items()):
++        path = cache.joinpath(*_snapshot_parts(name))
++        path.parent.mkdir(mode=directory_mode, parents=True, exist_ok=True)
++        _require(path.parent.is_dir() and not path.parent.is_symlink())
++        descriptor = os.open(
++            path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
++            | getattr(os, "O_NOFOLLOW", 0), file_mode,
+         )
+-    except (OSError, subprocess.SubprocessError):
+-        raise CacheError("sccache stats unavailable") from None
+-    _require(result.returncode == 0 and 0 < len(result.stdout) <= MAX_STATS_BYTES)
++        try:
++            with os.fdopen(descriptor, "wb") as output:
++                descriptor = None
++                source = archive.extractfile(member)
++                _require(source is not None)
++                written = 0
++                with source:
++                    while written < member.size:
++                        chunk = source.read(min(1024 * 1024, member.size - written))
++                        _require(bool(chunk), "truncated snapshot member")
++                        output.write(chunk)
++                        written += len(chunk)
++                    _require(not source.read(1), "snapshot member has trailing bytes")
++        finally:
++            if descriptor is not None:
++                os.close(descriptor)
++        if os.name == "posix":
++            path.chmod(file_mode)
++    expected = directories | set(files)
++    actual = set()
++    for path in cache.rglob("*"):
++        _require(not path.is_symlink(), "snapshot created a link")
++        actual.add(path.relative_to(cache).as_posix())
++    _require(actual == expected, "snapshot contains unexpected entries")
++
++
++def extract_snapshot(raw, cache):
++    """Extract one private cache snapshot with no links or unexpected entries."""
++    _require(type(raw) is bytes and 0 < len(raw) <= MAX_SNAPSHOT_BYTES,
++             "snapshot size outside limit")
++    cache = Path(cache)
++    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
++    _require(not any(cache.iterdir()), "cache directory is not empty")
+     try:
+-        payload = json.loads(result.stdout.decode("utf-8"))
+-    except (UnicodeDecodeError, ValueError):
+-        raise CacheError("invalid sccache stats") from None
+-    _require(type(payload) is dict)
+-    return payload
+-
+-
+-def _stop_server(client_env):
+-    wrapper = client_env.get("RUSTC_WRAPPER")
+-    if type(wrapper) is not str:
+-        return
++        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
++            _extract_snapshot_archive(archive, cache)
++    except CacheError:
++        raise
++    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
++        raise CacheError("invalid snapshot archive") from None
++
++
++def extract_snapshot_file(path, cache):
++    """Stream one bounded snapshot file into an empty private cache directory."""
++    path, cache = Path(path), Path(cache)
++    info = path.lstat()
++    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
++             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
++             "snapshot file is not a bounded regular file")
++    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
++    _require(not any(cache.iterdir()), "cache directory is not empty")
+     try:
+-        subprocess.run(
+-            [wrapper, "--stop-server"],
+-            cwd=tempfile.gettempdir(),
+-            env=_subprocess_environment(client_env) | {"SCCACHE_NO_DAEMON": "1"},
+-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+-            timeout=TIMEOUT_SECONDS, check=False,
+-        )
+-    except (OSError, subprocess.SubprocessError):
+-        pass
+-
+-
+-def _prepare_socket(runtime, platform):
+-    if platform == "windows-x64":
+-        return
+-    runtime = Path(runtime)
+-    socket_path = runtime / "sccache.sock"
+-    info = socket_path.lstat()
+-    _require(stat.S_ISSOCK(info.st_mode), "missing sccache server socket")
+-    # The outer server stays outside the bwrap sandbox. The sandbox reaches
+-    # only this local socket; it never receives S3 credentials.
+-    runtime.chmod(0o755)
+-    socket_path.chmod(0o666)
+-
+-
+-def _start_server(wrapper, server_env, client_env, runtime):
++        with tarfile.open(path, mode="r:gz") as archive:
++            _extract_snapshot_archive(archive, cache)
++    except CacheError:
++        raise
++    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
++        raise CacheError("invalid snapshot archive") from None
++
++
++class _BoundedWriter:
++    def __init__(self, stream, limit):
++        self._stream = stream
++        self._limit = limit
++        self.bytes = 0
++
++    def write(self, data):
++        if self.bytes + len(data) > self._limit:
++            raise CacheError("snapshot exceeds its byte budget")
++        self.bytes += len(data)
++        return self._stream.write(data)
++
++    def __getattr__(self, name):
++        return getattr(self._stream, name)
++
++
++def _cache_entries(cache):
++    cache = Path(cache)
++    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
++    entries, total = [], 0
++    for path in sorted(cache.rglob("*")):
++        relative = path.relative_to(cache).as_posix()
++        _snapshot_parts(relative)
++        info = path.lstat()
++        _require(not stat.S_ISLNK(info.st_mode), "cache contains a link")
++        if stat.S_ISDIR(info.st_mode):
++            entries.append((relative, "dir", 0))
++        elif stat.S_ISREG(info.st_mode):
++            _require(0 <= info.st_size <= MAX_MEMBER_BYTES, "cache member size outside limit")
++            total += info.st_size
++            _require(total <= MAX_CACHE_BYTES, "cache exceeds its byte budget")
++            entries.append((relative, "file", info.st_size))
++        else:
++            raise CacheError("cache contains a special file")
++        _require(len(entries) <= MAX_SNAPSHOT_MEMBERS, "cache member count outside limit")
++    return entries
++
++
++def create_snapshot(cache, parent):
++    """Write one bounded tar.gz snapshot of the local cache directory."""
++    cache, parent = Path(cache), Path(parent)
++    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink())
++    _require(parent.is_absolute() and parent.is_dir() and not parent.is_symlink())
++    entries = _cache_entries(cache)
++    _require(any(kind == "file" for _, kind, _ in entries), "cache is empty")
++    root = Path(tempfile.mkdtemp(prefix="intcad-sccache-snapshot-", dir=parent))
++    destination = root / "snapshot.tar.gz"
+     try:
+-        result = subprocess.run(
+-            [str(wrapper), "--start-server"], cwd=Path(runtime), env=server_env,
+-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+-            timeout=TIMEOUT_SECONDS, check=False,
+-        )
+-    except (OSError, subprocess.SubprocessError):
+-        raise CacheError("sccache server did not start") from None
+-    _require(result.returncode == 0, "sccache server did not start")
+-    deadline = time.monotonic() + SERVER_READY_SECONDS
+-    while True:
+-        try:
+-            _stats_payload(client_env, cwd=runtime)
+-            return
+-        except CacheError:
+-            if time.monotonic() >= deadline:
+-                raise CacheError("sccache server did not answer") from None
+-            time.sleep(0.2)
++        descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++        with os.fdopen(descriptor, "wb") as stream:
++            writer = _BoundedWriter(stream, MAX_SNAPSHOT_BYTES)
++            with tarfile.open(fileobj=writer, mode="w:gz",
++                              format=tarfile.USTAR_FORMAT) as archive:
++                for relative, kind, size in entries:
++                    info = tarfile.TarInfo(relative + ("/" if kind == "dir" else ""))
++                    info.mode = 0o755 if kind == "dir" else 0o600
++                    info.uid = info.gid = 0
++                    info.uname = info.gname = ""
++                    info.mtime = 0
++                    if kind == "dir":
++                        info.type = tarfile.DIRTYPE
++                        archive.addfile(info)
++                    else:
++                        info.size = size
++                        with (cache / relative).open("rb") as source:
++                            archive.addfile(info, source)
++        info = destination.lstat()
++        _require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_SNAPSHOT_BYTES,
++                 "snapshot file is not a bounded regular file")
++        return destination
++    except Exception:
++        shutil.rmtree(root, ignore_errors=True)
++        raise
+ 
+ 
+ def _oidc_request(environ):
+     endpoint = environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+     bearer = environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+     _require(type(endpoint) is str and 1 <= len(endpoint) <= 8192
+              and endpoint.startswith("https://")
+              and not any(char in endpoint for char in "#\\;")
+              and re.search(r"%(?![0-9a-fA-F]{2})", endpoint) is None)
+     _require(type(bearer) is str and _PRINTABLE.fullmatch(bearer))
+@@ -541,67 +695,78 @@ def _json_unique(raw):
+     _require(type(value) is dict)
+     return value
+ 
+ 
+ def _https_opener():
+     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+     context.load_default_certs()
+     return build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(context=context))
+ 
+ 
+-def _oidc_token(request, environ):
+-    opener = _https_opener()
+-    try:
+-        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
+-            _require(response.status == 200)
+-            record = _json_unique(_read_bounded(response, MAX_OIDC_BYTES))
+-    except CacheError:
+-        raise
+-    except (HTTPError, URLError, http.client.HTTPException, OSError, ValueError):
+-        raise CacheError("GitHub OIDC token unavailable") from None
+-    token = record.get("value")
+-    _require(type(token) is str and re.fullmatch(
+-        r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token,
+-    ) is not None)
+-    segments = []
+-    for segment in token.split("."):
+-        raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+-        _require(base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == segment)
+-        segments.append(raw)
+-    claims = _json_unique(segments[1])
++def _validate_claims(claims, environ):
+     run_id = environ.get("GITHUB_RUN_ID")
+     sha = environ.get("GITHUB_SHA")
+     actor = environ.get("GITHUB_ACTOR_ID")
+     attempt = environ.get("GITHUB_RUN_ATTEMPT")
+     _require(_DECIMAL.fullmatch(run_id or "") is not None
+              and _SHA40.fullmatch(sha or "") is not None
+              and _DECIMAL.fullmatch(actor or "") is not None
+              and attempt == "1")
++    workflow_ref = claims.get("workflow_ref")
++    _require(workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected workflow_ref claim")
++    # A direct workflow_dispatch may omit job_workflow_ref; the reviewed pilot
++    # treats an absent claim as the workflow_ref. The role itself trusts the
++    # protected main branch, not one workflow file.
++    job_workflow_ref = claims.get("job_workflow_ref", workflow_ref)
++    _require(job_workflow_ref in ALLOWED_WORKFLOW_REFS, "unexpected job_workflow_ref claim")
+     expected = {
+         "iss": "https://token.actions.githubusercontent.com",
+         "aud": AUDIENCE,
+         "sub": SUBJECT,
++        "repository": REPOSITORY,
+         "repository_id": REPOSITORY_ID,
+         "ref": MAIN_REF,
+         "sha": sha,
+         "run_id": run_id,
+         "run_attempt": attempt,
+         "actor_id": actor,
+     }
+     _require(
+         "environment" not in claims
+         and all(claims.get(name) == value for name, value in expected.items())
+-        and claims.get("event_name") in EVENTS
+-        and claims.get("workflow_ref") in ALLOWED_WORKFLOW_REFS
+-        and claims.get("job_workflow_ref") in ALLOWED_WORKFLOW_REFS,
++        and claims.get("ref_protected") is True
++        and claims.get("event_name") in EVENTS,
+         "GitHub OIDC claims do not match the protected Client run",
+     )
++
++
++def _oidc_token(request, environ):
++    opener = _https_opener()
++    try:
++        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
++            _require(response.status == 200)
++            record = _json_unique(_read_bounded(response, MAX_OIDC_BYTES))
++    except CacheError:
++        raise
++    except (HTTPError, URLError, http.client.HTTPException, OSError, ValueError):
++        raise CacheError("GitHub OIDC token unavailable") from None
++    token = record.get("value")
++    _require(type(token) is str and re.fullmatch(
++        r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token,
++    ) is not None)
++    segments = []
++    for segment in token.split("."):
++        raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
++        _require(base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == segment)
++        segments.append(raw)
++    claims = _json_unique(segments[1])
++    _validate_claims(claims, environ)
+     return token
+ 
+ 
+ def _sts_credentials(token, environ, platform):
+     run_id = environ["GITHUB_RUN_ID"]
+     attempt = environ["GITHUB_RUN_ATTEMPT"]
+     session_name = f"intcad-desktop-cache-{platform}-{run_id}-{attempt}"
+     _require(re.fullmatch(r"[\w+=,.@-]{2,64}", session_name) is not None)
+     body = urlencode({
+         "Action": "AssumeRoleWithWebIdentity",
+@@ -645,20 +810,111 @@ def _sts_credentials(token, environ, platform):
+         "AWS_SECRET_ACCESS_KEY": fields["SecretAccessKey"],
+         "AWS_SESSION_TOKEN": fields["SessionToken"],
+     }
+ 
+ 
+ def _exchange_session(environ, platform):
+     request = _oidc_request(environ)
+     return _sts_credentials(_oidc_token(request, environ), environ, platform)
+ 
+ 
++def _aws_environment(credentials):
++    _require(set(credentials) == set(_CREDENTIAL_KEYS))
++    _require(all(_PRINTABLE.fullmatch(value) for value in credentials.values()))
++    return _safe_environment() | {
++        "AWS_ACCESS_KEY_ID": credentials["AWS_ACCESS_KEY_ID"],
++        "AWS_SECRET_ACCESS_KEY": credentials["AWS_SECRET_ACCESS_KEY"],
++        "AWS_SESSION_TOKEN": credentials["AWS_SESSION_TOKEN"],
++        "AWS_REGION": REGION,
++        "AWS_DEFAULT_REGION": REGION,
++        "AWS_CONFIG_FILE": os.devnull,
++        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
++        "AWS_EC2_METADATA_DISABLED": "true",
++    }
++
++
++def _aws(arguments, credentials, *, timeout):
++    try:
++        result = subprocess.run(
++            [AWS_CLI, *arguments], env=_aws_environment(credentials),
++            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
++            timeout=timeout, check=False,
++        )
++    except (OSError, subprocess.SubprocessError):
++        raise CacheError("AWS CLI invocation failed") from None
++    _require(0 < len(result.stdout) <= MAX_AWS_OUTPUT_BYTES
++             and len(result.stderr) <= MAX_AWS_OUTPUT_BYTES,
++             "AWS CLI output outside limit")
++    _require(result.returncode == 0, "AWS CLI command failed")
++    return result.stdout
++
++
++def download_snapshot(platform, destination, credentials):
++    """Download exactly one bounded snapshot object through the AWS CLI."""
++    _require(platform in SNAPSHOTS)
++    destination = Path(destination)
++    _require(destination.is_absolute() and destination.parent.is_dir()
++             and not os.path.lexists(destination))
++    try:
++        output = _aws(
++            (
++                "s3api", "get-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
++                "--range", f"bytes=0-{MAX_SNAPSHOT_BYTES - 1}", str(destination),
++            ),
++            credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
++        )
++        payload = _json_unique(output)
++        content_range = payload.get("ContentRange")
++        if content_range is not None:
++            match = _CONTENT_RANGE.fullmatch(content_range)
++            _require(match is not None, "invalid snapshot content range")
++            expected = int(match.group(1)) + 1
++            _require(int(match.group(2)) <= MAX_SNAPSHOT_BYTES,
++                     "snapshot object exceeds its byte budget")
++        else:
++            expected = payload.get("ContentLength")
++        _require(type(expected) is int and 0 < expected <= MAX_SNAPSHOT_BYTES,
++                 "invalid snapshot content length")
++        info = destination.lstat()
++        _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
++                 and info.st_size == expected, "snapshot download is not a complete file")
++        return destination
++    except Exception:
++        if os.path.lexists(destination):
++            destination.unlink()
++        raise
++
++
++def upload_snapshot(snapshot, platform, credentials):
++    """Upload one bounded snapshot object with a single PutObject."""
++    _require(platform in SNAPSHOTS)
++    snapshot = Path(snapshot)
++    info = snapshot.lstat()
++    _require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
++             and 0 < info.st_size <= MAX_SNAPSHOT_BYTES, "invalid snapshot file")
++    output = _aws(
++        (
++            "s3api", "put-object", "--bucket", BUCKET, "--key", SNAPSHOTS[platform],
++            "--body", str(snapshot), "--server-side-encryption", "AES256",
++        ),
++        credentials, timeout=TRANSFER_TIMEOUT_SECONDS,
++    )
++    payload = _json_unique(output)
++    etag = payload.get("ETag")
++    _require(type(etag) is str and bool(etag), "snapshot upload was not confirmed")
++
++
++def _switch_enabled(environ, platform):
++    _require(platform in SWITCHES)
++    return environ.get(SWITCHES[platform]) == "true"
++
++
+ def _absolute_directory(value, label):
+     _require(type(value) is str and os.path.isabs(value))
+     path = Path(value)
+     _require(path.is_dir() and not path.is_symlink(), f"invalid {label}")
+     return path
+ 
+ 
+ def _absolute_output(value, label):
+     _require(type(value) is str and os.path.isabs(value))
+     path = Path(value)
+@@ -666,111 +922,126 @@ def _absolute_output(value, label):
+     return path
+ 
+ 
+ def _append_line(path, line):
+     _require("\n" not in line and "\r" not in line)
+     with path.open("a", encoding="utf-8") as output:
+         print(line, file=output)
+ 
+ 
+ def _write_client_environment(env_file, client_env):
+-    _require(set(client_env) <= set(CLIENT_KEYS))
++    _require(set(client_env) == set(CLIENT_KEYS))
+     lines = []
+     # Wrapper last: a partial write must leave the build unwrapped rather than
+-    # pointing it at an unreachable server.
++    # pointing it at a binary that the other client variables do not match.
+     order = [key for key in CLIENT_KEYS if key != "RUSTC_WRAPPER"] + ["RUSTC_WRAPPER"]
+     for key in order:
+-        if key in client_env:
+-            value = client_env[key]
+-            _require(type(value) is str and value and not any(c in value for c in "\r\n\0"))
+-            lines.append(f"{key}={value}")
+-    _require(lines)
++        value = client_env[key]
++        _require(type(value) is str and value and not any(c in value for c in "\r\n\0"))
++        lines.append(f"{key}={value}")
+     with env_file.open("a", encoding="utf-8") as output:
+         for line in lines:
+             print(line, file=output)
+ 
+ 
+-def _fallback(output_path):
+-    print(FALLBACK_LINE, flush=True)
++def _fallback(output_path, line=FALLBACK_LINE):
++    print(line, flush=True)
+     if output_path is not None:
+         try:
+             _append_line(output_path, "enabled=false")
+         except OSError:
+             pass
+     return False
+ 
+ 
+-def start_from_environment(environ=None, platform=None):
+-    """Provision, assume the fixed role, and start one credential-held server.
++def _valid_cache(environ, platform):
++    cache = Path(environ.get("SCCACHE_DIR", ""))
++    runner_temp = Path(environ.get("RUNNER_TEMP", ""))
++    _require(cache.is_absolute() and cache.is_dir() and not cache.is_symlink()
++             and cache.resolve(strict=True) == cache)
++    _require(runner_temp.is_absolute() and runner_temp.is_dir()
++             and not runner_temp.is_symlink()
++             and cache.is_relative_to(runner_temp.resolve(strict=True)))
++    _require(environ.get("SCCACHE_CACHE_SIZE") == CACHE_SIZE
++             and environ.get("SCCACHE_IGNORE_SERVER_IO_ERROR") == "1")
++    return cache, runner_temp
++
+ 
+-    Any failure is a fallback: the build step receives no wrapper and runs
+-    normally. The function never raises for an expected cache failure.
+-    """
++def restore_from_environment(environ=None, platform=None):
++    """Provision the wrapper and restore one snapshot into an empty cache."""
+     environ = os.environ if environ is None else environ
+     output_path = None
++    cache = None
+     try:
+         platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
+         _require(platform in ASSETS)
++        if not _switch_enabled(environ, platform):
++            return False
+         runner_temp = _absolute_directory(environ.get("RUNNER_TEMP"), "RUNNER_TEMP")
+         env_file = _absolute_output(environ.get("GITHUB_ENV"), "GITHUB_ENV")
+         output_path = _absolute_output(environ.get("GITHUB_OUTPUT"), "GITHUB_OUTPUT")
+         wrapper = provision(platform, runner_temp)
+-        runtime = _runtime_directory(platform, runner_temp)
+-        for name in ("cache", "home", "tmp"):
+-            (runtime / name).mkdir(mode=0o700)
+-        client_env = None
++        cache = _new_cache_directory(platform, runner_temp)
++        snapshot = cache.parent / "snapshot.tar.gz"
+         try:
+             credentials = _exchange_session(environ, platform)
+-            client_env = client_environment(platform, wrapper, runtime)
+-            server_env = server_environment(platform, credentials, wrapper, runtime)
+-            _start_server(wrapper, server_env, client_env, runtime)
+-            _prepare_socket(runtime, platform)
+-            _append_line(output_path, "enabled=true")
+-            _write_client_environment(env_file, client_env)
+-            return True
++            download_snapshot(platform, snapshot, credentials)
++            extract_snapshot_file(snapshot, cache)
+         except Exception:
+-            if client_env is not None:
+-                _stop_server(client_env)
+-            shutil.rmtree(runtime, ignore_errors=True)
+-            raise
++            _empty_directory(cache)
++            print(SNAPSHOT_FALLBACK_LINE, flush=True)
++        finally:
++            if os.path.lexists(snapshot):
++                snapshot.unlink()
++        _write_client_environment(env_file, _client_environment(platform, wrapper, cache))
++        _append_line(output_path, "enabled=true")
++        return True
+     except Exception:
++        if cache is not None:
++            try:
++                _empty_directory(cache)
++            except Exception:
++                pass
+         return _fallback(output_path)
+ 
+ 
+-def report_from_environment(environ=None):
+-    """Print one JSON stats line, then stop the server, with no credentials."""
++def save_from_environment(environ=None, platform=None):
++    """Snapshot the local cache and upload it after a successful build."""
+     environ = os.environ if environ is None else environ
+-    client_env = {key: environ[key] for key in CLIENT_KEYS if key in environ}
+-    if (
+-        type(client_env.get("RUSTC_WRAPPER")) is not str
+-        or not Path(client_env["RUSTC_WRAPPER"]).is_absolute()
+-        or not ({"SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT"} & set(client_env))
+-    ):
+-        return True
++    snapshot = None
+     try:
+-        payload = _stats_payload(client_env)
+-        print(STATS_PREFIX + json.dumps(payload, separators=(",", ":"), sort_keys=True), flush=True)
++        platform = environ.get("INTCAD_CACHE_PLATFORM") if platform is None else platform
++        _require(platform in ASSETS)
++        if not _switch_enabled(environ, platform):
++            return False
++        cache, runner_temp = _valid_cache(environ, platform)
++        wrapper = Path(environ.get("RUSTC_WRAPPER", ""))
++        _require(wrapper.is_absolute() and wrapper.is_file() and not wrapper.is_symlink())
++        credentials = _exchange_session(environ, platform)
++        snapshot = create_snapshot(cache, runner_temp)
++        upload_snapshot(snapshot, platform, credentials)
++        return True
+     except Exception:
+-        pass
++        return _fallback(None, SAVE_FALLBACK_LINE)
+     finally:
+-        _stop_server(client_env)
+-    return True
++        if snapshot is not None:
++            shutil.rmtree(snapshot.parent, ignore_errors=True)
+ 
+ 
+ def main(argv=None):
+     import argparse
+ 
+-    parser = argparse.ArgumentParser(description="Pinned isolated sccache cache lifecycle")
++    parser = argparse.ArgumentParser(description="Private local sccache snapshot lifecycle")
+     subparsers = parser.add_subparsers(dest="command", required=True)
+-    for command in ("start", "report"):
++    for command in ("restore", "save"):
+         subparser = subparsers.add_parser(command)
+         subparser.add_argument("--platform", choices=tuple(ASSETS), required=True)
+     args = parser.parse_args(argv)
+-    if args.command == "start":
+-        start_from_environment(platform=args.platform)
++    if args.command == "restore":
++        restore_from_environment(platform=args.platform)
+     else:
+-        report_from_environment()
++        save_from_environment(platform=args.platform)
+     return 0
+ 
+ 
+ if __name__ == "__main__":
+     raise SystemExit(main())
+diff --git a/.github/scripts/desktop_build_native.py b/.github/scripts/desktop_build_native.py
+index 519cf41..1ef91ac 100644
+--- a/.github/scripts/desktop_build_native.py
++++ b/.github/scripts/desktop_build_native.py
+@@ -25,24 +25,23 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
+ $msvc = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+ if ($LASTEXITCODE -ne 0 -or -not $msvc) { throw 'Missing native MSVC tools' }
+ $rc = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -File
+ if (-not $rc) { throw 'Missing Windows SDK resource compiler' }
+ """
+ 
+ 
+ REGULAR_MODES = {b"100644", b"100755"}
+ CLIENT_CACHE_KEYS = (
+     "RUSTC_WRAPPER",
+-    "SCCACHE_SERVER_UDS",
+-    "SCCACHE_SERVER_PORT",
+-    "SCCACHE_IDLE_TIMEOUT",
+-    "SCCACHE_CLIENT_SIDE",
++    "SCCACHE_DIR",
++    "SCCACHE_CACHE_SIZE",
++    "SCCACHE_IGNORE_SERVER_IO_ERROR",
+ )
+ 
+ 
+ def _git_bytes(candidate, *args, input=None):
+     result = subprocess.run(
+         ("git", "-C", str(candidate), "-c", "core.fsmonitor=false", *args),
+         input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+     )
+     policy.require(
+         result.returncode == 0,
+@@ -130,21 +129,21 @@ def verify_raw_tree(candidate):
+ 
+ def verify_source(candidate, admitted):
+     policy.require(admitted == policy.SOURCE_COMMIT, "wrong admitted source commit")
+     policy.verify_checkout(candidate)
+     verify_raw_tree(candidate)
+ 
+ 
+ def child_environment(scratch, environ=None):
+     # Fresh local Cargo/Rustup state only; no runner tokens, workflow command
+     # paths, inherited wrappers or credentials from the normal home directory.
+-    # The cache allowlist names only the credential-free local server client.
++    # The cache allowlist names only credential-free local-disk client values.
+     environ = os.environ if environ is None else environ
+     home = scratch / "home"
+     temporary = scratch / "tmp"
+     home.mkdir()
+     temporary.mkdir()
+     native_keys = (
+         "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "OS",
+         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+         "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "PROCESSOR_ARCHITECTURE",
+     )
+@@ -188,20 +187,35 @@ def runner_facts(label, scratch, env):
+ 
+ def release_command(cargo, target, target_dir):
+     return [cargo, "build", "--release", "--locked", "--target", target, "--target-dir", target_dir,
+             "-p", "solidcraft", "-p", "solidcraft-cli", "--bin", "intcad", "--bin", "intcad-cli"]
+ 
+ 
+ def release_binaries(target_dir, target, suffix):
+     return tuple(target_dir / target / "release" / (name + suffix) for name in policy.BINARIES)
+ 
+ 
++def stop_compiler_cache(env):
++    """Stop the local sccache daemon so the save step sees a complete cache."""
++    wrapper = env.get("RUSTC_WRAPPER")
++    if not wrapper:
++        return
++    try:
++        subprocess.run(
++            [wrapper, "--stop-server"], cwd=env["TEMP"], env=env | {"SCCACHE_NO_DAEMON": "1"},
++            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++            timeout=30, check=False,
++        )
++    except (OSError, subprocess.SubprocessError):
++        pass
++
++
+ def receipt(facts, runner, target, durations):
+     return {
+         "schema": "intcad-desktop-native-smoke/1",
+         "scope": "private-release-build-link-smoke",
+         "run": facts,
+         "candidate": {"ref": policy.SOURCE_REF, "commit": policy.SOURCE_COMMIT,
+                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
+         "runner": runner,
+         "build": {"profile": "release", "target": target, "rust": RUST},
+         "checks": ["release-build-link", "desktop-version", "cli-version"]
+@@ -264,19 +278,20 @@ def main():
+     # Build scripts and the linked binaries are candidate code. Do not
+     # interpret their stdout or stderr as runner workflow commands.
+     marker = uuid.uuid4().hex
+     print(f"::stop-commands::{marker}", flush=True)
+     try:
+         timed("cargo-release-build",
+               lambda: run(*release_command(env["CARGO"], target, target_dir), cwd=desktop, env=env))
+         timed("binary-smoke", smoke)
+     finally:
+         print(f"::{marker}::", flush=True)
++        stop_compiler_cache(env)
+ 
+     verify_source(candidate, admitted)
+     with (scratch / "receipt.json").open("x", encoding="utf-8") as output:
+         json.dump(receipt(facts, runner, target, durations), output, indent=2, sort_keys=True)
+         output.write("\n")
+ 
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/.github/scripts/desktop_build_run.py b/.github/scripts/desktop_build_run.py
+index 33b2212..9c7930d 100644
+--- a/.github/scripts/desktop_build_run.py
++++ b/.github/scripts/desktop_build_run.py
+@@ -1,20 +1,19 @@
+ """Build and measure the admitted Desktop/CLI, using only trusted control code."""
+ from __future__ import annotations
+ 
+ import hashlib
+ import json
+ import os
+ import platform
+ import re
+ import shutil
+-import stat
+ import subprocess
+ import sys
+ import tempfile
+ import time
+ from pathlib import Path
+ 
+ import desktop_build_policy as policy
+ import desktop_build_cache as desktop_cache
+ from desktop_build_fetch import dependency_proxy
+ from desktop_build_isolation import Sandbox, copy_regular, read_regular, write_seccomp
+@@ -33,22 +32,23 @@ APT_PACKAGES = (
+     "libdbus-1-dev", "libssl-dev", "cmake", "clang", "zlib1g-dev", "bubblewrap",
+ )
+ CARGO_ENV = {
+     "PATH": "/tools/bin:/usr/bin:/bin",
+     "CARGO_HOME": "/cargo", "CARGO_TARGET_DIR": "/target",
+     "CARGO_REGISTRIES_CRATES_IO_PROTOCOL": "sparse",
+     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+     "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
+ }
+ TIMING_PREFIX = "INTCAD_BUILD_TIMING "
+-CACHE_BINARY_MOUNT = "/sccache/bin/sccache"
+-CACHE_SOCKET_MOUNT = "/sccache/run/sccache.sock"
++CACHE_BINARY_MOUNT = "/sccache-bin/sccache"
++CACHE_DIRECTORY_MOUNT = "/cargo/sccache"
++MAX_PROBE_BYTES = 4096
+ # Fixed controller phase IDs; producer text never names or fills a timing line.
+ PHASES = (
+     "native-dependencies",
+     "toolchain",
+     "platform-verification",
+     "dependency-fetch",
+     "cargo-metadata",
+     # `cargo build --release` compiles and links in one invocation. Report this
+     # phase as combined, not as compile-only or an independent final link.
+     "cargo-release-build",
+@@ -88,82 +88,88 @@ class _TimedPhase:
+         return False
+ 
+ 
+ def timed_phase(name):
+     if name not in PHASES:
+         raise ValueError("unknown build phase")
+     return _TimedPhase(name)
+ 
+ 
+ def cache_environment(environ=None):
+-    """Forward only the credential-free client fields an outer server needs."""
++    """Forward only the credential-free local cache client fields."""
+     environ = os.environ if environ is None else environ
+     return {key: environ[key] for key in desktop_cache.CLIENT_KEYS if key in environ}
+ 
+ 
+ def _is_beneath(path, root):
+     try:
+         path.relative_to(root)
+     except ValueError:
+         return False
+     return True
+ 
+ 
+ def prepare_sandbox_cache(scratch, environ=None):
+-    """Bind only the wrapper and the already-started local socket into bwrap.
++    """Bind the pinned wrapper and a local cache directory into bwrap.
+ 
+-    The host sccache server owns the S3 session. The sandbox receives no
+-    SCCACHE_DIR, bucket, region, prefix, or AWS variable. Any malformed or
+-    unprovable setup returns ``None`` and the build runs without a wrapper.
++    The sccache daemon and every compiler run inside the sandbox and use only
++    local disk. The cache directory is a writable bind, so no socket, S3
++    endpoint, or AWS variable is ever visible to candidate code. Any malformed
++    or unprovable setup returns ``None`` and the build runs without a wrapper.
+     """
+     environ = os.environ if environ is None else environ
+     values = cache_environment(environ)
+     if not values.get("RUSTC_WRAPPER"):
+         return None
+     try:
++        policy.require(set(values) == set(desktop_cache.CLIENT_KEYS),
++                       "incomplete cache client environment")
+         runner_temp = Path(environ.get("RUNNER_TEMP", ""))
+         policy.require(runner_temp.is_absolute() and runner_temp.is_dir()
+                        and not runner_temp.is_symlink(), "invalid cache runner temp")
+         runner_temp = runner_temp.resolve()
+-        wrapper = Path(values.get("RUSTC_WRAPPER", ""))
++        wrapper = Path(values["RUSTC_WRAPPER"])
+         policy.require(wrapper.is_absolute() and not wrapper.is_symlink()
+                        and wrapper.is_file(), "invalid cache wrapper")
+         policy.require(wrapper.resolve(strict=True) == wrapper and _is_beneath(wrapper, runner_temp),
+                        "cache wrapper is outside the runner temp")
+         desktop_cache.verify_version(wrapper)
+-        socket_path = Path(values.get("SCCACHE_SERVER_UDS", ""))
+-        policy.require(socket_path.is_absolute() and socket_path.name == "sccache.sock"
+-                       and "SCCACHE_SERVER_PORT" not in values, "invalid cache socket")
+-        socket_dir = socket_path.parent
+-        policy.require(not socket_dir.is_symlink()
+-                       and socket_dir.resolve(strict=True) == socket_dir
+-                       and _is_beneath(socket_dir, Path("/tmp").resolve()),
+-                       "cache socket is outside the sandbox-visible temp")
+-        policy.require(stat.S_ISSOCK(socket_path.lstat().st_mode), "cache socket is not a socket")
+-        policy.require(values.get("SCCACHE_IDLE_TIMEOUT") == "0", "cache server is not persistent")
+-        policy.require(values.get("SCCACHE_CLIENT_SIDE") == "1",
+-                       "cache is not in client-side compiler mode")
++        cache = Path(values["SCCACHE_DIR"])
++        policy.require(cache.is_absolute() and cache.resolve(strict=True) == cache
++                       and cache.is_dir() and not cache.is_symlink()
++                       and _is_beneath(cache, runner_temp),
++                       "cache directory is outside the runner temp")
++        policy.require(values["SCCACHE_CACHE_SIZE"] == desktop_cache.CACHE_SIZE,
++                       "unbounded cache size")
++        policy.require(values["SCCACHE_IGNORE_SERVER_IO_ERROR"] == "1",
++                       "cache I/O errors are not ignored")
+         binary_dir = scratch / "sccache-bin"
+         binary_dir.mkdir(mode=0o755)
+         binary_dir.chmod(0o755)
+         binary = binary_dir / "sccache"
+         shutil.copyfile(wrapper, binary)
+         binary.chmod(0o555)
+         policy.require(policy.sha256(binary) == policy.sha256(wrapper), "cache wrapper changed")
++        # The destination must exist inside the writable parent before the
++        # nested bind is installed over it.
++        mountpoint = scratch / "cache" / "sccache"
++        mountpoint.mkdir(mode=0o777, exist_ok=True)
++        mountpoint.chmod(0o777)
+         return {
+             "env": {
+                 "RUSTC_WRAPPER": CACHE_BINARY_MOUNT,
+-                "SCCACHE_SERVER_UDS": CACHE_SOCKET_MOUNT,
+-                "SCCACHE_IDLE_TIMEOUT": "0",
+-                "SCCACHE_CLIENT_SIDE": "1",
++                "SCCACHE_DIR": CACHE_DIRECTORY_MOUNT,
++                "SCCACHE_CACHE_SIZE": desktop_cache.CACHE_SIZE,
++                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+             },
+-            "readonly": {binary: CACHE_BINARY_MOUNT, socket_dir: CACHE_SOCKET_MOUNT.rsplit("/", 1)[0]},
++            "readonly": {binary: CACHE_BINARY_MOUNT},
++            "writable": {cache: CACHE_DIRECTORY_MOUNT},
+         }
+     except Exception:
+         print(desktop_cache.FALLBACK_LINE, flush=True)
+         return None
+ 
+ 
+ def output(*argv, **kwargs):
+     return subprocess.check_output(argv, text=True, **kwargs).strip()
+ 
+ 
+@@ -367,40 +373,43 @@ def build_and_test(sandbox, candidate, toolchain, scratch, out, *, release_runne
+         argv = policy.DESKTOP_RELEASE_ARGV
+         if release_runner is not None:
+             # Controller-only seam: this is not a candidate setting. The
+             # native binary and CLI checks below still run for traced builds.
+             release_runner(sandbox, argv, offline)
+         else:
+             if sandbox_cache is not None:
+                 try:
+                     probe = sandbox.run(
+                         "sccache wrapper probe",
+-                        [CACHE_BINARY_MOUNT, "--show-stats", "--stats-format=json"],
++                        [CACHE_BINARY_MOUNT, "--version"],
+                         readonly=public | sandbox_cache["readonly"],
+-                        env=sandbox_cache["env"] | {"SCCACHE_NO_DAEMON": "1"},
+-                        limit=65536, timeout=30,
++                        limit=MAX_PROBE_BYTES, timeout=30,
++                    )
++                    policy.require(
++                        probe.decode("utf-8", "replace").strip() == f"sccache {desktop_cache.VERSION}",
++                        "sandbox sccache wrapper is not 0.18.0",
+                     )
+-                    policy.require(json.loads(probe).get("version") == desktop_cache.VERSION,
+-                                   "sandbox sccache wrapper is not 0.18.0")
+                 except Exception:
+                     print(desktop_cache.FALLBACK_LINE, flush=True)
+                     sandbox_cache = None
+             if sandbox_cache is None:
+                 sandbox.run("desktop build", argv, timeout=3900, **offline)
+             else:
+-                # The outer server performs all S3 I/O. The sandbox gets only
+-                # the executable and the local Unix socket. Never SCCACHE_DIR,
+-                # bucket, region, prefix, or an AWS/session variable.
++                # The wrapper and daemon both run inside this sandbox. The
++                # cache directory is the writable local-disk bind; no socket,
++                # bucket, region, prefix, or AWS/session variable is mounted.
++                writable = dict(offline["writable"])
++                writable.update(sandbox_cache["writable"])
+                 sandbox.run(
+                     "desktop build", argv, timeout=3900,
+                     readonly=public | sandbox_cache["readonly"],
+-                    writable=offline["writable"],
++                    writable=writable,
+                     cwd=offline["cwd"],
+                     env=offline["env"] | sandbox_cache["env"],
+                 )
+ 
+     # The producer namespace is gone. Only the controller opens its output,
+     # copies regular bytes, and later publishes the independently tested copy.
+     tested = scratch / "tested"
+     with timed_phase("binary-evidence"):
+         tested.mkdir(mode=0o755)
+         for name in policy.BINARIES:
+diff --git a/.github/scripts/test_desktop_build_cache.py b/.github/scripts/test_desktop_build_cache.py
+index af9240f..3127de0 100644
+--- a/.github/scripts/test_desktop_build_cache.py
++++ b/.github/scripts/test_desktop_build_cache.py
+@@ -1,105 +1,231 @@
+-"""Offline tests for the pinned, credential-isolated sccache S3 wiring."""
++"""Offline tests for the private local sccache snapshot lifecycle."""
+ 
+ from __future__ import annotations
+ 
++import base64
++from contextlib import nullcontext, redirect_stdout
+ import hashlib
+ import io
+ import json
+ import os
+ from pathlib import Path
+ import re
+-import socket
+ import stat
+-import subprocess
++import sys
+ import tarfile
+ import tempfile
+ import unittest
+ from unittest.mock import Mock, patch
+ import zipfile
+ 
+ import desktop_build_cache as cache
+ import desktop_build_native as native
+ import desktop_build_run as build
+ 
+ WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
+ HERE = Path(__file__).resolve().parent
+ PLATFORMS = ("linux-x64", "windows-x64", "macos-arm64")
+-PREFIXES = {
+-    "linux-x64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "linux-x86_64-ubuntu2204-rust1.99.1-sccache0.18.0/"
+-    ),
+-    "windows-x64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "windows-x86_64-windows2025-rust1.99.1-sccache0.18.0/"
+-    ),
+-    "macos-arm64": (
+-        "client-private/d2/sccache/release-v1/"
+-        "macos-aarch64-macos15-rust1.99.1-sccache0.18.0/"
+-    ),
+-}
+ CLIENT_KEYS = {
+-    "RUSTC_WRAPPER", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_IDLE_TIMEOUT",
+-    "SCCACHE_CLIENT_SIDE",
++    "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE", "SCCACHE_IGNORE_SERVER_IO_ERROR",
+ }
+ AWS_KEYS = {
+     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION",
+     "AWS_DEFAULT_REGION", "SCCACHE_BUCKET", "SCCACHE_REGION", "SCCACHE_S3_KEY_PREFIX",
+-    "SCCACHE_S3_USE_SSL", "SCCACHE_S3_RW_MODE",
++    "SCCACHE_S3_USE_SSL", "SCCACHE_S3_RW_MODE", "SCCACHE_SERVER_UDS",
++    "SCCACHE_SERVER_PORT", "SCCACHE_CLIENT_SIDE",
++}
++ROOT = {
++    "linux-x64": "sccache-v0.18.0-x86_64-unknown-linux-musl",
++    "windows-x64": "sccache-v0.18.0-x86_64-pc-windows-msvc",
++    "macos-arm64": "sccache-v0.18.0-aarch64-apple-darwin",
+ }
+ 
+ 
+ def digest(raw):
+     return hashlib.sha256(raw).hexdigest()
+ 
+ 
+ def tar_archive(members):
+     buffer = io.BytesIO()
+     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+         for name, content, kind in members:
+             info = tarfile.TarInfo(name)
+             if kind == "symlink":
+                 info.type = tarfile.SYMTYPE
+                 info.linkname = "sccache"
+                 archive.addfile(info)
++            elif kind == "hardlink":
++                info.type = tarfile.LNKTYPE
++                info.linkname = content if isinstance(content, str) else "target"
++                archive.addfile(info)
+             elif kind == "dir":
+                 info.type = tarfile.DIRTYPE
+                 archive.addfile(info)
++            elif kind == "fifo":
++                info.type = tarfile.FIFOTYPE
++                archive.addfile(info)
+             else:
+                 info.size = len(content)
+                 archive.addfile(info, io.BytesIO(content))
+     return buffer.getvalue()
+ 
+ 
+ def zip_archive(members):
+     buffer = io.BytesIO()
+     with zipfile.ZipFile(buffer, "w") as archive:
+         for name, content, mode in members:
+             info = zipfile.ZipInfo(name)
+             info.external_attr = (mode & 0xFFFF) << 16
+             archive.writestr(info, content)
+     return buffer.getvalue()
+ 
+ 
+ def version_script(version="sccache 0.18.0", status=0):
+     return f"#!/bin/sh\necho '{version}'\nexit {status}\n".encode()
+ 
+ 
++def asset_with_digest(platform, raw):
++    original = cache.ASSETS[platform]
++    return patch.dict(cache.ASSETS, {
++        platform: cache.Asset(original.url, digest(raw), original.member, original.kind),
++    })
++
++
++def real_tar(platform, payload=None):
++    root = ROOT[platform]
++    return tar_archive([
++        (root, b"", "dir"),
++        (f"{root}/sccache", version_script() if payload is None else payload, "file"),
++        (f"{root}/README.md", b"readme", "file"),
++        (f"{root}/LICENSE", b"license", "file"),
++    ])
++
++
++def real_zip(payload=b"MZ synthetic sccache image"):
++    root = ROOT["windows-x64"]
++    return zip_archive([
++        (f"{root}/", b"", 0o40755),
++        (f"{root}/sccache.exe", payload, 0o100755),
++        (f"{root}/README.md", b"readme", 0o100644),
++        (f"{root}/LICENSE-APACHE", b"license", 0o100644),
++        (f"{root}/LICENSE-MIT", b"license", 0o100644),
++    ])
++
++
++def jwt(claims):
++    def encode(value):
++        return base64.urlsafe_b64encode(
++            json.dumps(value, separators=(",", ":")).encode()
++        ).decode().rstrip("=")
++    return f"{encode({'alg': 'none'})}.{encode(claims)}.{encode("signature")}"
++
++
++def oidc_claims(**overrides):
++    claims = {
++        "iss": "https://token.actions.githubusercontent.com",
++        "aud": cache.AUDIENCE,
++        "sub": cache.SUBJECT,
++        "repository": cache.REPOSITORY,
++        "repository_id": cache.REPOSITORY_ID,
++        "ref": cache.MAIN_REF,
++        "ref_protected": True,
++        "sha": "a" * 40,
++        "run_id": "42",
++        "run_attempt": "1",
++        "actor_id": "61653609",
++        "event_name": "workflow_dispatch",
++        "workflow_ref": cache.WORKFLOW_REF,
++    }
++    claims.update(overrides)
++    return claims
++
++
++def session_environ(**overrides):
++    environ = {
++        "GITHUB_RUN_ID": "42",
++        "GITHUB_RUN_ATTEMPT": "1",
++        "GITHUB_SHA": "a" * 40,
++        "GITHUB_ACTOR_ID": "61653609",
++    }
++    environ.update(overrides)
++    return environ
++
++
++def write_executable(path, content):
++    path.write_text(content, encoding="utf-8")
++    path.chmod(0o700)
++    return path
++
++
++FAKE_AWS = """#!{python}
++import base64
++import json
++import os
++import sys
++from pathlib import Path
++
++log = Path({log!r})
++Path({pidlog!r}).write_text(str(os.getpid()))
++payload = base64.b64decode({payload!r})
++mode = {mode!r}
++args = sys.argv[1:]
++log.write_text("\\n".join(args) + "\\n" + json.dumps(sorted(os.environ.items())))
++if mode == "get":
++    destination = Path(args[-1])
++    destination.write_bytes(payload)
++    print(json.dumps({{"ContentLength": len(payload), "ContentRange": {content_range!r}}}))
++elif mode == "put":
++    body = Path(args[args.index("--body") + 1]).read_bytes()
++    if not body:
++        raise SystemExit(3)
++    print(json.dumps({{"ETag": "\\"synthetic\\""}}))
++else:
++    raise SystemExit(4)
++"""
++
++
++def fake_aws(root, *, mode, payload=b"", content_range=""):
++    log = root / f"aws-{mode}.log"
++    pidlog = root / f"aws-{mode}.pid"
++    script = root / f"aws-{mode}"
++    write_executable(script, FAKE_AWS.format(
++        python=sys.executable, log=str(log), pidlog=str(pidlog),
++        payload=base64.b64encode(payload).decode(),
++        mode=mode, content_range=content_range,
++    ))
++    return script, log
++
++
++def make_cache(root):
++    cache_dir = Path(root) / "cache"
++    cache_dir.mkdir(mode=0o700)
++    (cache_dir / "0" / "0").mkdir(parents=True)
++    (cache_dir / "0" / "0" / "abc").write_bytes(b"compiled object")
++    (cache_dir / "meta").write_bytes(b"metadata")
++    return cache_dir
++
++
+ class ProvisioningTests(unittest.TestCase):
+-    def test_platform_assets_prefixes_and_client_keys_are_exact(self):
+-        self.assertEqual(set(cache.PREFIXES), set(PLATFORMS))
+-        self.assertEqual(cache.PREFIXES, PREFIXES)
++    def test_platform_assets_snapshots_and_client_keys_are_exact(self):
++        self.assertEqual(set(cache.ASSETS), set(PLATFORMS))
++        self.assertEqual(set(cache.SNAPSHOTS), set(PLATFORMS))
++        for platform in PLATFORMS:
++            self.assertEqual(
++                cache.SNAPSHOTS[platform],
++                f"client-private/d2/sccache/release-v1/{platform}/snapshot.tar.gz",
++            )
+         self.assertEqual(tuple(cache.CLIENT_KEYS), (
+-            "RUSTC_WRAPPER", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT",
+-            "SCCACHE_IDLE_TIMEOUT", "SCCACHE_CLIENT_SIDE",
++            "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE",
++            "SCCACHE_IGNORE_SERVER_IO_ERROR",
+         ))
++        self.assertEqual(cache.CACHE_SIZE, "2G")
+         self.assertEqual(cache.BUCKET, "intgral-intcad-ci-cache-568714296605-eu-west-2")
+         self.assertEqual(cache.REGION, "eu-west-2")
+         self.assertEqual(cache.ROLE, "arn:aws:iam::568714296605:role/IntCAD-Client-CI-Cache")
+         self.assertEqual(cache.ROLE_DURATION, 3600)
+         expected = {
+             "linux-x64": (
+                 "https://github.com/mozilla/sccache/releases/download/v0.18.0/"
+                 "sccache-v0.18.0-x86_64-unknown-linux-musl.tar.gz",
+                 "45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89",
+                 "sccache-v0.18.0-x86_64-unknown-linux-musl/sccache",
+@@ -110,117 +236,187 @@ class ProvisioningTests(unittest.TestCase):
+                 "dc8513133bccbd4b799c9326e541f22673c5bb0e3c85700212a6a567895d3f55",
+                 "sccache-v0.18.0-x86_64-pc-windows-msvc/sccache.exe",
+             ),
+             "macos-arm64": (
+                 "https://github.com/mozilla/sccache/releases/download/v0.18.0/"
+                 "sccache-v0.18.0-aarch64-apple-darwin.tar.gz",
+                 "308184519b646f5125289e8515b36f6ca65a13a041923994aebe702348674e8e",
+                 "sccache-v0.18.0-aarch64-apple-darwin/sccache",
+             ),
+         }
+-        for platform, (url, sha, member) in expected.items():
++        for platform, values in expected.items():
+             with self.subTest(platform=platform):
+                 asset = cache.ASSETS[platform]
+-                self.assertEqual((asset.url, asset.archive_sha256, asset.member), (url, sha, member))
++                self.assertEqual(
++                    (asset.url, asset.archive_sha256, asset.member), values,
++                )
++        self.assertNotIn("SCCACHE_SERVER_UDS", cache.CLIENT_KEYS)
++        self.assertNotIn("SCCACHE_CLIENT_SIDE", cache.CLIENT_KEYS)
+ 
+     def test_digest_is_verified_before_any_archive_parsing(self):
+-        raw = tar_archive([(cache.ASSETS["linux-x64"].member, b"payload", "file")])
++        raw = real_tar("linux-x64")
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary) / "binary"
+-            with patch.object(cache.tarfile, "open", side_effect=AssertionError("parsed too early")):
++            with patch.object(cache.tarfile, "open",
++                              side_effect=AssertionError("parsed too early")):
+                 with self.assertRaises(cache.CacheError):
+                     cache.provision_archive(raw, root, "linux-x64", archive_sha256="0" * 64)
+             self.assertFalse(root.exists())
+ 
+-    def test_substituted_traversal_symlink_extra_and_duplicate_members_are_refused(self):
+-        expected = cache.ASSETS["linux-x64"].member
++    def test_real_tar_layout_is_accepted(self):
++        for platform in ("linux-x64", "macos-arm64"):
++            raw = real_tar(platform)
++            with self.subTest(platform=platform), asset_with_digest(platform, raw), \
++                    tempfile.TemporaryDirectory() as temporary:
++                root = Path(temporary) / "binary"
++                path = cache.provision_archive(
++                    raw, root, platform, version_probe=lambda _: None,
++                )
++                self.assertEqual(path.name, "sccache")
++                self.assertEqual(path.read_bytes(), version_script())
++                self.assertEqual(
++                    sorted(item.name for item in root.iterdir()), ["sccache"],
++                )
++                if os.name == "posix":
++                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
++
++    def test_real_windows_zip_layout_is_accepted(self):
++        raw = real_zip()
++        with asset_with_digest("windows-x64", raw), tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary) / "binary"
++            path = cache.provision_archive(
++                raw, root, "windows-x64", version_probe=lambda _: None,
++            )
++            self.assertEqual(path.name, "sccache.exe")
++            self.assertEqual(path.read_bytes(), b"MZ synthetic sccache image")
++            self.assertEqual(sorted(item.name for item in root.iterdir()), ["sccache.exe"])
++
++    def test_substituted_or_malicious_tar_layouts_are_refused(self):
++        root = ROOT["linux-x64"]
++        binary = f"{root}/sccache"
+         cases = {
+-            "substituted": [(expected + ".other", b"payload", "file")],
+-            "traversal": [("../" + expected, b"payload", "file")],
+-            "absolute": [("/tmp/" + expected, b"payload", "file")],
+-            "symlink": [(expected, b"", "symlink")],
+-            "directory": [(expected, b"", "dir")],
+-            "extra": [(expected, b"payload", "file"), (expected + ".extra", b"extra", "file")],
+-            "duplicate": [(expected, b"payload", "file"), (expected, b"payload", "file")],
++            "missing-binary": [(root, b"", "dir"), (f"{root}/README.md", b"r", "file")],
++            "wrong-binary": [(binary + ".exe", b"payload", "file")],
++            "wrong-platform-binary": [(f"{root}/sccache.exe", b"payload", "file")],
++            "extra-file": [(binary, b"payload", "file"), (f"{root}/extra.txt", b"x", "file")],
++            "nested-license": [(binary, b"payload", "file"),
++                               (f"{root}/docs/LICENSE", b"x", "file")],
++            "traversal": [("../" + binary, b"payload", "file")],
++            "absolute": [("/tmp/" + binary, b"payload", "file")],
++            "symlink": [(binary, b"", "symlink")],
++            "hardlink": [(binary, binary, "hardlink")],
++            "fifo": [(binary, b"", "fifo")],
++            "directory": [(binary, b"", "dir")],
++            "duplicate": [(binary, b"a", "file"), (binary, b"b", "file")],
++            "duplicate-case": [(binary, b"a", "file"), (binary.upper(), b"b", "file")],
+         }
+         for label, members in cases.items():
+             raw = tar_archive(members)
+-            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+-                root = Path(temporary) / "binary"
++            with self.subTest(label=label), asset_with_digest("linux-x64", raw), \
++                    tempfile.TemporaryDirectory() as temporary:
++                root_path = Path(temporary) / "binary"
+                 with self.assertRaises(cache.CacheError):
+                     cache.provision_archive(
+-                        raw, root, "linux-x64", archive_sha256=digest(raw), version_probe=lambda _: None,
++                        raw, root_path, "linux-x64", version_probe=lambda _: None,
+                     )
+-                self.assertFalse(root.exists())
++                self.assertFalse(root_path.exists())
+ 
+-    def test_windows_zip_refuses_extra_symlink_and_traversal_members(self):
+-        expected = cache.ASSETS["windows-x64"].member
++    def test_substituted_or_malicious_windows_zip_layouts_are_refused(self):
++        root = ROOT["windows-x64"]
++        binary = f"{root}/sccache.exe"
+         cases = {
+-            "extra": [(expected, b"payload", 0o100644), (expected + ".extra", b"x", 0o100644)],
+-            "symlink": [(expected, b"sccache.exe", 0o120777)],
+-            "traversal": [("../" + expected, b"payload", 0o100644)],
+-            "duplicate": [(expected, b"a", 0o100644), (expected, b"b", 0o100644)],
++            "missing-binary": [(f"{root}/", b"", 0o40755),
++                               (f"{root}/README.md", b"r", 0o100644)],
++            "wrong-binary": [(f"{root}/sccache", b"payload", 0o100755)],
++            "extra": [(binary, b"payload", 0o100755),
++                      (f"{root}/extra.txt", b"x", 0o100644)],
++            "traversal": [("../" + binary, b"payload", 0o100644)],
++            "absolute": [("/tmp/" + binary, b"payload", 0o100644)],
++            "symlink": [(binary, b"sccache.exe", 0o120777)],
++            "duplicate": [(binary, b"a", 0o100644), (binary, b"b", 0o100644)],
+         }
+         for label, members in cases.items():
+             raw = zip_archive(members)
+-            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+-                root = Path(temporary) / "binary"
++            with self.subTest(label=label), asset_with_digest("windows-x64", raw), \
++                    tempfile.TemporaryDirectory() as temporary:
++                root_path = Path(temporary) / "binary"
+                 with self.assertRaises(cache.CacheError):
+                     cache.provision_archive(
+-                        raw, root, "windows-x64", archive_sha256=digest(raw), version_probe=lambda _: None,
++                        raw, root_path, "windows-x64", version_probe=lambda _: None,
+                     )
+-                self.assertFalse(root.exists())
++                self.assertFalse(root_path.exists())
+ 
+-    def test_windows_zip_extracts_the_exact_member(self):
+-        expected = cache.ASSETS["windows-x64"].member
+-        payload = b"MZ synthetic sccache image"
+-        raw = zip_archive([(expected, payload, 0o100755)])
+-        with tempfile.TemporaryDirectory() as temporary:
+-            root = Path(temporary) / "binary"
+-            path = cache.provision_archive(
+-                raw, root, "windows-x64", archive_sha256=digest(raw),
+-                version_probe=lambda _: None,
+-            )
+-            self.assertEqual(path.name, "sccache.exe")
+-            self.assertEqual(path.read_bytes(), payload)
+-            if os.name == "posix":
+-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
++    def test_encrypted_zip_member_is_refused(self):
++        root = ROOT["windows-x64"]
++
++        class Entry:
++            filename = f"{root}/sccache.exe"
++            flag_bits = 1
++            external_attr = 0o100755 << 16
++            file_size = 7
++
++            def is_dir(self):
++                return False
++
++        class Archive:
++            def __enter__(self):
++                return self
++
++            def __exit__(self, *args):
++                return False
++
++            def infolist(self):
++                return [Entry()]
++
++        raw = b"fake zip bytes"
++        with asset_with_digest("windows-x64", raw), \
++                patch.object(cache.zipfile, "ZipFile", return_value=Archive()), \
++                tempfile.TemporaryDirectory() as temporary:
++            with self.assertRaises(cache.CacheError):
++                cache.provision_archive(
++                    raw, Path(temporary) / "binary", "windows-x64",
++                    version_probe=lambda _: None,
++                )
+ 
+     def test_wrong_platform_asset_is_refused(self):
+-        raw = tar_archive([(cache.ASSETS["linux-x64"].member, b"payload", "file")])
+-        with tempfile.TemporaryDirectory() as temporary:
++        raw = real_tar("linux-x64")
++        with asset_with_digest("linux-x64", raw), tempfile.TemporaryDirectory() as temporary:
+             with self.assertRaises(cache.CacheError):
+                 cache.provision_archive(
+                     raw, Path(temporary) / "binary", "macos-arm64",
+                     archive_sha256=digest(raw), version_probe=lambda _: None,
+                 )
+ 
+     @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+     def test_version_is_required_and_a_bad_binary_is_removed(self):
+         member = cache.ASSETS["linux-x64"].member
+-        for script, accepted in ((version_script(), True), (version_script("sccache 0.18.1"), False),
+-                                 (version_script(status=9), False)):
+-            raw = tar_archive([(member, script, "file")])
+-            with self.subTest(accepted=accepted), tempfile.TemporaryDirectory() as temporary:
+-                root = Path(temporary) / "binary"
++        for script, accepted in (
++            (version_script(), True),
++            (version_script("sccache 0.18.1"), False),
++            (version_script(status=9), False),
++        ):
++            root = ROOT["linux-x64"]
++            raw = tar_archive([
++                (root, b"", "dir"), (member, script, "file"),
++                (f"{root}/README.md", b"r", "file"), (f"{root}/LICENSE", b"l", "file"),
++            ])
++            with self.subTest(accepted=accepted), asset_with_digest("linux-x64", raw), \
++                    tempfile.TemporaryDirectory() as temporary:
++                path = Path(temporary) / "binary"
+                 if accepted:
+-                    path = cache.provision_archive(
+-                        raw, root, "linux-x64", archive_sha256=digest(raw),
+-                    )
+-                    self.assertEqual(path.read_bytes(), script)
+-                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
++                    result = cache.provision_archive(raw, path, "linux-x64")
++                    self.assertEqual(result.read_bytes(), script)
++                    self.assertEqual(stat.S_IMODE(result.stat().st_mode), 0o700)
+                 else:
+                     with self.assertRaises(cache.CacheError):
+-                        cache.provision_archive(
+-                            raw, root, "linux-x64", archive_sha256=digest(raw),
+-                        )
+-                    self.assertFalse(root.exists())
++                        cache.provision_archive(raw, path, "linux-x64")
++                    self.assertFalse(path.exists())
+ 
+     def test_download_is_bounded_https_only_and_never_adds_credentials(self):
+         class Response(io.BytesIO):
+             status = 200
+ 
+             def geturl(self):
+                 return cache.ASSETS["linux-x64"].url
+ 
+         opener = Mock()
+         opener.open.return_value.__enter__ = lambda self: Response(b"archive")
+@@ -228,20 +424,24 @@ class ProvisioningTests(unittest.TestCase):
+         original = cache.ASSETS["linux-x64"]
+         with patch.dict(cache.ASSETS, {"linux-x64": cache.Asset(
+                 original.url, digest(b"archive"), original.member, original.kind)}):
+             self.assertEqual(cache.download_archive("linux-x64", opener=opener), b"archive")
+             request = opener.open.call_args.args[0]
+             self.assertEqual(request.full_url, original.url)
+             self.assertIsNone(request.get_header("Authorization"))
+             with patch.object(cache, "MAX_ARCHIVE_BYTES", 2):
+                 with self.assertRaises(cache.CacheError):
+                     cache.download_archive("linux-x64", opener=opener)
++        with patch.dict(cache.ASSETS, {"linux-x64": cache.Asset(
++                original.url, "0" * 64, original.member, original.kind)}):
++            with self.assertRaises(cache.CacheError):
++                cache.download_archive("linux-x64", opener=opener)
+         for url in ("http://example.invalid/asset", "https://user:pass@example.invalid/asset"):
+             with self.subTest(url=url):
+                 self.assertFalse(cache._approved_download_url(url))
+ 
+ 
+ class SessionProtocolTests(unittest.TestCase):
+     def test_oidc_request_adds_the_fixed_audience_without_redirects(self):
+         request = cache._oidc_request({
+             "ACTIONS_ID_TOKEN_REQUEST_URL": (
+                 "https://pipelines.actions.githubusercontent.com/oidc?api-version=2.0"
+@@ -294,448 +494,601 @@ class SessionProtocolTests(unittest.TestCase):
+         request = opener.open.call_args.args[0]
+         self.assertEqual(request.full_url, cache.STS_ENDPOINT)
+         body = request.data.decode("ascii")
+         for expected in (
+             "Action=AssumeRoleWithWebIdentity", "DurationSeconds=3600",
+             "RoleArn=arn%3Aaws%3Aiam%3A%3A568714296605%3Arole%2FIntCAD-Client-CI-Cache",
+             "WebIdentityToken=fake-token",
+         ):
+             self.assertIn(expected, body)
+ 
++    def test_direct_dispatch_may_omit_job_workflow_ref(self):
++        token = jwt(oidc_claims())
++        record = json.dumps({"value": token}).encode()
+ 
+-class EnvironmentSplitTests(unittest.TestCase):
+-    def test_server_receives_credentials_but_client_environment_does_not(self):
+-        credentials = {
+-            "AWS_ACCESS_KEY_ID": "temporary-access",
+-            "AWS_SECRET_ACCESS_KEY": "temporary-secret",
+-            "AWS_SESSION_TOKEN": "temporary-session",
++        class Response(io.BytesIO):
++            status = 200
++
++        opener = Mock()
++        opener.open.return_value.__enter__ = lambda self: Response(record)
++        opener.open.return_value.__exit__ = lambda *args: None
++        with patch.object(cache, "_https_opener", return_value=opener):
++            self.assertEqual(cache._oidc_token(Mock(), session_environ()), token)
++
++    def test_matching_job_workflow_ref_is_accepted(self):
++        token = jwt(oidc_claims(job_workflow_ref=cache.WORKFLOW_REF))
++        record = json.dumps({"value": token}).encode()
++
++        class Response(io.BytesIO):
++            status = 200
++
++        opener = Mock()
++        opener.open.return_value.__enter__ = lambda self: Response(record)
++        opener.open.return_value.__exit__ = lambda *args: None
++        with patch.object(cache, "_https_opener", return_value=opener):
++            self.assertEqual(cache._oidc_token(Mock(), session_environ()), token)
++
++    def test_claim_mismatches_are_refused(self):
++        cases = {
++            "other-job-workflow": oidc_claims(
++                job_workflow_ref=(
++                    "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main"
++                ),
++            ),
++            "other-workflow": oidc_claims(
++                workflow_ref=(
++                    "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main"
++                ),
++            ),
++            "repository": oidc_claims(repository="intgral-ai/other"),
++            "repository-id": oidc_claims(repository_id="1"),
++            "ref": oidc_claims(ref="refs/heads/topic"),
++            "unprotected": oidc_claims(ref_protected=False),
++            "missing-protection": {key: value for key, value in oidc_claims().items()
++                                   if key != "ref_protected"},
++            "missing-workflow": {key: value for key, value in oidc_claims().items()
++                                 if key != "workflow_ref"},
++            "environment": oidc_claims(environment="release"),
++            "wrong-event": oidc_claims(event_name="push"),
++            "wrong-audience": oidc_claims(aud="other"),
++            "wrong-sha": oidc_claims(sha="b" * 40),
++            "wrong-run": oidc_claims(run_id="43"),
+         }
+-        runtime = Path("/tmp/intcad-cache-runtime")
+-        wrapper = Path("/tmp/intcad-cache-bin/sccache")
+-        for platform in PLATFORMS:
++        for label, claims in cases.items():
++            token = jwt(claims)
++            record = json.dumps({"value": token}).encode()
++
++            class Response(io.BytesIO):
++                status = 200
++
++            opener = Mock()
++            opener.open.return_value.__enter__ = lambda self: Response(record)
++            opener.open.return_value.__exit__ = lambda *args: None
++            with self.subTest(label=label), \
++                    patch.object(cache, "_https_opener", return_value=opener), \
++                    self.assertRaises(cache.CacheError):
++                cache._oidc_token(Mock(), session_environ())
++
++
++class SnapshotTests(unittest.TestCase):
++    def test_snapshot_round_trip(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            snapshot = cache.create_snapshot(source, root)
++            self.assertTrue(snapshot.is_file())
++            destination = root / "restored"
++            destination.mkdir()
++            cache.extract_snapshot(snapshot.read_bytes(), destination)
++            self.assertEqual((destination / "0/0/abc").read_bytes(), b"compiled object")
++            self.assertEqual((destination / "meta").read_bytes(), b"metadata")
++
++    def test_empty_cache_is_never_saved(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            empty = root / "empty"
++            empty.mkdir()
++            with self.assertRaises(cache.CacheError):
++                cache.create_snapshot(empty, root)
++
++    def test_truncated_snapshot_is_refused(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            raw = cache.create_snapshot(source, root).read_bytes()
++            destination = root / "restored"
++            destination.mkdir()
++            with self.assertRaises(cache.CacheError):
++                cache.extract_snapshot(raw[:len(raw) // 2], destination)
++            self.assertFalse(any(destination.iterdir()))
++
++    def test_oversize_snapshot_is_refused(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            raw = cache.create_snapshot(source, root).read_bytes()
++            destination = root / "restored"
++            destination.mkdir()
++            with patch.object(cache, "MAX_SNAPSHOT_BYTES", len(raw) - 1):
++                with self.assertRaises(cache.CacheError):
++                    cache.extract_snapshot(raw, destination)
++            self.assertFalse(any(destination.iterdir()))
++
++    def test_malicious_snapshot_members_are_refused(self):
++        cases = {
++            "traversal": [("../outside", b"x", "file")],
++            "absolute": [("/tmp/outside", b"x", "file")],
++            "symlink": [("link", b"target", "symlink")],
++            "hardlink": [("link", "target", "hardlink")],
++            "fifo": [("pipe", b"", "fifo")],
++            "duplicate": [("same", b"a", "file"), ("same", b"b", "file")],
++            "file-parent": [("parent", b"a", "file"), ("parent/child", b"b", "file")],
++        }
++        for label, members in cases.items():
++            raw = tar_archive(members)
++            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
++                destination = Path(temporary) / "cache"
++                destination.mkdir()
++                with self.assertRaises(cache.CacheError):
++                    cache.extract_snapshot(raw, destination)
++                self.assertFalse(any(destination.iterdir()))
++
++    def test_member_and_total_budgets_are_enforced(self):
++        raw = tar_archive([("big", b"x" * 16, "file")])
++        with tempfile.TemporaryDirectory() as temporary:
++            destination = Path(temporary) / "cache"
++            destination.mkdir()
++            with patch.object(cache, "MAX_MEMBER_BYTES", 8):
++                with self.assertRaises(cache.CacheError):
++                    cache.extract_snapshot(raw, destination)
++            with patch.object(cache, "MAX_CACHE_BYTES", 8):
++                with self.assertRaises(cache.CacheError):
++                    cache.extract_snapshot(raw, destination)
++            self.assertFalse(any(destination.iterdir()))
++
++
++class FakeAwsTests(unittest.TestCase):
++    def restore_environment(self, root, platform="linux-x64", **extra):
++        env_file = root / "env"
++        output = root / "output"
++        env_file.write_text("")
++        output.write_text("")
++        environ = {
++            "RUNNER_TEMP": str(root),
++            "GITHUB_ENV": str(env_file),
++            "GITHUB_OUTPUT": str(output),
++            cache.SWITCHES[platform]: "true",
++        }
++        environ.update(extra)
++        return env_file, output, environ
++
++    def test_restore_downloads_extracts_and_writes_only_client_variables(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            snapshot = cache.create_snapshot(source, root)
++            raw = snapshot.read_bytes()
++            aws, log = fake_aws(
++                root, mode="get", payload=raw,
++                content_range=f"bytes 0-{len(raw) - 1}/{len(raw)}",
++            )
++            wrapper = root / "wrapper"
++            wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
++            wrapper.chmod(0o700)
++            env_file, output, environ = self.restore_environment(root)
++            stdout = io.StringIO()
++            with patch.object(cache, "AWS_CLI", str(aws)), \
++                    patch.object(cache, "provision", return_value=wrapper), \
++                    patch.object(cache, "_exchange_session", return_value={
++                        "AWS_ACCESS_KEY_ID": "temporary-access",
++                        "AWS_SECRET_ACCESS_KEY": "temporary-secret",
++                        "AWS_SESSION_TOKEN": "temporary-session",
++                    }), redirect_stdout(stdout):
++                self.assertTrue(cache.restore_from_environment(environ, "linux-x64"))
++            self.assertNotIn("FALLBACK", stdout.getvalue())
++            written = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
++            self.assertEqual(set(written), CLIENT_KEYS)
++            self.assertFalse(set(written) & AWS_KEYS)
++            self.assertNotIn("temporary", env_file.read_text())
++            self.assertEqual(Path(written["SCCACHE_DIR"], "0/0/abc").read_bytes(),
++                             b"compiled object")
++            self.assertIn("enabled=true", output.read_text())
++            self.assertFalse((root / "snapshot.tar.gz").exists())
++            log_text = log.read_text()
++            self.assertIn("s3api", log_text)
++            self.assertIn("get-object", log_text)
++            self.assertNotIn("temporary-secret", env_file.read_text())
++            self.assertIn("temporary-secret", log_text)
++            self.assertNotIn("GITHUB_ENV", log_text.split("\n", 1)[1])
++            self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", log_text.split("\n", 1)[1])
++            # The only credential-bearing child has exited; no daemon or
++            # background process can keep the temporary session alive.
++            child = int((root / "aws-get.pid").read_text())
++            with self.assertRaises(ProcessLookupError):
++                os.kill(child, 0)
++
++    def test_restore_failure_keeps_an_empty_local_cache(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            wrapper = root / "wrapper"
++            wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
++            wrapper.chmod(0o700)
++            env_file, output, environ = self.restore_environment(root)
++            stdout = io.StringIO()
++            with patch.object(cache, "provision", return_value=wrapper), \
++                    patch.object(cache, "_exchange_session",
++                                 side_effect=cache.CacheError("no session")), \
++                    redirect_stdout(stdout):
++                self.assertTrue(cache.restore_from_environment(environ, "linux-x64"))
++            self.assertEqual(stdout.getvalue().strip(), cache.SNAPSHOT_FALLBACK_LINE)
++            written = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
++            self.assertEqual(set(written), CLIENT_KEYS)
++            self.assertEqual(list(Path(written["SCCACHE_DIR"]).iterdir()), [])
++            self.assertIn("enabled=true", output.read_text())
++
++    def test_restore_provisioning_failure_exposes_no_wrapper(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            env_file, output, environ = self.restore_environment(root)
++            stdout = io.StringIO()
++            with patch.object(cache, "provision", side_effect=cache.CacheError("provision")), \
++                    patch.object(cache, "_exchange_session",
++                                 side_effect=AssertionError("must not assume")), \
++                    redirect_stdout(stdout):
++                self.assertFalse(cache.restore_from_environment(environ, "linux-x64"))
++            self.assertEqual(stdout.getvalue().strip(), cache.FALLBACK_LINE)
++            self.assertEqual(env_file.read_text(), "")
++            self.assertIn("enabled=false", output.read_text())
++
++    def test_oversize_truncated_and_mismatched_downloads_are_refused(self):
++        cases = (
++            ("oversize", b"x" * 16, "bytes 0-15/999999999999", 8, None),
++            ("truncated", b"x" * 8, "bytes 0-15/16", None, None),
++            ("missing-length", b"x" * 8, "", None, None),
++        )
++        for label, payload, content_range, snapshot_cap, _unused in cases:
++            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
++                root = Path(temporary)
++                aws, _ = fake_aws(
++                    root, mode="get", payload=payload, content_range=content_range,
++                )
++                destination = root / "snapshot.tar.gz"
++                credentials = {
++                    "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b",
++                    "AWS_SESSION_TOKEN": "c",
++                }
++                patches = [patch.object(cache, "AWS_CLI", str(aws))]
++                if snapshot_cap is not None:
++                    patches.append(patch.object(cache, "MAX_SNAPSHOT_BYTES", snapshot_cap))
++                tail = patches[1] if len(patches) > 1 else nullcontext()
++                with self.assertRaises(cache.CacheError), patches[0], tail:
++                    cache.download_snapshot("linux-x64", destination, credentials)
++                self.assertFalse(destination.exists())
++
++    def test_save_uploads_one_bounded_snapshot_after_build(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            snapshot_bytes = cache.create_snapshot(source, root).read_bytes()
++            aws, log = fake_aws(root, mode="put", payload=snapshot_bytes)
++            wrapper = root / "wrapper"
++            wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
++            wrapper.chmod(0o700)
++            env_file, output, environ = self.restore_environment(root)
++            environ.update({
++                "RUSTC_WRAPPER": str(wrapper),
++                "SCCACHE_DIR": str(source),
++                "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
++                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++            })
++            with patch.object(cache, "AWS_CLI", str(aws)), \
++                    patch.object(cache, "_exchange_session", return_value={
++                        "AWS_ACCESS_KEY_ID": "temporary-access",
++                        "AWS_SECRET_ACCESS_KEY": "temporary-secret",
++                        "AWS_SESSION_TOKEN": "temporary-session",
++                    }):
++                self.assertTrue(cache.save_from_environment(environ, "linux-x64"))
++            log_text = log.read_text()
++            self.assertIn("put-object", log_text)
++            self.assertIn("--server-side-encryption", log_text)
++            self.assertNotIn("list-objects", log_text)
++            self.assertNotIn("head-object", log_text)
++            self.assertNotIn("delete-object", log_text)
++            self.assertIn("temporary-secret", log_text)
++            self.assertEqual(env_file.read_text(), "")
++
++    def test_save_failure_is_a_fixed_line(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            source = make_cache(root)
++            wrapper = root / "wrapper"
++            wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
++            wrapper.chmod(0o700)
++            _, _, environ = self.restore_environment(root)
++            environ.update({
++                "RUSTC_WRAPPER": str(wrapper),
++                "SCCACHE_DIR": str(source),
++                "SCCACHE_CACHE_SIZE": cache.CACHE_SIZE,
++                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++            })
++            stdout = io.StringIO()
++            with patch.object(cache, "_exchange_session",
++                              side_effect=cache.CacheError("no session")), \
++                    redirect_stdout(stdout):
++                self.assertFalse(cache.save_from_environment(environ, "linux-x64"))
++            self.assertEqual(stdout.getvalue().strip(), cache.SAVE_FALLBACK_LINE)
++
++
++class DefaultOffTests(unittest.TestCase):
++    def test_switches_are_literal_true_only(self):
++        for platform, switch in cache.SWITCHES.items():
+             with self.subTest(platform=platform):
+-                server = cache.server_environment(platform, credentials, wrapper, runtime)
+-                client = cache.client_environment(platform, wrapper, runtime)
+-                self.assertEqual(server["SCCACHE_BUCKET"], cache.BUCKET)
+-                self.assertEqual(server["SCCACHE_REGION"], cache.REGION)
+-                self.assertEqual(server["SCCACHE_S3_USE_SSL"], "true")
+-                self.assertEqual(server["SCCACHE_S3_KEY_PREFIX"], PREFIXES[platform])
+-                self.assertEqual(server["SCCACHE_IDLE_TIMEOUT"], "0")
+-                self.assertEqual(server["SCCACHE_CACHE_SIZE"], "2G")
+-                self.assertTrue(set(credentials) <= set(server))
+-                self.assertFalse(set(client) & AWS_KEYS)
+-                self.assertEqual(client["RUSTC_WRAPPER"], str(wrapper))
+-                self.assertEqual(client["SCCACHE_IDLE_TIMEOUT"], "0")
+-                self.assertEqual(client["SCCACHE_CLIENT_SIDE"], "1")
+-                location = "SCCACHE_SERVER_PORT" if platform == "windows-x64" else "SCCACHE_SERVER_UDS"
+-                self.assertIn(location, client)
+-                self.assertEqual(set(client) & CLIENT_KEYS, {
+-                    "RUSTC_WRAPPER", "SCCACHE_IDLE_TIMEOUT", "SCCACHE_CLIENT_SIDE", location,
+-                })
+-        linux = cache.client_environment("linux-x64", wrapper, runtime)
+-        windows = cache.client_environment("windows-x64", wrapper, runtime)
+-        self.assertEqual(linux["SCCACHE_SERVER_UDS"], str(runtime / "sccache.sock"))
+-        self.assertEqual(windows["SCCACHE_SERVER_PORT"], "4226")
+-
+-
+-    def test_stats_subprocess_never_inherits_ambient_aws_or_oidc_state(self):
+-        result = subprocess.CompletedProcess([], 0, stdout=b'{"stats": {}}', stderr=b"")
+-        with patch.dict(os.environ, {
+-            "AWS_SECRET_ACCESS_KEY": "ambient-secret", "AWS_SESSION_TOKEN": "ambient-session",
+-            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "ambient-oidc",
+-        }, clear=False), patch.object(cache.subprocess, "run", return_value=result) as run:
+-            self.assertEqual(cache._stats_payload({
+-                "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/s.sock",
+-            }), {"stats": {}})
+-        passed = run.call_args.kwargs["env"]
+-        self.assertFalse(set(passed) & (AWS_KEYS | {"ACTIONS_ID_TOKEN_REQUEST_TOKEN"}))
+-
+-
+-class WorkflowWiringTests(unittest.TestCase):
+-    def setUp(self):
+-        self.text = WORKFLOW.read_text(encoding="utf-8")
+-
+-    def job(self, name):
+-        start = self.text.index(f"\n  {name}:\n")
+-        match = re.search(r"\n  [a-z_]+:\n", self.text[start + 1:])
+-        end = start + 1 + match.start() if match else len(self.text)
+-        return self.text[start:end]
+-
+-    def step(self, job, name):
+-        if name.startswith("*"):
+-            marker = job.index(f"- {name}")
+-            start = marker
+-            end = job.find("\n      - ", marker + 1)
+-            return job[start:end if end != -1 else len(job)]
+-        marker = job.index(f"name: {name}")
+-        start = job.rfind("\n      -", 0, marker)
+-        self.assertNotEqual(start, -1)
+-        end = job.find("\n      - ", marker)
+-        return job[start:end if end != -1 else len(job)]
+-
+-    def test_no_actions_cache_and_no_cache_env_on_the_build_steps(self):
+-        self.assertNotIn("actions/cache", self.text)
+-        for platform, job_name, controller_step in (
+-            ("LINUX", "build", "Build and verify the exact staged Desktop and CLI"),
+-            ("WINDOWS", "windows", "Compile, link, and smoke both native release binaries"),
+-            ("MACOS", "macos", "*native-build"),
++                self.assertEqual(switch, {
++                    "linux-x64": "INTCAD_DESKTOP_CACHE_LINUX",
++                    "windows-x64": "INTCAD_DESKTOP_CACHE_WINDOWS",
++                    "macos-arm64": "INTCAD_DESKTOP_CACHE_MACOS",
++                }[platform])
++                with patch.object(cache, "provision", side_effect=AssertionError("cloud")), \
++                        patch.object(cache, "_exchange_session",
++                                     side_effect=AssertionError("oidc")), \
++                        patch.object(cache, "AWS_CLI",
++                                     side_effect=AssertionError("aws")):
++                    self.assertFalse(cache.restore_from_environment({}, platform))
++                    self.assertFalse(cache.save_from_environment({}, platform))
++
++    def test_workflow_gates_cloud_steps_and_keeps_them_out_of_the_build(self):
++        text = WORKFLOW.read_text(encoding="utf-8")
++        for platform, switch, job_name, build_step in (
++            ("linux", "INTCAD_DESKTOP_CACHE_LINUX", "build",
++             "Build and verify the exact staged Desktop and CLI"),
++            ("windows", "INTCAD_DESKTOP_CACHE_WINDOWS", "windows",
++             "Compile, link, and smoke both native release binaries"),
++            ("macos", "INTCAD_DESKTOP_CACHE_MACOS", "macos",
++             "Compile, link, and smoke both native release binaries"),
+         ):
+             with self.subTest(platform=platform):
+-                job = self.job(job_name)
+-                start = self.step(job, "Start the isolated sccache S3 server")
+-                build = self.step(job, controller_step)
+-                self.assertIn(f"if: vars.INTCAD_DESKTOP_CACHE_{platform} == 'true'", start)
+-                self.assertIn("desktop_build_cache.py start", start)
+-                self.assertIn("continue-on-error: true", start)
+-                for forbidden in ("AWS_", "SCCACHE_BUCKET", "SCCACHE_REGION", "SCCACHE_S3",
+-                                  "SCCACHE_DIR", "RUSTC_WRAPPER", "SCCACHE_CLIENT_SIDE",
+-                                  "SCCACHE_SERVER", "ACTIONS_ID_TOKEN", "id-token"):
++                job = workflow_job(text, job_name)
++                restore = workflow_step(job, "Restore the private sccache snapshot")
++                save = workflow_step(job, "Save the private sccache snapshot")
++                try:
++                    build = workflow_step(job, build_step)
++                except (AssertionError, ValueError):
++                    self.assertIn("- *native-build", job)
++                    build = workflow_step(workflow_job(text, "windows"), build_step)
++                self.assertIn(f"if: vars.{switch} == 'true'", restore)
++                self.assertIn(f"vars.{switch} == 'true'", save)
++                self.assertIn("desktop_build_cache.py restore", restore)
++                self.assertIn("desktop_build_cache.py save", save)
++                self.assertIn("steps.build.outcome == 'success'", save)
++                self.assertIn("steps.cache_restore.outputs.enabled == 'true'", save)
++                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", restore)
++                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", save)
++                self.assertIn("continue-on-error: true", restore)
++                self.assertIn("continue-on-error: true", save)
++                for forbidden in ("AWS_", "SCCACHE_", "RUSTC_WRAPPER",
++                                  "ACTIONS_ID_TOKEN", "id-token"):
+                     self.assertNotIn(forbidden, build)
+-                report = self.step(job, "Report and stop the sccache server")
+-                self.assertIn("always()", report)
+-                self.assertIn("steps.cache.outcome == 'success' || steps.cache.outcome == 'failure'", report)
+-                self.assertIn("desktop_build_cache.py report", report)
+-                self.assertIn("continue-on-error: true", report)
+-                for forbidden in ("AWS_", "SCCACHE_BUCKET", "SCCACHE_REGION", "SCCACHE_S3"):
+-                    self.assertNotIn(forbidden, report)
+-
+-    def test_each_cache_lane_gains_only_the_job_local_oidc_permission(self):
+-        for job_name in ("build", "windows", "macos"):
+-            with self.subTest(job=job_name):
+-                job = self.job(job_name)
+-                self.assertIn("permissions:\n      contents: read\n      id-token: write", job)
+-        for job_name in ("admit", "release_admission", "linux_build_payload",
+-                         "linux_tar_policy", "linux_tar_input", "linux_tar"):
+-            with self.subTest(job=job_name):
+-                self.assertNotIn("id-token: write", self.job(job_name))
+-
+-    def test_artifact_contract_and_single_linux_compile_are_unchanged(self):
+-        self.assertEqual(self.text.count("control/.github/scripts/desktop_build_run.py"), 1)
+-        for name in (
+-            "intcad-desktop-build-jammy-x86_64",
+-            "intcad-desktop-build-jammy-x86_64-upload-receipt",
+-            "intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}",
+-        ):
+-            self.assertEqual(self.text.count(f"          name: {name}\n"), 1)
+-        self.assertEqual(self.text.count("retention-days: 7"), 5)
+-        self.assertNotIn("SCCACHE_S3_KEY_PREFIX", self.text)
+-        self.assertNotIn("desktop_build_cache.py provision", self.text)
+ 
+ 
+ class ControllerAllowlistTests(unittest.TestCase):
+-    def test_native_child_environment_forwards_only_client_cache_variables(self):
++    def test_native_child_environment_forwards_only_local_cache_variables(self):
+         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
+-            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+-            "SCCACHE_SERVER_PORT": "4226", "SCCACHE_IDLE_TIMEOUT": "0",
+-            "SCCACHE_CLIENT_SIDE": "1", "SCCACHE_BUCKET": "bucket", "SCCACHE_S3_KEY_PREFIX": "prefix",
++            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
++            "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++            "SCCACHE_SERVER_UDS": "/cache/sccache.sock", "SCCACHE_BUCKET": "bucket",
+             "AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "session",
+             "GH_TOKEN": "token",
+         }, clear=False):
+             env = native.child_environment(Path(temporary))
+             self.assertEqual(
+                 {key: env[key] for key in CLIENT_KEYS if key in env},
+-                {"RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+-                 "SCCACHE_SERVER_PORT": "4226", "SCCACHE_IDLE_TIMEOUT": "0",
+-                 "SCCACHE_CLIENT_SIDE": "1"},
++                {"RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
++                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+             )
+             self.assertFalse(set(env) & (AWS_KEYS - CLIENT_KEYS))
+             self.assertNotIn("GH_TOKEN", env)
+ 
+-    def test_run_controller_allowlist_is_exact_and_sandbox_mapping_hides_host_paths(self):
++    def test_run_controller_uses_a_local_cache_writable_bind_without_a_socket(self):
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             runner_temp = root / "runner-temp"
+             runner_temp.mkdir()
+             wrapper = runner_temp / "intcad-sccache-bin" / "sccache"
+             wrapper.parent.mkdir()
+             wrapper.write_text("#!/bin/sh\necho sccache 0.18.0\n")
+             wrapper.chmod(0o700)
+-            socket_dir = root / "run"
+-            socket_dir.mkdir()
+-            socket_path = socket_dir / "sccache.sock"
+-            listener = socket.socket(socket.AF_UNIX)
+-            listener.bind(str(socket_path))
+-            listener.listen()
+-            self.addCleanup(listener.close)
++            cache_dir = runner_temp / "cache"
++            cache_dir.mkdir(mode=0o700)
++            (cache_dir / "0").mkdir()
+             environ = {
+                 "RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+-                "SCCACHE_SERVER_UDS": str(socket_path), "SCCACHE_IDLE_TIMEOUT": "0",
+-                "SCCACHE_CLIENT_SIDE": "1", "SCCACHE_BUCKET": "bucket",
+-                "AWS_SECRET_ACCESS_KEY": "secret",
++                "SCCACHE_DIR": str(cache_dir), "SCCACHE_CACHE_SIZE": "2G",
++                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++                "SCCACHE_BUCKET": "bucket", "AWS_SECRET_ACCESS_KEY": "secret",
+             }
+             self.assertEqual(
+                 build.cache_environment(environ),
+-                {"RUSTC_WRAPPER": str(wrapper), "SCCACHE_SERVER_UDS": str(socket_path),
+-                 "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_CLIENT_SIDE": "1"},
++                {"RUSTC_WRAPPER": str(wrapper), "SCCACHE_DIR": str(cache_dir),
++                 "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+             )
+             scratch = root / "scratch"
+             scratch.mkdir()
++            (scratch / "cache").mkdir()
+             prepared = build.prepare_sandbox_cache(scratch, environ=environ)
+             self.assertIsNotNone(prepared)
+             self.assertEqual(prepared["env"], {
+-                "RUSTC_WRAPPER": "/sccache/bin/sccache",
+-                "SCCACHE_SERVER_UDS": "/sccache/run/sccache.sock",
+-                "SCCACHE_IDLE_TIMEOUT": "0",
+-                "SCCACHE_CLIENT_SIDE": "1",
++                "RUSTC_WRAPPER": "/sccache-bin/sccache",
++                "SCCACHE_DIR": "/cargo/sccache",
++                "SCCACHE_CACHE_SIZE": "2G",
++                "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+             })
+             self.assertFalse(set(prepared["env"]) & (AWS_KEYS - CLIENT_KEYS))
+-            self.assertEqual(prepared["readonly"][socket_dir], "/sccache/run")
++            self.assertEqual(prepared["writable"], {cache_dir: "/cargo/sccache"})
++            self.assertNotIn("SCCACHE_SERVER_UDS", prepared["env"])
+             self.assertEqual(stat.S_IMODE((scratch / "sccache-bin/sccache").stat().st_mode), 0o555)
+ 
+-    def test_sandbox_preparation_fails_closed_without_socket_or_version(self):
++    def test_sandbox_preparation_fails_closed_without_a_valid_local_cache(self):
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             runner_temp = root / "runner-temp"
+             runner_temp.mkdir()
+             wrapper = runner_temp / "sccache"
+             wrapper.write_text("#!/bin/sh\necho sccache 0.18.1\n")
+             wrapper.chmod(0o700)
+             scratch = root / "scratch"
+             scratch.mkdir()
++            (scratch / "cache").mkdir()
+             for environ in (
+                 {"RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+-                 "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_CLIENT_SIDE": "1"},
++                 "SCCACHE_DIR": str(runner_temp / "cache"), "SCCACHE_CACHE_SIZE": "2G",
++                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+                 {"RUNNER_TEMP": str(runner_temp), "RUSTC_WRAPPER": str(wrapper),
+-                 "SCCACHE_SERVER_UDS": str(root / "missing.sock"),
+-                 "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_CLIENT_SIDE": "1"},
++                 "SCCACHE_DIR": str(root / "outside"), "SCCACHE_CACHE_SIZE": "2G",
++                 "SCCACHE_IGNORE_SERVER_IO_ERROR": "1"},
+             ):
+-                with self.subTest(environ=environ):
++                (runner_temp / "cache").mkdir(exist_ok=True)
++                (root / "outside").mkdir(exist_ok=True)
++                with self.subTest(environ=environ), \
++                        redirect_stdout(io.StringIO()):
+                     self.assertIsNone(build.prepare_sandbox_cache(scratch, environ=environ))
+ 
+ 
+-class FallbackTests(unittest.TestCase):
+-    def environment(self, root):
+-        env_file = root / "env"
+-        output = root / "output"
+-        env_file.write_text("")
+-        output.write_text("")
+-        return env_file, output, {
+-            "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file),
+-            "GITHUB_OUTPUT": str(output), "GITHUB_RUN_ID": "42",
+-            "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a" * 40,
+-            "GITHUB_ACTOR_ID": "61653609",
+-        }
+-
+-    def test_download_and_version_failures_print_one_line_and_never_expose_a_wrapper(self):
+-        with tempfile.TemporaryDirectory() as temporary:
+-            root = Path(temporary)
+-            env_file, output, environ = self.environment(root)
+-            for failure in (cache.CacheError("download"), cache.CacheError("version")):
+-                with self.subTest(failure=failure), \
+-                        patch.object(cache, "download_archive", side_effect=failure), \
+-                        patch.object(cache, "_exchange_session", side_effect=AssertionError("must not assume")), \
+-                        patch("sys.stdout", new_callable=io.StringIO) as stdout:
+-                    self.assertFalse(cache.start_from_environment(environ, "linux-x64"))
+-                    self.assertEqual(stdout.getvalue().splitlines(), [cache.FALLBACK_LINE])
+-                self.assertFalse(env_file.read_text())
+-                self.assertIn("enabled=false", output.read_text())
+-
+-    def test_assumption_and_server_failures_are_fallbacks_and_stop_partial_servers(self):
+-        with tempfile.TemporaryDirectory() as temporary:
+-            root = Path(temporary)
+-            env_file, output, environ = self.environment(root)
+-            wrapper = root / "sccache"
+-            wrapper.write_text("")
+-            credentials = {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b",
+-                           "AWS_SESSION_TOKEN": "c"}
+-            cases = (
+-                ("assume", cache.CacheError("assume"), credentials, False),
+-                ("start", cache.CacheError("start"), credentials, True),
+-            )
+-            for label, failure, session, stop in cases:
+-                with self.subTest(label=label), \
+-                        patch.object(cache, "provision", return_value=wrapper), \
+-                        patch.object(cache, "_exchange_session", return_value=session) as assume, \
+-                        patch.object(cache, "_stop_server") as stop_server, \
+-                        patch.object(cache, "_start_server", side_effect=failure) as start, \
+-                        patch.object(cache, "_prepare_socket"), \
+-                        patch("sys.stdout", new_callable=io.StringIO) as stdout:
+-                    if label == "assume":
+-                        assume.side_effect = failure
+-                    self.assertFalse(cache.start_from_environment(environ, "linux-x64"))
+-                    self.assertEqual(stdout.getvalue().splitlines(), [cache.FALLBACK_LINE])
+-                    self.assertEqual(stop_server.called, stop)
+-                self.assertFalse(env_file.read_text())
+-                self.assertIn("enabled=false", output.read_text())
+-
+-    def test_success_writes_only_client_variables_and_report_stops_without_credentials(self):
+-        with tempfile.TemporaryDirectory() as temporary:
+-            root = Path(temporary)
+-            env_file, output, environ = self.environment(root)
+-            wrapper = root / "sccache"
+-            wrapper.write_text("")
+-            credentials = {"AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "b",
+-                           "AWS_SESSION_TOKEN": "c"}
+-            with patch.object(cache, "provision", return_value=wrapper), \
+-                    patch.object(cache, "_exchange_session", return_value=credentials), \
+-                    patch.object(cache, "_start_server"), \
+-                    patch.object(cache, "_prepare_socket"):
+-                self.assertTrue(cache.start_from_environment(environ, "linux-x64"))
+-            written = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+-            self.assertEqual(set(written), {
+-                "RUSTC_WRAPPER", "SCCACHE_SERVER_UDS", "SCCACHE_IDLE_TIMEOUT",
+-                "SCCACHE_CLIENT_SIDE",
+-            })
+-            self.assertFalse(set(written) & AWS_KEYS)
+-            self.assertNotIn("temporary", env_file.read_text())
+-            self.assertIn("enabled=true", output.read_text())
+-
+-            client_env = {
+-                "RUSTC_WRAPPER": str(wrapper),
+-                "SCCACHE_SERVER_UDS": "/tmp/intcad-cache/sccache.sock",
+-                "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_CLIENT_SIDE": "1",
+-            }
+-            with patch.object(cache, "_stats_payload", return_value={"stats": {"cache_hits": 2}}), \
+-                    patch.object(cache, "_stop_server") as stop, \
+-                    patch("sys.stdout", new_callable=io.StringIO) as stdout:
+-                self.assertTrue(cache.report_from_environment(client_env))
+-                stop.assert_called_once()
+-                line = stdout.getvalue().strip()
+-                self.assertTrue(line.startswith("INTCAD_SCCACHE_STATS "))
+-                self.assertEqual(json.loads(line.split(" ", 1)[1]), {"stats": {"cache_hits": 2}})
+-
+-    def test_missing_and_invalid_client_location_never_starts_or_stops_anything(self):
+-        with patch.object(cache, "_stats_payload", side_effect=AssertionError("must not run")), \
+-                patch.object(cache, "_stop_server", side_effect=AssertionError("must not run")):
+-            self.assertTrue(cache.report_from_environment({}))
+-            self.assertTrue(cache.report_from_environment({
+-                "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_IDLE_TIMEOUT": "0",
+-            }))
+-
+-
+ class SandboxBuildCacheTests(unittest.TestCase):
+     def run_build(self, probe_fails=False):
+         from contextlib import nullcontext
+ 
+         class FakeSandbox:
+             def __init__(self, release):
+                 self.release = release
+                 self.calls = []
+ 
+             def run(self, phase, argv, **kwargs):
+                 self.calls.append((phase, argv, kwargs))
+-                if phase == "sccache wrapper probe" and probe_fails:
+-                    raise build.policy.PolicyError("probe failed")
++                if phase == "sccache wrapper probe":
++                    if probe_fails:
++                        raise build.policy.PolicyError("probe failed")
++                    return b"sccache 0.18.0"
+                 if phase == "desktop build":
+                     self.release.mkdir(parents=True)
+                     for name in build.policy.BINARIES:
+                         (self.release / name).write_bytes(b"trusted fixture")
+                 if phase == "cargo metadata":
+                     return b'{"version": "1"}'
+-                if phase == "sccache wrapper probe":
+-                    return b'{"version": "0.18.0"}'
+                 return b"{}"
+ 
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             candidate = root / "candidate"
+             candidate.mkdir()
+             scratch = root / "scratch"
+             scratch.mkdir()
+             out = root / "out"
+             sandbox = FakeSandbox(scratch / f"target/{build.TARGET}/release")
+             context = {
+-                "env": {"RUSTC_WRAPPER": "/sccache/bin/sccache",
+-                        "SCCACHE_SERVER_UDS": "/sccache/run/sccache.sock",
+-                        "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_CLIENT_SIDE": "1"},
+-                "readonly": {root / "wrapper": "/sccache/bin/sccache",
+-                             root / "socket": "/sccache/run"},
++                "env": {
++                    "RUSTC_WRAPPER": "/sccache-bin/sccache",
++                    "SCCACHE_DIR": "/cargo/sccache",
++                    "SCCACHE_CACHE_SIZE": "2G",
++                    "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++                },
++                "readonly": {root / "wrapper": "/sccache-bin/sccache"},
++                "writable": {root / "restored": "/cargo/sccache"},
+             }
+             with patch.object(build.policy, "resolved_engine", return_value="test-engine"), \
+                     patch.object(build, "dependency_proxy", return_value=nullcontext()), \
+                     patch.object(build, "prepare_sandbox_cache", return_value=context), \
+                     patch.object(build, "binary_evidence", return_value={}), \
+                     patch.object(build, "test_native_save", return_value=[]):
+                 build.build_and_test(sandbox, candidate, root / "toolchain", scratch, out)
+             return sandbox
+ 
+     def test_cache_environment_reaches_only_the_probe_and_release_build(self):
+         sandbox = self.run_build()
+-        calls = {phase: kwargs for phase, _, kwargs in sandbox.calls}
++        calls = {phase: (argv, kwargs) for phase, argv, kwargs in sandbox.calls}
+         for phase in ("dependency fetch", "cargo metadata"):
+             with self.subTest(phase=phase):
+-                self.assertFalse(set(calls[phase]["env"]) & set(CLIENT_KEYS))
+-        for phase in ("sccache wrapper probe", "desktop build"):
++                self.assertFalse(set(calls[phase][1]["env"]) & CLIENT_KEYS)
++        for phase, (_, kwargs) in calls.items():
+             with self.subTest(phase=phase):
+-                self.assertEqual(calls[phase]["env"]["RUSTC_WRAPPER"], "/sccache/bin/sccache")
+-                self.assertFalse(set(calls[phase]["env"]) & AWS_KEYS)
+-        self.assertEqual(calls["sccache wrapper probe"]["env"]["SCCACHE_NO_DAEMON"], "1")
+-        self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"]["env"])
+-        self.assertIn("/sccache/bin/sccache", calls["desktop build"]["readonly"].values())
++                self.assertFalse(set(kwargs.get("env", {})) & AWS_KEYS)
++        build_env = calls["desktop build"][1]["env"]
++        self.assertEqual(build_env["RUSTC_WRAPPER"], "/sccache-bin/sccache")
++        self.assertEqual(build_env["SCCACHE_DIR"], "/cargo/sccache")
++        self.assertNotIn("env", calls["sccache wrapper probe"][1])
++        self.assertEqual(calls["sccache wrapper probe"][0], ["/sccache-bin/sccache", "--version"])
++        self.assertNotIn("SCCACHE_NO_DAEMON", calls["desktop build"][1]["env"])
++        self.assertIn("/cargo/sccache", calls["desktop build"][1]["writable"].values())
++        self.assertNotIn("/cargo/sccache", calls["dependency fetch"][1].get("writable", {}).values())
+ 
+     def test_failed_probe_runs_the_build_without_any_cache_environment(self):
+         sandbox = self.run_build(probe_fails=True)
+-        calls = {phase: kwargs for phase, _, kwargs in sandbox.calls}
+-        self.assertFalse(set(calls["desktop build"]["env"]) & set(CLIENT_KEYS))
+-        self.assertEqual({phase for phase, _, _ in sandbox.calls},
+-                         {"dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build"})
+-
+-
+-@unittest.skipUnless(os.environ.get("INTCAD_TEST_BWRAP"), "set INTCAD_TEST_BWRAP for real namespace tests")
+-class ActualLinuxSandboxSocketTests(unittest.TestCase):
+-    def test_pinned_wrapper_reaches_the_outside_server_over_a_bound_socket(self):
+-        sccache = Path(os.environ["INTCAD_TEST_SCCACHE"])
+-        self.assertTrue(sccache.is_file())
+-        from desktop_build_isolation import Sandbox, write_seccomp
+-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+-            root = Path(temporary)
+-            root.chmod(0o755)
+-            run, cache_dir, binary = root / "run", root / "cache", root / "bin/sccache"
+-            run.mkdir()
+-            cache_dir.mkdir()
+-            binary.parent.mkdir()
+-            run.chmod(0o755)
+-            cache_dir.chmod(0o700)
+-            binary.write_bytes(sccache.read_bytes())
+-            binary.chmod(0o555)
+-            server_env = {
+-                "PATH": os.environ["PATH"], "HOME": str(root),
+-                "SCCACHE_DIR": str(cache_dir), "SCCACHE_SERVER_UDS": str(run / "sccache.sock"),
+-                "SCCACHE_IDLE_TIMEOUT": "0",
+-            }
+-            subprocess.run([binary, "--start-server"], env=server_env, check=True,
+-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+-
+-            def stop_server():
+-                if binary.exists():
+-                    subprocess.run([binary, "--stop-server"], env=server_env, check=False,
+-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+-                                   timeout=30)
+-
+-            self.addCleanup(stop_server)
+-            (run / "sccache.sock").chmod(0o666)
+-            seccomp = root / "sandbox.bpf"
+-            write_seccomp(seccomp)
+-            sandbox = Sandbox(
+-                Path(os.environ["INTCAD_TEST_BWRAP"]), seccomp,
+-                shell=os.environ.get("INTCAD_TEST_SHELL", "/bin/sh"),
+-                watchdog=os.environ.get("INTCAD_TEST_TIMEOUT", "/usr/bin/timeout"),
+-                system=([("/nix/store", "/nix/store")] if Path("/nix/store").exists() else None),
+-            )
+-            result = sandbox.run(
+-                "sccache socket probe",
+-                ["/sccache/bin/sccache", "--show-stats", "--stats-format=json"],
+-                readonly={run: "/sccache/run", binary.parent: "/sccache/bin"},
+-                env={"SCCACHE_SERVER_UDS": "/sccache/run/sccache.sock", "SCCACHE_NO_DAEMON": "1",
+-                     "SCCACHE_CLIENT_SIDE": "1"},
+-                limit=65536, timeout=30,
+-            )
+-            stats = json.loads(result)
+-            self.assertEqual(stats["version"], "0.18.0")
++        calls = {phase: (argv, kwargs) for phase, argv, kwargs in sandbox.calls}
++        self.assertFalse(set(calls["desktop build"][1]["env"]) & CLIENT_KEYS)
++        self.assertEqual(
++            {phase for phase, _, _ in sandbox.calls},
++            {"dependency fetch", "cargo metadata", "sccache wrapper probe", "desktop build"},
++        )
+ 
+ 
+-class RepositoryHygieneTests(unittest.TestCase):
+-    def test_helper_does_not_use_actions_cache_listing_or_short_lived_prefixes(self):
++class FallbackWorkflowTests(unittest.TestCase):
++    def test_no_start_server_stats_or_socket_architecture_remains(self):
++        helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
++        for forbidden in ("--start-server", "--stop-server", "--show-stats",
++                          "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT",
++                          "SCCACHE_CLIENT_SIDE", "sccache.sock", "socket.socket",
++                          "Popen", "fork("):
++            self.assertNotIn(forbidden, helper)
++        workflow = WORKFLOW.read_text(encoding="utf-8")
++        for forbidden in ("--start-server", "--show-stats", "SCCACHE_SERVER",
++                          "SCCACHE_CLIENT_SIDE", "desktop_build_cache.py start",
++                          "desktop_build_cache.py report"):
++            self.assertNotIn(forbidden, workflow)
++
++    def test_workflow_keeps_artifacts_permissions_and_verification_gates(self):
++        text = WORKFLOW.read_text(encoding="utf-8")
++        self.assertNotIn("actions/cache", text)
++        self.assertNotIn("SCCACHE_S3", text)
++        self.assertNotIn("client-private/", text)
++        self.assertEqual(text.count("control/.github/scripts/desktop_build_run.py"), 1)
++        for name in (
++            "intcad-desktop-build-jammy-x86_64",
++            "intcad-desktop-build-jammy-x86_64-upload-receipt",
++            "intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}",
++        ):
++            self.assertEqual(text.count(f"          name: {name}\n"), 1)
++        self.assertEqual(text.count("retention-days: 7"), 5)
++        for job_name in ("build", "windows", "macos"):
++            job = workflow_job(text, job_name)
++            self.assertIn("permissions:\n      contents: read\n      id-token: write", job)
++        for job_name in ("admit", "release_admission", "linux_build_payload",
++                         "linux_tar_policy", "linux_tar_input", "linux_tar"):
++            self.assertNotIn("id-token: write", workflow_job(text, job_name))
++
++    def test_helper_keeps_one_snapshot_object_and_no_listing_or_head(self):
+         helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
+         for forbidden in ("actions/cache", "boto", "ListBucket", "list_objects",
++                          "list-objects", "head-object", "delete-object",
+                           "shared/", "SSE-KMS", "aws:kms"):
+             self.assertNotIn(forbidden, helper)
++        self.assertEqual(helper.count("SNAPSHOT_ROOT = "), 1)
++        self.assertIn('SNAPSHOTS = {', helper)
++        self.assertIn('snapshot.tar.gz', helper)
+ 
+-    def test_workflow_uses_the_fixed_role_and_bucket_only_through_the_helper(self):
+-        workflow = WORKFLOW.read_text(encoding="utf-8")
+-        for forbidden in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+-                          "SCCACHE_BUCKET", "SCCACHE_S3_KEY_PREFIX", "client-private/"):
+-            self.assertNotIn(forbidden, workflow)
++
++def workflow_job(text, name):
++    start = text.index(f"\n  {name}:\n")
++    match = re.search(r"\n  [a-z_]+:\n", text[start + 1:])
++    end = start + 1 + match.start() if match else len(text)
++    return text[start:end]
++
++
++def workflow_step(job, name):
++    marker = job.index(f"name: {name}")
++    start = job.rfind("\n      -", 0, marker)
++    if start == -1:
++        raise AssertionError(f"missing step {name}")
++    end = job.find("\n      - ", marker)
++    return job[start:end if end != -1 else len(job)]
+ 
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 36a03fc..64e8c5e 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -183,33 +183,33 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             self.assertIn(f"/intcad-desktop-evidence/{member}\n", text)
+         native = text.split("\n  windows:\n", 1)
+         self.assertEqual(len(native), 2, "native release lane is missing")
+         self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", native[1])
+         self.assertIn("GIT_CONFIG_VALUE_0: 'false'", native[1])
+         self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", native[1])
+         self.assertIn("persist-credentials: false", native[1])
+         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
+         self.assertNotRegex(native[1], r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN")
+         self.assertIn("permissions:\n      contents: read\n      id-token: write", native[1])
+-        self.assertIn("desktop_build_cache.py start", native[1])
+-        self.assertIn("desktop_build_cache.py report", native[1])
++        self.assertIn("desktop_build_cache.py restore", native[1])
++        self.assertIn("desktop_build_cache.py save", native[1])
+ 
+     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
+         text = WORKFLOW.read_text()
+         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+         self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
+         self.assertEqual(build.count("id: evidence"), 1)
+         self.assertIn("permissions:\n      contents: read\n      id-token: write", build)
+         self.assertNotIn("secrets.", build)
+         self.assertEqual(build.count("continue-on-error: true"), 2)
+-        self.assertIn("desktop_build_cache.py start --platform linux-x64", build)
+-        self.assertIn("desktop_build_cache.py report --platform linux-x64", build)
++        self.assertIn("desktop_build_cache.py restore --platform linux-x64", build)
++        self.assertIn("desktop_build_cache.py save --platform linux-x64", build)
+ 
+         start = build.index("      - name: Upload only the private build evidence\n")
+         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
+         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
+         self.assertLess(start, middle)
+         self.assertLess(middle, end)
+         evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+         self.assertIn("        id: evidence\n", evidence)
+         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
+         self.assertIn(
+@@ -271,23 +271,23 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertTrue(
+             receipt_upload.startswith(
+                 "        id: receipt_upload\n"
+                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
+             "receipt upload step must expose its own upload identity",
+         )
+         self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 8)
+         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
+         self.assertEqual(step_names, [
+             "Check out the independently pinned candidate commit",
+-            "Start the isolated sccache S3 server",
++            "Restore the private sccache snapshot",
+             "Build and verify the exact staged Desktop and CLI",
+-            "Report and stop the sccache server",
++            "Save the private sccache snapshot",
+             "Upload only the private build evidence",
+             "Emit the authenticated producer upload receipt",
+             "Upload only the private Jammy upload receipt",
+         ])
+         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
+                           "softprops/action-gh-release"):
+             self.assertNotIn(forbidden, build)
+ 
+     def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
+         text = WORKFLOW.read_text()
+@@ -611,32 +611,33 @@ class DesktopBuildNativeTest(unittest.TestCase):
+             git(repo, "add", ".")
+             git(repo, "commit", "-qm", "symlink")
+             with pinned_source(repo):
+                 with self.assertRaisesRegex(policy.PolicyError, "non-regular"):
+                     self.native.verify_source(repo, policy.SOURCE_COMMIT)
+ 
+     def test_child_environment_excludes_credentials_and_forwards_only_cache_client(self):
+         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
+             "GH_TOKEN": "private", "GITHUB_TOKEN": "private", "GITHUB_OUTPUT": "/output",
+             "ACTIONS_RUNTIME_TOKEN": "private", "CARGO_TARGET_DIR": "/foreign",
+-            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+-            "SCCACHE_IDLE_TIMEOUT": "0", "SCCACHE_BUCKET": "bucket",
++            "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
++            "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
++            "SCCACHE_BUCKET": "bucket",
+             "AWS_SECRET_ACCESS_KEY": "private", "AWS_SESSION_TOKEN": "private",
+             "GIT_CONFIG_COUNT": "1",
+         }):
+             env = self.native.child_environment(Path(temporary))
+             self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_OUTPUT", "GIT_CONFIG_COUNT",
+                              "ACTIONS_RUNTIME_TOKEN", "CARGO_TARGET_DIR", "SCCACHE_BUCKET",
+                              "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}.isdisjoint(env))
+             self.assertEqual({key: env[key] for key in self.native.CLIENT_CACHE_KEYS if key in env}, {
+-                "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_SERVER_UDS": "/cache/sccache.sock",
+-                "SCCACHE_IDLE_TIMEOUT": "0",
++                "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
++                "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+             })
+             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+             self.assertEqual(Path(env["CARGO_HOME"]).parent, Path(temporary))
+ 
+     def test_native_release_invocation_and_receipt_scope(self):
+         for label, target, suffix in (("windows-2025", "x86_64-pc-windows-msvc", ".exe"),
+                                       ("macos-15", "aarch64-apple-darwin", "")):
+             with self.subTest(label=label):
+                 argv = self.native.release_command(Path("cargo"), target, Path("target"))
+                 self.assertEqual(argv[1:], [
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 514c574..e54e7a4 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -138,22 +138,23 @@ jobs:
+ 
+   build:
+     needs: admit
+     # A failed-job rerun must not reuse a successful admission from attempt 1.
+     if: github.run_attempt == '1'
+     runs-on: ubuntu-22.04
+     timeout-minutes: 90
+     permissions:
+       contents: read
+       id-token: write
+-    # id-token is job-local and only the cache-enabled start step contacts
+-    # GitHub OIDC/STS. With the repository switch off, no token is requested.
++    # id-token is job-local and only the cache-enabled restore/save steps
++    # contact GitHub OIDC/STS. With the repository switch off, no token is
++    # requested and the build receives no cache variables.
+     # Pin the successful upload identities for a same-run downstream consumer.
+     # A failed upload step fails this job, so an empty pin is never consumed.
+     outputs:
+       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
+       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+       run_id: ${{ github.run_id }}
+       run_attempt: ${{ github.run_attempt }}
+       workflow_sha: ${{ github.workflow_sha }}
+       engine_revision: ${{ steps.build.outputs.engine_revision }}
+@@ -168,36 +169,44 @@ jobs:
+       intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
+     steps:
+       - *control
+       - name: Check out the independently pinned candidate commit
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+ 
+-      - name: Start the isolated sccache S3 server
+-        id: cache
++      - name: Restore the private sccache snapshot
++        id: cache_restore
+         if: vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+         continue-on-error: true
+-        run: python3 -B control/.github/scripts/desktop_build_cache.py start --platform linux-x64
++        env:
++          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
++        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform linux-x64
+ 
+       - name: Build and verify the exact staged Desktop and CLI
+         id: build
+         env:
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: python3 -B control/.github/scripts/desktop_build_run.py
+ 
+-      - name: Report and stop the sccache server
+-        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
++      - name: Save the private sccache snapshot
++        id: cache_save
++        if: >-
++          vars.INTCAD_DESKTOP_CACHE_LINUX == 'true' &&
++          steps.cache_restore.outputs.enabled == 'true' &&
++          steps.build.outcome == 'success'
+         continue-on-error: true
+-        run: python3 -B control/.github/scripts/desktop_build_cache.py report --platform linux-x64
++        env:
++          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
++        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform linux-x64
+ 
+       - name: Upload only the private build evidence
+         id: evidence
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64
+           path: |
+             ${{ runner.temp }}/intcad-desktop-evidence/intcad
+             ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli
+             ${{ runner.temp }}/intcad-desktop-evidence/inventory.json
+@@ -279,94 +288,111 @@ jobs:
+           name: intcad-desktop-build-jammy-x86_64-upload-receipt
+           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+   windows:
+     needs: admit
+     if: github.run_attempt == '1'
+     runs-on: windows-2025
+     timeout-minutes: 90
+-    # Cache-enabled lane; OIDC is requested only by the gated start step.
++    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
+     permissions:
+       contents: read
+       id-token: write
+     env:
+       INTCAD_NATIVE_LABEL: windows-2025
+       INTCAD_NATIVE_PYTHON: python
+     steps:
+       - *control
+       - &native-source
+         name: Check out the admitted candidate without CRLF conversion
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         env:
+           GIT_CONFIG_COUNT: '1'
+           GIT_CONFIG_KEY_0: core.autocrlf
+           GIT_CONFIG_VALUE_0: 'false'
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+-      - name: Start the isolated sccache S3 server
+-        id: cache
++      - name: Restore the private sccache snapshot
++        id: cache_restore
+         if: vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
+         continue-on-error: true
+         shell: bash
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py start --platform windows-x64'
++        env:
++          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
++        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64'
+       - &native-build
+         name: Compile, link, and smoke both native release binaries
++        id: build
+         shell: bash
+         env:
+           INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
+-      - name: Report and stop the sccache server
+-        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
++      - name: Save the private sccache snapshot
++        id: cache_save
++        if: >-
++          vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true' &&
++          steps.cache_restore.outputs.enabled == 'true' &&
++          steps.build.outcome == 'success'
+         continue-on-error: true
+         shell: bash
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py report --platform windows-x64'
++        env:
++          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
++        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64'
+       - &native-receipt
+         name: Upload only the private native scope receipt
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+   macos:
+     needs: admit
+     if: github.run_attempt == '1'
+     runs-on: macos-15
+     timeout-minutes: 90
+-    # Cache-enabled lane; OIDC is requested only by the gated start step.
++    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
+     permissions:
+       contents: read
+       id-token: write
+     env:
+       INTCAD_NATIVE_LABEL: macos-15
+       INTCAD_NATIVE_PYTHON: python3
+     steps:
+       - *control
+       - *native-source
+-      - name: Start the isolated sccache S3 server
+-        id: cache
++      - name: Restore the private sccache snapshot
++        id: cache_restore
+         if: vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
+         continue-on-error: true
+         shell: bash
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py start --platform macos-arm64'
++        env:
++          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
++        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform macos-arm64'
+       - *native-build
+-      - name: Report and stop the sccache server
+-        if: always() && (steps.cache.outcome == 'success' || steps.cache.outcome == 'failure')
++      - name: Save the private sccache snapshot
++        id: cache_save
++        if: >-
++          vars.INTCAD_DESKTOP_CACHE_MACOS == 'true' &&
++          steps.cache_restore.outputs.enabled == 'true' &&
++          steps.build.outcome == 'success'
+         continue-on-error: true
+         shell: bash
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py report --platform macos-arm64'
++        env:
++          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
++        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64'
+       - *native-receipt
+ 
+   linux_build_payload:
+     name: Verify the one Linux build payload
+     # The Linux path waits only for the one Jammy producer and the protected
+     # release admission. Windows and macOS are independent siblings; this job
+     # is the readiness edge that lets verified Linux facts reach format stages
+     # without waiting for either native job or for a reusable workflow result.
+     needs: [build, release_admission]
+     if: >-

@@ -1,0 +1,372 @@
+# Review package: 321bd8f48b0cd4c94a5ad4ee337e26db03a525ac..86a67fee9061ce521a2f801237d9c875f8284ec8
+
+## Commits
+86a67fe ci: recheck promotion expiry after byte readback
+
+## Files changed
+ .github/release-drafts/aggregate_release_draft.py  |  21 +++-
+ .../release-drafts/test_aggregate_release_draft.py | 124 +++++++++++++++++++--
+ 2 files changed, 130 insertions(+), 15 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/aggregate_release_draft.py b/.github/release-drafts/aggregate_release_draft.py
+index c9cd9ba..0adfc5b 100644
+--- a/.github/release-drafts/aggregate_release_draft.py
++++ b/.github/release-drafts/aggregate_release_draft.py
+@@ -9,38 +9,41 @@ release expectations and download observations. The scheduler, controller,
+ binding, receipts and expected run all use that historical identity.
+ 
+ The current protected final decision supplies its own repository, workflow ref,
+ workflow SHA, run and attempt through RELEASE_* context. --authority, pinned by
+ RELEASE_AUTHORITY_SHA256, must be freshly selected from independently refreshed
+ authoritative control and must name the active promotion authorization pin.
+ That pin, not a current-run fallback, loads --promotion. The authorization binds
+ the historical producer and the intended final decision context, including the
+ current workflow/run/attempt, and is checked only after the exact-eight receipt
+ and byte checks pass. A superseded or withdrawn active selection refuses an old
+-authorization even if its own window has not expired.
++authorization even if its own window has not expired. After all retained bytes
++and authorization reads, one final clock instant is sampled and used for the
++producer snapshot, authority and authorization expiry checks together.
+ 
+ The current frozen Client source/tree/lock, Engine and qualification come
+ through RELEASE_SOURCE_REVISION, RELEASE_SOURCE_TREE, RELEASE_LOCK_SHA256,
+ RELEASE_ENGINE_REVISION and RELEASE_QUALIFICATION_SHA256. The isolated
+ read-only stage contains binding.json, expected.json, inventory.json,
+ downloads.json, packages/ and transports/. There is no receipt-file, scheduler
+ environment or pin fallback.
+ 
+ This tool does not authenticate the caller, fetch fresh control, check current
+ artifact availability online, rebuild, sign or grant publication authority.
+ The dormant graph supplies no real control pin or promotion selection. A live
+ caller must attest that the authority record was just read from the
+ independently refreshed authoritative control and that its active selection is
+ current.
+ """
+ 
+ import argparse
++from datetime import datetime, timezone
+ import json
+ import os
+ from pathlib import Path
+ import sys
+ from types import SimpleNamespace
+ 
+ from client_release_contract import ReleaseContractError
+ from release_controller import job_context, load_controller
+ from release_upload_receipts import ReceiptError
+ import verify_release_bytes as readback
+@@ -68,20 +71,24 @@ FROZEN_ENV = {
+ }
+ CONTROL_PATHS = (
+     ("producer snapshot", "producer"),
+     ("historical scheduler metadata", "scheduler"),
+     ("controller record", "controller"),
+     ("promotion authority", "authority"),
+     ("promotion authorization", "promotion"),
+ )
+ 
+ 
++def utcnow():
++    return datetime.now(timezone.utc)
++
++
+ def frozen_context(env):
+     """Read the independently supplied current frozen release pins."""
+     values = {}
+     for key, name in FROZEN_ENV.items():
+         value = env.get(name, "")
+         readback.require(bool(value), f"missing current frozen release context: {name}")
+         values[key] = value
+     readback.require(
+         all(readback.GIT_SHA.fullmatch(values[key])
+             for key in ("sourceRevision", "sourceTree", "engineRevision")),
+@@ -122,21 +129,21 @@ def collect_receipts(needs, release):
+                          f"{job} upload receipt transport mismatch")
+         # Canonical JSON preserves type differences that dict equality ignores.
+         canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+         readback.require(encoded.setdefault(name, canonical) == canonical,
+                          "conflicting upload receipts for shared transport")
+         receipts.setdefault(name, receipt)
+     return list(receipts.values())
+ 
+ 
+ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_path,
+-              promotion_path, env):
++              promotion_path, env, *, clock=None):
+     frozen = frozen_context(env)
+     decision = decision_context(env)
+     paths = {
+         "producer": producer_path, "scheduler": scheduler_path,
+         "controller": controller_path, "authority": authority_path,
+         "promotion": promotion_path,
+     }
+     for label, key in CONTROL_PATHS:
+         readback.require(not paths[key].resolve().is_relative_to(stage.resolve()),
+                          f"{label} must be outside the offered stage")
+@@ -184,24 +191,32 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
+         == (release.version, release.source_sha, release.qualification_sha256, release.contract_sha256),
+         "release expectations disagree with admission binding",
+     )
+     authority = readback.pinned_json(
+         authority_path, env.get("RELEASE_AUTHORITY_SHA256", ""), "promotion authority",
+     )
+     active_pin = readback.check_promotion_authority(authority, decision=decision)
+     receipts = collect_receipts(needs, release)
+     packages, transports = readback.verify_release(args, release, receipts)
+     promotion = readback.pinned_json(promotion_path, active_pin, "promotion authorization")
++    # Sample once after all retained bytes and authorization reads. The same
++    # instant must decide every independent expiry; an earlier fail-fast check
++    # cannot substitute for this final evaluation.
++    final_now = (clock or utcnow)()
++    final_producer = readback.check_producer_snapshot(producer, now=final_now)
++    readback.require(final_producer == producer_context, "producer snapshot changed during readback")
++    final_active_pin = readback.check_promotion_authority(authority, decision=decision, now=final_now)
++    readback.require(final_active_pin == active_pin, "promotion authority selection changed during readback")
+     evidence = {job: needs[job]["outputs"]["evidence_sha256"] for job in scheduler.FORMATS}
+     readback.check_promotion(
+         promotion, producer_context=producer_context, decision=decision, frozen=frozen,
+-        binding=binding, release=release, controller=controller, evidence=evidence,
++        binding=binding, release=release, controller=controller, evidence=evidence, now=final_now,
+     )
+     return packages, transports, producer_context, decision, promotion, frozen
+ 
+ 
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("--stage", type=Path, required=True)
+     parser.add_argument("--producer", type=Path, required=True)
+     parser.add_argument("--scheduler", type=Path, required=True)
+     parser.add_argument("--controller", type=Path, required=True)
+diff --git a/.github/release-drafts/test_aggregate_release_draft.py b/.github/release-drafts/test_aggregate_release_draft.py
+index 7debac1..301f518 100644
+--- a/.github/release-drafts/test_aggregate_release_draft.py
++++ b/.github/release-drafts/test_aggregate_release_draft.py
+@@ -1,21 +1,23 @@
+ """Synthetic historical exact-eight needs → receipt → ZIP readback, no network."""
+ 
+ from copy import deepcopy
+ from datetime import datetime, timedelta, timezone
+ import json
+ from pathlib import Path
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
++from unittest import mock
+ 
++import aggregate_release_draft as aggregate_module
+ from test_release_controller import emit_controller
+ import test_verify_release_bytes as fixtures
+ 
+ 
+ AGGREGATE = Path(__file__).with_name("aggregate_release_draft.py").resolve()
+ JOBS = {
+     "windows_msi": "msi", "macos_dmg": "dmg", "linux_deb": "deb", "linux_rpm": "rpm",
+     "linux_appimage": "appimage", "linux_tar": "tar.gz", "linux_arch": "arch",
+     "linux_flatpak": "flatpak",
+ }
+@@ -137,20 +139,24 @@ class DraftAggregateTests(unittest.TestCase):
+             "decision": dict(self.decision),
+             "activePromotionSha256": "",
+         }
+         self.publish_promotion()
+         self.publish_authority()
+ 
+     @staticmethod
+     def stamp(offset):
+         return (datetime.now(timezone.utc) + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ 
++    @staticmethod
++    def iso(value):
++        return value.strftime("%Y-%m-%dT%H:%M:%SZ")
++
+     def publish_scheduler(self):
+         self.scheduler.write_text(json.dumps(self.needs, sort_keys=True), encoding="utf-8")
+         self.producer_record["schedulerSha256"] = fixtures.sha(self.scheduler.read_bytes())
+         self.publish_producer()
+ 
+     def publish_producer(self):
+         self.producer.write_text(json.dumps(self.producer_record, sort_keys=True), encoding="utf-8")
+         self.producer_pin = fixtures.sha(self.producer.read_bytes())
+ 
+     def publish_promotion(self):
+@@ -179,51 +185,59 @@ class DraftAggregateTests(unittest.TestCase):
+         fixture = self.fixture
+         result = emit_controller(self.approved | {
+             "GITHUB_REPOSITORY_ID": str(fixture.repository_id),
+             "GITHUB_RUN_ID": str(fixture.current[0]), "GITHUB_RUN_ATTEMPT": str(fixture.current[1]),
+             "GITHUB_WORKFLOW_SHA": self.workflow,
+         } | override)
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.controller.write_bytes(result.stdout.encode())
+         self.controller_pin = fixtures.sha(self.controller.read_bytes())
+ 
++    def environment(self, **override):
++        return {
++            "RELEASE_REPOSITORY_ID": str(self.decision["repositoryId"]),
++            "RELEASE_RUN_ID": str(self.decision["runId"]),
++            "RELEASE_RUN_ATTEMPT": str(self.decision["runAttempt"]),
++            "RELEASE_WORKFLOW_SHA": self.decision["workflowSha"],
++            "RELEASE_WORKFLOW_REF": self.decision["workflowRef"],
++            "RELEASE_CONTROLLER_SHA256": self.controller_pin,
++            "RELEASE_PRODUCER_SHA256": self.producer_pin,
++            "RELEASE_AUTHORITY_SHA256": self.authority_pin,
++            **self.frozen,
++        } | override
++
+     def readback(
+         self, *, producer_path=None, scheduler_path=None, controller_path=None,
+         authority_path=None, promotion_path=None, publish_scheduler=True, publish_authority=True,
+         **override,
+     ):
+         if publish_scheduler:
+             self.publish_scheduler()
+         if publish_authority:
+             self.publish_authority()
+-        fixture = self.fixture
+         return subprocess.run(
+             [sys.executable, "-B", str(AGGREGATE), "--stage", str(self.stage),
+              "--producer", str(producer_path or self.producer),
+              "--scheduler", str(scheduler_path or self.scheduler),
+              "--controller", str(controller_path or self.controller),
+              "--authority", str(authority_path or self.authority),
+              "--promotion", str(promotion_path or self.promotion)],
+-            env={
+-                "RELEASE_REPOSITORY_ID": str(self.decision["repositoryId"]),
+-                "RELEASE_RUN_ID": str(self.decision["runId"]),
+-                "RELEASE_RUN_ATTEMPT": str(self.decision["runAttempt"]),
+-                "RELEASE_WORKFLOW_SHA": self.decision["workflowSha"],
+-                "RELEASE_WORKFLOW_REF": self.decision["workflowRef"],
+-                "RELEASE_CONTROLLER_SHA256": self.controller_pin,
+-                "RELEASE_PRODUCER_SHA256": self.producer_pin,
+-                "RELEASE_AUTHORITY_SHA256": self.authority_pin,
+-                **self.frozen,
+-            } | override,
++            env=self.environment(**override),
+             capture_output=True, text=True, timeout=5,
+         )
+ 
++    def run_aggregate(self, clock):
++        return aggregate_module.aggregate(
++            self.stage, self.producer, self.scheduler, self.controller,
++            self.authority, self.promotion, self.environment(), clock=clock,
++        )
++
+     def blocked(self, reason, **override):
+         result = self.readback(**override)
+         self.assertEqual(result.returncode, 1, result.stderr)
+         self.assertIn(reason, result.stderr)
+         self.assertEqual(result.stdout, "")
+ 
+     def test_old_producer_run_promotes_after_a_later_decision(self):
+         self.assertNotEqual(self.fixture.current[0], self.decision["runId"])
+         self.assertNotEqual(self.workflow, self.decision["workflowSha"])
+         result = self.readback()
+@@ -538,20 +552,106 @@ class DraftAggregateTests(unittest.TestCase):
+             ("RELEASE_RUN_ID", str(self.decision["runId"] + 1)),
+             ("RELEASE_RUN_ATTEMPT", str(self.decision["runAttempt"] + 1)),
+             ("RELEASE_WORKFLOW_SHA", "e" * 40),
+             ("RELEASE_WORKFLOW_REF", "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main"),
+             ("RELEASE_REPOSITORY_ID", str(self.fixture.repository_id + 1)),
+         ):
+             with self.subTest(decision=name):
+                 self.blocked("promotion authority decision differs from the current decision",
+                              **{name: value})
+ 
++    def test_authority_expiry_during_byte_readback_blocks_selected_authorization(self):
++        base = datetime.now(timezone.utc)
++        authority_expiry = base + timedelta(seconds=300)
++        late = base + timedelta(seconds=600)
++        self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
++        self.authority_record["expiresAt"] = self.iso(authority_expiry)
++        self.publish_authority()
++        promotion_expiry = datetime.fromisoformat(
++            self.promotion_record["expiresAt"][:-1] + "+00:00"
++        )
++        self.assertGreater(promotion_expiry, late)
++
++        class Clock:
++            after_bytes = False
++
++            def __call__(self):
++                return late if self.after_bytes else base
++
++        clock = Clock()
++        original = aggregate_module.readback.verify_release
++
++        def verify(*args, **kwargs):
++            result = original(*args, **kwargs)
++            clock.after_bytes = True
++            return result
++
++        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
++            with self.assertRaisesRegex(
++                aggregate_module.readback.Blocked, "promotion authority has expired",
++            ):
++                self.run_aggregate(clock)
++
++    def test_final_authority_timestamp_equality_is_expired(self):
++        base = datetime.now(timezone.utc)
++        boundary = base + timedelta(seconds=300)
++        self.authority_record["refreshedAt"] = self.iso(base - timedelta(seconds=60))
++        self.authority_record["expiresAt"] = self.iso(boundary)
++        self.publish_authority()
++
++        class Clock:
++            after_bytes = False
++
++            def __call__(self):
++                return boundary if self.after_bytes else base
++
++        clock = Clock()
++        original = aggregate_module.readback.verify_release
++
++        def verify(*args, **kwargs):
++            result = original(*args, **kwargs)
++            clock.after_bytes = True
++            return result
++
++        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
++            with self.assertRaisesRegex(
++                aggregate_module.readback.Blocked, "promotion authority has expired",
++            ):
++                self.run_aggregate(clock)
++
++    def test_final_producer_timestamp_equality_is_expired(self):
++        base = datetime.now(timezone.utc)
++        boundary = base + timedelta(seconds=300)
++        self.producer_record["capturedAt"] = self.iso(base - timedelta(seconds=60))
++        self.producer_record["expiresAt"] = self.iso(boundary)
++        self.publish_producer()
++
++        class Clock:
++            after_bytes = False
++
++            def __call__(self):
++                return boundary if self.after_bytes else base
++
++        clock = Clock()
++        original = aggregate_module.readback.verify_release
++
++        def verify(*args, **kwargs):
++            result = original(*args, **kwargs)
++            clock.after_bytes = True
++            return result
++
++        with mock.patch.object(aggregate_module.readback, "verify_release", new=verify):
++            with self.assertRaisesRegex(
++                aggregate_module.readback.Blocked, "producer snapshot has expired",
++            ):
++                self.run_aggregate(clock)
++
+     def test_superseded_active_selection_refuses_old_authorization_even_if_unexpired(self):
+         self.authority_record["activePromotionSha256"] = fixtures.sha(b"new active selection")
+         self.publish_authority()
+         self.blocked("promotion authorization digest mismatch")
+ 
+     def test_promotion_decision_context_is_bound_separately_from_producer(self):
+         self.decision = self.decision | {"runId": self.decision["runId"] + 1}
+         self.authority_record["decision"] = dict(self.decision)
+         self.publish_authority()
+         self.blocked("promotion authorization decision differs from the current decision")

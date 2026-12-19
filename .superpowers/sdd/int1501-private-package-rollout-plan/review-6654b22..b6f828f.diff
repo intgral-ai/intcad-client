@@ -1,0 +1,483 @@
+b6f828f ci: remove same-job cache identity from candidate builds
+ .github/scripts/desktop_build_cache.py       | 26 ++++++----
+ .github/scripts/test_desktop_build_cache.py  | 77 ++++++++++++----------------
+ .github/scripts/test_desktop_build_native.py | 26 +++++-----
+ .github/workflows/desktop-build.yml          | 76 ++-------------------------
+ 4 files changed, 64 insertions(+), 141 deletions(-)
+diff --git a/.github/scripts/desktop_build_cache.py b/.github/scripts/desktop_build_cache.py
+index 82d7fcc..021603b 100644
+--- a/.github/scripts/desktop_build_cache.py
++++ b/.github/scripts/desktop_build_cache.py
+@@ -1,20 +1,26 @@
+-"""Restore and save the private sccache snapshot without a cache daemon.
+-
+-The helper runs in two trusted workflow steps around the build. ``restore``
+-provisions the pinned official sccache asset, assumes the Client cache role
+-through GitHub OIDC, downloads one bounded snapshot object with the AWS CLI,
+-and extracts it into a fresh local sccache directory. ``save`` re-assumes the
+-role, writes one bounded tar.gz snapshot, and uploads it with a single
+-PutObject. Credentials live only in this process and in the AWS CLI child
+-environment; they are never written to a file, ``GITHUB_ENV``,
+-``GITHUB_OUTPUT``, or argv, and no process outlives either step.
++"""Offline snapshot primitives and the unwired restore/save helper.
++
++The protected desktop workflow deliberately does not invoke this helper from
++``build``, ``windows``, or ``macos``: those jobs execute candidate build
++scripts, and a same-job OIDC/restore/save path is not approved. The offline
++provisioning, extraction, and snapshot code below stays reusable for an
++independently reviewed wiring in separate trusted jobs.
++
++When that wiring exists, ``restore`` provisions the pinned official sccache
++asset, assumes the Client cache role through GitHub OIDC, downloads one
++bounded snapshot object with the AWS CLI, and extracts it into a fresh local
++sccache directory. ``save`` re-assumes the role, writes one bounded tar.gz
++snapshot, and uploads it with a single PutObject. Credentials live only in
++this process and in the AWS CLI child environment; they are never written to
++a file, ``GITHUB_ENV``, ``GITHUB_OUTPUT``, or argv, and no process outlives
++either step.
+ 
+ The build itself uses only local disk. On Linux the compiler and the sccache
+ daemon both run inside the existing bwrap sandbox with the cache directory as
+ a writable bind. The sccache socket is created inside the sandbox's own tmpfs;
+ no host socket is mounted and no network access is needed. The role trusts the
+ protected ``main`` branch, not a specific workflow file.
+ 
+ Snapshot extraction and creation are bounded by both their byte budgets and a
+ wall-clock limit so a blocked or pathological archive cannot consume the whole
+ job budget.
+diff --git a/.github/scripts/test_desktop_build_cache.py b/.github/scripts/test_desktop_build_cache.py
+index 0f3ede0..08d076e 100644
+--- a/.github/scripts/test_desktop_build_cache.py
++++ b/.github/scripts/test_desktop_build_cache.py
+@@ -866,70 +866,52 @@ class DefaultOffTests(unittest.TestCase):
+                     "macos-arm64": "INTCAD_DESKTOP_CACHE_MACOS",
+                 }[platform])
+                 with patch.object(cache, "provision", side_effect=AssertionError("cloud")), \
+                         patch.object(cache, "_exchange_session",
+                                      side_effect=AssertionError("oidc")), \
+                         patch.object(cache, "AWS_CLI",
+                                      side_effect=AssertionError("aws")):
+                     self.assertFalse(cache.restore_from_environment({}, platform))
+                     self.assertFalse(cache.save_from_environment({}, platform))
+ 
+-    def test_workflow_gates_cloud_steps_and_keeps_them_out_of_the_build(self):
++    def test_candidate_capable_jobs_have_no_oidc_or_snapshot_path(self):
++        # The three switches may be true in repository settings; no workflow
++        # branch may react to them, request an OIDC token, or invoke the
++        # credential-bearing helper from a job that builds candidate bytes.
+         text = WORKFLOW.read_text(encoding="utf-8")
+-        for platform, switch, job_name, build_step in (
+-            ("linux", "INTCAD_DESKTOP_CACHE_LINUX", "build",
+-             "Build and verify the exact staged Desktop and CLI"),
+-            ("windows", "INTCAD_DESKTOP_CACHE_WINDOWS", "windows",
+-             "Compile, link, and smoke both native release binaries"),
+-            ("macos", "INTCAD_DESKTOP_CACHE_MACOS", "macos",
+-             "Compile, link, and smoke both native release binaries"),
++        self.assertEqual(text.count("id-token"), 0)
++        for switch in cache.SWITCHES.values():
++            self.assertNotIn(switch, text)
++        for forbidden in (
++            "desktop_build_cache.py",
++            "Restore the private sccache snapshot",
++            "Save the private sccache snapshot",
++            "cache_restore",
++            "cache_save",
+         ):
+-            with self.subTest(platform=platform):
++            self.assertNotIn(forbidden, text)
++        for job_name, build_step in (
++            ("build", "Build and verify the exact staged Desktop and CLI"),
++            ("windows", "Compile, link, and smoke both native release binaries"),
++            ("macos", "Compile, link, and smoke both native release binaries"),
++        ):
++            with self.subTest(job=job_name):
+                 job = workflow_job(text, job_name)
+-                restore = workflow_step(job, "Restore the private sccache snapshot")
+-                save = workflow_step(job, "Save the private sccache snapshot")
+                 try:
+                     build = workflow_step(job, build_step)
+                 except (AssertionError, ValueError):
+                     self.assertIn("- *native-build", job)
+                     build = workflow_step(workflow_job(text, "windows"), build_step)
+-                self.assertIn(f"if: vars.{switch} == 'true'", restore)
+-                self.assertIn(f"vars.{switch} == 'true'", save)
+-                self.assertIn("desktop_build_cache.py restore", restore)
+-                self.assertIn("desktop_build_cache.py save", save)
+-                self.assertIn("steps.build.outcome == 'success'", save)
+-                self.assertIn("steps.cache_restore.outputs.enabled == 'true'", save)
+-                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", restore)
+-                self.assertIn(f"{switch}: ${{{{ vars.{switch} }}}}", save)
+-                self.assertIn("continue-on-error: true", restore)
+-                self.assertIn("continue-on-error: true", save)
+-                self.assertRegex(restore, r"\n        timeout-minutes: [1-9][0-9]*\n")
+-                self.assertRegex(save, r"\n        timeout-minutes: [1-9][0-9]*\n")
+                 for forbidden in ("AWS_", "SCCACHE_", "RUSTC_WRAPPER",
+                                   "ACTIONS_ID_TOKEN", "id-token"):
+                     self.assertNotIn(forbidden, build)
+ 
+-    def test_cache_save_runs_after_artifact_upload(self):
+-        text = WORKFLOW.read_text(encoding="utf-8")
+-        for job_name, upload_name in (
+-            ("build", "Upload only the private Jammy upload receipt"),
+-            ("windows", "Upload only the private native scope receipt"),
+-            ("macos", "Upload only the private native scope receipt"),
+-        ):
+-            with self.subTest(job=job_name):
+-                job = workflow_job(text, job_name)
+-                upload = job.index(upload_name) if upload_name in job else job.index("- *native-receipt")
+-                self.assertLess(
+-                    upload,
+-                    job.index("name: Save the private sccache snapshot"),
+-                )
+-
+ 
+ class ControllerAllowlistTests(unittest.TestCase):
+     def test_native_child_environment_forwards_only_local_cache_variables(self):
+         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
+             "RUSTC_WRAPPER": "/cache/sccache", "SCCACHE_DIR": "/cache/data",
+             "SCCACHE_CACHE_SIZE": "2G", "SCCACHE_IGNORE_SERVER_IO_ERROR": "1",
+             "SCCACHE_SERVER_UDS": "/cache/sccache.sock", "SCCACHE_BUCKET": "bucket",
+             "AWS_SECRET_ACCESS_KEY": "secret", "AWS_SESSION_TOKEN": "session",
+             "GH_TOKEN": "token",
+         }, clear=False):
+@@ -1123,37 +1105,44 @@ class FallbackWorkflowTests(unittest.TestCase):
+         self.assertNotIn("SCCACHE_S3", text)
+         self.assertNotIn("client-private/", text)
+         self.assertEqual(text.count("control/.github/scripts/desktop_build_run.py"), 1)
+         for name in (
+             "intcad-desktop-build-jammy-x86_64",
+             "intcad-desktop-build-jammy-x86_64-upload-receipt",
+             "intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}",
+         ):
+             self.assertEqual(text.count(f"          name: {name}\n"), 1)
+         self.assertEqual(text.count("retention-days: 7"), 5)
+-        for job_name in ("build", "windows", "macos"):
+-            job = workflow_job(text, job_name)
+-            self.assertIn("permissions:\n      contents: read\n      id-token: write", job)
+-        for job_name in ("admit", "release_admission", "linux_build_payload",
+-                         "linux_tar_policy", "linux_tar_input", "linux_tar"):
+-            self.assertNotIn("id-token: write", workflow_job(text, job_name))
++        self.assertEqual(text.count("id-token"), 0)
+ 
+     def test_helper_keeps_one_snapshot_object_and_no_listing_or_head(self):
+         helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
+         for forbidden in ("actions/cache", "boto", "ListBucket", "list_objects",
+                           "list-objects", "head-object", "delete-object",
+                           "shared/", "SSE-KMS", "aws:kms"):
+             self.assertNotIn(forbidden, helper)
+         self.assertEqual(helper.count("SNAPSHOT_ROOT = "), 1)
+         self.assertIn('SNAPSHOTS = {', helper)
+         self.assertIn('snapshot.tar.gz', helper)
+ 
++    def test_offline_helper_surface_is_retained_for_the_next_wiring(self):
++        helper = (HERE / "desktop_build_cache.py").read_text(encoding="utf-8")
++        for function in (
++            "def provision_archive(",
++            "def verify_version(",
++            "def extract_snapshot(",
++            "def extract_snapshot_file(",
++            "def create_snapshot(",
++        ):
++            self.assertIn(function, helper, "offline helper function was removed")
++        self.assertNotIn("desktop_build_cache.py", WORKFLOW.read_text(encoding="utf-8"))
++
+ 
+ def workflow_job(text, name):
+     start = text.index(f"\n  {name}:\n")
+     match = re.search(r"\n  [a-z_]+:\n", text[start + 1:])
+     end = start + 1 + match.start() if match else len(text)
+     return text[start:end]
+ 
+ 
+ def workflow_step(job, name):
+     marker = job.index(f"name: {name}")
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 4084142..f057f9d 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -181,44 +181,44 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
+         for member in ("intcad", "intcad-cli", "inventory.json"):
+             self.assertIn(f"/intcad-desktop-evidence/{member}\n", text)
+         native = text.split("\n  windows:\n", 1)
+         self.assertEqual(len(native), 2, "native release lane is missing")
+         self.assertIn("GIT_CONFIG_KEY_0: core.autocrlf", native[1])
+         self.assertIn("GIT_CONFIG_VALUE_0: 'false'", native[1])
+         self.assertIn("ref: ${{ needs.admit.outputs.source_commit }}", native[1])
+         self.assertIn("persist-credentials: false", native[1])
+         self.assertIn("path: ${{ runner.temp }}/intcad-desktop-native/receipt.json", native[1])
+-        self.assertNotRegex(native[1], r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN")
+-        self.assertIn("permissions:\n      contents: read\n      id-token: write", native[1])
+-        self.assertIn("desktop_build_cache.py restore", native[1])
+-        self.assertIn("desktop_build_cache.py save", native[1])
++        self.assertNotRegex(
++            native[1],
++            r"actions/cache|\.msi|\.dmg|GITHUB_TOKEN|id-token|desktop_build_cache\.py|"
++            r"INTCAD_DESKTOP_CACHE",
++        )
++        self.assertIn("permissions:\n      contents: read\n", native[1])
+ 
+     def test_jammy_evidence_upload_emits_one_authenticated_receipt(self):
+         text = WORKFLOW.read_text()
+         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+         self.assertEqual(build.count("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"), 2)
+         self.assertEqual(build.count("id: evidence"), 1)
+-        self.assertIn("permissions:\n      contents: read\n      id-token: write", build)
++        self.assertIn("permissions:\n      contents: read\n", build)
+         self.assertNotIn("secrets.", build)
+-        self.assertEqual(build.count("continue-on-error: true"), 2)
+-        self.assertIn("desktop_build_cache.py restore --platform linux-x64", build)
+-        self.assertIn("desktop_build_cache.py save --platform linux-x64", build)
++        self.assertNotIn("id-token", build)
++        self.assertNotIn("continue-on-error: true", build)
++        self.assertNotIn("desktop_build_cache.py", build)
+ 
+         start = build.index("      - name: Upload only the private build evidence\n")
+         middle = build.index("      - name: Emit the authenticated producer upload receipt\n")
+         end = build.index("      - name: Upload only the private Jammy upload receipt\n")
+-        save = build.index("      - name: Save the private sccache snapshot\n")
+         self.assertLess(start, middle)
+         self.assertLess(middle, end)
+-        self.assertLess(end, save)
+-        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:save]
++        evidence, receipt, upload = build[start:middle], build[middle:end], build[end:]
+         self.assertIn("        id: evidence\n", evidence)
+         self.assertIn("          name: intcad-desktop-build-jammy-x86_64\n", evidence)
+         self.assertIn(
+             "          path: |\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/intcad\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/intcad-cli\n"
+             "            ${{ runner.temp }}/intcad-desktop-evidence/inventory.json\n",
+             evidence,
+         )
+         self.assertIn("          retention-days: 7\n", evidence)
+@@ -269,30 +269,28 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "        id: build\n",
+             steps,
+         )
+         receipt_upload = steps.split("      - name: Upload only the private Jammy upload receipt\n", 1)[1]
+         self.assertTrue(
+             receipt_upload.startswith(
+                 "        id: receipt_upload\n"
+                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
+             "receipt upload step must expose its own upload identity",
+         )
+-        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 8)
++        self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
+         self.assertEqual(step_names, [
+             "Check out the independently pinned candidate commit",
+-            "Restore the private sccache snapshot",
+             "Build and verify the exact staged Desktop and CLI",
+             "Upload only the private build evidence",
+             "Emit the authenticated producer upload receipt",
+             "Upload only the private Jammy upload receipt",
+-            "Save the private sccache snapshot",
+         ])
+         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
+                           "softprops/action-gh-release"):
+             self.assertNotIn(forbidden, build)
+ 
+     def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
+         text = WORKFLOW.read_text()
+         _, jobs = text.split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index f5cab65..8e3084b 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -137,24 +137,23 @@ jobs:
+           if-no-files-found: error
+ 
+   build:
+     needs: admit
+     # A failed-job rerun must not reuse a successful admission from attempt 1.
+     if: github.run_attempt == '1'
+     runs-on: ubuntu-22.04
+     timeout-minutes: 90
+     permissions:
+       contents: read
+-      id-token: write
+-    # id-token is job-local and only the cache-enabled restore/save steps
+-    # contact GitHub OIDC/STS. With the repository switch off, no token is
+-    # requested and the build receives no cache variables.
++    # No OIDC identity or snapshot step is exposed here: candidate build
++    # scripts run in this job, so a cache restore/save must move to a separate
++    # trusted job before it can be wired again.
+     # Pin the successful upload identities for a same-run downstream consumer.
+     # A failed upload step fails this job, so an empty pin is never consumed.
+     outputs:
+       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
+       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+       run_id: ${{ github.run_id }}
+       run_attempt: ${{ github.run_attempt }}
+       workflow_sha: ${{ github.workflow_sha }}
+       engine_revision: ${{ steps.build.outputs.engine_revision }}
+@@ -169,29 +168,20 @@ jobs:
+       intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
+     steps:
+       - *control
+       - name: Check out the independently pinned candidate commit
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+ 
+-      - name: Restore the private sccache snapshot
+-        id: cache_restore
+-        if: vars.INTCAD_DESKTOP_CACHE_LINUX == 'true'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        env:
+-          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
+-        run: python3 -B control/.github/scripts/desktop_build_cache.py restore --platform linux-x64
+-
+       - name: Build and verify the exact staged Desktop and CLI
+         id: build
+         env:
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: python3 -B control/.github/scripts/desktop_build_run.py
+ 
+       - name: Upload only the private build evidence
+         id: evidence
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+@@ -273,135 +263,75 @@ jobs:
+ 
+       - name: Upload only the private Jammy upload receipt
+         id: receipt_upload
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64-upload-receipt
+           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+-      # Save runs only after every artifact upload. A hung or failed cache step
+-      # is bounded by its own timeout and cannot block or fail the build.
+-      - name: Save the private sccache snapshot
+-        id: cache_save
+-        if: >-
+-          vars.INTCAD_DESKTOP_CACHE_LINUX == 'true' &&
+-          steps.cache_restore.outputs.enabled == 'true' &&
+-          steps.build.outcome == 'success'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        env:
+-          INTCAD_DESKTOP_CACHE_LINUX: ${{ vars.INTCAD_DESKTOP_CACHE_LINUX }}
+-        run: python3 -B control/.github/scripts/desktop_build_cache.py save --platform linux-x64
+-
+   windows:
+     needs: admit
+     if: github.run_attempt == '1'
+     runs-on: windows-2025
+     timeout-minutes: 90
+-    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
+     permissions:
+       contents: read
+-      id-token: write
+     env:
+       INTCAD_NATIVE_LABEL: windows-2025
+       INTCAD_NATIVE_PYTHON: python
+     steps:
+       - *control
+       - &native-source
+         name: Check out the admitted candidate without CRLF conversion
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         env:
+           GIT_CONFIG_COUNT: '1'
+           GIT_CONFIG_KEY_0: core.autocrlf
+           GIT_CONFIG_VALUE_0: 'false'
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+-      - name: Restore the private sccache snapshot
+-        id: cache_restore
+-        if: vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        shell: bash
+-        env:
+-          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform windows-x64'
+       - &native-build
+         name: Compile, link, and smoke both native release binaries
+         id: build
+         shell: bash
+         env:
+           INTCAD_ADMITTED_SOURCE: ${{ needs.admit.outputs.source_commit }}
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_native.py'
+       - &native-receipt
+         name: Upload only the private native scope receipt
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+-      - name: Save the private sccache snapshot
+-        id: cache_save
+-        if: >-
+-          vars.INTCAD_DESKTOP_CACHE_WINDOWS == 'true' &&
+-          steps.cache_restore.outputs.enabled == 'true' &&
+-          steps.build.outcome == 'success'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        shell: bash
+-        env:
+-          INTCAD_DESKTOP_CACHE_WINDOWS: ${{ vars.INTCAD_DESKTOP_CACHE_WINDOWS }}
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform windows-x64'
+ 
+   macos:
+     needs: admit
+     if: github.run_attempt == '1'
+     runs-on: macos-15
+     timeout-minutes: 90
+-    # Cache-enabled lane; OIDC is requested only by the gated restore/save steps.
+     permissions:
+       contents: read
+-      id-token: write
+     env:
+       INTCAD_NATIVE_LABEL: macos-15
+       INTCAD_NATIVE_PYTHON: python3
+     steps:
+       - *control
+       - *native-source
+-      - name: Restore the private sccache snapshot
+-        id: cache_restore
+-        if: vars.INTCAD_DESKTOP_CACHE_MACOS == 'true'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        shell: bash
+-        env:
+-          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py restore --platform macos-arm64'
+       - *native-build
+       - *native-receipt
+-      - name: Save the private sccache snapshot
+-        id: cache_save
+-        if: >-
+-          vars.INTCAD_DESKTOP_CACHE_MACOS == 'true' &&
+-          steps.cache_restore.outputs.enabled == 'true' &&
+-          steps.build.outcome == 'success'
+-        continue-on-error: true
+-        timeout-minutes: 15
+-        shell: bash
+-        env:
+-          INTCAD_DESKTOP_CACHE_MACOS: ${{ vars.INTCAD_DESKTOP_CACHE_MACOS }}
+-        run: '"$INTCAD_NATIVE_PYTHON" -B control/.github/scripts/desktop_build_cache.py save --platform macos-arm64'
+ 
+   linux_build_payload:
+     name: Verify the one Linux build payload
+     # The Linux path waits only for the one Jammy producer and the protected
+     # release admission. Windows and macOS are independent siblings; this job
+     # is the readiness edge that lets verified Linux facts reach format stages
+     # without waiting for either native job or for a reusable workflow result.
+     needs: [build, release_admission]
+     if: >-
+       github.run_attempt == '1' &&

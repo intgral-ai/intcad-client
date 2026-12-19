@@ -1,0 +1,1046 @@
+5261468 ci: add tracked tar smoke launcher protocol 1
+ .github/release-drafts/linux_tar_smoke_runner.py   | 357 ++++++++++++
+ .github/release-drafts/linux_tarball_workflow.py   |  10 +-
+ .../release-drafts/test_linux_tar_smoke_runner.py  | 637 +++++++++++++++++++++
+ 3 files changed, 1000 insertions(+), 4 deletions(-)
+diff --git a/.github/release-drafts/linux_tar_smoke_runner.py b/.github/release-drafts/linux_tar_smoke_runner.py
+new file mode 100755
+index 0000000..7bec87a
+--- /dev/null
++++ b/.github/release-drafts/linux_tar_smoke_runner.py
+@@ -0,0 +1,357 @@
++#!/usr/bin/python3 -I
++"""Pinned launcher for tar smoke protocol 1 (trusted executable).
++
++The smoke controller copies these bytes into a private workspace and executes::
++
++    RUNNER --protocol 1 --root INSTALL_ROOT --work WORK -- RELATIVE_BINARY ARG...
++
++This file is deliberately self-contained: it imports only the Python standard
++library so the copied executable does not depend on the checkout, ``PYTHONPATH``,
++or any candidate file. The Bubblewrap flags and cBPF program mirror the reviewed
++Jammy boundary in ``.github/scripts/desktop_build_isolation.py``; the launcher
++test asserts the filter bytes and mount list stay identical.
++
++Accepted invocations are only the installed commands used by the smoke
++controller. Missing or unsupported isolation is refused; there is no direct
++execution fallback. The sandbox uses a private PID namespace and ``--as-pid-1``
++with ``--die-with-parent`` so descendants are torn down on success as well as
++failure. A still-running outer process group is also killed before the launcher
++returns.
++"""
++
++import os
++import re
++import select
++import signal
++import stat
++import subprocess
++import sys
++import time
++
++
++BWRAP = "/usr/bin/bwrap"
++ARCH = os.uname().machine
++SANDBOX_UID = "65532"
++PROTOCOL = 1
++TIMEOUT_SECONDS = 60
++VERSION_OUTPUT_LIMIT = 1024
++CLI_OUTPUT_LIMIT = 16 * 1024
++MIN_BWRAP_VERSION = (0, 6, 0)
++
++INSTALL_NAME = "intcad-linux-tar-install"
++SMOKE_NAME = "intcad-linux-tar-smoke"
++WORK_NAMES = ("work", "version-work")
++SYSTEM_MOUNTS = tuple((path, path) for path in (
++    "/bin", "/lib", "/lib64", "/usr/bin", "/usr/lib", "/usr/include",
++    "/usr/share", "/etc/alternatives", "/etc/ssl/certs", "/etc/ld.so.cache",
++))
++ENVIRONMENT = (
++    ("PATH", "/usr/bin:/bin"),
++    ("HOME", "/work/home"),
++    ("TMPDIR", "/work/tmp"),
++    ("LANG", "C.UTF-8"),
++)
++BWRAP_VERSION = re.compile(r"bubblewrap ([0-9]+)\.([0-9]+)\.([0-9]+)\n")
++
++# Same program as desktop_build_isolation.seccomp_bytes(). It refuses
++# unshare/setns, makes io_uring/create clone3 fall back, rejects new user
++# namespaces and allows only Unix, netns-local IP and ordinary netlink sockets.
++SECCOMP_FILTER = bytes.fromhex(
++    "2000000004000000150001003e0000c006000000000000802000000000000000"
++    "3500000100000040060000000000008015000001100100000600000001000500"
++    "1500000134010000060000000100050015000001a90100000600000026000500"
++    "15000001b3010000060000002600050015000004380000002000000010000000"
++    "45000001000000100600000001000500060000000000ff7f1500010029000000"
++    "1500000a3500000020000000100000001500000101000000060000000000ff7f"
++    "1500000102000000060000000000ff7f150000010a000000060000000000ff7f"
++    "1500000110000000060000000000ff7f0600000061000500060000000000ff7f"
++)
++
++COMMANDS = {
++    "bin/intcad": {
++        ("--version",): VERSION_OUTPUT_LIMIT,
++    },
++    "bin/intcad-cli": {
++        ("--version",): VERSION_OUTPUT_LIMIT,
++        (
++            "run", "box.json", "--save", "part.solidcraft",
++            "--json-out", "first.json",
++        ): CLI_OUTPUT_LIMIT,
++        (
++            "eval", "part.solidcraft", "--json-out", "reopened.json",
++        ): CLI_OUTPUT_LIMIT,
++    },
++}
++
++
++class Refused(Exception):
++    pass
++
++
++def _require(condition, message):
++    if not condition:
++        raise Refused(message)
++
++
++def _error(message):
++    try:
++        sys.stderr.write(message + "\n")
++        sys.stderr.flush()
++    except (OSError, ValueError):
++        pass
++
++
++def _canonical_directory(path, label):
++    _require(type(path) is str and os.path.isabs(path),
++             f"invalid {label} path")
++    _require(os.path.realpath(path) == path, f"{label} path is not canonical")
++    try:
++        info = os.lstat(path)
++    except OSError:
++        raise Refused(f"{label} is missing") from None
++    _require(stat.S_ISDIR(info.st_mode), f"{label} is not a directory")
++
++
++def _installed_executable(path, label):
++    _require(os.path.realpath(path) == path, f"{label} is not canonical")
++    try:
++        info = os.lstat(path)
++    except OSError:
++        raise Refused(f"{label} is missing") from None
++    _require(
++        stat.S_ISREG(info.st_mode)
++        and info.st_mode & 0o777 == 0o755
++        and info.st_nlink == 1
++        and info.st_size > 0,
++        f"invalid {label}",
++    )
++
++
++def _parse(arguments):
++    _require(len(arguments) >= 8, "invalid smoke protocol")
++    _require(
++        arguments[0] == "--protocol" and arguments[1] == str(PROTOCOL),
++        "unsupported smoke protocol",
++    )
++    _require(
++        arguments[2] == "--root"
++        and arguments[4] == "--work"
++        and arguments[6] == "--",
++        "invalid smoke protocol",
++    )
++    root, work = arguments[3], arguments[5]
++    binary, command = arguments[7], tuple(arguments[8:])
++    _canonical_directory(root, "install root")
++    _canonical_directory(work, "work directory")
++    _require(os.path.basename(root) == INSTALL_NAME,
++             "install root is not the disposable smoke prefix")
++    _require(os.path.basename(work) in WORK_NAMES,
++             "work directory is not a smoke scratch directory")
++    _require(os.path.basename(os.path.dirname(work)) == SMOKE_NAME,
++             "work directory is not inside the smoke workspace")
++    _require(os.path.dirname(root) == os.path.dirname(os.path.dirname(work)),
++             "install root and work directory are not one smoke workspace")
++    _canonical_directory(os.path.join(root, "bin"), "install bin directory")
++    for name in ("intcad", "intcad-cli"):
++        _installed_executable(
++            os.path.join(root, "bin", name), f"installed {name}",
++        )
++    for name in ("home", "tmp"):
++        _canonical_directory(os.path.join(work, name), f"work {name}")
++    _require(binary in COMMANDS, "unsupported installed target")
++    _require(command in COMMANDS[binary], "unsupported smoke arguments")
++    return root, work, binary, command, COMMANDS[binary][command]
++
++
++def _probe_isolator():
++    # The cBPF syscall numbers and the archived target are x86-64 specific.
++    _require(ARCH == "x86_64", "unsupported isolation architecture")
++    try:
++        info = os.stat(BWRAP, follow_symlinks=False)
++    except OSError:
++        raise Refused("trusted isolation is unavailable") from None
++    _require(
++        stat.S_ISREG(info.st_mode) and info.st_mode & 0o111,
++        "trusted isolation is unavailable",
++    )
++    try:
++        result = subprocess.run(
++            [BWRAP, "--version"], cwd="/",
++            env={"PATH": "/usr/bin:/bin"},
++            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++            stderr=subprocess.DEVNULL, timeout=10,
++        )
++    except (OSError, subprocess.TimeoutExpired):
++        raise Refused("trusted isolation is unavailable") from None
++    _require(result.returncode == 0, "trusted isolation is unavailable")
++    try:
++        match = BWRAP_VERSION.fullmatch(result.stdout.decode("ascii"))
++    except UnicodeDecodeError:
++        match = None
++    _require(match is not None, "unsupported isolation")
++    version = tuple(int(value) for value in match.groups())
++    _require(version >= MIN_BWRAP_VERSION, "unsupported isolation")
++
++
++def _seccomp_descriptor():
++    try:
++        descriptor = os.memfd_create("intcad-smoke-seccomp", os.MFD_CLOEXEC)
++    except (AttributeError, OSError):
++        raise Refused("seccomp filter cannot be created") from None
++    try:
++        offset = 0
++        while offset < len(SECCOMP_FILTER):
++            written = os.write(descriptor, SECCOMP_FILTER[offset:])
++            _require(written > 0, "seccomp filter cannot be written")
++            offset += written
++        _require(os.lseek(descriptor, 0, os.SEEK_SET) == 0,
++                 "seccomp filter cannot be rewound")
++    except BaseException:
++        os.close(descriptor)
++        raise
++    return descriptor
++
++
++def _sandbox_command(root, work, binary, arguments, seccomp_descriptor):
++    command = [
++        BWRAP,
++        "--unshare-all", "--unshare-user", "--unshare-cgroup",
++        "--seccomp", str(seccomp_descriptor),
++        "--uid", SANDBOX_UID, "--gid", SANDBOX_UID, "--cap-drop", "ALL",
++        "--as-pid-1", "--die-with-parent", "--new-session", "--clearenv",
++        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
++    ]
++    for source, destination in SYSTEM_MOUNTS:
++        if os.path.exists(source):
++            command.extend(("--ro-bind", source, destination))
++    command.extend((
++        "--ro-bind", root, "/install",
++        "--bind", work, "/work",
++    ))
++    for name, value in ENVIRONMENT:
++        command.extend(("--setenv", name, value))
++    command.extend((
++        "--chdir", "/work", "--", "/install/" + binary, *arguments,
++    ))
++    return command
++
++
++def _write_all(descriptor, data):
++    view = memoryview(data)
++    while view:
++        written = os.write(descriptor, view)
++        _require(written > 0, "installed check output cannot be written")
++        view = view[written:]
++
++
++def _kill_group(identifier):
++    try:
++        os.killpg(identifier, signal.SIGKILL)
++    except OSError:
++        pass
++
++
++def _reap(process):
++    try:
++        process.wait(timeout=5)
++    except subprocess.TimeoutExpired:
++        try:
++            process.kill()
++        except OSError:
++            pass
++        try:
++            process.wait(timeout=5)
++        except subprocess.TimeoutExpired:
++            pass
++
++
++def _run(command, work, seccomp_descriptor, limit, timeout):
++    previous_umask = os.umask(0o022)
++    process = None
++    failure = None
++    try:
++        try:
++            process = subprocess.Popen(
++                command, cwd=work, env={"PATH": "/usr/bin:/bin"},
++                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++                stderr=subprocess.DEVNULL, start_new_session=True,
++                close_fds=True, pass_fds=(seccomp_descriptor,),
++            )
++        except OSError:
++            raise Refused("trusted isolation cannot be started") from None
++        _require(process.stdout is not None, "trusted isolation has no output pipe")
++        descriptor = process.stdout.fileno()
++        deadline = time.monotonic() + timeout
++        emitted = 0
++        while True:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                failure = "trusted runner timed out"
++                break
++            ready, _, _ = select.select([descriptor], [], [], remaining)
++            if not ready:
++                failure = "trusted runner timed out"
++                break
++            block = os.read(descriptor, min(65536, limit - emitted + 1))
++            if not block:
++                break
++            capacity = limit - emitted
++            if len(block) > capacity:
++                if capacity:
++                    _write_all(1, block[:capacity])
++                failure = "installed check output exceeds its size limit"
++                break
++            _write_all(1, block)
++            emitted += len(block)
++        if failure is None:
++            remaining = max(0.0, deadline - time.monotonic())
++            try:
++                returncode = process.wait(timeout=remaining)
++            except subprocess.TimeoutExpired:
++                failure = "trusted runner timed out"
++            else:
++                if returncode != 0:
++                    failure = "installed check failed"
++    finally:
++        if process is not None:
++            # --as-pid-1 tears down the namespace on every return. If the
++            # sandbox is still alive after an error, kill its outer group first
++            # so no member survives the refusal.
++            if process.poll() is None:
++                _kill_group(process.pid)
++            _reap(process)
++            if process.stdout is not None:
++                process.stdout.close()
++        os.umask(previous_umask)
++    if failure is not None:
++        raise Refused(failure)
++    return 0
++
++
++def main(arguments=None, timeout=None):
++    try:
++        arguments = list(sys.argv[1:] if arguments is None else arguments)
++        root, work, binary, command, limit = _parse(arguments)
++        _probe_isolator()
++        descriptor = _seccomp_descriptor()
++        try:
++            sandbox = _sandbox_command(root, work, binary, command, descriptor)
++            return _run(
++                sandbox, work, descriptor, limit,
++                TIMEOUT_SECONDS if timeout is None else timeout,
++            )
++        finally:
++            try:
++                os.close(descriptor)
++            except OSError:
++                pass
++    except Refused as error:
++        _error(f"smoke runner refused: {error}")
++        return 2
++    except Exception:
++        _error("smoke runner refused: internal failure")
++        return 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index 9f8a18f..69d0211 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -41,24 +41,26 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
+     bytes, writes a ``BLOCKED`` acceptance record and exits 78. The tar
+     lifecycle, Arch and Flatpak recipes, pinned tooling/runtime, rights and
+     evidence do not exist; no diagnostic, older package or provisional
+     artifact is substituted.
+ ``smoke``
+     Token-free local subset for the tar consumer only. It reloads the exact
+     receipt, binding and staged bytes through ``_load_intake``, installs only
+     the canonical regular files and directories into a fresh disposable prefix
+     under ``RUNNER_TEMP`` with a bounded audited extractor, and runs the
+     installed ``intcad``/``intcad-cli`` versions plus the existing offline CLI
+-    save/reopen check through a separately pinned trusted runner. It writes
+-    partial smoke evidence only after every check passes. GUI, login, Agent,
+-    update, recovery and formal acceptance remain NOT_RUN, and version/CLI
+-    evidence is never complete package qualification. No package or
++    save/reopen check through a separately pinned trusted runner. The tracked
++    protocol-1 implementation is the self-contained
++    ``linux_tar_smoke_runner.py``; its control pins the exact launcher bytes.
++    It writes partial smoke evidence only after every check passes. GUI, login,
++    Agent, update, recovery and formal acceptance remain NOT_RUN, and
++    version/CLI evidence is never complete package qualification. No package or
+     third-party build hook runs.
+ 
+ The versioned policy never carries a run-bound digest, approval or artifact ID.
+ The environment-scoped owner pin supplies those exact values after the current
+ attempt binding exists. An approved environment without that pin is not
+ evidence. The named environment must be provisioned by the owner with required
+ reviewers, self-approval disabled, deployment restricted to protected `main`,
+ and the `INTCAD_LINUX_TAR_ENVIRONMENT_PIN` secret scoped only to that
+ environment. The operations policy must forbid a repository or organization
+ secret of the same name; this code cannot distinguish secret provenance after
+diff --git a/.github/release-drafts/test_linux_tar_smoke_runner.py b/.github/release-drafts/test_linux_tar_smoke_runner.py
+new file mode 100644
+index 0000000..52d386c
+--- /dev/null
++++ b/.github/release-drafts/test_linux_tar_smoke_runner.py
+@@ -0,0 +1,637 @@
++"""Offline boundary tests for the pinned tar smoke launcher (protocol 1).
++
++The tests use only synthetic install trees and harmless fixture executables.
++They do not build a candidate, run a package recipe, read a credential, use a
++network, or claim install/lifecycle/acceptance evidence. The real Bubblewrap
++tests are opt-in with ``INTCAD_TEST_BWRAP=/usr/bin/bwrap`` because the host
++that runs the ordinary unit suite may not provide an unprivileged sandbox.
++"""
++
++import ast
++from contextlib import redirect_stderr
++import io
++import json
++import os
++from pathlib import Path
++import shutil
++import stat
++import subprocess
++import sys
++import tempfile
++import time
++import unittest
++from unittest.mock import patch
++
++import linux_build_payload as payload
++import linux_tarball_workflow as consumer
++import desktop_build_isolation as isolation
++import linux_tar_smoke_runner as runner
++
++
++HERE = Path(__file__).resolve().parent
++LAUNCHER = HERE / "linux_tar_smoke_runner.py"
++MODEL = b"fixture model\n"
++SAVE_VOLUME = payload.CLI_VOLUMES["cli-native-save-reopen"][0]
++ALLOWED_IMPORTS = {
++    "os", "re", "select", "signal", "stat", "subprocess", "sys", "time",
++}
++
++
++class LauncherFixture(unittest.TestCase):
++    def setUp(self):
++        self.temporary = tempfile.mkdtemp(prefix="intcad-launcher-")
++        self.addCleanup(shutil.rmtree, self.temporary, ignore_errors=True)
++        self.runner_temp = Path(self.temporary)
++        self.runner_temp.chmod(0o755)
++        self.root = self.runner_temp / consumer.INSTALL_NAME
++        self.smoke = self.runner_temp / consumer.SMOKE_NAME
++        self.work = self.smoke / "work"
++        self.version_work = self.smoke / "version-work"
++        self.root.mkdir(mode=0o755)
++        (self.root / "bin").mkdir(mode=0o755)
++        self.smoke.mkdir(mode=0o755)
++        for work in (self.work, self.version_work):
++            work.mkdir(mode=0o700)
++            work.chmod(0o777)
++            for scratch in ("home", "tmp"):
++                (work / scratch).mkdir(mode=0o700)
++                (work / scratch).chmod(0o777)
++        self.failure_path = self.version_work / "probe-failure"
++        self.host_sentinel = self.runner_temp / "host-sentinel"
++        self.host_sentinel.write_text("host only\n", encoding="utf-8")
++        self.sentinel_env = "INTCAD_LAUNCHER_SENTINEL"
++
++    def install(self, desktop=None, cli=None):
++        desktop = desktop if desktop is not None else b"#!/bin/sh\nexit 0\n"
++        cli = cli if cli is not None else b"#!/bin/sh\nexit 0\n"
++        for name, content in (("intcad", desktop), ("intcad-cli", cli)):
++            if isinstance(content, str):
++                content = content.encode("utf-8")
++            path = self.root / "bin" / name
++            path.write_bytes(content)
++            path.chmod(0o755)
++        return self.root
++
++    def protocol(self, binary, *arguments, root=None, work=None, protocol="1"):
++        return [
++            "--protocol", protocol,
++            "--root", str(self.root if root is None else root),
++            "--work", str(self.work if work is None else work),
++            "--", binary, *arguments,
++        ]
++
++    def main_status(self, argv):
++        stderr = io.StringIO()
++        with redirect_stderr(stderr):
++            status = runner.main(argv)
++        return status, stderr.getvalue()
++
++    def fake_bwrap(self, *, version="bubblewrap 0.6.1\n", exit_code=0):
++        log = self.runner_temp / "bwrap.log"
++        script = f"""#!{sys.executable}
++import json
++import os
++import pathlib
++import sys
++
++if sys.argv[1:] == ["--version"]:
++    sys.stdout.write({version!r})
++    sys.exit(0)
++with open({str(log)!r}, "a", encoding="utf-8") as stream:
++    stream.write(json.dumps({{
++        "argv": sys.argv[1:],
++        "env": dict(os.environ),
++    }}, sort_keys=True) + "\\n")
++sys.exit({exit_code!r})
++"""
++        path = self.runner_temp / "fake-bwrap"
++        path.write_text(script, encoding="utf-8")
++        path.chmod(0o755)
++        return path, log
++
++    def boundary_probe(self, version, *, background=False, flood=0, sleep=0):
++        host_sentinel = str(self.host_sentinel)
++        background_code = f"""
++if {background!r}:
++    if os.fork() == 0:
++        time.sleep(1.5)
++        pathlib.Path("/work/late").write_text("late")
++        os._exit(0)
++"""
++        return f"""#!/usr/bin/python3
++import os
++import pathlib
++import socket
++import sys
++import time
++
++failures = []
++def check(condition, message):
++    if not condition:
++        failures.append(message)
++
++def guarded(label, function):
++    try:
++        return function()
++    except BaseException as error:
++        failures.append(label + ": " + repr(error))
++        return None
++
++status = guarded(
++    "status",
++    lambda: dict(
++        field.split(":", 1)
++        for field in pathlib.Path("/proc/self/status").read_text().splitlines()
++        if ":" in field
++    ),
++)
++check((os.getuid(), os.getgid()) == (65532, 65532), "wrong sandbox uid/gid")
++check(status is not None and status.get("Seccomp", "").strip() == "2",
++      "seccomp filter is not active")
++check(status is not None and status.get("NoNewPrivs", "").strip() == "1",
++      "no_new_privs is not active")
++check(
++    {{"PATH", "HOME", "TMPDIR", "LANG"}} <= set(os.environ)
++    and set(os.environ) <= {{"PATH", "HOME", "TMPDIR", "LANG", "LC_CTYPE", "PWD"}},
++    "unexpected environment: " + repr(sorted(os.environ)),
++)
++check("INTCAD_LAUNCHER_SENTINEL" not in os.environ, "inherited sentinel")
++check(
++    not any(name.startswith(("GITHUB_", "ACTIONS_", "AWS_")) for name in os.environ),
++    "inherited credential name",
++)
++check(not os.path.exists({host_sentinel!r}), "host file is visible")
++check(not os.path.exists("/etc/passwd"), "host /etc is visible")
++check(os.path.isdir("/install") and os.path.isdir("/install/bin"), "install mount missing")
++install_flags = guarded("install statvfs", lambda: os.statvfs("/install").f_flag)
++check(install_flags is not None and bool(install_flags & os.ST_RDONLY),
++      "install tree is writable")
++install_write = "wrote"
++try:
++    pathlib.Path("/install/launcher-write").write_text("no")
++except OSError:
++    install_write = None
++except BaseException as error:
++    failures.append("install write: " + repr(error))
++check(install_write is None, "install tree write succeeded")
++work_flags = guarded("work statvfs", lambda: os.statvfs("/work").f_flag)
++check(work_flags is not None and not (work_flags & os.ST_RDONLY),
++      "work directory is read-only")
++guarded("home write", lambda: pathlib.Path(os.environ["HOME"], "home-write").write_text("ok"))
++guarded("tmp write", lambda: pathlib.Path(os.environ["TMPDIR"], "tmp-write").write_text("ok"))
++stdin = guarded("stdin", sys.stdin.read)
++check(stdin == "", "stdin was not closed")
++names = guarded(
++    "network interfaces",
++    lambda: {{name for _, name in socket.if_nameindex()}},
++)
++check(names == {{"lo"}}, "unexpected network interface: " + repr(names))
++def probe_network():
++    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++    sock.settimeout(0.2)
++    try:
++        sock.connect(("192.0.2.1", 9))
++        return "reachable"
++    except OSError:
++        return None
++    finally:
++        sock.close()
++check(guarded("network connect", probe_network) is None, "external network is reachable")
++{background_code}
++if failures:
++    try:
++        pathlib.Path("/work/probe-failure").write_text("\\n".join(failures))
++    except BaseException:
++        pass
++    sys.exit(41)
++if {sleep!r}:
++    time.sleep({sleep!r})
++if {flood!r}:
++    sys.stdout.write("x" * {flood!r})
++    sys.stdout.flush()
++print({version!r})
++sys.stdout.flush()
++"""
++
++    def cli_probe(self, version):
++        return f"""#!/usr/bin/python3
++import json
++import pathlib
++import sys
++
++command = sys.argv[1:]
++model = pathlib.Path("part.solidcraft")
++measurement = {{
++    "body_count": 1,
++    "bodies": [{{"closed": True, "volume_mm3": {SAVE_VOLUME}}}],
++}}
++if command == ["--version"]:
++    print({version!r})
++elif command == [
++    "run", "box.json", "--save", "part.solidcraft", "--json-out", "first.json",
++]:
++    if not pathlib.Path("box.json").is_file():
++        sys.exit(41)
++    model.write_bytes({MODEL!r})
++    pathlib.Path("first.json").write_text(json.dumps(measurement))
++elif command == ["eval", "part.solidcraft", "--json-out", "reopened.json"]:
++    if model.read_bytes() != {MODEL!r}:
++        sys.exit(42)
++    pathlib.Path("reopened.json").write_text(json.dumps(measurement))
++else:
++    sys.exit(43)
++"""
++
++    def copied_launcher(self):
++        destination = self.smoke / "runner"
++        consumer._write_runner_copy(destination, LAUNCHER.read_bytes())
++        return destination
++
++    def run_copied(self, launcher, binary, *arguments, work=None):
++        environment = {
++            "PATH": "/usr/bin:/bin",
++            "HOME": str((self.work if work is None else work) / "home"),
++            "TMPDIR": str((self.work if work is None else work) / "tmp"),
++            "LANG": "C.UTF-8",
++            self.sentinel_env: "host-only",
++        }
++        return subprocess.run(
++            [
++                str(launcher), "--protocol", "1", "--root", str(self.root),
++                "--work", str(self.work if work is None else work),
++                "--", binary, *arguments,
++            ],
++            cwd=str(self.work if work is None else work),
++            env=environment, stdin=subprocess.DEVNULL,
++            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90,
++        )
++
++
++class LauncherContractTests(LauncherFixture):
++    def test_tracked_launcher_is_standalone_and_copyable(self):
++        source = LAUNCHER.read_bytes()
++        self.assertTrue(source.startswith(b"#!/usr/bin/python3 -I\n"))
++        self.assertTrue(LAUNCHER.stat().st_mode & stat.S_IXUSR)
++        tree = ast.parse(source.decode("utf-8"))
++        modules = set()
++        for node in ast.walk(tree):
++            if isinstance(node, ast.Import):
++                modules.update(alias.name.split(".", 1)[0] for alias in node.names)
++            elif isinstance(node, ast.ImportFrom):
++                modules.add((node.module or "").split(".", 1)[0])
++        self.assertLessEqual(modules, ALLOWED_IMPORTS)
++        self.assertNotIn(b"os.environ", source)
++        self.assertNotIn(b"getenv", source)
++        self.install()
++        destination = self.copied_launcher()
++        self.assertEqual(destination.read_bytes(), source)
++        self.assertEqual(destination.stat().st_mode & 0o777, 0o700)
++        self.assertEqual(destination.stat().st_nlink, 1)
++
++    def test_seccomp_and_limits_match_the_tracked_boundary(self):
++        self.assertEqual(runner.BWRAP, "/usr/bin/bwrap")
++        self.assertEqual(runner.SANDBOX_UID, isolation.SANDBOX_UID)
++        self.assertEqual(runner.SYSTEM_MOUNTS, isolation.SYSTEM_MOUNTS)
++        self.assertEqual(runner.SECCOMP_FILTER, isolation.seccomp_bytes())
++        self.assertEqual(runner.VERSION_OUTPUT_LIMIT, consumer.MAX_VERSION_OUTPUT)
++        self.assertEqual(runner.CLI_OUTPUT_LIMIT, consumer.MAX_CLI_OUTPUT)
++        self.assertEqual(runner.TIMEOUT_SECONDS, consumer.SMOKE_TIMEOUT)
++        self.assertEqual(
++            runner.COMMANDS["bin/intcad"][("--version",)],
++            consumer.MAX_VERSION_OUTPUT,
++        )
++        for command in (
++            ("--version",),
++            (
++                "run", "box.json", "--save", "part.solidcraft",
++                "--json-out", "first.json",
++            ),
++            ("eval", "part.solidcraft", "--json-out", "reopened.json"),
++        ):
++            self.assertEqual(
++                runner.COMMANDS["bin/intcad-cli"][command],
++                consumer.MAX_CLI_OUTPUT if command != ("--version",)
++                else consumer.MAX_VERSION_OUTPUT,
++            )
++
++    def test_accepts_only_the_installed_smoke_commands(self):
++        self.install()
++        fake, log = self.fake_bwrap()
++        commands = (
++            ("bin/intcad", ("--version",)),
++            ("bin/intcad-cli", ("--version",)),
++            ("bin/intcad-cli", (
++                "run", "box.json", "--save", "part.solidcraft",
++                "--json-out", "first.json",
++            )),
++            ("bin/intcad-cli", (
++                "eval", "part.solidcraft", "--json-out", "reopened.json",
++            )),
++        )
++        for binary, arguments in commands:
++            with self.subTest(binary=binary, arguments=arguments), \
++                    patch.object(runner, "BWRAP", str(fake)):
++                log.unlink(missing_ok=True)
++                status, error = self.main_status(self.protocol(binary, *arguments))
++                self.assertEqual(status, 0, error)
++                records = [
++                    json.loads(line)
++                    for line in log.read_text(encoding="utf-8").splitlines()
++                ]
++                self.assertEqual(len(records), 1)
++                record = records[0]
++                self.assertLessEqual(set(record["env"]), {"PATH", "LC_CTYPE"})
++                self.assertEqual(record["env"]["PATH"], "/usr/bin:/bin")
++                self.assertNotIn(self.sentinel_env, record["env"])
++                argv = record["argv"]
++                self.assertIn("--clearenv", argv)
++                self.assertIn("--unshare-all", argv)
++                self.assertIn("--unshare-user", argv)
++                self.assertIn("--unshare-cgroup", argv)
++                self.assertIn("--as-pid-1", argv)
++                self.assertIn("--die-with-parent", argv)
++                self.assertIn("--new-session", argv)
++                self.assertIn("--seccomp", argv)
++                self.assertEqual(argv[argv.index("--uid") + 1], "65532")
++                self.assertEqual(argv[argv.index("--gid") + 1], "65532")
++                self.assertIn("--cap-drop", argv)
++                readonly = [
++                    (argv[index + 1], argv[index + 2])
++                    for index, value in enumerate(argv)
++                    if value == "--ro-bind"
++                ]
++                writable = [
++                    (argv[index + 1], argv[index + 2])
++                    for index, value in enumerate(argv)
++                    if value == "--bind"
++                ]
++                self.assertIn((str(self.root), "/install"), readonly)
++                self.assertEqual(writable, [(str(self.work), "/work")])
++                self.assertEqual(argv[argv.index("--") + 1:], [
++                    f"/install/{binary}", *arguments,
++                ])
++                environment = []
++                for index, value in enumerate(argv):
++                    if value == "--setenv":
++                        environment.extend(argv[index + 1:index + 3])
++                self.assertEqual(
++                    environment,
++                    ["PATH", "/usr/bin:/bin", "HOME", "/work/home",
++                     "TMPDIR", "/work/tmp", "LANG", "C.UTF-8"],
++                )
++
++    def test_refuses_protocol_variants_before_starting_isolation(self):
++        self.install()
++        fake, log = self.fake_bwrap()
++        valid = self.protocol("bin/intcad", "--version")
++        invalid = [
++            ["--protocol", "2"] + valid[2:],
++            ["1"] + valid[2:],
++            valid[:3] + ["install"] + valid[4:],
++            valid[:5] + ["work"] + valid[6:],
++            valid + ["--version"],
++            valid[:-1] + ["--version", "--json-out", "first.json"],
++            valid[:-2] + ["bin/other", "--version"],
++            self.protocol("bin/intcad-cli", "--help"),
++            self.protocol("bin/intcad-cli", "run", "box.json"),
++            self.protocol("bin/intcad", "--version", work=self.version_work,
++                          root=self.root / "bin"),
++        ]
++        for argv in invalid:
++            with self.subTest(argv=argv), patch.object(
++                    runner, "BWRAP", str(fake),
++            ):
++                log.unlink(missing_ok=True)
++                status, _ = self.main_status(argv)
++                self.assertNotEqual(status, 0)
++                self.assertFalse(log.exists())
++
++    def test_refuses_untrusted_root_work_and_installed_targets(self):
++        self.install()
++        fake, log = self.fake_bwrap()
++        real_root = self.runner_temp / "real-install"
++        self.root.rename(real_root)
++        self.root.symlink_to(real_root.name, target_is_directory=True)
++        cases = [self.protocol("bin/intcad", "--version")]
++        self.root.unlink()
++        real_root.rename(self.root)
++
++        real_work = self.runner_temp / "real-work"
++        self.work.rename(real_work)
++        self.work.symlink_to(real_work, target_is_directory=True)
++        cases.append(self.protocol("bin/intcad", "--version"))
++        self.work.unlink()
++        real_work.rename(self.work)
++
++        (self.work / "home").rmdir()
++        cases.append(self.protocol("bin/intcad", "--version"))
++        (self.work / "home").mkdir(mode=0o777)
++
++        (self.root / "bin" / "intcad").chmod(0o644)
++        cases.append(self.protocol("bin/intcad", "--version"))
++        (self.root / "bin" / "intcad").chmod(0o755)
++
++        (self.root / "bin" / "intcad").unlink()
++        (self.root / "bin" / "intcad").symlink_to("intcad-cli")
++        cases.append(self.protocol("bin/intcad", "--version"))
++
++        for argv in cases:
++            with self.subTest(argv=argv), patch.object(
++                    runner, "BWRAP", str(fake),
++            ):
++                log.unlink(missing_ok=True)
++                status, _ = self.main_status(argv)
++                self.assertNotEqual(status, 0)
++                self.assertFalse(log.exists())
++
++    def test_refuses_non_x86_64_architecture_before_isolation(self):
++        self.install()
++        fake, log = self.fake_bwrap()
++        with patch.object(runner, "ARCH", "aarch64"), patch.object(
++                runner, "BWRAP", str(fake),
++        ):
++            status, _ = self.main_status(
++                self.protocol("bin/intcad", "--version"),
++            )
++        self.assertNotEqual(status, 0)
++        self.assertFalse(log.exists())
++
++    def test_refuses_missing_unsupported_or_broken_isolation(self):
++        marker = self.runner_temp / "direct-execution"
++        desktop = f"#!/bin/sh\necho executed > {marker}\n".encode()
++        self.install(desktop=desktop)
++        argv = self.protocol("bin/intcad", "--version")
++
++        with patch.object(runner, "BWRAP", str(self.runner_temp / "absent")):
++            status, _ = self.main_status(argv)
++        self.assertNotEqual(status, 0)
++        self.assertFalse(marker.exists())
++
++        unsupported, _ = self.fake_bwrap(version="bubblewrap 0.4.0\n")
++        with patch.object(runner, "BWRAP", str(unsupported)):
++            status, _ = self.main_status(argv)
++        self.assertNotEqual(status, 0)
++        self.assertFalse(marker.exists())
++
++        broken, log = self.fake_bwrap(exit_code=1)
++        with patch.object(runner, "BWRAP", str(broken)):
++            status, _ = self.main_status(argv)
++        self.assertNotEqual(status, 0)
++        self.assertTrue(log.exists())
++        self.assertFalse(marker.exists())
++
++    def test_does_not_change_installed_or_scratch_modes(self):
++        self.install()
++        fake, _ = self.fake_bwrap()
++        before = {
++            path: path.stat().st_mode & 0o777
++            for path in (
++                self.root, self.root / "bin", self.root / "bin" / "intcad",
++                self.work, self.work / "home", self.work / "tmp",
++            )
++        }
++        with patch.object(runner, "BWRAP", str(fake)):
++            status, error = self.main_status(
++                self.protocol("bin/intcad", "--version"),
++            )
++        self.assertEqual(status, 0, error)
++        after = {
++            path: path.stat().st_mode & 0o777
++            for path in (
++                self.root, self.root / "bin", self.root / "bin" / "intcad",
++                self.work, self.work / "home", self.work / "tmp",
++            )
++        }
++        self.assertEqual(after, before)
++
++
++@unittest.skipUnless(
++    os.environ.get("INTCAD_TEST_BWRAP") == "/usr/bin/bwrap"
++    and Path("/usr/bin/bwrap").is_file(),
++    "set INTCAD_TEST_BWRAP=/usr/bin/bwrap for real launcher boundary tests",
++)
++class ActualLauncherTests(LauncherFixture):
++    def install_runnable(self, *, background=False, flood=0, sleep=0):
++        self.install(
++            desktop=self.boundary_probe(
++                f"intcad {payload.PRODUCT_VERSION}",
++                background=background, flood=flood, sleep=sleep,
++            ),
++            cli=self.cli_probe(f"intcad-cli {payload.PRODUCT_VERSION}"),
++        )
++
++    def fail_details_text(self):
++        for path in (self.version_work / "probe-failure",
++                     self.work / "probe-failure"):
++            if path.exists():
++                return path.read_text(encoding="utf-8")
++        return ""
++
++    def fail_details(self, error):
++        self.fail(f"{error}: {self.fail_details_text()}")
++
++    def assert_no_probe_failure(self):
++        self.assertFalse((self.version_work / "probe-failure").exists())
++        self.assertFalse((self.work / "probe-failure").exists())
++
++    def test_controller_protocol_runs_versions_and_save_reopen(self):
++        self.install_runnable()
++        launcher = self.copied_launcher()
++        try:
++            desktop = consumer._installed_version(
++                launcher, self.root, self.version_work, "bin/intcad",
++                f"intcad {payload.PRODUCT_VERSION}",
++            )
++            cli = consumer._installed_version(
++                launcher, self.root, self.version_work, "bin/intcad-cli",
++                f"intcad-cli {payload.PRODUCT_VERSION}",
++            )
++            check = consumer._cli_save_reopen(
++                launcher, self.root, self.work,
++            )
++        except (consumer.Refused, subprocess.SubprocessError) as error:
++            self.fail_details(error)
++        self.assertEqual(desktop, f"intcad {payload.PRODUCT_VERSION}")
++        self.assertEqual(cli, f"intcad-cli {payload.PRODUCT_VERSION}")
++        self.assertEqual(check["id"], "cli-save-reopen")
++        self.assertEqual(check["saveVolumesMm3"], [SAVE_VOLUME])
++        self.assertEqual(check["reopenVolumesMm3"], [SAVE_VOLUME])
++        self.assert_no_probe_failure()
++
++    def test_copied_launcher_clears_inherited_environment_and_host_files(self):
++        self.install_runnable()
++        launcher = self.copied_launcher()
++        result = self.run_copied(launcher, "bin/intcad", "--version")
++        self.assertEqual(
++            result.returncode, 0,
++            result.stderr.decode("utf-8", "replace") + self.fail_details_text(),
++        )
++        self.assertEqual(
++            result.stdout.decode("utf-8"),
++            f"intcad {payload.PRODUCT_VERSION}\n",
++        )
++        self.assert_no_probe_failure()
++
++    def test_background_fixture_process_is_terminated_on_success(self):
++        self.install_runnable(background=True)
++        launcher = self.copied_launcher()
++        try:
++            consumer._installed_version(
++                launcher, self.root, self.version_work, "bin/intcad",
++                f"intcad {payload.PRODUCT_VERSION}",
++            )
++        except consumer.Refused as error:
++            self.fail_details(error)
++        time.sleep(2.0)
++        self.assertFalse((self.version_work / "late").exists())
++
++    def test_output_overflow_fails_and_stays_bounded(self):
++        self.install_runnable(flood=4096)
++        launcher = self.copied_launcher()
++        result = self.run_copied(launcher, "bin/intcad", "--version")
++        self.assertNotEqual(result.returncode, 0)
++        self.assertLessEqual(len(result.stdout), runner.VERSION_OUTPUT_LIMIT)
++
++    def test_wall_clock_timeout_kills_descendants(self):
++        self.install_runnable(background=True, sleep=30)
++        code = (
++            "import sys; "
++            f"sys.path.insert(0, {str(HERE)!r}); "
++            "import linux_tar_smoke_runner as runner; "
++            "sys.exit(runner.main(sys.argv[1:], timeout=1))"
++        )
++        environment = {
++            "PATH": "/usr/bin:/bin",
++            "HOME": str(self.version_work / "home"),
++            "TMPDIR": str(self.version_work / "tmp"),
++            "LANG": "C.UTF-8",
++            self.sentinel_env: "host-only",
++        }
++        started = time.monotonic()
++        result = subprocess.run(
++            [
++                sys.executable, "-c", code,
++                "--protocol", "1", "--root", str(self.root),
++                "--work", str(self.version_work),
++                "--", "bin/intcad", "--version",
++            ],
++            cwd=str(self.version_work), env=environment,
++            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE, timeout=20,
++        )
++        elapsed = time.monotonic() - started
++        self.assertNotEqual(result.returncode, 0)
++        self.assertLess(elapsed, 10)
++        time.sleep(2.0)
++        self.assertFalse((self.version_work / "late").exists())
++
++    def test_copied_launcher_refuses_disallowed_arguments(self):
++        self.install_runnable()
++        launcher = self.copied_launcher()
++        result = self.run_copied(launcher, "bin/intcad", "--help")
++        self.assertNotEqual(result.returncode, 0)
++        self.assertEqual(result.stdout, b"")
++
++
++if __name__ == "__main__":
++    unittest.main()

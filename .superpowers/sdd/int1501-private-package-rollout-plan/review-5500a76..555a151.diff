@@ -1,0 +1,2411 @@
+# Review package: 5500a7638728a9631fda83763aba91344de43488..555a1515d15a7ad61dcb18d9f56478cd40f95ed7
+
+## Commits
+555a151 ci: start Linux payload verification without native siblings
+
+## Files changed
+ .github/release-drafts/desktop-release.yml         |  87 ++++++--
+ .github/release-drafts/linux_build_payload.py      |  37 ++--
+ .../release-drafts/linux_build_payload_github.py   | 239 +++++++++++++++++++--
+ .github/release-drafts/release_admission.py        |   4 +
+ .../test_desktop_release_workflow.py               |  91 +++++---
+ .github/release-drafts/test_linux_build_payload.py |  30 ++-
+ .../test_linux_build_payload_github.py             | 226 ++++++++++++++++++-
+ .../test_release_admission_qualification.py        |   6 +
+ .../test_release_candidate_qualification.py        |   3 +-
+ .github/scripts/desktop_build_run.py               |  67 ++++++
+ .github/scripts/test_desktop_build_native.py       | 177 ++++++++++++++-
+ .github/scripts/test_desktop_build_scratch.py      |  31 ++-
+ .github/workflows/desktop-build.yml                | 119 ++++++++++
+ 13 files changed, 1015 insertions(+), 102 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/desktop-release.yml b/.github/release-drafts/desktop-release.yml
+index d1a0fd0..94a4b5f 100644
+--- a/.github/release-drafts/desktop-release.yml
++++ b/.github/release-drafts/desktop-release.yml
+@@ -10,20 +10,25 @@ permissions: {}
+ 
+ jobs:
+   admit:
+     name: Admit one protected release binding
+     runs-on: ubuntu-24.04
+     outputs:
+       approved: ${{ steps.held.outputs.approved }}
+       run_id: ${{ steps.held.outputs.run_id }}
+       run_attempt: ${{ steps.held.outputs.run_attempt }}
+       binding_sha256: ${{ steps.held.outputs.binding_sha256 }}
++      qualification_sha256: ${{ steps.held.outputs.qualification_sha256 }}
++      engine_revision: ${{ steps.held.outputs.engine_revision }}
++      source_revision: ${{ steps.held.outputs.source_revision }}
++      source_tree: ${{ steps.held.outputs.source_tree }}
++      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
+     steps:
+       - &hold
+         id: held
+         name: Refuse unadmitted operation
+         shell: bash
+         run: |-
+           echo "::error::Release draft: node is not admitted."
+           exit 78
+ 
+   windows_x64:
+@@ -37,60 +42,92 @@ jobs:
+     runs-on: windows-2025
+     steps: [*hold]
+ 
+   macos_arm64:
+     name: Build macOS ARM64
+     needs: admit
+     if: *admitted
+     runs-on: macos-15
+     steps: [*hold]
+ 
+-  linux_x64:
++  build:
+     name: Build Linux x64 desktop and CLI once
+     needs: admit
+     if: *admitted
+-    # Call the protected desktop build in this same run so the one Linux payload
+-    # and its separate upload receipt carry this run ID and first attempt. The
+-    # called workflow's admission checks the exact caller, source and actor;
+-    # it exposes artifact_id, archive_sha256, receipt_artifact_id, run_id and
+-    # run_attempt as this job's outputs. No package right is granted here.
+-    permissions:
+-      contents: read
+-    uses: ./.github/workflows/desktop-build.yml
++    runs-on: ubuntu-22.04
++    # The registered protected desktop build is the one Jammy Linux producer.
++    # This dormant held node mirrors its fixed job outputs; it never calls the
++    # reusable workflow, so Linux package paths cannot wait on a whole reusable
++    # result. No package right is granted here.
++    outputs:
++      artifact_id: ${{ steps.held.outputs.artifact_id }}
++      archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
++      receipt_artifact_id: ${{ steps.held.outputs.receipt_artifact_id }}
++      workflow_sha: ${{ steps.held.outputs.workflow_sha }}
++      engine_revision: ${{ steps.held.outputs.engine_revision }}
++      source_revision: ${{ steps.held.outputs.source_revision }}
++      source_tree: ${{ steps.held.outputs.source_tree }}
++      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
++      inventory_sha256: ${{ steps.held.outputs.inventory_sha256 }}
++      inventory_bytes: ${{ steps.held.outputs.inventory_bytes }}
++      intcad_sha256: ${{ steps.held.outputs.intcad_sha256 }}
++      intcad_bytes: ${{ steps.held.outputs.intcad_bytes }}
++      intcad_cli_sha256: ${{ steps.held.outputs.intcad_cli_sha256 }}
++      intcad_cli_bytes: ${{ steps.held.outputs.intcad_cli_bytes }}
++      run_id: ${{ steps.held.outputs.run_id }}
++      run_attempt: ${{ steps.held.outputs.run_attempt }}
++    steps: [*hold]
+ 
+   linux_build_payload:
+     name: Verify the one Linux build payload
+-    needs: linux_x64
++    needs: [build, admit]
+     if: >-
+-      ${{ needs.linux_x64.result == 'success' &&
+-      needs.linux_x64.outputs.run_id == github.run_id &&
+-      needs.linux_x64.outputs.run_attempt == github.run_attempt &&
+-      needs.linux_x64.outputs.artifact_id != '' &&
+-      needs.linux_x64.outputs.receipt_artifact_id != '' &&
+-      needs.linux_x64.outputs.archive_sha256 != '' }}
++      ${{ needs.build.result == 'success' && needs.admit.result == 'success' &&
++      needs.admit.outputs.approved == 'true' &&
++      needs.build.outputs.run_id == github.run_id &&
++      needs.build.outputs.run_attempt == github.run_attempt &&
++      needs.admit.outputs.run_id == github.run_id &&
++      needs.admit.outputs.run_attempt == github.run_attempt &&
++      needs.build.outputs.artifact_id != '' &&
++      needs.build.outputs.receipt_artifact_id != '' &&
++      needs.build.outputs.archive_sha256 != '' &&
++      needs.build.outputs.inventory_sha256 != '' &&
++      needs.build.outputs.inventory_bytes != '' &&
++      needs.build.outputs.intcad_sha256 != '' &&
++      needs.build.outputs.intcad_cli_sha256 != '' }}
+     runs-on: ubuntu-22.04
+-    # Future trusted job: download the exact payload artifact and its separate
+-    # receipt artifact by ID for this attempt, authenticate both, then call
+-    # linux_build_payload.verify_linux_build_payload with the bounded archive,
+-    # exact inventory bytes and independent pins. No live download, receipt
+-    # authentication or pin wiring exists yet; the held step refuses.
++    # Future trusted job: verify the exact payload and separate receipt by ID
++    # for this first attempt using the registered by-ID verifier. Release
++    # identity comes from admission; inventory and binary pins come from the
++    # trusted controller's staged output before upload. No live download,
++    # receipt authentication or pin wiring exists yet; the held step refuses.
+     # Only small verified facts cross this boundary; raw payload bytes and
+     # receipt contents stay inside the verifier.
+     outputs:
+       verified: ${{ steps.held.outputs.verified }}
+       artifact_id: ${{ steps.held.outputs.artifact_id }}
+       archive_sha256: ${{ steps.held.outputs.archive_sha256 }}
++      archive_bytes: ${{ steps.held.outputs.archive_bytes }}
+       inventory_sha256: ${{ steps.held.outputs.inventory_sha256 }}
++      inventory_bytes: ${{ steps.held.outputs.inventory_bytes }}
+       intcad_sha256: ${{ steps.held.outputs.intcad_sha256 }}
++      intcad_bytes: ${{ steps.held.outputs.intcad_bytes }}
+       intcad_cli_sha256: ${{ steps.held.outputs.intcad_cli_sha256 }}
++      intcad_cli_bytes: ${{ steps.held.outputs.intcad_cli_bytes }}
++      engine_revision: ${{ steps.held.outputs.engine_revision }}
++      qualification_sha256: ${{ steps.held.outputs.qualification_sha256 }}
++      source_revision: ${{ steps.held.outputs.source_revision }}
++      source_tree: ${{ steps.held.outputs.source_tree }}
++      lock_sha256: ${{ steps.held.outputs.lock_sha256 }}
+       run_id: ${{ steps.held.outputs.run_id }}
+       run_attempt: ${{ steps.held.outputs.run_attempt }}
++      binding_sha256: ${{ needs.admit.outputs.binding_sha256 }}
+     steps: [*hold]
+ 
+   windows_msi:
+     name: Package and qualify MSI
+     needs: windows_x64
+     runs-on: windows-2025
+     outputs: &format_evidence
+       qualified: ${{ steps.held.outputs.qualified }}
+       run_id: ${{ steps.held.outputs.run_id }}
+       run_attempt: ${{ steps.held.outputs.run_attempt }}
+@@ -110,22 +147,28 @@ jobs:
+     name: Package and qualify DEB
+     needs: linux_build_payload
+     if: &verified_payload >-
+       ${{ needs.linux_build_payload.result == 'success' &&
+       needs.linux_build_payload.outputs.verified == 'true' &&
+       needs.linux_build_payload.outputs.run_id == github.run_id &&
+       needs.linux_build_payload.outputs.run_attempt == github.run_attempt &&
+       needs.linux_build_payload.outputs.artifact_id != '' &&
+       needs.linux_build_payload.outputs.archive_sha256 != '' &&
+       needs.linux_build_payload.outputs.inventory_sha256 != '' &&
++      needs.linux_build_payload.outputs.inventory_bytes != '' &&
+       needs.linux_build_payload.outputs.intcad_sha256 != '' &&
+-      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' }}
++      needs.linux_build_payload.outputs.intcad_cli_sha256 != '' &&
++      needs.linux_build_payload.outputs.engine_revision != '' &&
++      needs.linux_build_payload.outputs.qualification_sha256 != '' &&
++      needs.linux_build_payload.outputs.source_revision != '' &&
++      needs.linux_build_payload.outputs.source_tree != '' &&
++      needs.linux_build_payload.outputs.lock_sha256 != '' }}
+     runs-on: ubuntu-22.04
+     outputs: *format_evidence
+     # Future trusted job: download that payload artifact ID for this attempt and
+     # stage the DEB from the verified intcad and intcad-cli facts.
+     steps: [*hold]
+ 
+   linux_rpm:
+     name: Package and qualify RPM
+     needs: linux_build_payload
+     if: *verified_payload
+diff --git a/.github/release-drafts/linux_build_payload.py b/.github/release-drafts/linux_build_payload.py
+index a34c040..6649160 100644
+--- a/.github/release-drafts/linux_build_payload.py
++++ b/.github/release-drafts/linux_build_payload.py
+@@ -18,22 +18,24 @@ then emit the receipt in that same successful job from
+ ``steps.upload.outputs.artifact-id``, ``steps.upload.outputs.artifact-digest``,
+ and the actual ``GITHUB_REPOSITORY_ID``, ``GITHUB_RUN_ID``,
+ ``GITHUB_RUN_ATTEMPT`` and ``GITHUB_WORKFLOW_SHA``. Do not emit it later, reuse
+ older outputs, use best-effort upload, or derive the attempt from the artifact
+ name. Until that receipt exists, no production caller can admit this payload.
+ 
+ The archive must contain exactly ``intcad``, ``intcad-cli`` and
+ ``inventory.json`` as regular root members. Provider-created ZIPs may use normal
+ mode 0644 entries and streamed data descriptors; other modes, symlinks,
+ directories, encryption, unsupported compression, extra or missing members are
+-refused. Size is bounded before ZIP parsing, and every member is decompressed
+-and checked against its independent digest with
++refused. The authenticated by-ID metadata, bound to the job-output archive
++digest, is the only archive length authority; the offered ZIP never supplies or
++overrides that length. The metadata size is bounded before ZIP parsing, and
++every member is decompressed and checked against its independent digest with
+ ``verify_release_bytes.check_zip_members``.
+ 
+ The inventory's ``qualification`` object is only the persistence-only Platform
+ record written by the producer. It is producer provenance, never formal release
+ eligibility, rights, or an accepted package, and it does not authorize packaging
+ or publication; release admission must verify Platform eligibility separately.
+ The returned dictionary contains only small independently pinned facts. It does
+ not extract members or write files, and the same facts can feed DEB, RPM and
+ AppImage staging and the Linux tar fan-out.
+ """
+@@ -113,34 +115,36 @@ class LinuxBinaryPin:
+ 
+ @dataclass(frozen=True, kw_only=True)
+ class LinuxBuildPayloadPins:
+     """Independent approval for the run, artifact and payload bytes.
+ 
+     All digest pins use the lowercase ``sha256:`` form. ``run_attempt`` is
+     explicit because GitHub artifact metadata does not carry it. The caller
+     must obtain the attempt from the authenticated producer receipt; this
+     verifier only accepts the approved first attempt. ``engine_revision`` is
+     independent of the archive and must name the trusted producer's one
+-    Platform revision; inventory text never supplies it.
++    Platform revision; inventory text never supplies it. The archive length is
++    deliberately not a pin: it comes only from the authenticated by-ID metadata
++    and is bound to the job-output ``archive_sha256``.
+     """
+ 
+     artifact_id: int
+     run_id: int
+     run_attempt: int
+     workflow_sha: str
+     engine_revision: str
+     source_revision: str
+     source_tree: str
+     lock_sha256: str
+     archive_sha256: str
+-    archive_bytes: int
+     inventory_sha256: str
++    inventory_bytes: int
+     binaries: tuple[LinuxBinaryPin, ...]
+ 
+ 
+ def _require(condition, message):
+     if not condition:
+         raise LinuxBuildPayloadError(message)
+ 
+ 
+ def _number(value):
+     return type(value) is int and 0 < value < 10**20
+@@ -166,22 +170,23 @@ def _validated_binaries(pins):
+              "pins must name the first attempt")
+     _require(_matches(COMMIT, pins.workflow_sha), "invalid pinned controller SHA")
+     _require(_matches(COMMIT, pins.engine_revision), "invalid pinned Engine revision")
+     _require(pins.engine_revision == ENGINE_REVISION,
+              "pinned Engine revision is not the trusted producer revision")
+     _require(_matches(COMMIT, pins.source_revision), "invalid pinned candidate revision")
+     _require(_matches(COMMIT, pins.source_tree), "invalid pinned candidate tree")
+     _require(_matches(SHA256, pins.lock_sha256), "invalid pinned lock digest")
+     _require(_matches(SHA256, pins.archive_sha256), "invalid pinned archive digest")
+     _require(_matches(SHA256, pins.inventory_sha256), "invalid pinned inventory digest")
+-    _require(type(pins.archive_bytes) is int and 0 < pins.archive_bytes <= MAX_ARCHIVE_BYTES,
+-             "pinned archive size exceeds the bound")
++    _require(type(pins.inventory_bytes) is int
++             and 0 < pins.inventory_bytes <= MAX_INVENTORY_BYTES,
++             "invalid pinned inventory size")
+     _require(type(pins.binaries) is tuple and len(pins.binaries) == len(BINARIES),
+              "invalid pinned binary evidence")
+     by_name = {}
+     for pin in pins.binaries:
+         _require(type(pin) is LinuxBinaryPin, "invalid pinned binary evidence")
+         _require(type(pin.name) is str and pin.name in BINARIES
+                  and pin.name not in by_name, "invalid pinned binary evidence")
+         _require(_matches(SHA256, pin.sha256), "invalid pinned binary digest")
+         _require(type(pin.bytes) is int and 0 < pin.bytes <= MAX_ARCHIVE_BYTES,
+                  "invalid pinned binary size")
+@@ -213,53 +218,56 @@ def _validate_receipt(producer, pins):
+ def _validate_artifact(artifact, pins):
+     # The by-ID REST record links the artifact to its run, repository, branch
+     # and controller revision. It cannot independently establish the attempt or
+     # the uploading job; those remain the caller's authenticated receipt.
+     _require(type(artifact) is dict, "invalid artifact metadata")
+     _require(type(artifact.get("id")) is int and artifact["id"] == pins.artifact_id,
+              "artifact metadata ID mismatch")
+     _require(type(artifact.get("name")) is str and artifact["name"] == ARTIFACT_NAME,
+              "artifact metadata name mismatch")
+     _require(artifact.get("expired") is False, "artifact metadata is expired")
+-    _require(type(artifact.get("size_in_bytes")) is int
+-             and artifact["size_in_bytes"] == pins.archive_bytes,
++    size = artifact.get("size_in_bytes")
++    _require(type(size) is int and 0 < size <= MAX_ARCHIVE_BYTES,
+              "artifact metadata size mismatch")
+     _require(type(artifact.get("digest")) is str and artifact["digest"] == pins.archive_sha256,
+              "artifact metadata digest mismatch")
+     run = artifact.get("workflow_run")
+     _require(type(run) is dict, "artifact metadata workflow link is missing")
+     _require(type(run.get("id")) is int and run["id"] == pins.run_id,
+              "artifact metadata run mismatch")
+     _require(type(run.get("repository_id")) is int and run["repository_id"] == REPOSITORY_ID,
+              "artifact metadata repository mismatch")
+     _require(type(run.get("head_repository_id")) is int
+              and run["head_repository_id"] == REPOSITORY_ID,
+              "artifact metadata repository mismatch")
+     _require(type(run.get("head_branch")) is str and run["head_branch"] == "main",
+              "artifact metadata branch mismatch")
+     _require(type(run.get("head_sha")) is str and run["head_sha"] == pins.workflow_sha,
+              "artifact metadata controller mismatch")
++    return size
+ 
+ 
+-def _validate_archive(raw_archive, pins):
++def _validate_archive(raw_archive, pins, archive_bytes):
+     _require(type(raw_archive) is bytes, "expected bounded Linux build archive bytes")
+     _require(0 < len(raw_archive) <= MAX_ARCHIVE_BYTES,
+              "Linux build archive exceeds the size bound")
+-    _require(len(raw_archive) == pins.archive_bytes, "Linux build archive size mismatch")
++    _require(len(raw_archive) == archive_bytes, "Linux build archive size mismatch")
+     _require("sha256:" + sha256(raw_archive).hexdigest() == pins.archive_sha256,
+              "Linux build archive digest mismatch")
+ 
+ 
+ def _validate_inventory_bytes(raw, pins):
+     _require(type(raw) is bytes, "expected bounded Linux build inventory bytes")
+     _require(0 < len(raw) <= MAX_INVENTORY_BYTES,
+              "Linux build inventory exceeds the size bound")
++    _require(len(raw) == pins.inventory_bytes,
++             "Linux build inventory size mismatch")
+     _require("sha256:" + sha256(raw).hexdigest() == pins.inventory_sha256,
+              "Linux build inventory digest mismatch")
+ 
+ 
+ def _inspect_zip(raw_archive, pins, by_name, inventory_size):
+     try:
+         with ZipFile(BytesIO(raw_archive)) as archive:
+             entries = archive.infolist()
+     except (BadZipFile, EOFError, NotImplementedError, OSError, RuntimeError,
+             ValueError, UnicodeError):
+@@ -456,38 +464,39 @@ def verify_linux_build_payload(*, artifact, producer, raw_archive, inventory_raw
+     """Return small verified payload facts or raise on refusal.
+ 
+     The caller must authenticate ``artifact`` and ``producer``, supply the exact
+     ``inventory_raw`` bytes from that artifact, and supply independently
+     approved ``pins``. The returned mapping contains no Platform eligibility,
+     release rights, package acceptance or publication authorization and no
+     archive bytes.
+     """
+     by_name = _validated_binaries(pins)
+     _validate_receipt(producer, pins)
+-    _validate_artifact(artifact, pins)
++    archive_bytes = _validate_artifact(artifact, pins)
+     _validate_inventory_bytes(inventory_raw, pins)
+-    _validate_archive(raw_archive, pins)
+-    _inspect_zip(raw_archive, pins, by_name, len(inventory_raw))
++    _validate_archive(raw_archive, pins, archive_bytes)
++    _inspect_zip(raw_archive, pins, by_name, pins.inventory_bytes)
+     document = _parse_inventory(inventory_raw)
+     _validate_inventory(document, pins, by_name)
+     return {
+         "schemaVersion": 1,
+         "kind": PAYLOAD_KIND,
+         "repositoryId": REPOSITORY_ID,
+         "runId": pins.run_id,
+         "runAttempt": pins.run_attempt,
+         "workflowSha": pins.workflow_sha,
+         "engineRevision": pins.engine_revision,
+         "artifactId": pins.artifact_id,
+         "artifactName": ARTIFACT_NAME,
+         "archiveSha256": pins.archive_sha256,
+-        "archiveBytes": pins.archive_bytes,
++        "archiveBytes": archive_bytes,
+         "inventorySha256": pins.inventory_sha256,
++        "inventoryBytes": pins.inventory_bytes,
+         "sourceRevision": pins.source_revision,
+         "sourceTree": pins.source_tree,
+         "lockSha256": pins.lock_sha256,
+         "target": TARGET,
+         "binaries": {
+             name: {"sha256": by_name[name].sha256, "bytes": by_name[name].bytes}
+             for name in BINARIES
+         },
+     }
+diff --git a/.github/release-drafts/linux_build_payload_github.py b/.github/release-drafts/linux_build_payload_github.py
+index ef9d130..f7aaa9c 100644
+--- a/.github/release-drafts/linux_build_payload_github.py
++++ b/.github/release-drafts/linux_build_payload_github.py
+@@ -5,49 +5,67 @@ This is the only production caller of
+ everything from the environment, uses only fixed Client Actions by-ID routes
+ through an approved GitHub CLI, and prints only the small verified payload
+ facts as JSON.
+ 
+ Inputs (environment only; no arguments, headers, paths or tokens in argv):
+ 
+ ``INTCAD_LINUX_BUILD_PINS``
+     Absolute path to the caller-approved pins JSON. The document has exactly
+     ``artifact_id``, ``run_id``, ``run_attempt``, ``workflow_sha``,
+     ``engine_revision``, ``source_revision``, ``source_tree``,
+-    ``lock_sha256``, ``archive_sha256``, ``archive_bytes``,
+-    ``inventory_sha256`` and ``binaries`` (a list of ``name``, ``sha256`` and
+-    ``bytes``). ``run_id`` must be the current ``GITHUB_RUN_ID``,
+-    ``run_attempt`` must be the current first attempt, and ``workflow_sha``
+-    must be the current ``GITHUB_WORKFLOW_SHA``.
++    ``lock_sha256``, ``archive_sha256``, ``inventory_sha256``,
++    ``inventory_bytes`` and ``binaries`` (a list of ``name``, ``sha256`` and
++    ``bytes``). ``run_id``
++    must be the current ``GITHUB_RUN_ID``, ``run_attempt`` must be the current
++    first attempt, and ``workflow_sha`` must be the current
++    ``GITHUB_WORKFLOW_SHA``. The archive length is not a pin; it comes only
++    from the authenticated by-ID metadata bounded by ``MAX_PAYLOAD_BYTES`` and
++    bound to the pinned digest.
+ ``INTCAD_LINUX_BUILD_PRODUCER_RECEIPT``
+     Absolute path to the eight-field producer receipt JSON emitted by the
+     protected Client build job.
+ ``INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID``
+     Independently approved decimal ID of the separate receipt artifact.
+ ``INTCAD_LINUX_BUILD_GH_PATH``
+     Absolute path to the approved compatible GitHub CLI executable.
+ ``INTCAD_LINUX_BUILD_GH_TOKEN``
+     Explicit read-only Client Actions token. It is passed only in the child
+     environment and is never written to stdout, stderr or an argument list.
+ ``GITHUB_RUN_ID``, ``GITHUB_RUN_ATTEMPT``, ``GITHUB_WORKFLOW_SHA``,
+ ``GITHUB_REPOSITORY``, ``GITHUB_REPOSITORY_ID``
+     The current protected job context. The repository must be the fixed
+     Client repository and the attempt must be the first attempt.
+ 
++``prepare_from_environment(environ)``
++    Release-only wiring used by the trusted verifier job. It reads the exact
++    values from the successful Jammy upload steps and the protected release
++    admission, refuses anything but the same first attempt and matching
++    source, Engine and workflow context, then writes the private pins and
++    producer receipt documents. The receipt is reconstructed from those job
++    outputs and is checked again against the uploaded receipt artifact; the
++    uploaded receipt alone is never the caller's provenance.
++
++``INTCAD_LINUX_BUILD_FACTS_OUTPUT``
++    Optional GitHub output path. After a successful verification the transport
++    appends only fixed, small payload facts as ``key=value`` lines; it never
++    writes archive bytes or raw provider data.
++
+ Fixed routes are only the Client by-ID artifact metadata endpoint, the Client
+ artifact ZIP endpoint and the same endpoints for the separately pinned receipt
+ artifact. No run, job, log, release or other repository route is accepted.
+ 
+ The payload ZIP is streamed into an unnamed file in a private mode-0700
+-temporary directory with a 256 MiB bound, then read into ``bytes`` only after
+-its exact pinned size and digest match. The current protected producer's
+-observed archive is 141,958,579 bytes, so this keeps the transport bound well
+-above the actual payload while avoiding a 1 GiB in-memory allocation. The
++temporary directory using the bounded size from the authenticated by-ID
++metadata, then read into ``bytes`` only after that size and the pinned digest
++match. The current protected producer's observed archive is 141,958,579 bytes,
++so the 256 MiB transport bound stays well above the actual payload while
++avoiding a 1 GiB in-memory allocation. The
+ existing verifier wraps the returned bytes in ``BytesIO``; peak live memory is
+ therefore roughly twice the bounded archive plus small ZIP buffers. The
+ ``inventory.json`` member is read directly from the ZIP without extraction and
+ is bounded by the existing 256 KiB inventory limit. The receipt ZIP is bounded
+ at 1 MiB and must contain exactly one regular root ``receipt.json`` whose bytes
+ equal the caller-supplied eight-field receipt.
+ """
+ 
+ from hashlib import sha256
+ import json
+@@ -79,32 +97,33 @@ MAX_RECEIPT_BYTES = 64 * 1024
+ MAX_RECEIPT_ZIP_BYTES = 1024 * 1024
+ # The verifier still allows a 1 GiB archive, but this transport must not read
+ # one into memory. The protected producer's observed archive is 141,958,579
+ # bytes; 256 MiB leaves growth room while keeping the double-buffer peak below
+ # about 512 MiB on the 7 GiB ubuntu-22.04 runner.
+ MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
+ 
+ PINS_FIELDS = {
+     "artifact_id", "run_id", "run_attempt", "workflow_sha", "engine_revision",
+     "source_revision", "source_tree", "lock_sha256", "archive_sha256",
+-    "archive_bytes", "inventory_sha256", "binaries",
++    "inventory_sha256", "inventory_bytes", "binaries",
+ }
+ BINARY_FIELDS = {"name", "sha256", "bytes"}
+ 
+ _PREFIX = f"repos/{REPOSITORY}/actions/"
+ _ID = r"[1-9][0-9]{0,19}"
+ _METADATA_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}")
+ _ZIP_ROUTE = re.compile(re.escape(_PREFIX) + rf"artifacts/{_ID}/zip")
+ _TIMEOUT_SECONDS = 300
+ _REAP_SECONDS = 5
+ _TEMP_ROOT = "/tmp"
+ _FAILURE = "Linux build payload GitHub read failed."
++_PREPARE_FAILURE = "Linux build payload preparation failed."
+ 
+ 
+ def _require(condition):
+     if not condition:
+         raise RuntimeError(_FAILURE)
+ 
+ 
+ def _matches(pattern, value):
+     return type(value) is str and pattern.fullmatch(value) is not None
+ 
+@@ -122,21 +141,23 @@ def _zip_path(artifact_id):
+     _require(_positive_int(artifact_id))
+     return f"{_PREFIX}artifacts/{artifact_id}/zip"
+ 
+ 
+ def _check_route(path, limit):
+     _require(type(path) is str and type(limit) is int)
+     if _METADATA_ROUTE.fullmatch(path) is not None:
+         _require(limit == MAX_METADATA_BYTES)
+         return
+     _require(_ZIP_ROUTE.fullmatch(path) is not None)
+-    _require(limit in (MAX_PAYLOAD_BYTES, MAX_RECEIPT_ZIP_BYTES))
++    # The payload ZIP uses the authenticated metadata length; the receipt ZIP
++    # uses its own fixed bound. Both stay within the archive transport bound.
++    _require(0 < limit <= MAX_PAYLOAD_BYTES)
+ 
+ 
+ def _read_regular(path, limit):
+     _require(type(path) is str and os.path.isabs(path))
+     _require(type(limit) is int and limit > 0)
+     try:
+         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+     except OSError:
+         raise RuntimeError(_FAILURE) from None
+     try:
+@@ -166,32 +187,32 @@ def _parse_json(raw):
+         return json.loads(
+             raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_constant,
+         )
+     except (UnicodeDecodeError, ValueError, RecursionError):
+         raise RuntimeError(_FAILURE) from None
+ 
+ 
+ def _pins_from_document(document):
+     _require(type(document) is dict and set(document) == PINS_FIELDS)
+     _require(all(_positive_int(document[key])
+-                 for key in ("artifact_id", "run_id", "archive_bytes")))
++                 for key in ("artifact_id", "run_id", "inventory_bytes")))
+     _require(type(document["run_attempt"]) is int
+              and document["run_attempt"] == 1)
++    _require(document["inventory_bytes"] <= payload.MAX_INVENTORY_BYTES)
+     _require(_matches(payload.COMMIT, document["workflow_sha"]))
+     _require(_matches(payload.COMMIT, document["engine_revision"]))
+     _require(document["engine_revision"] == payload.ENGINE_REVISION)
+     _require(_matches(payload.COMMIT, document["source_revision"]))
+     _require(_matches(payload.COMMIT, document["source_tree"]))
+     _require(_matches(payload.SHA256, document["lock_sha256"]))
+     _require(_matches(payload.SHA256, document["archive_sha256"]))
+     _require(_matches(payload.SHA256, document["inventory_sha256"]))
+-    _require(document["archive_bytes"] <= MAX_PAYLOAD_BYTES)
+     rows = document["binaries"]
+     _require(type(rows) is list and len(rows) == len(payload.BINARIES))
+     binaries = []
+     seen = set()
+     for row in rows:
+         _require(type(row) is dict and set(row) == BINARY_FIELDS)
+         _require(type(row["name"]) is str and row["name"] in payload.BINARIES
+                  and row["name"] not in seen)
+         _require(_matches(payload.SHA256, row["sha256"]))
+         _require(_positive_int(row["bytes"])
+@@ -204,22 +225,22 @@ def _pins_from_document(document):
+     return payload.LinuxBuildPayloadPins(
+         artifact_id=document["artifact_id"],
+         run_id=document["run_id"],
+         run_attempt=document["run_attempt"],
+         workflow_sha=document["workflow_sha"],
+         engine_revision=document["engine_revision"],
+         source_revision=document["source_revision"],
+         source_tree=document["source_tree"],
+         lock_sha256=document["lock_sha256"],
+         archive_sha256=document["archive_sha256"],
+-        archive_bytes=document["archive_bytes"],
+         inventory_sha256=document["inventory_sha256"],
++        inventory_bytes=document["inventory_bytes"],
+         binaries=tuple(binaries),
+     )
+ 
+ 
+ def _load_pins(environ):
+     raw = _read_regular(environ.get("INTCAD_LINUX_BUILD_PINS"), MAX_PINS_BYTES)
+     return _pins_from_document(_parse_json(raw))
+ 
+ 
+ def _load_receipt(environ):
+@@ -276,20 +297,21 @@ def _receipt_artifact_id(environ):
+     return int(value)
+ 
+ 
+ def _validate_artifact_record(record, *, artifact_id, name, size, digest, pins):
+     _require(type(record) is dict)
+     _require(type(record.get("id")) is int and record["id"] == artifact_id)
+     _require(type(record.get("name")) is str and record["name"] == name)
+     _require(record.get("expired") is False)
+     if size is not None:
+         _require(type(record.get("size_in_bytes")) is int
++                 and 0 < record["size_in_bytes"] <= MAX_PAYLOAD_BYTES
+                  and record["size_in_bytes"] == size)
+     if digest is not None:
+         _require(type(record.get("digest")) is str
+                  and record["digest"] == digest)
+     run = record.get("workflow_run")
+     _require(type(run) is dict)
+     _require(type(run.get("id")) is int and run["id"] == pins.run_id)
+     _require(type(run.get("repository_id")) is int
+              and run["repository_id"] == REPOSITORY_ID)
+     _require(type(run.get("head_repository_id")) is int
+@@ -330,37 +352,37 @@ def _read_inventory(stream):
+             with archive.open(entry) as member:
+                 raw = member.read(payload.MAX_INVENTORY_BYTES + 1)
+     except (BadZipFile, EOFError, NotImplementedError, OSError, RuntimeError,
+             ValueError, zlib.error, UnicodeError):
+         raise RuntimeError(_FAILURE) from None
+     _require(0 < len(raw) <= payload.MAX_INVENTORY_BYTES
+              and len(raw) == entry.file_size)
+     return raw
+ 
+ 
+-def _download_payload(reader, pins, directory):
++def _download_payload(reader, pins, archive_bytes, directory):
+     with tempfile.TemporaryFile(mode="w+b", dir=directory) as stream:
+-        reader.download(_zip_path(pins.artifact_id), MAX_PAYLOAD_BYTES, stream)
++        reader.download(_zip_path(pins.artifact_id), archive_bytes, stream)
+         stream.flush()
+         stream.seek(0, os.SEEK_END)
+         size = stream.tell()
+-        _require(size == pins.archive_bytes)
++        _require(size == archive_bytes)
+         stream.seek(0)
+         _require(_sha256_stream(stream) == pins.archive_sha256)
+         stream.seek(0)
+         inventory_raw = _read_inventory(stream)
+         _require("sha256:" + sha256(inventory_raw).hexdigest()
+                  == pins.inventory_sha256)
+         stream.seek(0)
+         raw_archive = stream.read()
+     _require(0 < len(raw_archive) <= MAX_PAYLOAD_BYTES
+-             and len(raw_archive) == pins.archive_bytes)
++             and len(raw_archive) == archive_bytes)
+     return raw_archive, inventory_raw
+ 
+ 
+ def _check_receipt_zip(stream, receipt_raw):
+     expected = {
+         RECEIPT_MEMBER: (
+             "sha256:" + sha256(receipt_raw).hexdigest(), len(receipt_raw),
+         ),
+     }
+     try:
+@@ -503,38 +525,213 @@ def _verify_from_environment(environ):
+     _validate_receipt(receipt, pins)
+     _validate_current_context(environ, pins)
+     receipt_artifact_id = _receipt_artifact_id(environ)
+     _require(receipt_artifact_id != pins.artifact_id)
+     reader = make_reader(
+         gh_path=environ.get("INTCAD_LINUX_BUILD_GH_PATH"),
+         token=environ.get("INTCAD_LINUX_BUILD_GH_TOKEN"),
+     )
+     with tempfile.TemporaryDirectory(dir=_TEMP_ROOT) as directory:
+         payload_metadata = _fetch_metadata(reader, pins.artifact_id)
++        size = payload_metadata.get("size_in_bytes")
++        _require(type(size) is int and 0 < size <= MAX_PAYLOAD_BYTES)
+         _validate_artifact_record(
+             payload_metadata, artifact_id=pins.artifact_id, name=ARTIFACT_NAME,
+-            size=pins.archive_bytes, digest=pins.archive_sha256, pins=pins,
++            size=size, digest=pins.archive_sha256, pins=pins,
+         )
+         receipt_metadata = _fetch_metadata(reader, receipt_artifact_id)
+         _validate_artifact_record(
+             receipt_metadata, artifact_id=receipt_artifact_id,
+             name=RECEIPT_ARTIFACT_NAME, size=None, digest=None, pins=pins,
+         )
+-        raw_archive, inventory_raw = _download_payload(reader, pins, directory)
++        raw_archive, inventory_raw = _download_payload(
++            reader, pins, size, directory,
++        )
+         _download_receipt(
+             reader, receipt_artifact_id, receipt_raw, directory,
+             receipt_metadata, pins,
+         )
+-    return payload.verify_linux_build_payload(
++    facts = payload.verify_linux_build_payload(
+         artifact=payload_metadata, producer=receipt,
+         raw_archive=raw_archive, inventory_raw=inventory_raw, pins=pins,
+     )
++    output_path = environ.get("INTCAD_LINUX_BUILD_FACTS_OUTPUT")
++    if output_path:
++        _require(type(output_path) is str and os.path.isabs(output_path))
++        _write_facts(output_path, facts)
++    return facts
++
++
++_PREPARE_ROOT = "intcad-linux-build-payload"
++
++
++def _environment_text(environ, name):
++    value = environ.get(name)
++    _require(type(value) is str and bool(value))
++    return value
++
++
++def _environment_pattern(environ, name, pattern):
++    value = _environment_text(environ, name)
++    _require(_matches(pattern, value))
++    return value
++
++
++def _prepare_documents(environ):
++    _require(environ.get("RELEASE_APPROVED") == "true")
++    binding = _environment_pattern(environ, "RELEASE_BINDING_SHA256", payload.SHA256)
++    qualification = _environment_pattern(
++        environ, "RELEASE_QUALIFICATION_SHA256", payload.SHA256,
++    )
++    release_engine = _environment_pattern(environ, "RELEASE_ENGINE_REVISION", payload.COMMIT)
++    release_source = _environment_pattern(environ, "RELEASE_SOURCE_REVISION", payload.COMMIT)
++    release_tree = _environment_pattern(environ, "RELEASE_SOURCE_TREE", payload.COMMIT)
++    release_lock = _environment_pattern(environ, "RELEASE_LOCK_SHA256", payload.SHA256)
++    release_run = _environment_number(environ, "RELEASE_RUN_ID")
++    release_attempt = _environment_number(environ, "RELEASE_RUN_ATTEMPT")
++    release_workflow = _environment_pattern(environ, "RELEASE_WORKFLOW_SHA", payload.COMMIT)
++
++    artifact_id = _environment_number(environ, "BUILD_ARTIFACT_ID")
++    receipt_artifact_id = _environment_number(environ, "BUILD_RECEIPT_ARTIFACT_ID")
++    archive_sha256 = _environment_pattern(environ, "BUILD_ARCHIVE_SHA256", payload.SHA256)
++    build_run = _environment_number(environ, "BUILD_RUN_ID")
++    build_attempt = _environment_number(environ, "BUILD_RUN_ATTEMPT")
++    build_workflow = _environment_pattern(environ, "BUILD_WORKFLOW_SHA", payload.COMMIT)
++    build_source = _environment_pattern(environ, "BUILD_SOURCE_REVISION", payload.COMMIT)
++    build_tree = _environment_pattern(environ, "BUILD_SOURCE_TREE", payload.COMMIT)
++    build_lock = _environment_pattern(environ, "BUILD_LOCK_SHA256", payload.SHA256)
++    build_engine = _environment_pattern(environ, "BUILD_ENGINE_REVISION", payload.COMMIT)
++    inventory_sha256 = _environment_pattern(environ, "BUILD_INVENTORY_SHA256", payload.SHA256)
++    inventory_bytes = _environment_number(environ, "BUILD_INVENTORY_BYTES")
++    intcad_sha256 = _environment_pattern(environ, "BUILD_INTCAD_SHA256", payload.SHA256)
++    intcad_bytes = _environment_number(environ, "BUILD_INTCAD_BYTES")
++    intcad_cli_sha256 = _environment_pattern(environ, "BUILD_INTCAD_CLI_SHA256", payload.SHA256)
++    intcad_cli_bytes = _environment_number(environ, "BUILD_INTCAD_CLI_BYTES")
++
++    run = _environment_number(environ, "GITHUB_RUN_ID")
++    attempt = _environment_number(environ, "GITHUB_RUN_ATTEMPT")
++    workflow = _environment_pattern(environ, "GITHUB_WORKFLOW_SHA", payload.COMMIT)
++    repository_id = _environment_number(environ, "GITHUB_REPOSITORY_ID")
++
++    _require(environ.get("GITHUB_REPOSITORY") == REPOSITORY
++             and repository_id == REPOSITORY_ID)
++    _require(release_attempt == 1 and build_attempt == 1 and attempt == 1)
++    _require(release_run == build_run == run)
++    _require(release_workflow == build_workflow == workflow)
++    _require(release_source == build_source
++             and release_tree == build_tree and release_lock == build_lock)
++    _require(release_engine == build_engine == payload.ENGINE_REVISION)
++    _require(receipt_artifact_id != artifact_id)
++    _require(inventory_bytes <= payload.MAX_INVENTORY_BYTES
++             and intcad_bytes <= payload.MAX_ARCHIVE_BYTES
++             and intcad_cli_bytes <= payload.MAX_ARCHIVE_BYTES)
++    # Validated admission pins are not payload facts. Keep the checks explicit
++    # so a caller cannot substitute an unbound or malformed release identity.
++    _require(bool(binding) and bool(qualification))
++
++    pins = {
++        "artifact_id": artifact_id,
++        "run_id": build_run,
++        "run_attempt": build_attempt,
++        "workflow_sha": build_workflow,
++        "engine_revision": release_engine,
++        "source_revision": release_source,
++        "source_tree": release_tree,
++        "lock_sha256": release_lock,
++        "archive_sha256": archive_sha256,
++        "inventory_sha256": inventory_sha256,
++        "inventory_bytes": inventory_bytes,
++        "binaries": [
++            {"name": "intcad", "sha256": intcad_sha256, "bytes": intcad_bytes},
++            {"name": "intcad-cli", "sha256": intcad_cli_sha256,
++             "bytes": intcad_cli_bytes},
++        ],
++    }
++    receipt = {
++        "schemaVersion": 1,
++        "kind": payload.PRODUCER_KIND,
++        "repositoryId": REPOSITORY_ID,
++        "runId": build_run,
++        "runAttempt": build_attempt,
++        "workflowSha": build_workflow,
++        "artifactId": artifact_id,
++        "archiveSha256": archive_sha256,
++    }
++    return pins, receipt
++
++
++def _write_private_json(root, name, value):
++    raw = json.dumps(value, separators=(",", ":"), sort_keys=True).encode() + b"\n"
++    descriptor = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++    os.fchmod(descriptor, 0o600)
++    with os.fdopen(descriptor, "wb") as output:
++        output.write(raw)
++    return root / name
++
++
++def _prepare_from_environment(environ):
++    pins, receipt = _prepare_documents(environ)
++    runner_temp = environ.get("RUNNER_TEMP")
++    output_path = environ.get("GITHUB_OUTPUT")
++    _require(type(runner_temp) is str and os.path.isabs(runner_temp))
++    _require(type(output_path) is str and os.path.isabs(output_path))
++    if not Path(runner_temp).is_dir():
++        raise RuntimeError(_PREPARE_FAILURE)
++    root = Path(runner_temp) / _PREPARE_ROOT
++    try:
++        root.mkdir(mode=0o700)
++    except FileExistsError:
++        raise RuntimeError(_PREPARE_FAILURE) from None
++    pins_path = _write_private_json(root, "pins.json", pins)
++    receipt_path = _write_private_json(root, "receipt.json", receipt)
++    with Path(output_path).open("a", encoding="utf-8") as output:
++        print(f"pins={pins_path}", file=output)
++        print(f"receipt={receipt_path}", file=output)
++    return pins_path, receipt_path
++
++
++def prepare_from_environment(environ=None):
++    """Write the private caller inputs from admitted job outputs only."""
++    environ = os.environ if environ is None else environ
++    try:
++        return _prepare_from_environment(environ)
++    except RuntimeError as error:
++        if str(error) == _PREPARE_FAILURE:
++            raise
++        raise RuntimeError(_PREPARE_FAILURE) from None
++    except Exception:
++        raise RuntimeError(_PREPARE_FAILURE) from None
++
++
++def _write_facts(path, facts):
++    values = {
++        "verified": "true",
++        "artifact_id": facts["artifactId"],
++        "archive_sha256": facts["archiveSha256"],
++        "archive_bytes": facts["archiveBytes"],
++        "inventory_sha256": facts["inventorySha256"],
++        "inventory_bytes": facts["inventoryBytes"],
++        "intcad_sha256": facts["binaries"]["intcad"]["sha256"],
++        "intcad_bytes": facts["binaries"]["intcad"]["bytes"],
++        "intcad_cli_sha256": facts["binaries"]["intcad-cli"]["sha256"],
++        "intcad_cli_bytes": facts["binaries"]["intcad-cli"]["bytes"],
++        "engine_revision": facts["engineRevision"],
++        "source_revision": facts["sourceRevision"],
++        "source_tree": facts["sourceTree"],
++        "lock_sha256": facts["lockSha256"],
++        "run_id": facts["runId"],
++        "run_attempt": facts["runAttempt"],
++    }
++    with Path(path).open("a", encoding="utf-8") as output:
++        for key, value in values.items():
++            _require("\n" not in str(value) and "\r" not in str(value))
++            print(f"{key}={value}", file=output)
+ 
+ 
+ def verify_from_environment(environ):
+     """Read the trusted inputs from ``environ`` and return verified facts."""
+     try:
+         return _verify_from_environment(environ)
+     except RuntimeError as error:
+         if str(error) == _FAILURE:
+             raise
+         raise RuntimeError(_FAILURE) from None
+diff --git a/.github/release-drafts/release_admission.py b/.github/release-drafts/release_admission.py
+index 3c9b888..d3f11ee 100644
+--- a/.github/release-drafts/release_admission.py
++++ b/.github/release-drafts/release_admission.py
+@@ -498,20 +498,24 @@ def main():
+         for name, raw in (("binding.json", raw_binding), ("admission.json", admission_raw)):
+             descriptor = os.open(root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+             os.fchmod(descriptor, 0o600)
+             with os.fdopen(descriptor, "wb") as output:
+                 output.write(raw)
+         _outputs(os.environ["GITHUB_OUTPUT"], {
+             "approved": "true",
+             "binding_sha256": record["bindingSha256"],
+             "qualification_sha256": record["qualificationSha256"],
+             "engine_revision": record["engineRevision"],
++            "source_revision": record["source"]["revision"],
++            "source_tree": record["source"]["tree"],
++            "lock_sha256": record["source"]["lockSha256"],
++            "workflow_sha": record["workflowSha"],
+             "run_id": run_id,
+             "run_attempt": run_attempt,
+         })
+     except (AdmissionError, CandidateQualificationError, PlatformEligibilityError,
+             KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+         parser.exit(1, f"Release admission refused: {error}\n")
+ 
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/.github/release-drafts/test_desktop_release_workflow.py b/.github/release-drafts/test_desktop_release_workflow.py
+index 32b81df..090d45f 100644
+--- a/.github/release-drafts/test_desktop_release_workflow.py
++++ b/.github/release-drafts/test_desktop_release_workflow.py
+@@ -13,21 +13,21 @@ import unittest
+ HERE = Path(__file__).resolve().parent
+ WORKFLOW = HERE / "desktop-release.yml"
+ REGISTERED = HERE.parent / "workflows" / "desktop-release.yml"
+ 
+ FORMATS = (
+     "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
+     "linux_tar", "linux_arch", "linux_flatpak",
+ )
+ LINUX_CONSUMERS = ("linux_deb", "linux_rpm", "linux_appimage", "linux_tar_input")
+ HELD_JOBS = (
+-    "windows_x64", "macos_arm64", "linux_build_payload",
++    "build", "windows_x64", "macos_arm64", "linux_build_payload",
+     "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
+     "linux_tar_input", "linux_tar", "linux_arch", "linux_flatpak",
+ )
+ 
+ 
+ def load_jobs():
+     text = WORKFLOW.read_text(encoding="utf-8")
+     marker = "\njobs:\n"
+     if marker not in text:
+         raise AssertionError("jobs mapping is missing")
+@@ -144,87 +144,130 @@ def outputs(job):
+ class DesktopReleaseWorkflowTests(unittest.TestCase):
+     def test_workflow_stays_dormant_and_reusable_only(self):
+         self.assertTrue(WORKFLOW.is_file())
+         self.assertFalse(REGISTERED.exists(), "draft must stay under release-drafts")
+         text = WORKFLOW.read_text(encoding="utf-8")
+         self.assertIn("\non:\n  workflow_call:\n", text)
+         self.assertNotIn("workflow_dispatch", text)
+ 
+     def test_exactly_one_linux_build_producer(self):
+         builders = [job for job in JOBS if field(job, "name").startswith("Build Linux")]
+-        self.assertEqual(builders, ["linux_x64"])
+-        self.assertEqual(needs("linux_x64"), ["admit"])
++        self.assertEqual(builders, ["build"])
++        self.assertEqual(needs("build"), ["admit"])
++        self.assertNotIn("linux_x64", JOBS)
+         # No downstream node may start a second Linux build.
+         self.assertEqual(
+-            [job for job in JOBS if "linux_x64" in optional_needs(job)],
++            [job for job in JOBS if "build" in optional_needs(job)],
+             ["linux_build_payload"],
+         )
+ 
+     def test_four_linux_consumers_wait_only_on_payload_verification(self):
+-        self.assertEqual(needs("linux_build_payload"), ["linux_x64"])
++        self.assertEqual(needs("linux_build_payload"), ["build", "admit"])
+         for job in LINUX_CONSUMERS:
+             with self.subTest(job=job):
+                 self.assertEqual(needs(job), ["linux_build_payload"])
+-                self.assertNotIn("linux_x64", needs(job))
+ 
+     def test_payload_verifier_gates_on_exact_scope_and_nonempty_producer_facts(self):
+         gate = expression("linux_build_payload")
+         for token in (
+-            "needs.linux_x64.result == 'success'",
+-            "needs.linux_x64.outputs.run_id == github.run_id",
+-            "needs.linux_x64.outputs.run_attempt == github.run_attempt",
+-            "needs.linux_x64.outputs.artifact_id != ''",
+-            "needs.linux_x64.outputs.receipt_artifact_id != ''",
+-            "needs.linux_x64.outputs.archive_sha256 != ''",
++            "needs.build.result == 'success'",
++            "needs.admit.result == 'success'",
++            "needs.admit.outputs.approved == 'true'",
++            "needs.build.outputs.run_id == github.run_id",
++            "needs.build.outputs.run_attempt == github.run_attempt",
++            "needs.admit.outputs.run_id == github.run_id",
++            "needs.admit.outputs.run_attempt == github.run_attempt",
++            "needs.build.outputs.artifact_id != ''",
++            "needs.build.outputs.receipt_artifact_id != ''",
++            "needs.build.outputs.archive_sha256 != ''",
++            "needs.build.outputs.inventory_sha256 != ''",
++            "needs.build.outputs.inventory_bytes != ''",
++            "needs.build.outputs.intcad_sha256 != ''",
++            "needs.build.outputs.intcad_cli_sha256 != ''",
+         ):
+             with self.subTest(token=token):
+                 self.assertIn(token, gate)
+ 
+     def test_payload_verifier_exposes_only_held_verified_facts(self):
+         payload = outputs("linux_build_payload")
+         for key in (
+-            "verified", "artifact_id", "archive_sha256", "inventory_sha256",
+-            "intcad_sha256", "intcad_cli_sha256", "run_id", "run_attempt",
++            "verified", "artifact_id", "archive_sha256", "archive_bytes",
++            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
++            "intcad_cli_sha256", "intcad_cli_bytes", "engine_revision",
++            "qualification_sha256", "source_revision", "source_tree",
++            "lock_sha256", "run_id", "run_attempt",
+         ):
+             with self.subTest(key=key):
+                 self.assertEqual(payload.get(key), f"${{{{ steps.held.outputs.{key} }}}}")
++        self.assertEqual(
++            payload.get("binding_sha256"),
++            "${{ needs.admit.outputs.binding_sha256 }}",
++        )
+ 
+     def test_each_linux_consumer_requires_the_verified_payload_facts(self):
+         for job in LINUX_CONSUMERS:
+             gate = expression(job)
+             for token in (
+                 "needs.linux_build_payload.result == 'success'",
+                 "needs.linux_build_payload.outputs.verified == 'true'",
+                 "needs.linux_build_payload.outputs.run_id == github.run_id",
+                 "needs.linux_build_payload.outputs.run_attempt == github.run_attempt",
+                 "needs.linux_build_payload.outputs.artifact_id != ''",
+                 "needs.linux_build_payload.outputs.archive_sha256 != ''",
+                 "needs.linux_build_payload.outputs.inventory_sha256 != ''",
++                "needs.linux_build_payload.outputs.inventory_bytes != ''",
+                 "needs.linux_build_payload.outputs.intcad_sha256 != ''",
+                 "needs.linux_build_payload.outputs.intcad_cli_sha256 != ''",
++                "needs.linux_build_payload.outputs.engine_revision != ''",
++                "needs.linux_build_payload.outputs.qualification_sha256 != ''",
++                "needs.linux_build_payload.outputs.source_revision != ''",
++                "needs.linux_build_payload.outputs.source_tree != ''",
++                "needs.linux_build_payload.outputs.lock_sha256 != ''",
+             ):
+                 with self.subTest(job=job, token=token):
+                     self.assertIn(token, gate)
+ 
+-    def test_one_linux_producer_is_the_called_protected_build(self):
+-        producer = JOBS["linux_x64"]
+-        self.assertIn("uses: ./.github/workflows/desktop-build.yml", producer)
+-        self.assertIn("permissions:\n      contents: read", producer)
+-        self.assertNotIn("runs-on:", producer)
+-        self.assertNotIn("steps:", producer)
+-        self.assertNotIn("outputs:", producer)
+-        # The called workflow returns these through needs.linux_x64.outputs.
++    def test_one_linux_producer_is_the_held_jammy_build(self):
++        producer = JOBS["build"]
++        self.assertIn("runs-on: ubuntu-22.04", producer)
++        self.assertIn("needs: admit", producer)
++        self.assertIn("steps: [*hold]", producer)
++        self.assertNotIn("uses:", producer)
++        self.assertEqual(needs("build"), ["admit"])
++        # The dormant graph never calls the reusable build workflow. Linux
++        # package paths consume only the local verifier facts.
++        self.assertNotIn("uses: ./.github/workflows/", WORKFLOW.read_text(encoding="utf-8"))
+         for consumer in ("linux_build_payload",):
+             for fact in ("artifact_id", "archive_sha256", "receipt_artifact_id",
+-                         "run_id", "run_attempt"):
++                         "inventory_sha256", "inventory_bytes", "intcad_sha256",
++                         "intcad_cli_sha256", "run_id", "run_attempt"):
+                 with self.subTest(consumer=consumer, fact=fact):
+-                    self.assertIn(f"needs.linux_x64.outputs.{fact}", JOBS[consumer])
++                    self.assertIn(f"needs.build.outputs.{fact}", JOBS[consumer])
++
++    def test_linux_formats_have_no_transitive_windows_or_macos_dependency(self):
++        def closure(job, seen=None):
++            seen = set() if seen is None else seen
++            for dependency in optional_needs(job):
++                if dependency not in seen:
++                    seen.add(dependency)
++                    if dependency in JOBS:
++                        closure(dependency, seen)
++            return seen
++
++        linux_jobs = (
++            "linux_build_payload", *LINUX_CONSUMERS,
++            "linux_tar", "linux_arch", "linux_flatpak",
++        )
++        for job in linux_jobs:
++            with self.subTest(job=job):
++                self.assertTrue({"windows_x64", "macos_arm64"}.isdisjoint(closure(job)))
++        self.assertNotIn("uses: ./.github/workflows/", WORKFLOW.read_text(encoding="utf-8"))
+ 
+     def test_tar_input_consumes_verified_payload_without_claiming_a_tarball(self):
+         tar_input = outputs("linux_tar_input")
+         for key in (
+             "verified", "artifact_id", "tarball_sha256", "binding_sha256",
+             "run_id", "run_attempt",
+         ):
+             with self.subTest(key=key):
+                 self.assertEqual(tar_input.get(key), f"${{{{ steps.held.outputs.{key} }}}}")
+         for value in tar_input.values():
+diff --git a/.github/release-drafts/test_linux_build_payload.py b/.github/release-drafts/test_linux_build_payload.py
+index 23b474c..6fea642 100644
+--- a/.github/release-drafts/test_linux_build_payload.py
++++ b/.github/release-drafts/test_linux_build_payload.py
+@@ -1,14 +1,14 @@
+ """Synthetic offline tests for the one-Linux-build payload handoff."""
+ 
+ from copy import deepcopy
+-from dataclasses import replace
++from dataclasses import fields, replace
+ import hashlib
+ import io
+ import json
+ import os
+ from pathlib import Path
+ import stat
+ import tempfile
+ import unittest
+ from unittest.mock import patch
+ import warnings
+@@ -128,22 +128,23 @@ class PayloadFixture(unittest.TestCase):
+             for name in payload.MEMBERS
+         ]
+         return self.make_zip(members, **kwargs)
+ 
+     def make_pins(self, archive, inventory_raw, *, binaries=None):
+         binaries = BINARIES if binaries is None else binaries
+         return payload.LinuxBuildPayloadPins(
+             artifact_id=ARTIFACT, run_id=RUN, run_attempt=1, workflow_sha=CONTROL,
+             engine_revision=ENGINE,
+             source_revision=SOURCE, source_tree=TREE, lock_sha256=digest(LOCK),
+-            archive_sha256=digest(archive), archive_bytes=len(archive),
++            archive_sha256=digest(archive),
+             inventory_sha256=digest(inventory_raw),
++            inventory_bytes=len(inventory_raw),
+             binaries=tuple(
+                 payload.LinuxBinaryPin(name=name, sha256=digest(binaries[name]), bytes=len(binaries[name]))
+                 for name in payload.BINARIES
+             ),
+         )
+ 
+     def make_artifact(self, archive):
+         return {
+             "id": ARTIFACT, "name": payload.ARTIFACT_NAME, "expired": False,
+             "size_in_bytes": len(archive), "digest": digest(archive),
+@@ -211,32 +212,48 @@ class PayloadAcceptanceTests(PayloadFixture):
+ 
+     def test_returns_only_small_independently_pinned_facts(self):
+         facts = self.verify()
+         self.assertEqual(facts, {
+             "schemaVersion": 1, "kind": payload.PAYLOAD_KIND,
+             "repositoryId": payload.REPOSITORY_ID, "runId": RUN, "runAttempt": 1,
+             "workflowSha": CONTROL, "artifactId": ARTIFACT,
+             "artifactName": payload.ARTIFACT_NAME,
+             "archiveSha256": digest(self.archive), "archiveBytes": len(self.archive),
+             "inventorySha256": digest(self.inventory_raw),
++            "inventoryBytes": len(self.inventory_raw),
+             "sourceRevision": SOURCE, "sourceTree": TREE, "lockSha256": digest(LOCK),
+             "engineRevision": ENGINE,
+             "target": payload.TARGET,
+             "binaries": {
+                 name: {"sha256": digest(content), "bytes": len(content)}
+                 for name, content in BINARIES.items()
+             },
+         })
+         serialized = json.dumps(facts).lower()
+         for forbidden in ("qualification", "eligibility", "rights", "accepted", "authorization"):
+             self.assertNotIn(forbidden, serialized)
+ 
++    def test_archive_length_is_not_a_caller_supplied_pin(self):
++        self.assertNotIn(
++            "archive_bytes",
++            {item.name for item in fields(payload.LinuxBuildPayloadPins)},
++        )
++
++    def test_authenticated_artifact_metadata_is_the_archive_length_authority(self):
++        # The by-ID metadata, bound to the job-output archive digest, is the
++        # only length authority. A caller cannot supply a separate length, and
++        # an offered body shorter or longer than that metadata is refused.
++        self.assertEqual(self.verify()["archiveBytes"], len(self.archive))
++        for size in (len(self.archive) + 1, 0, True, "1"):
++            with self.subTest(size=size):
++                self.assert_refused("size", artifact=self.artifact | {"size_in_bytes": size})
++
+     def test_accepts_actual_provider_zip_mode_and_streamed_data_descriptor(self):
+         with ZipFile(io.BytesIO(self.archive)) as archive:
+             entries = archive.infolist()
+             self.assertEqual([entry.filename for entry in entries], list(payload.MEMBERS))
+             for entry in entries:
+                 self.assertTrue(entry.flag_bits & 8, "provider stream should use a data descriptor")
+                 self.assertEqual(stat.S_IFMT(entry.external_attr >> 16), stat.S_IFREG)
+                 self.assertEqual(stat.S_IMODE(entry.external_attr >> 16), 0o644)
+         self.assertEqual(self.verify()["artifactId"], ARTIFACT)
+ 
+@@ -320,21 +337,21 @@ class PayloadMetadataRefusalTests(PayloadFixture):
+             self.producer | {"runAttempt": True},
+         ):
+             with self.subTest(producer=producer):
+                 self.assert_refused("producer", producer=producer)
+ 
+     def test_archive_size_is_bounded_before_zip_parsing(self):
+         self.assertTrue(hasattr(payload, "MAX_ARCHIVE_BYTES"))
+         with patch.object(payload, "MAX_ARCHIVE_BYTES", len(self.archive) - 1), patch.object(
+             payload, "check_zip_members", side_effect=AssertionError("must not stream")
+         ):
+-            self.assert_refused("archive", raw=self.archive)
++            self.assert_refused("size", raw=self.archive)
+ 
+     def test_archive_body_or_digest_swap_cannot_reuse_the_approved_identity(self):
+         other_inventory = base_inventory(run_id=RUN + 1)
+         other_raw = encode(other_inventory)
+         other_archive = self.make_archive(other_raw, BINARIES)
+         self.assert_refused("archive", raw=other_archive)
+         mutated = bytearray(self.archive)
+         mutated[-1] ^= 1
+         self.assert_refused("archive digest", raw=bytes(mutated))
+ 
+@@ -348,20 +365,26 @@ class PayloadMetadataRefusalTests(PayloadFixture):
+ 
+     def test_caller_supplied_inventory_bytes_must_match_the_pin_and_the_archive(self):
+         other_raw = encode(base_inventory(run_id=RUN + 1))
+         bundle = self.bundle(self.archive, other_raw)
+         self.assert_refused("inventory", **bundle)
+ 
+         bundle = self.bundle(self.archive, self.inventory_raw)
+         bundle["pins"] = replace(bundle["pins"], inventory_sha256=digest(other_raw))
+         self.assert_refused("inventory", **bundle)
+ 
++        bundle = self.bundle(self.archive, self.inventory_raw)
++        bundle["pins"] = replace(
++            bundle["pins"], inventory_bytes=len(self.inventory_raw) + 1,
++        )
++        self.assert_refused("inventory size", **bundle)
++
+         for inventory in (bytearray(self.inventory_raw), "not bytes", b""):
+             with self.subTest(inventory=type(inventory).__name__):
+                 self.assert_refused("inventory", inventory=inventory)
+ 
+ 
+ class PayloadInventoryRefusalTests(PayloadFixture):
+     def test_rejects_cross_attempt_run_and_candidate_substitutions(self):
+         changed = deepcopy(self.inventory)
+         for path, value, reason in (
+             (("run", "run_id"), RUN + 1, "run"),
+@@ -515,18 +538,19 @@ class PayloadZipRefusalTests(PayloadFixture):
+ 
+     def test_rejects_invalid_pins_before_reading_the_archive(self):
+         for pins, reason in (
+             (replace(self.pins, artifact_id=0), "pins"),
+             (replace(self.pins, run_attempt=2), "first attempt"),
+             (replace(self.pins, workflow_sha="A" * 40), "controller"),
+             (replace(self.pins, engine_revision="x"), "Engine"),
+             (replace(self.pins, source_revision="x"), "revision"),
+             (replace(self.pins, archive_sha256="sha256:0"), "archive"),
+             (replace(self.pins, inventory_sha256="sha256:0"), "inventory"),
++            (replace(self.pins, inventory_bytes=0), "inventory size"),
+             (replace(self.pins, binaries=self.pins.binaries[:1]), "binary"),
+         ):
+             with self.subTest(reason=reason):
+                 self.assert_refused(reason, pins=pins)
+ 
+ 
+ if __name__ == "__main__":
+     unittest.main(verbosity=2)
+diff --git a/.github/release-drafts/test_linux_build_payload_github.py b/.github/release-drafts/test_linux_build_payload_github.py
+index 6645df5..c04b977 100644
+--- a/.github/release-drafts/test_linux_build_payload_github.py
++++ b/.github/release-drafts/test_linux_build_payload_github.py
+@@ -70,22 +70,22 @@ class GitHubPayloadTests(fixture.PayloadFixture):
+         return {
+             "artifact_id": pins.artifact_id,
+             "run_id": pins.run_id,
+             "run_attempt": pins.run_attempt,
+             "workflow_sha": pins.workflow_sha,
+             "engine_revision": pins.engine_revision,
+             "source_revision": pins.source_revision,
+             "source_tree": pins.source_tree,
+             "lock_sha256": pins.lock_sha256,
+             "archive_sha256": pins.archive_sha256,
+-            "archive_bytes": pins.archive_bytes,
+             "inventory_sha256": pins.inventory_sha256,
++            "inventory_bytes": pins.inventory_bytes,
+             "binaries": [
+                 {"name": pin.name, "sha256": pin.sha256, "bytes": pin.bytes}
+                 for pin in pins.binaries
+             ],
+         }
+ 
+     def write_pins(self, document=None, **changes):
+         document = self.pins_document() if document is None else deepcopy(document)
+         document.update(changes)
+         self.pins_path.write_bytes(encode(document))
+@@ -192,41 +192,41 @@ class TransportAcceptanceTests(GitHubPayloadTests):
+         self.assertEqual(bridge.REPOSITORY, "intgral-ai/intcad-client")
+         self.assertEqual(bridge.REPOSITORY_ID, 1472230509)
+         self.assertEqual(bridge.ARTIFACT_NAME, "intcad-desktop-build-jammy-x86_64")
+         self.assertEqual(
+             bridge.RECEIPT_ARTIFACT_NAME,
+             "intcad-desktop-build-jammy-x86_64-upload-receipt",
+         )
+         self.assertEqual(bridge.PINS_FIELDS, {
+             "artifact_id", "run_id", "run_attempt", "workflow_sha",
+             "engine_revision", "source_revision", "source_tree", "lock_sha256",
+-            "archive_sha256", "archive_bytes", "inventory_sha256", "binaries",
++            "archive_sha256", "inventory_sha256", "inventory_bytes", "binaries",
+         })
+ 
+     def test_accepts_by_id_payload_and_separate_receipt_and_prints_fixed_facts(self):
+         status, stdout, stderr, spawn = self.run_main()
+         self.assertEqual((status, stderr), (0, ""))
+         facts = self.expected_facts()
+         self.assertEqual(
+             stdout,
+             json.dumps(facts, sort_keys=True, separators=(",", ":")) + "\n",
+         )
+         self.assertEqual(json.loads(stdout), facts)
+         self.assertEqual(self.requests, [
+             bridge._metadata_path(ARTIFACT),
+             bridge._metadata_path(RECEIPT_ARTIFACT),
+             bridge._zip_path(ARTIFACT),
+             bridge._zip_path(RECEIPT_ARTIFACT),
+         ])
+         self.assertEqual(self.limits, [
+             bridge.MAX_METADATA_BYTES, bridge.MAX_METADATA_BYTES,
+-            bridge.MAX_PAYLOAD_BYTES, bridge.MAX_RECEIPT_ZIP_BYTES,
++            len(self.archive), bridge.MAX_RECEIPT_ZIP_BYTES,
+         ])
+         self.assertEqual(spawn.call_count, 4)
+         for call, route in zip(spawn.call_args_list, self.requests):
+             arguments, options = call.args[0], call.kwargs
+             self.assertEqual(arguments[:7], [
+                 str(self.cli), "api", "--hostname", "github.com",
+                 "--method", "GET", "--allow-escape-sequences",
+             ])
+             self.assertEqual(arguments[7], route)
+             self.assertNotIn(TOKEN, arguments)
+@@ -240,48 +240,120 @@ class TransportAcceptanceTests(GitHubPayloadTests):
+     def test_output_contains_only_verified_payload_facts(self):
+         status, stdout, stderr, _ = self.run_main()
+         self.assertEqual((status, stderr), (0, ""))
+         serialized = stdout.lower()
+         for forbidden in ("qualification", "eligibility", "rights", "accepted",
+                           "authorization", "token"):
+             self.assertNotIn(forbidden, serialized)
+         self.assertEqual(set(json.loads(stdout)), {
+             "schemaVersion", "kind", "repositoryId", "runId", "runAttempt",
+             "workflowSha", "engineRevision", "artifactId", "artifactName",
+-            "archiveSha256", "archiveBytes", "inventorySha256", "sourceRevision",
+-            "sourceTree", "lockSha256", "target", "binaries",
++            "archiveSha256", "archiveBytes", "inventorySha256", "inventoryBytes",
++            "sourceRevision", "sourceTree", "lockSha256", "target", "binaries",
+         })
+ 
++    def test_prepared_caller_inputs_drive_the_by_id_verifier(self):
++        runner = self.directory / "prepare-runner"
++        runner.mkdir()
++        output = self.directory / "prepare-output"
++        pins, receipt = bridge.prepare_from_environment({
++            "RELEASE_APPROVED": "true",
++            "RELEASE_BINDING_SHA256": "sha256:" + "a" * 64,
++            "RELEASE_QUALIFICATION_SHA256": "sha256:" + "e" * 64,
++            "RELEASE_ENGINE_REVISION": self.pins.engine_revision,
++            "RELEASE_SOURCE_REVISION": self.pins.source_revision,
++            "RELEASE_SOURCE_TREE": self.pins.source_tree,
++            "RELEASE_LOCK_SHA256": self.pins.lock_sha256,
++            "RELEASE_RUN_ID": str(self.pins.run_id),
++            "RELEASE_RUN_ATTEMPT": "1",
++            "RELEASE_WORKFLOW_SHA": self.pins.workflow_sha,
++            "BUILD_ARTIFACT_ID": str(self.pins.artifact_id),
++            "BUILD_RECEIPT_ARTIFACT_ID": str(RECEIPT_ARTIFACT),
++            "BUILD_ARCHIVE_SHA256": self.pins.archive_sha256,
++            "BUILD_RUN_ID": str(self.pins.run_id),
++            "BUILD_RUN_ATTEMPT": "1",
++            "BUILD_WORKFLOW_SHA": self.pins.workflow_sha,
++            "BUILD_SOURCE_REVISION": self.pins.source_revision,
++            "BUILD_SOURCE_TREE": self.pins.source_tree,
++            "BUILD_LOCK_SHA256": self.pins.lock_sha256,
++            "BUILD_ENGINE_REVISION": self.pins.engine_revision,
++            "BUILD_INVENTORY_SHA256": self.pins.inventory_sha256,
++            "BUILD_INVENTORY_BYTES": str(self.pins.inventory_bytes),
++            "BUILD_INTCAD_SHA256": self.pins.binaries[0].sha256,
++            "BUILD_INTCAD_BYTES": str(self.pins.binaries[0].bytes),
++            "BUILD_INTCAD_CLI_SHA256": self.pins.binaries[1].sha256,
++            "BUILD_INTCAD_CLI_BYTES": str(self.pins.binaries[1].bytes),
++            "GITHUB_RUN_ID": str(fixture.RUN),
++            "GITHUB_RUN_ATTEMPT": "1",
++            "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
++            "GITHUB_REPOSITORY": payload.REPOSITORY,
++            "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
++            "RUNNER_TEMP": str(runner),
++            "GITHUB_OUTPUT": str(output),
++        })
++        receipt_zip = self.make_zip([("receipt.json", receipt.read_bytes())])
++        receipt_artifact = self.make_artifact_record(
++            RECEIPT_ARTIFACT, RECEIPT_NAME, receipt_zip,
++        )
++        status, stdout, stderr, _ = self.run_main(
++            environment=self.environment(
++                INTCAD_LINUX_BUILD_PINS=str(pins),
++                INTCAD_LINUX_BUILD_PRODUCER_RECEIPT=str(receipt),
++            ),
++            responses=self.responses(
++                receipt_artifact=receipt_artifact, receipt_zip=receipt_zip,
++            ),
++        )
++        self.assertEqual((status, stderr), (0, ""))
++        self.assertEqual(json.loads(stdout)["archiveBytes"], len(self.archive))
++
+     def test_private_temporary_files_are_removed_after_success_and_failure(self):
+         self.assertEqual(self.run_main()[0], 0)
+         self.assertEqual(list(self.root.iterdir()), [])
+         broken = bytearray(self.archive)
+         broken[-1] ^= 1
+         self.assert_refused(responses=self.responses(payload_zip=bytes(broken)))
+         self.assertEqual(list(self.root.iterdir()), [])
+ 
+ 
+ class TransportMetadataRefusalTests(GitHubPayloadTests):
+     def test_payload_metadata_must_match_the_pinned_by_id_identity_before_zip(self):
+         for name, artifact in (
+             ("id", self.artifact | {"id": ARTIFACT + 1}),
+             ("name", self.artifact | {"name": "other-artifact"}),
+             ("expired", self.artifact | {"expired": True}),
+-            ("size", self.artifact | {"size_in_bytes": len(self.archive) + 1}),
+             ("digest", self.artifact | {"digest": digest(b"other")}),
+             ("link", self.artifact | {"workflow_run": None}),
+         ):
+             with self.subTest(field=name):
+                 self.write_pins()
+                 self.assert_refused(responses=self.responses(payload_artifact=artifact))
+                 self.assertEqual(self.requests, [bridge._metadata_path(ARTIFACT)])
+ 
++    def test_authenticated_metadata_size_is_the_archive_length_authority(self):
++        # The job-output archive digest binds the by-ID record. Its size is
++        # bounded and must match the downloaded body; the body itself never
++        # supplies the accepted length.
++        metadata = self.artifact | {"size_in_bytes": len(self.archive) + 1}
++        self.assert_refused(responses=self.responses(payload_artifact=metadata))
++        self.assertEqual(self.requests, [
++            bridge._metadata_path(ARTIFACT),
++            bridge._metadata_path(RECEIPT_ARTIFACT),
++            bridge._zip_path(ARTIFACT),
++        ])
++
++        for size in (0, True, "1", bridge.MAX_PAYLOAD_BYTES + 1):
++            with self.subTest(size=size):
++                metadata = self.artifact | {"size_in_bytes": size}
++                self.assert_refused(responses=self.responses(payload_artifact=metadata))
++                self.assertEqual(self.requests, [bridge._metadata_path(ARTIFACT)])
++
+     def test_payload_metadata_must_link_the_exact_client_run_repository_branch_and_controller(self):
+         for name, change in (
+             ("run", {"id": fixture.RUN + 1}),
+             ("repository", {"repository_id": payload.REPOSITORY_ID + 1}),
+             ("head repository", {"head_repository_id": payload.REPOSITORY_ID + 1}),
+             ("branch", {"head_branch": "feature"}),
+             ("controller", {"head_sha": fixture.SOURCE}),
+         ):
+             with self.subTest(link=name):
+                 self.write_pins()
+@@ -342,21 +414,21 @@ class TransportMetadataRefusalTests(GitHubPayloadTests):
+ 
+     def test_receipt_artifact_must_not_be_the_payload_artifact(self):
+         environment = self.environment(
+             INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID=str(ARTIFACT),
+         )
+         self.assert_refused(environment=environment)
+         self.assertEqual(self.requests, [])
+ 
+ 
+ class TransportByteRefusalTests(GitHubPayloadTests):
+-    def test_payload_zip_must_match_the_pinned_size_and_digest(self):
++    def test_payload_zip_must_match_the_metadata_size_and_pinned_digest(self):
+         self.write_pins()
+         broken = bytearray(self.archive)
+         broken[-1] ^= 1
+         for name, body in (
+             ("size", self.archive + b"x"),
+             ("digest", bytes(broken)),
+         ):
+             with self.subTest(field=name):
+                 self.assert_refused(responses=self.responses(payload_zip=body))
+                 self.assertEqual(self.requests, [
+@@ -489,22 +561,24 @@ class TransportInputRefusalTests(GitHubPayloadTests):
+     def test_pins_file_must_be_private_bounded_and_exactly_shaped(self):
+         document = self.pins_document()
+         cases = (
+             ("extra", document | {"extra": True}),
+             ("missing", {key: value for key, value in document.items()
+                          if key != "engine_revision"}),
+             ("artifact", document | {"artifact_id": 0}),
+             ("attempt", document | {"run_attempt": 2}),
+             ("attempt type", document | {"run_attempt": True}),
+             ("engine", document | {"engine_revision": "2" * 40}),
+-            ("archive bytes", document | {
+-                "archive_bytes": bridge.MAX_PAYLOAD_BYTES + 1,
++            ("archive length", document | {"archive_bytes": len(self.archive)}),
++            ("inventory length", document | {"inventory_bytes": 0}),
++            ("inventory length bound", document | {
++                "inventory_bytes": payload.MAX_INVENTORY_BYTES + 1,
+             }),
+             ("binary count", document | {"binaries": document["binaries"][:1]}),
+             ("binary name", document | {"binaries": [
+                 document["binaries"][0] | {"name": "other"},
+                 document["binaries"][1],
+             ]}),
+             ("binary digest", document | {"binaries": [
+                 document["binaries"][0] | {"sha256": "sha256:0"},
+                 document["binaries"][1],
+             ]}),
+@@ -570,21 +644,22 @@ class TransportRouteTests(GitHubPayloadTests):
+             (f"repos/{payload.REPOSITORY}/actions/jobs/1/logs", bridge.MAX_METADATA_BYTES),
+             ("repos/intgral-ai/intcad-platform/actions/artifacts/1",
+              bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/0", bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/01", bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/-1", bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/1\n", bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/1?per_page=10", bridge.MAX_METADATA_BYTES),
+             (PREFIX + "artifacts/1/zip/extra", bridge.MAX_PAYLOAD_BYTES),
+             (PREFIX + "artifacts/1", bridge.MAX_METADATA_BYTES - 1),
+-            (PREFIX + "artifacts/1/zip", 65536),
++            (PREFIX + "artifacts/1/zip", 0),
++            (PREFIX + "artifacts/1/zip", bridge.MAX_PAYLOAD_BYTES + 1),
+             (PREFIX + "artifacts/1", bridge.MAX_PAYLOAD_BYTES),
+         )
+         with patch.object(bridge.subprocess, "Popen") as spawn:
+             for path, limit in invalid:
+                 with self.subTest(path=path, limit=limit), self.assertRaisesRegex(
+                     RuntimeError, r"^" + re.escape(bridge._FAILURE) + r"$",
+                 ):
+                     reader.fetch(path, limit)
+             with self.assertRaises(RuntimeError):
+                 reader.download(PREFIX + "artifacts/1", bridge.MAX_PAYLOAD_BYTES,
+@@ -597,20 +672,151 @@ class TransportRouteTests(GitHubPayloadTests):
+                 with self.subTest(gh_path=gh_path), self.assertRaises(RuntimeError):
+                     bridge.make_reader(gh_path=gh_path, token=TOKEN)
+             for token in ("", "bad\nvalue", None):
+                 with self.subTest(token=token), self.assertRaises(RuntimeError):
+                     bridge.make_reader(gh_path=self.cli, token=token)
+             reader = bridge.make_reader(gh_path=self.cli, token=TOKEN)
+             self.assertNotIn(TOKEN, repr(reader))
+             spawn.assert_not_called()
+ 
+ 
++class PayloadPreparationTests(fixture.PayloadFixture):
++    """The release-only job builds pins from admitted job outputs only."""
++
++    def setUp(self):
++        super().setUp()
++        directory = tempfile.TemporaryDirectory()
++        self.addCleanup(directory.cleanup)
++        self.root = Path(directory.name)
++        self.runner_temp = self.root / "runner"
++        self.runner_temp.mkdir()
++        self.output = self.root / "output"
++        self.environment = {
++            "RELEASE_APPROVED": "true",
++            "RELEASE_BINDING_SHA256": "sha256:" + "a" * 64,
++            "RELEASE_QUALIFICATION_SHA256": "sha256:" + "e" * 64,
++            "RELEASE_ENGINE_REVISION": payload.ENGINE_REVISION,
++            "RELEASE_SOURCE_REVISION": fixture.SOURCE,
++            "RELEASE_SOURCE_TREE": fixture.TREE,
++            "RELEASE_LOCK_SHA256": digest(fixture.LOCK),
++            "RELEASE_RUN_ID": str(fixture.RUN),
++            "RELEASE_RUN_ATTEMPT": "1",
++            "RELEASE_WORKFLOW_SHA": fixture.CONTROL,
++            "BUILD_ARTIFACT_ID": str(ARTIFACT),
++            "BUILD_RECEIPT_ARTIFACT_ID": str(RECEIPT_ARTIFACT),
++            "BUILD_ARCHIVE_SHA256": digest(self.archive),
++            "BUILD_RUN_ID": str(fixture.RUN),
++            "BUILD_RUN_ATTEMPT": "1",
++            "BUILD_WORKFLOW_SHA": fixture.CONTROL,
++            "BUILD_SOURCE_REVISION": fixture.SOURCE,
++            "BUILD_SOURCE_TREE": fixture.TREE,
++            "BUILD_LOCK_SHA256": digest(fixture.LOCK),
++            "BUILD_ENGINE_REVISION": payload.ENGINE_REVISION,
++            "BUILD_INVENTORY_SHA256": digest(self.inventory_raw),
++            "BUILD_INVENTORY_BYTES": str(len(self.inventory_raw)),
++            "BUILD_INTCAD_SHA256": digest(fixture.BINARIES["intcad"]),
++            "BUILD_INTCAD_BYTES": str(len(fixture.BINARIES["intcad"])),
++            "BUILD_INTCAD_CLI_SHA256": digest(fixture.BINARIES["intcad-cli"]),
++            "BUILD_INTCAD_CLI_BYTES": str(len(fixture.BINARIES["intcad-cli"])),
++            "GITHUB_RUN_ID": str(fixture.RUN),
++            "GITHUB_RUN_ATTEMPT": "1",
++            "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
++            "GITHUB_REPOSITORY": payload.REPOSITORY,
++            "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
++            "RUNNER_TEMP": str(self.runner_temp),
++            "GITHUB_OUTPUT": str(self.output),
++        }
++
++    def prepare(self, **changes):
++        environment = self.environment | changes
++        return bridge.prepare_from_environment(environment)
++
++    def test_prepare_reads_the_process_environment_when_no_mapping_is_given(self):
++        with patch.dict(os.environ, self.environment, clear=True):
++            pins, receipt = bridge.prepare_from_environment()
++        self.assertTrue(pins.is_file())
++        self.assertTrue(receipt.is_file())
++
++    def test_prepare_writes_only_admitted_pins_and_callers_provenance(self):
++        pins_path, receipt_path = self.prepare()
++        self.assertEqual(pins_path.parent, self.runner_temp / "intcad-linux-build-payload")
++        self.assertEqual(receipt_path.parent, pins_path.parent)
++        pins = json.loads(pins_path.read_bytes())
++        self.assertEqual(pins, {
++            "artifact_id": ARTIFACT,
++            "run_id": fixture.RUN,
++            "run_attempt": 1,
++            "workflow_sha": fixture.CONTROL,
++            "engine_revision": payload.ENGINE_REVISION,
++            "source_revision": fixture.SOURCE,
++            "source_tree": fixture.TREE,
++            "lock_sha256": digest(fixture.LOCK),
++            "archive_sha256": digest(self.archive),
++            "inventory_sha256": digest(self.inventory_raw),
++            "inventory_bytes": len(self.inventory_raw),
++            "binaries": [
++                {"name": "intcad", "sha256": digest(fixture.BINARIES["intcad"]),
++                 "bytes": len(fixture.BINARIES["intcad"])},
++                {"name": "intcad-cli", "sha256": digest(fixture.BINARIES["intcad-cli"]),
++                 "bytes": len(fixture.BINARIES["intcad-cli"])},
++            ],
++        })
++        self.assertNotIn("archive_bytes", pins)
++        receipt = json.loads(receipt_path.read_bytes())
++        self.assertEqual(receipt, {
++            "schemaVersion": 1, "kind": payload.PRODUCER_KIND,
++            "repositoryId": payload.REPOSITORY_ID,
++            "runId": fixture.RUN, "runAttempt": 1,
++            "workflowSha": fixture.CONTROL, "artifactId": ARTIFACT,
++            "archiveSha256": digest(self.archive),
++        })
++        self.assertEqual(stat.S_IMODE(pins_path.stat().st_mode), 0o600)
++        self.assertEqual(stat.S_IMODE(pins_path.parent.stat().st_mode), 0o700)
++        self.assertEqual(self.output.read_text().splitlines(), [
++            f"pins={pins_path}",
++            f"receipt={receipt_path}",
++        ])
++
++    def test_prepare_refuses_missing_or_cross_attempt_job_outputs(self):
++        for name in sorted(self.environment):
++            with self.subTest(missing=name), tempfile.TemporaryDirectory() as temporary:
++                environment = self.environment | {"RUNNER_TEMP": temporary,
++                                                  "GITHUB_OUTPUT": str(Path(temporary) / "output")}
++                environment.pop(name)
++                with self.assertRaises(RuntimeError):
++                    bridge.prepare_from_environment(environment)
++
++        for name, value in (
++            ("RELEASE_APPROVED", "false"),
++            ("RELEASE_RUN_ATTEMPT", "2"),
++            ("BUILD_RUN_ATTEMPT", "2"),
++            ("BUILD_RUN_ID", str(fixture.RUN + 1)),
++            ("RELEASE_RUN_ID", str(fixture.RUN + 1)),
++            ("BUILD_SOURCE_REVISION", "1" * 40),
++            ("RELEASE_SOURCE_TREE", "1" * 40),
++            ("RELEASE_LOCK_SHA256", digest(b"other")),
++            ("BUILD_ENGINE_REVISION", "1" * 40),
++            ("RELEASE_WORKFLOW_SHA", "1" * 40),
++            ("BUILD_RECEIPT_ARTIFACT_ID", str(ARTIFACT)),
++            ("BUILD_INVENTORY_BYTES", "0"),
++            ("BUILD_INTCAD_BYTES", "0"),
++            ("BUILD_ARCHIVE_SHA256", "sha256:0"),
++        ):
++            with self.subTest(field=name), tempfile.TemporaryDirectory() as temporary:
++                environment = self.environment | {"RUNNER_TEMP": temporary,
++                                                  "GITHUB_OUTPUT": str(Path(temporary) / "output")}
++                environment[name] = value
++                with self.assertRaises(RuntimeError):
++                    bridge.prepare_from_environment(environment)
++                self.assertFalse((Path(temporary) / "intcad-linux-build-payload").exists())
++
++
+ class TransportFailureTests(GitHubPayloadTests):
+     def test_failure_has_no_partial_output_and_never_prints_child_bytes_or_token(self):
+         self.install_program(
+             "import os, sys\n"
+             "token = os.environ['GH_TOKEN'].encode()\n"
+             "sys.stdout.buffer.write(token + b'partial')\n"
+             "sys.stderr.buffer.write(token)\n"
+             "raise SystemExit(4)\n"
+         )
+         status, stdout, stderr, spawn = self.run_main()
+diff --git a/.github/release-drafts/test_release_admission_qualification.py b/.github/release-drafts/test_release_admission_qualification.py
+index 181f99f..921a9ed 100644
+--- a/.github/release-drafts/test_release_admission_qualification.py
++++ b/.github/release-drafts/test_release_admission_qualification.py
+@@ -381,16 +381,22 @@ class ReleaseAdmissionTests(unittest.TestCase):
+             approved, repository_id=1472230509, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+         )
+         raw = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()
+         record = admission.admission_record(
+             approved, binding, raw, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+         )
+         self.assertEqual(record["kind"], "intcad-client-release-admission")
+         self.assertEqual(binding["qualificationSha256"], record["qualificationSha256"])
+         self.assertEqual(record["qualificationSha256"], RECORD)
+         self.assertEqual(record["bindingSha256"], admission.digest(raw))
++        self.assertEqual(record["source"], {
++            "ref": CLIENT_REF, "revision": SOURCE, "tree": CLIENT_TREE,
++            "lockSha256": CLIENT_LOCK,
++        })
++        self.assertEqual(record["engineRevision"], SOURCE)
++        self.assertEqual(record["workflowSha"], "a" * 40)
+         self.assertEqual(record["platform"]["artifactId"], 58)
+         self.assertNotIn("log", json.dumps(record).lower())
+ 
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/release-drafts/test_release_candidate_qualification.py b/.github/release-drafts/test_release_candidate_qualification.py
+index ab70f4b..78f3f4c 100644
+--- a/.github/release-drafts/test_release_candidate_qualification.py
++++ b/.github/release-drafts/test_release_candidate_qualification.py
+@@ -239,21 +239,22 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
+                       "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'", job)
+         for guard in ("github.repository_id == '1472230509'", "github.ref == 'refs/heads/main'",
+                       "github.ref_protected", "github.actor_id == '61653609'",
+                       "github.run_attempt == '1'"):
+             with self.subTest(guard=guard):
+                 self.assertIn(guard, job)
+         self.assertNotIn("workflows/*", job)
+         self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", job)
+         self.assertIn("permissions:\n      contents: read\n", job)
+         self.assertIn("PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}", job)
+-        for output in ("binding_sha256", "qualification_sha256", "engine_revision"):
++        for output in ("binding_sha256", "qualification_sha256", "engine_revision",
++                       "source_revision", "source_tree", "lock_sha256", "workflow_sha"):
+             with self.subTest(output=output):
+                 self.assertIn(f"{output}: ${{{{ steps.admission.outputs.{output} }}}}", job)
+         self.assertIn("release_admission.py", job)
+         self.assertIn("platform_eligibility_approvals.json", job)
+         self.assertIn("path: candidate\n", job)
+         self.assertIn("persist-credentials: false", job)
+         self.assertNotIn("id-token", job)
+         self.assertEqual(job.count("secrets."), 1)
+         self.assertIsNone(re.search(
+             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+diff --git a/.github/scripts/desktop_build_run.py b/.github/scripts/desktop_build_run.py
+index 4adef33..220e7d1 100644
+--- a/.github/scripts/desktop_build_run.py
++++ b/.github/scripts/desktop_build_run.py
+@@ -324,20 +324,84 @@ def build_inventory(*, run, runner, toolchain, native_dependencies, qualificatio
+                       "tree": policy.SOURCE_TREE, "lock_sha256": policy.LOCK_SHA256},
+         "qualification": qualification,
+         "build": {"runner": runner, "toolchain": toolchain, "apt_packages": native_dependencies,
+                   "profile": "release", "features": "default", "engine_source": engine,
+                   "cargo_metadata_sha256": metadata_hash},
+         "binaries": binaries, "tests": tests,
+         "artifact": {"name": policy.ARTIFACT_NAME, "members": list(policy.MEMBERS)},
+     }
+ 
+ 
++def staged_measurements(out):
++    """Measure the exact staged evidence before any upload step consumes it.
++
++    The returned values are job outputs, not a caller-provided pin or a
++    re-reading of the later ZIP. They let the release-only verifier bind the
++    downloaded inventory and both binaries to what this trusted controller
++    actually staged.
++    """
++    policy.require_artifact(out)
++    inventory_raw = (out / "inventory.json").read_bytes()
++    try:
++        inventory = json.loads(inventory_raw)
++    except (UnicodeDecodeError, ValueError, RecursionError) as error:
++        raise policy.PolicyError("invalid staged inventory") from error
++    candidate, run, build = (
++        inventory.get("candidate"), inventory.get("run"), inventory.get("build"),
++    )
++    policy.require(type(candidate) is dict and type(run) is dict and type(build) is dict,
++                   "invalid staged inventory")
++    policy.require(build.get("engine_source") == policy.ENGINE_SOURCE,
++                   "invalid staged Engine source")
++    sha40 = re.compile(r"[0-9a-f]{40}")
++    sha256 = re.compile(r"[0-9a-f]{64}")
++    policy.require(
++        all(type(value) is str and sha40.fullmatch(value) is not None for value in (
++            candidate.get("commit"), candidate.get("tree"), run.get("workflow_sha"),
++        ))
++        and type(candidate.get("lock_sha256")) is str
++        and sha256.fullmatch(candidate["lock_sha256"]) is not None,
++        "invalid staged inventory facts",
++    )
++    measurements = {
++        "inventory_sha256": "sha256:" + hashlib.sha256(inventory_raw).hexdigest(),
++        "inventory_bytes": len(inventory_raw),
++        "source_revision": candidate["commit"],
++        "source_tree": candidate["tree"],
++        "lock_sha256": "sha256:" + candidate["lock_sha256"],
++        "engine_revision": policy.ENGINE_REV,
++        "run_id": run.get("run_id"),
++        "run_attempt": run.get("run_attempt"),
++        "workflow_sha": run["workflow_sha"],
++    }
++    policy.require(
++        type(measurements["run_id"]) is int and measurements["run_id"] > 0
++        and type(measurements["run_attempt"]) is int and measurements["run_attempt"] > 0,
++        "invalid staged inventory facts",
++    )
++    for name in policy.BINARIES:
++        path = out / name
++        info = path.lstat()
++        measurements[name.replace("-", "_") + "_sha256"] = (
++            "sha256:" + policy.sha256(path)
++        )
++        measurements[name.replace("-", "_") + "_bytes"] = info.st_size
++    return {key: str(value) for key, value in measurements.items()}
++
++
++def write_outputs(path, values):
++    with Path(path).open("a", encoding="utf-8") as output:
++        for key, value in values.items():
++            policy.require("\n" not in value and "\r" not in value, "invalid build output")
++            print(f"{key}={value}", file=output)
++
++
+ def main():
+     run = policy.run_facts()
+     candidate = Path(os.environ["GITHUB_WORKSPACE"]) / "candidate"
+     policy.verify_checkout(candidate)
+     runner = runner_facts()
+     private = Path(os.environ["RUNNER_TEMP"]) / "intcad-desktop-control"
+     private.mkdir(mode=0o700)
+     with timed_phase("native-dependencies"):
+         native_dependencies = install_native_dependencies(private)
+     out = private.parent / "intcad-desktop-evidence"
+@@ -356,14 +420,17 @@ def main():
+     with timed_phase("platform-verification"):
+         qualification = verify_platform(candidate / "desktop", env)
+     build_result = build_and_test(sandbox, candidate, toolchain_dir, scratch, out)
+     policy.verify_checkout(candidate)
+     inventory = build_inventory(run=run, runner=runner, toolchain=toolchain, native_dependencies=native_dependencies,
+                                 qualification=qualification, build_result=build_result)
+     with (out / "inventory.json").open("x", encoding="utf-8") as file:
+         json.dump(inventory, file, indent=2, sort_keys=True)
+         file.write("\n")
+     policy.require_artifact(out)
++    # Emit the exact staged facts before the evidence upload step runs. The
++    # release-only verifier uses these as independent pins, not the later ZIP.
++    write_outputs(os.environ["GITHUB_OUTPUT"], staged_measurements(out))
+ 
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index c96be64..9fff883 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -69,56 +69,85 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         for name in ("Build and verify the exact staged Desktop and CLI",
+                      "Compile, link, and smoke both native release binaries"):
+             with self.subTest(step=name):
+                 step = text.split(name, 1)[1].split("- name:", 1)[0]
+                 self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", step)
+ 
+     def test_three_siblings_follow_the_one_protected_admission(self):
+         top, jobs = WORKFLOW.read_text().split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+-        self.assertEqual(set(lanes), {"admit", "release_admission", "build", "windows", "macos"})
++        self.assertEqual(set(lanes), {
++            "admit", "release_admission", "build", "linux_build_payload", "windows", "macos",
++        })
+         self.assertIn("int1501-protected-desktop-build", top)
+         self.assertIn("cancel-in-progress: false", top)
+         self.assertIn(
+             "on:\n"
+             "  workflow_dispatch:\n"
+             "  workflow_call:\n"
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n"
+             "    outputs:\n",
+             top,
+         )
+         self.assertIn("contents: read", top)
+         for guard in ("github.event_name == 'workflow_call'",
+                       "github.repository_id == '1472230509'", "github.ref_protected",
+                       "github.actor_id == '61653609'", "github.run_attempt == '1'"):
+             self.assertIn(guard, lanes["admit"])
+         self.assertIn("github.event_name == 'workflow_call'", top)
+         self.assertEqual(jobs.count("scripts/desktop_build_policy.py"), 1)
+-        self.assertEqual(jobs.count("GH_TOKEN:"), 1)
++        self.assertEqual(jobs.count("          GH_TOKEN: ${{ github.token }}\n"), 1)
++        self.assertEqual(jobs.count("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}"), 1)
+         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
+         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
+         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
+             with self.subTest(job=job):
+                 self.assertIn("needs: admit\n", lanes[job])
+                 self.assertIn("github.run_attempt == '1'", lanes[job])
+                 self.assertIn(f"runs-on: {runner}", lanes[job])
+                 self.assertNotIn("concurrency:", lanes[job])
+                 self.assertNotIn("release_admission", lanes[job])
+         self.assertIn("needs: admit\n", lanes["release_admission"])
+         self.assertIn("github.workflow_ref == "
+                       "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                       lanes["release_admission"])
+         self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
++        self.assertIn("needs: [build, release_admission]\n", lanes["linux_build_payload"])
++        for token in (
++            "needs.build.result == 'success'",
++            "needs.release_admission.result == 'success'",
++            "needs.release_admission.outputs.approved == 'true'",
++            "needs.build.outputs.run_id == github.run_id",
++            "needs.build.outputs.run_attempt == github.run_attempt",
++            "needs.release_admission.outputs.run_id == github.run_id",
++            "needs.release_admission.outputs.run_attempt == github.run_attempt",
++            "needs.build.outputs.artifact_id != ''",
++            "needs.build.outputs.receipt_artifact_id != ''",
++            "needs.build.outputs.archive_sha256 != ''",
++            "needs.build.outputs.inventory_sha256 != ''",
++            "needs.build.outputs.inventory_bytes != ''",
++            "needs.build.outputs.intcad_sha256 != ''",
++            "needs.build.outputs.intcad_cli_sha256 != ''",
++        ):
++            with self.subTest(gate=token):
++                self.assertIn(token, lanes["linux_build_payload"])
++        for native in ("windows", "macos"):
++            with self.subTest(native=native):
++                self.assertNotIn(f"needs: {native}", lanes["linux_build_payload"])
++        self.assertIn("actions: read", lanes["linux_build_payload"])
++        self.assertIn("contents: read", lanes["linux_build_payload"])
++        self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes["linux_build_payload"])
++        self.assertNotIn("secrets.", lanes["linux_build_payload"])
+ 
+     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
+         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
+         block = top.split("\n  workflow_call:\n", 1)[1]
+         self.assertEqual(
+             block,
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n"
+@@ -206,21 +235,37 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+     def test_jammy_build_publishes_pinned_outputs_without_packaging(self):
+         text = WORKFLOW.read_text()
+         build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
+         header, steps = build.split("    steps:\n", 1)
+         self.assertEqual(
+             header.split("    outputs:\n", 1)[1],
+             "      artifact_id: ${{ steps.evidence.outputs.artifact-id }}\n"
+             "      archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}\n"
+             "      receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}\n"
+             "      run_id: ${{ github.run_id }}\n"
+-            "      run_attempt: ${{ github.run_attempt }}\n",
++            "      run_attempt: ${{ github.run_attempt }}\n"
++            "      workflow_sha: ${{ github.workflow_sha }}\n"
++            "      engine_revision: ${{ steps.build.outputs.engine_revision }}\n"
++            "      source_revision: ${{ steps.build.outputs.source_revision }}\n"
++            "      source_tree: ${{ steps.build.outputs.source_tree }}\n"
++            "      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}\n"
++            "      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}\n"
++            "      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}\n"
++            "      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}\n"
++            "      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}\n"
++            "      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}\n"
++            "      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}\n",
++        )
++        self.assertIn(
++            "      - name: Build and verify the exact staged Desktop and CLI\n"
++            "        id: build\n",
++            steps,
+         )
+         receipt_upload = steps.split("      - name: Upload only the private Jammy upload receipt\n", 1)[1]
+         self.assertTrue(
+             receipt_upload.startswith(
+                 "        id: receipt_upload\n"
+                 "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n"),
+             "receipt upload step must expose its own upload identity",
+         )
+         self.assertEqual(len(re.findall(r"^      - ", steps, flags=re.M)), 6)
+         step_names = re.findall(r"^      - name: (.+)$", steps, flags=re.M)
+@@ -228,20 +273,146 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "Check out the independently pinned candidate commit",
+             "Build and verify the exact staged Desktop and CLI",
+             "Upload only the private build evidence",
+             "Emit the authenticated producer upload receipt",
+             "Upload only the private Jammy upload receipt",
+         ])
+         for forbidden in ("cargo package", "cargo publish", "npm publish", "gh release",
+                           "softprops/action-gh-release"):
+             self.assertNotIn(forbidden, build)
+ 
++    def test_linux_payload_verifier_needs_only_jammy_build_and_release_admission(self):
++        text = WORKFLOW.read_text()
++        _, jobs = text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
++        lanes = dict(zip(parts[1::2], parts[2::2]))
++        verifier = lanes["linux_build_payload"]
++        needs = re.search(r"^    needs: (.+)$", verifier, flags=re.M).group(1)
++        self.assertEqual(needs, "[build, release_admission]")
++        self.assertIn("runs-on: ubuntu-22.04", verifier)
++        for native in ("windows", "macos"):
++            self.assertNotIn(f"needs: {native}", verifier)
++            self.assertNotIn(f"runs-on: {native}", verifier)
++        self.assertIn(
++            "permissions:\n"
++            "      actions: read\n"
++            "      contents: read\n",
++            verifier,
++        )
++        self.assertIn("steps:\n      - *control\n", verifier)
++        self.assertIn("ref: ${{ github.workflow_sha }}", text)
++        self.assertIn("persist-credentials: false", text)
++        self.assertNotIn("path: candidate", verifier)
++        self.assertNotIn("secrets.", verifier)
++        self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", verifier)
++        self.assertNotIn("id-token", verifier)
++        for output, source in (
++            ("verified", "steps.verify.outputs.verified"),
++            ("artifact_id", "steps.verify.outputs.artifact_id"),
++            ("archive_sha256", "steps.verify.outputs.archive_sha256"),
++            ("archive_bytes", "steps.verify.outputs.archive_bytes"),
++            ("inventory_sha256", "steps.verify.outputs.inventory_sha256"),
++            ("inventory_bytes", "steps.verify.outputs.inventory_bytes"),
++            ("intcad_sha256", "steps.verify.outputs.intcad_sha256"),
++            ("intcad_bytes", "steps.verify.outputs.intcad_bytes"),
++            ("intcad_cli_sha256", "steps.verify.outputs.intcad_cli_sha256"),
++            ("intcad_cli_bytes", "steps.verify.outputs.intcad_cli_bytes"),
++            ("engine_revision", "steps.verify.outputs.engine_revision"),
++            ("source_revision", "steps.verify.outputs.source_revision"),
++            ("source_tree", "steps.verify.outputs.source_tree"),
++            ("lock_sha256", "steps.verify.outputs.lock_sha256"),
++            ("run_id", "steps.verify.outputs.run_id"),
++            ("run_attempt", "steps.verify.outputs.run_attempt"),
++            ("binding_sha256", "needs.release_admission.outputs.binding_sha256"),
++            ("qualification_sha256", "needs.release_admission.outputs.qualification_sha256"),
++        ):
++            with self.subTest(output=output):
++                self.assertIn(f"      {output}: ${{{{ {source} }}}}", verifier)
++
++    def test_linux_payload_verifier_uses_upload_ids_and_staged_measurements(self):
++        text = WORKFLOW.read_text()
++        _, jobs = text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
++        lanes = dict(zip(parts[1::2], parts[2::2]))
++        verifier = lanes["linux_build_payload"]
++        for fact in (
++            "artifact_id", "receipt_artifact_id", "archive_sha256",
++            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
++            "intcad_cli_sha256", "intcad_cli_bytes",
++            "source_revision", "source_tree", "lock_sha256",
++            "engine_revision", "workflow_sha", "run_id", "run_attempt",
++        ):
++            with self.subTest(build_fact=fact):
++                self.assertIn(f"needs.build.outputs.{fact}", verifier)
++        for fact in (
++            "approved", "binding_sha256", "qualification_sha256",
++            "engine_revision", "source_revision", "source_tree",
++            "lock_sha256", "workflow_sha", "run_id", "run_attempt",
++        ):
++            with self.subTest(admission_fact=fact):
++                self.assertIn(f"needs.release_admission.outputs.{fact}", verifier)
++        self.assertIn("linux_build_payload_github.py", verifier)
++        self.assertIn("prepare_from_environment", verifier)
++        self.assertIn("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}", verifier)
++        self.assertIn("INTCAD_LINUX_BUILD_FACTS_OUTPUT", verifier)
++        self.assertIn("steps.prepare.outputs.pins", verifier)
++        self.assertIn("steps.prepare.outputs.receipt", verifier)
++
++    def test_registered_linux_payload_path_has_no_native_dependency(self):
++        text = WORKFLOW.read_text()
++        _, jobs = text.split("\njobs:\n", 1)
++        parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
++        lanes = dict(zip(parts[1::2], parts[2::2]))
++
++        def dependencies(job, seen=None):
++            seen = set() if seen is None else seen
++            match = re.search(r"^    needs: (.+)$", lanes[job], flags=re.M)
++            if match is None:
++                return seen
++            value = match.group(1)
++            names = (
++                [item.strip() for item in value[1:-1].split(",")]
++                if value.startswith("[") else [value]
++            )
++            for name in names:
++                if name not in seen:
++                    seen.add(name)
++                    if name in lanes:
++                        dependencies(name, seen)
++            return seen
++
++        for job in ("build", "linux_build_payload"):
++            with self.subTest(job=job):
++                self.assertTrue({"windows", "macos"}.isdisjoint(dependencies(job)))
++        self.assertNotIn("needs: windows", lanes["build"])
++        self.assertNotIn("needs: macos", lanes["build"])
++
++    def test_build_measurements_are_taken_before_the_evidence_upload(self):
++        text = WORKFLOW.read_text()
++        build = text.split("\n  build:\n", 1)[1].split("\n  windows:\n", 1)[0]
++        self.assertLess(
++            build.index("id: build\n"),
++            build.index("Upload only the private build evidence"),
++        )
++        self.assertLess(
++            build.index("Upload only the private build evidence"),
++            build.index("Emit the authenticated producer upload receipt"),
++        )
++        self.assertEqual(build.count("scripts/desktop_build_run.py"), 1)
++        for fact in (
++            "inventory_sha256", "inventory_bytes", "intcad_sha256", "intcad_bytes",
++            "intcad_cli_sha256", "intcad_cli_bytes",
++            "source_revision", "source_tree", "lock_sha256", "engine_revision",
++        ):
++            with self.subTest(fact=fact):
++                self.assertIn(f"      {fact}: ${{{{ steps.build.outputs.{fact} }}}}", build)
++
+ 
+ class DesktopBuildUploadReceiptTest(unittest.TestCase):
+     def run_receipt(self, temporary, **overrides):
+         env = {
+             "RUNNER_TEMP": temporary,
+             "EVIDENCE_ARTIFACT_ID": "3768310747",
+             # upload-artifact@ea165f8d... emits the bare lowercase hex digest.
+             "EVIDENCE_ARTIFACT_DIGEST": "a" * 64,
+             "GITHUB_REPOSITORY_ID": "1472230509",
+             "GITHUB_RUN_ID": "47414539506",
+diff --git a/.github/scripts/test_desktop_build_scratch.py b/.github/scripts/test_desktop_build_scratch.py
+index 742a9d8..c89d08e 100644
+--- a/.github/scripts/test_desktop_build_scratch.py
++++ b/.github/scripts/test_desktop_build_scratch.py
+@@ -1,11 +1,12 @@
+ """Controller lifecycle tests; no product build or provider calls."""
++import hashlib
+ import json
+ import os
+ import shutil
+ import subprocess
+ import tempfile
+ import unittest
+ from pathlib import Path
+ from unittest.mock import patch
+ 
+ import desktop_build_run as build
+@@ -15,21 +16,22 @@ class ScratchLifecycleTests(unittest.TestCase):
+     def setUp(self):
+         temp = tempfile.TemporaryDirectory()
+         self.addCleanup(temp.cleanup)
+         self.root = Path(temp.name)
+         self.addCleanup(self.remove_fixture_scratch)
+         self.scratch = None
+         self.fingerprint = None
+         self.out = self.root / "intcad-desktop-evidence"
+         self.marker = self.root / "controller-file"
+         self.marker.write_text("leave alone")
+-        self.run_facts = {"run_id": 42, "run_attempt": 1}
++        self.output = self.root / "output"
++        self.run_facts = {"run_id": 42, "run_attempt": 1, "workflow_sha": "b" * 40}
+         self.failure = subprocess.CalledProcessError(37, ["test-build"])
+ 
+     def remove_fixture_scratch(self):
+         if self.scratch is not None:
+             shutil.rmtree(self.scratch, ignore_errors=True)
+ 
+     def create_fingerprint(self, scratch):
+         fingerprint = scratch / "target/release/.fingerprint/test-producer"
+         fingerprint.mkdir(parents=True)
+         (fingerprint / "invoked.timestamp").write_text("producer fixture")
+@@ -38,45 +40,66 @@ class ScratchLifecycleTests(unittest.TestCase):
+     def run_controller(self, *, fail=False):
+         def produce(sandbox, candidate, toolchain, scratch, out):
+             self.scratch = scratch
+             self.fingerprint = self.create_fingerprint(scratch)
+             (scratch / "producer-link").symlink_to(self.marker)
+             if fail:
+                 raise self.failure
+             out.mkdir()
+             for name in ("intcad", "intcad-cli"):
+                 (out / name).write_bytes(b"test binary")
+-            return "test-engine", "test-metadata", {}, []
++            return build.policy.ENGINE_SOURCE, "test-metadata", {}, []
+ 
+-        with patch.dict(os.environ, {"GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.root)}), \
++        with patch.dict(os.environ, {
++            "GITHUB_WORKSPACE": str(self.root), "RUNNER_TEMP": str(self.root),
++            "GITHUB_OUTPUT": str(self.output),
++        }), \
+                 patch.object(build.policy, "run_facts", return_value=self.run_facts), \
+                 patch.object(build.policy, "verify_checkout"), \
+                 patch.object(build, "runner_facts", return_value={"environment": "github-hosted"}), \
+                 patch.object(build, "install_native_dependencies", return_value={}), \
+                 patch.object(build, "install_toolchain", return_value=({}, self.root, {})), \
+                 patch.object(build, "verify_platform", return_value={}), \
+                 patch.object(build, "build_and_test", side_effect=produce):
+             build.main()
+ 
+     def assert_scratch_untouched(self):
+         self.assertEqual(self.scratch.parent, Path("/tmp"))
+         self.assertTrue(self.scratch.is_dir(), "scratch must remain for hosted VM teardown")
+         self.assertEqual(self.scratch.stat().st_mode & 0o777, 0o711)
+         self.assertEqual((self.fingerprint / "invoked.timestamp").read_text(), "producer fixture")
+         self.assertTrue((self.scratch / "producer-link").is_symlink())
+         self.assertEqual(self.marker.read_text(), "leave alone")
+ 
+     def test_success_leaves_cross_uid_scratch_for_vm_and_writes_inventory(self):
+         self.run_controller()
+-        inventory = json.loads((self.out / "inventory.json").read_bytes())
++        inventory_raw = (self.out / "inventory.json").read_bytes()
++        inventory = json.loads(inventory_raw)
+         self.assertEqual(inventory["run"], self.run_facts)
+         self.assertEqual({p.name for p in self.out.iterdir()}, {"intcad", "intcad-cli", "inventory.json"})
++        self.assertEqual(dict(
++            line.split("=", 1) for line in self.output.read_text().splitlines()
++        ), {
++            "inventory_sha256": "sha256:" + hashlib.sha256(inventory_raw).hexdigest(),
++            "inventory_bytes": str(len(inventory_raw)),
++            "intcad_sha256": "sha256:" + hashlib.sha256(b"test binary").hexdigest(),
++            "intcad_bytes": "11",
++            "intcad_cli_sha256": "sha256:" + hashlib.sha256(b"test binary").hexdigest(),
++            "intcad_cli_bytes": "11",
++            "source_revision": build.policy.SOURCE_COMMIT,
++            "source_tree": build.policy.SOURCE_TREE,
++            "lock_sha256": "sha256:" + build.policy.LOCK_SHA256,
++            "engine_revision": build.policy.ENGINE_REV,
++            "run_id": "42",
++            "run_attempt": "1",
++            "workflow_sha": "b" * 40,
++        })
+         self.assert_scratch_untouched()
+ 
+     def test_failure_leaves_scratch_and_propagates_the_original_build_error(self):
+         with self.assertRaises(subprocess.CalledProcessError) as caught:
+             self.run_controller(fail=True)
+         self.assertIs(caught.exception, self.failure)
+         self.assertFalse(self.out.exists())
+         self.assert_scratch_untouched()
+ 
+ 
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index b10048d..9e6dcda 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -88,20 +88,24 @@ jobs:
+     timeout-minutes: 10
+     permissions:
+       contents: read
+     # Intra-workflow outputs only. They are not exported through
+     # on.workflow_call.outputs; a same-run consumer uses needs.release_admission.
+     outputs:
+       approved: ${{ steps.admission.outputs.approved }}
+       binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
+       qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
+       engine_revision: ${{ steps.admission.outputs.engine_revision }}
++      source_revision: ${{ steps.admission.outputs.source_revision }}
++      source_tree: ${{ steps.admission.outputs.source_tree }}
++      lock_sha256: ${{ steps.admission.outputs.lock_sha256 }}
++      workflow_sha: ${{ steps.admission.outputs.workflow_sha }}
+       run_id: ${{ steps.admission.outputs.run_id }}
+       run_attempt: ${{ steps.admission.outputs.run_attempt }}
+     steps:
+       - *control
+       - name: Check out the admitted candidate commit
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+@@ -136,30 +140,42 @@ jobs:
+     runs-on: ubuntu-22.04
+     timeout-minutes: 90
+     # Pin the successful upload identities for a same-run downstream consumer.
+     # A failed upload step fails this job, so an empty pin is never consumed.
+     outputs:
+       artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+       archive_sha256: ${{ format('sha256:{0}', steps.evidence.outputs.artifact-digest) }}
+       receipt_artifact_id: ${{ steps.receipt_upload.outputs.artifact-id }}
+       run_id: ${{ github.run_id }}
+       run_attempt: ${{ github.run_attempt }}
++      workflow_sha: ${{ github.workflow_sha }}
++      engine_revision: ${{ steps.build.outputs.engine_revision }}
++      source_revision: ${{ steps.build.outputs.source_revision }}
++      source_tree: ${{ steps.build.outputs.source_tree }}
++      lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
++      inventory_sha256: ${{ steps.build.outputs.inventory_sha256 }}
++      inventory_bytes: ${{ steps.build.outputs.inventory_bytes }}
++      intcad_sha256: ${{ steps.build.outputs.intcad_sha256 }}
++      intcad_bytes: ${{ steps.build.outputs.intcad_bytes }}
++      intcad_cli_sha256: ${{ steps.build.outputs.intcad_cli_sha256 }}
++      intcad_cli_bytes: ${{ steps.build.outputs.intcad_cli_bytes }}
+     steps:
+       - *control
+       - name: Check out the independently pinned candidate commit
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           ref: ${{ needs.admit.outputs.source_commit }}
+           path: candidate
+           persist-credentials: false
+ 
+       - name: Build and verify the exact staged Desktop and CLI
++        id: build
+         env:
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: python3 -B control/.github/scripts/desktop_build_run.py
+ 
+       - name: Upload only the private build evidence
+         id: evidence
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64
+           path: |
+@@ -289,10 +305,113 @@ jobs:
+     runs-on: macos-15
+     timeout-minutes: 90
+     env:
+       INTCAD_NATIVE_LABEL: macos-15
+       INTCAD_NATIVE_PYTHON: python3
+     steps:
+       - *control
+       - *native-source
+       - *native-build
+       - *native-receipt
++
++  linux_build_payload:
++    name: Verify the one Linux build payload
++    # The Linux path waits only for the one Jammy producer and the protected
++    # release admission. Windows and macOS are independent siblings; this job
++    # is the readiness edge that lets verified Linux facts reach format stages
++    # without waiting for either native job or for a reusable workflow result.
++    needs: [build, release_admission]
++    if: >-
++      github.run_attempt == '1' &&
++      needs.build.result == 'success' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.build.outputs.run_id == github.run_id &&
++      needs.build.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.build.outputs.artifact_id != '' &&
++      needs.build.outputs.receipt_artifact_id != '' &&
++      needs.build.outputs.archive_sha256 != '' &&
++      needs.build.outputs.inventory_sha256 != '' &&
++      needs.build.outputs.inventory_bytes != '' &&
++      needs.build.outputs.intcad_sha256 != '' &&
++      needs.build.outputs.intcad_cli_sha256 != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 25
++    # Fixed by-ID artifact reads only. The token is the workflow token and is
++    # passed only to the trusted verifier's child process.
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      verified: ${{ steps.verify.outputs.verified }}
++      artifact_id: ${{ steps.verify.outputs.artifact_id }}
++      archive_sha256: ${{ steps.verify.outputs.archive_sha256 }}
++      archive_bytes: ${{ steps.verify.outputs.archive_bytes }}
++      inventory_sha256: ${{ steps.verify.outputs.inventory_sha256 }}
++      inventory_bytes: ${{ steps.verify.outputs.inventory_bytes }}
++      intcad_sha256: ${{ steps.verify.outputs.intcad_sha256 }}
++      intcad_bytes: ${{ steps.verify.outputs.intcad_bytes }}
++      intcad_cli_sha256: ${{ steps.verify.outputs.intcad_cli_sha256 }}
++      intcad_cli_bytes: ${{ steps.verify.outputs.intcad_cli_bytes }}
++      engine_revision: ${{ steps.verify.outputs.engine_revision }}
++      source_revision: ${{ steps.verify.outputs.source_revision }}
++      source_tree: ${{ steps.verify.outputs.source_tree }}
++      lock_sha256: ${{ steps.verify.outputs.lock_sha256 }}
++      run_id: ${{ steps.verify.outputs.run_id }}
++      run_attempt: ${{ steps.verify.outputs.run_attempt }}
++      binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      qualification_sha256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++    steps:
++      - *control
++      # Release identity comes from the protected admission; inventory and
++      # binary pins come from the trusted controller's staged output measured
++      # before upload. No pin is read from the downloaded ZIP.
++      - name: Prepare the fixed payload pins from admitted facts
++        id: prepare
++        env:
++          RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
++          RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++          RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++          RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
++          RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++          RELEASE_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++          RELEASE_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++          RELEASE_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++          RELEASE_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++          RELEASE_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++          BUILD_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
++          BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
++          BUILD_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
++          BUILD_RUN_ID: ${{ needs.build.outputs.run_id }}
++          BUILD_RUN_ATTEMPT: ${{ needs.build.outputs.run_attempt }}
++          BUILD_WORKFLOW_SHA: ${{ needs.build.outputs.workflow_sha }}
++          BUILD_SOURCE_REVISION: ${{ needs.build.outputs.source_revision }}
++          BUILD_SOURCE_TREE: ${{ needs.build.outputs.source_tree }}
++          BUILD_LOCK_SHA256: ${{ needs.build.outputs.lock_sha256 }}
++          BUILD_ENGINE_REVISION: ${{ needs.build.outputs.engine_revision }}
++          BUILD_INVENTORY_SHA256: ${{ needs.build.outputs.inventory_sha256 }}
++          BUILD_INVENTORY_BYTES: ${{ needs.build.outputs.inventory_bytes }}
++          BUILD_INTCAD_SHA256: ${{ needs.build.outputs.intcad_sha256 }}
++          BUILD_INTCAD_BYTES: ${{ needs.build.outputs.intcad_bytes }}
++          BUILD_INTCAD_CLI_SHA256: ${{ needs.build.outputs.intcad_cli_sha256 }}
++          BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
++        run: >-
++          python3 -B -c "import sys; sys.path.insert(0, 'control/.github/release-drafts'); import linux_build_payload_github as m; m.prepare_from_environment()"
++
++      - name: Verify the one Linux build payload by ID
++        id: verify
++        env:
++          INTCAD_LINUX_BUILD_PINS: ${{ steps.prepare.outputs.pins }}
++          INTCAD_LINUX_BUILD_PRODUCER_RECEIPT: ${{ steps.prepare.outputs.receipt }}
++          INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
++          INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
++        run: |
++          gh_path="$(command -v gh)"
++          case "$gh_path" in
++            /*) ;;
++            *) echo "GitHub CLI is not an absolute executable" >&2; exit 1 ;;
++          esac
++          INTCAD_LINUX_BUILD_GH_PATH="$gh_path" \
++          INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
++          python3 -B control/.github/release-drafts/linux_build_payload_github.py

@@ -1,0 +1,279 @@
+bb91f47 ci: reserve tar verification claims for upload readback
+ .github/release-drafts/linux_tarball_workflow.py   |  6 ++
+ .../release-drafts/test_linux_tarball_workflow.py  | 89 ++++++++++++++++++++--
+ .github/workflows/desktop-build.yml                |  4 +-
+ 3 files changed, 89 insertions(+), 10 deletions(-)
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index 9e919fe..75d8237 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -119,20 +119,22 @@ ADMISSION_FIELDS = {
+     "workflowSha", "bindingSha256", "qualificationSha256", "engineRevision",
+     "source", "platform",
+ }
+ ADMISSION_SOURCE_FIELDS = {"ref", "revision", "tree", "lockSha256"}
+ ADMISSION_PLATFORM_FIELDS = {
+     "workflowId", "runId", "gateJobId", "artifactId", "archiveSha256",
+ }
+ 
+ REFUSED = "Linux tarball staging refused."
+ POLICY_HELD = "Linux tarball policy is disabled."
++ACQUIRED = "PASS: exact approved inputs acquired and measured privately; no tar produced."
++STAGED = "PASS: private tarball produced and local readback complete; no upload verification."
+ PUBLISHED = "PASS: uploaded tar bytes, handoff and binding were read back; no release authorization."
+ 
+ 
+ class Held(RuntimeError):
+     """No usable owner authorization exists for this release binding."""
+ 
+ 
+ class Refused(RuntimeError):
+     """The admitted inputs do not satisfy the private tarball contract."""
+ 
+@@ -1210,17 +1212,21 @@ def main(argv=None):
+     except Refused as error:
+         print(f"Linux tarball staging refused: {error}", file=sys.stderr)
+         return 1
+     except Exception:
+         print(REFUSED, file=sys.stderr)
+         return 1
+     if arguments.mode == "policy":
+         print("PASS: default-closed tarball policy read; no artifact or secret access.")
+     elif arguments.mode == "authorize":
+         print("PASS: owner runtime pin selected; no artifact or token access.")
++    elif arguments.mode == "acquire":
++        print(ACQUIRED)
++    elif arguments.mode == "stage":
++        print(STAGED)
+     else:
+         print(PUBLISHED)
+     return 0
+ 
+ 
+ if __name__ == "__main__":
+     raise SystemExit(main())
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 11ba7d1..965f07e 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -1,18 +1,19 @@
+ """Offline contract for the registered, default-closed Linux tarball consumer.
+ 
+ The fixtures are synthetic bytes in private temporary directories. No test
+ opens a network connection, reads a real credential, uploads a package, creates
+ a GitHub environment, or authorizes a release.
+ """
+ 
+ from copy import deepcopy
++from contextlib import redirect_stderr, redirect_stdout
+ import hashlib
+ import io
+ import json
+ import os
+ from pathlib import Path
+ import re
+ import subprocess
+ import sys
+ import tarfile
+ import tempfile
+@@ -438,20 +439,28 @@ class ConsumerFixture(unittest.TestCase):
+         with patch.dict(os.environ, environment, clear=True):
+             status = consumer.main(["stage"])
+         values = {}
+         output = Path(environment["INTCAD_LINUX_TAR_OUTPUT"])
+         if output.exists():
+             for line in output.read_text(encoding="utf-8").splitlines():
+                 key, _, value = line.partition("=")
+                 values[key] = value
+         return status, values
+ 
++    def install_upload(self, record, archive, *, route_id=UPLOAD_ARTIFACT):
++        extra = {
++            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}": encode(record),
++            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}/zip": archive,
++        }
++        self.install_reader(extra=extra)
++        self.artifacts[route_id] = record
++
+     def make_upload(self, stage_values, **changes):
+         tar = Path(stage_values["tarball"]).read_bytes()
+         handoff = Path(stage_values["handoff"]).read_bytes()
+         archive = zip_bytes({
+             stage_values["tarball_name"]: tar,
+             "tar-handoff.json": handoff,
+         })
+         record = self.record(
+             UPLOAD_ARTIFACT, consumer.TARBALL_ARTIFACT_NAME, archive,
+             run_id=RUN_ID, head_sha=WORKFLOW_SHA,
+@@ -830,28 +839,20 @@ class StageAcceptanceTests(ConsumerFixture):
+ class ReadbackTests(ConsumerFixture):
+     def fake_stage(self):
+         calls = []
+         producer_impl = StageAcceptanceTests.fake_producer(self, calls)
+         environment, acquisition = self.successful_acquisition()
+         with patch.object(producer, "produce_from_verified_payload", side_effect=producer_impl):
+             status, values = self.stage(self.stage_environment(acquisition))
+         self.assertEqual(status, 0)
+         return values
+ 
+-    def install_upload(self, record, archive, *, route_id=UPLOAD_ARTIFACT):
+-        extra = {
+-            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}": encode(record),
+-            f"repos/{payload.REPOSITORY}/actions/artifacts/{route_id}/zip": archive,
+-        }
+-        self.install_reader(extra=extra)
+-        self.artifacts[route_id] = record
+-
+     def test_readback_verifies_the_actual_uploaded_bytes_by_id(self):
+         stage_values = self.fake_stage()
+         record, archive = self.make_upload(stage_values)
+         self.install_upload(record, archive)
+         environment = self.readback_environment(stage_values, record)
+         status, values = self.readback(environment)
+         self.assertEqual(status, 0)
+         self.assertEqual(values["verified"], "true")
+         self.assertEqual(values["artifact_id"], str(UPLOAD_ARTIFACT))
+         self.assertEqual(values["tarball_sha256"], stage_values["tarball_sha256"])
+@@ -941,20 +942,80 @@ class JammyAuthorizedHandoffTests(ConsumerFixture):
+             completed = subprocess.run(
+                 [sys.executable, "-I", str(FANOUT), "--consumer", consumer_name,
+                  "--expected-binding", stage_values["binding"],
+                  "--expected-sha256", stage_values["tarball_sha256"],
+                  "--handoff", stage_values["handoff"], "--tarball", stage_values["tarball"]],
+                 capture_output=True, text=True,
+             )
+             self.assertEqual(completed.returncode, 0, completed.stderr)
+ 
+ 
++class PhaseOutputTests(ConsumerFixture):
++    def run_main(self, mode, environment):
++        stdout, stderr = io.StringIO(), io.StringIO()
++        with patch.dict(os.environ, environment, clear=True), \
++                redirect_stdout(stdout), redirect_stderr(stderr):
++            status = consumer.main([mode])
++        return status, stdout.getvalue(), stderr.getvalue()
++
++    def assert_no_remote_claim(self, stdout):
++        self.assertNotIn(consumer.PUBLISHED, stdout)
++        for forbidden in ("uploaded", "read back"):
++            with self.subTest(forbidden=forbidden):
++                self.assertNotIn(forbidden, stdout.lower())
++
++    def test_acquire_stdout_never_claims_post_upload_readback(self):
++        environment = self.authorized_environment()
++        status, stdout, stderr = self.run_main("acquire", environment)
++        self.assertEqual(status, 0, stderr)
++        self.assertIn("acquired and measured", stdout.lower())
++        self.assert_no_remote_claim(stdout)
++
++    def test_stage_stdout_never_claims_post_upload_readback(self):
++        environment, acquisition = self.successful_acquisition()
++        calls = []
++        with patch.object(
++            producer, "produce_from_verified_payload",
++            side_effect=StageAcceptanceTests.fake_producer(self, calls),
++        ):
++            status, stdout, stderr = self.run_main(
++                "stage", self.stage_environment(acquisition),
++            )
++        self.assertEqual(status, 0, stderr)
++        self.assertEqual(len(calls), 1)
++        self.assertIn("local readback", stdout.lower())
++        self.assert_no_remote_claim(stdout)
++
++    def test_policy_and_authorize_stdout_never_claims_remote_verification(self):
++        status, stdout, stderr = self.run_main("policy", self.policy_environment())
++        self.assertEqual(status, 0, stderr)
++        self.assert_no_remote_claim(stdout)
++        self.authorization_output.unlink(missing_ok=True)
++        environment = self.environment()
++        environment["INTCAD_LINUX_TAR_OUTPUT"] = str(self.authorization_output)
++        status, stdout, stderr = self.run_main("authorize", environment)
++        self.assertEqual(status, 0, stderr)
++        self.assert_no_remote_claim(stdout)
++
++    def test_only_readback_stdout_claims_uploaded_bytes(self):
++        stage_values = ReadbackTests.fake_stage(self)
++        record, archive = self.make_upload(stage_values)
++        self.install_upload(record, archive)
++        status, stdout, stderr = self.run_main(
++            "readback", self.readback_environment(stage_values, record),
++        )
++        self.assertEqual(status, 0, stderr)
++        self.assertEqual(stdout.strip(), consumer.PUBLISHED)
++        self.assertIn("uploaded", stdout.lower())
++        self.assertIn("read back", stdout.lower())
++
++
+ class RegisteredWorkflowContractTests(unittest.TestCase):
+     def test_policy_job_is_default_closed_and_has_no_environment_or_secret(self):
+         self.assertIn("linux_tar_policy", JOBS)
+         policy = JOBS["linux_tar_policy"]
+         self.assertNotIn("environment:", policy)
+         self.assertNotIn("secrets.", policy)
+         self.assertNotIn("github.token", policy)
+         self.assertNotIn("actions: read", policy)
+         self.assertEqual(needs("linux_tar_policy"), ["linux_build_payload", "release_admission"])
+         self.assertIn("linux_tarball_workflow.py policy", policy)
+@@ -1081,20 +1142,32 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+         for name, source in (
+             ("INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_ID", "steps.upload.outputs.artifact-id"),
+             ("INTCAD_LINUX_TAR_UPLOAD_ARTIFACT_DIGEST", "steps.upload.outputs.artifact-digest"),
+             ("INTCAD_LINUX_TAR_TARBALL_SHA256", "steps.stage.outputs.tarball_sha256"),
+             ("INTCAD_LINUX_TAR_HANDOFF_SHA256", "steps.stage.outputs.handoff_sha256"),
+             ("INTCAD_LINUX_TAR_BINDING", "steps.stage.outputs.binding"),
+         ):
+             with self.subTest(readback=name):
+                 self.assertIn(f"          {name}: ${{{{ {source} }}}}", readback)
+ 
++    def test_verified_identity_comes_only_from_the_post_upload_readback(self):
++        job = JOBS["linux_tar_input"]
++        outputs = job.split("    outputs:\n", 1)[1].split("    steps:\n", 1)[0]
++        self.assertIn("verified: ${{ steps.readback.outputs.verified }}", outputs)
++        self.assertIn("artifact_id: ${{ steps.readback.outputs.artifact_id }}", outputs)
++        self.assertIn(
++            "tarball_sha256: ${{ steps.readback.outputs.tarball_sha256 }}",
++            outputs,
++        )
++        self.assertNotIn("steps.upload.outputs.artifact-id", outputs)
++        self.assertNotIn("steps.stage.outputs.tarball_sha256", outputs)
++
+     def test_release_admission_exposes_the_authoritative_upload_artifact(self):
+         job = JOBS["release_admission"]
+         self.assertIn("artifact_id: ${{ steps.upload.outputs.artifact-id }}", job)
+         self.assertIn("artifact_digest: ${{ steps.upload.outputs.artifact-digest }}", job)
+         upload = step_block("release_admission", "Upload only the private release admission")
+         self.assertIn("        id: upload\n", upload)
+ 
+     def test_auxiliary_bound_reuses_the_shared_reader_limit(self):
+         self.assertEqual(consumer.MAX_AUXILIARY_ARCHIVE_BYTES, transport.MAX_PAYLOAD_BYTES)
+         self.assertLessEqual(consumer.MAX_AUXILIARY_ARCHIVE_BYTES, 256 * 1024 * 1024)
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 294b438..01f8f72 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -507,22 +507,22 @@ jobs:
+     permissions:
+       actions: read
+       contents: read
+     # Actionlint cannot infer an environment-secret name from the repository
+     # schema. The value below is only the fixed secret name; the secret itself
+     # is resolved from this job's protected environment when the job starts.
+     env:
+       INTCAD_LINUX_TAR_ENVIRONMENT_SECRET: INTCAD_LINUX_TAR_ENVIRONMENT_PIN
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+-      tarball_sha256: ${{ steps.stage.outputs.tarball_sha256 }}
++      artifact_id: ${{ steps.readback.outputs.artifact_id }}
++      tarball_sha256: ${{ steps.readback.outputs.tarball_sha256 }}
+       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+       run_id: ${{ needs.linux_build_payload.outputs.run_id }}
+       run_attempt: ${{ needs.linux_build_payload.outputs.run_attempt }}
+     steps:
+       - *control
+ 
+       # The environment-scoped owner pin is the only source of the exact
+       # approval and auxiliary artifact IDs/digests for this attempt. It is
+       # validated without an artifact token or download. An approved
+       # environment without this pin is not evidence.

@@ -1,0 +1,920 @@
+# Review package: 1fe985d1c2d9db637f4e25059911ce550a8651a2..5500a7638728a9631fda83763aba91344de43488
+
+## Commits
+5500a76 ci: harden the release admission boundary
+
+## Files changed
+ .github/release-drafts/release_admission.py        |  58 +++++---
+ .../release_qualification_readback.py              |  30 +++-
+ .../test_release_admission_qualification.py        | 151 +++++++++++++++++++--
+ .../test_release_candidate_qualification.py        |  14 +-
+ .../test_release_qualification_readback.py         |  87 +++++++++++-
+ .github/scripts/test_desktop_build_native.py       |   5 +-
+ .github/workflows/desktop-build.yml                |  17 ++-
+ 7 files changed, 313 insertions(+), 49 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/release_admission.py b/.github/release-drafts/release_admission.py
+index 79437b7..3c9b888 100644
+--- a/.github/release-drafts/release_admission.py
++++ b/.github/release-drafts/release_admission.py
+@@ -1,19 +1,21 @@
+ """Protected, default-closed release admission of reusable Platform evidence.
+ 
+ The owner-approved control file lists exact Client source pins, release
+ identity and Platform evidence pins. It starts empty. An approval is not
+ inferred from the uploaded record, a provider response or a candidate file.
+-This release-only adapter reads one by-ID record through the bounded transport
+-in ``release_qualification_readback``, resolves the exact Engine from the
+-admitted checkout's raw manifest and lock, and emits a per-run release binding
+-whose ``qualificationSha256`` is the verified raw record digest.
++This release-only adapter accepts only the exact protected
++``desktop-release.yml@main`` root; a direct ``desktop-build.yml@main`` dispatch
++remains an ordinary build. It reads one by-ID record through the bounded
++transport in ``release_qualification_readback``, resolves the exact Engine from
++the admitted checkout's raw manifest and lock, and emits a per-run release
++binding whose ``qualificationSha256`` is the verified raw record digest.
+ 
+ The control file schema (all fields required, no extras)::
+ 
+     {
+       "schemaVersion": 1,
+       "kind": "intcad-client-platform-eligibility-approvals",
+       "approvals": [{
+         "source": {"ref", "revision", "tree", "lockSha256"},
+         "release": {"version", "contractSha256"},
+         "platform": {
+@@ -39,20 +41,21 @@ from datetime import datetime, timezone
+ from functools import partial
+ from hashlib import sha256
+ import http.client
+ import json
+ import os
+ from pathlib import Path
+ import re
+ import stat
+ import subprocess
+ import sys
++import time
+ from urllib.error import HTTPError, URLError
+ from urllib.parse import urlsplit
+ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+ 
+ from platform_eligibility_artifact import PlatformEligibilityArtifactPins
+ from platform_release_eligibility import (
+     PlatformEligibilityError,
+     PlatformEligibilityPins,
+ )
+ from release_candidate_qualification import (
+@@ -62,40 +65,48 @@ from release_candidate_qualification import (
+     ClientSourcePins,
+     admit_release,
+ )
+ from release_qualification_readback import admit_from_provider
+ 
+ 
+ KIND = "intcad-client-platform-eligibility-approvals"
+ ADMISSION_KIND = "intcad-client-release-admission"
+ SCHEMA_VERSION = 1
+ REPOSITORY_ID = 1472230509
++RELEASE_CALLER_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
++_PROVIDER_DEADLINE_SECONDS = 30
+ MAX_APPROVAL_BYTES = 64 * 1024
+ MAX_SOURCE_BYTES = 8 * 1024 * 1024
+ _GIT_SHA = re.compile(r"[0-9a-f]{40}")
+ _BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
+ _PREFIXED_SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+ _REF = re.compile(r"refs/(?:heads|tags)/[A-Za-z0-9][A-Za-z0-9._/-]*")
+ _VERSION = re.compile(
+     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+     r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+     r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
+ )
+ _ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
+ _ENGINE_ATTRIBUTE = re.compile(
+     r"(?:^|[,{]\s*)(git|rev)\s*=\s*\"([^\"]*)\""
+ )
+ _ENGINE_SOURCE = re.compile(
+     r"git\+https://github\.com/intgral-ai/intcad-platform\?rev=([0-9a-f]{40})#\1"
+ )
+ _API = "repos/intgral-ai/intcad-platform/actions/"
+-_REDIRECT_HOSTS = frozenset({"pipelines.actions.githubusercontent.com"})
++# Exact GitHub signed-download hosts. pipelines is the documented download
++# host; productionresultssa0 is observed for the historical eligibility ZIP
++# and gate-job logs. No wildcard blob or regional alias is accepted.
++_REDIRECT_HOSTS = frozenset({
++    "pipelines.actions.githubusercontent.com",
++    "productionresultssa0.blob.core.windows.net",
++})
+ _ACCEPT = "application/vnd.github+json"
+ _USER_AGENT = "intcad-client-release-admission"
+ 
+ 
+ def _approved_redirect(url):
+     try:
+         target = urlsplit(url)
+         port = target.port
+     except ValueError:
+         return False
+@@ -124,20 +135,31 @@ class ApprovedAdmission:
+     version: str
+     contract_sha256: str
+     platform_pins: PlatformEligibilityArtifactPins
+ 
+ 
+ def _require(condition, message):
+     if not condition:
+         raise AdmissionError(message)
+ 
+ 
++def require_release_caller(env, event, policy):
++    """Require the exact protected release root, not a direct desktop build."""
++    try:
++        facts = policy.admit_run(env, event)
++    except policy.PolicyError as error:
++        raise AdmissionError(str(error)) from error
++    _require(env.get("GITHUB_WORKFLOW_REF") == RELEASE_CALLER_REF,
++             "release admission requires the protected release caller")
++    return facts
++
++
+ def _exact(value, fields, label):
+     _require(type(value) is dict and set(value) == set(fields), f"invalid {label} fields")
+ 
+ 
+ def digest(raw):
+     return "sha256:" + sha256(raw).hexdigest()
+ 
+ 
+ _digest = digest
+ 
+@@ -364,36 +386,39 @@ def provider_fetch(path, limit, token=None):
+         token = os.environ.get("PLATFORM_EVIDENCE_TOKEN", "")
+     _require(type(token) is str and bool(token), "missing read-only Platform evidence credential")
+     request = Request(f"https://api.github.com/{path}", headers={
+         "Accept": _ACCEPT,
+         "Authorization": f"Bearer {token}",
+         "User-Agent": _USER_AGENT,
+     })
+     # A fixed empty ProxyHandler prevents ambient proxy state from choosing a
+     # provider host. The redirect handler never forwards the bearer token.
+     opener = build_opener(ProxyHandler({}), _BoundedGitHubRedirect())
++    started = time.monotonic()
+     try:
+-        with opener.open(request, timeout=30) as response:
++        with opener.open(request, timeout=_PROVIDER_DEADLINE_SECONDS) as response:
+             try:
+                 final = urlsplit(response.geturl())
+                 final_port = final.port
+             except ValueError:
+                 final, final_port = None, None
+             _require(response.status == 200 and final is not None and final.scheme == "https"
+                      and final_port in (None, 443) and final.username is None
+                      and final.password is None
+                      and (final.hostname == "api.github.com"
+                           or final.hostname in _REDIRECT_HOSTS),
+                      "Platform eligibility provider read failed")
+             raw = response.read(limit + 1)
+     except (HTTPError, URLError, http.client.HTTPException, OSError) as error:
+         raise OSError("Platform eligibility provider read failed") from error
++    _require(time.monotonic() - started <= _PROVIDER_DEADLINE_SECONDS,
++             "Platform eligibility provider deadline exceeded")
+     _require(0 < len(raw) <= limit, "Expected a bounded Platform eligibility provider response.")
+     return raw
+ 
+ 
+ def checkout_facts(candidate, approved, policy):
+     """Measure the exact fixed candidate checkout and resolve its Engine."""
+     _require(type(approved) is ApprovedAdmission, "invalid approved release admission")
+     policy.verify_checkout(candidate)
+     source = approved.source
+     _require((source.ref, source.revision, source.tree, source.lock_sha256)
+@@ -413,61 +438,56 @@ def checkout_facts(candidate, approved, policy):
+     )
+ 
+ 
+ def _outputs(path, values):
+     with Path(path).open("a", encoding="utf-8") as output:
+         for key, value in values.items():
+             _require("\n" not in str(value) and "\r" not in str(value), "invalid release admission output")
+             print(f"{key}={value}", file=output)
+ 
+ 
+-def _parse_env(name):
+-    value = os.environ.get(name, "")
+-    _require(re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None, f"invalid {name}")
+-    return int(value)
+-
+-
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.parse_args()
+     try:
+-        run_id = _parse_env("GITHUB_RUN_ID")
+-        run_attempt = _parse_env("GITHUB_RUN_ATTEMPT")
+-        repository_id = _parse_env("GITHUB_REPOSITORY_ID")
+-        workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA", "")
+         source_revision = os.environ.get("RELEASE_SOURCE_COMMIT", "")
+         candidate_value = os.environ.get("RELEASE_CANDIDATE", "")
+         approvals_value = os.environ.get("RELEASE_APPROVALS", "")
+         _require(bool(candidate_value) and bool(approvals_value),
+                  "missing release admission candidate or approvals path")
+         candidate = Path(candidate_value)
+         approvals = Path(approvals_value)
+         runner_temp = Path(os.environ.get("RUNNER_TEMP", ""))
+         _require(runner_temp.is_absolute(), "invalid RUNNER_TEMP")
+         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+         import desktop_build_policy as policy
+ 
++        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
++        caller = require_release_caller(os.environ, event, policy)
++        run_id, run_attempt = caller["run_id"], caller["run_attempt"]
++        repository_id, workflow_sha = caller["repository_id"], caller["workflow_sha"]
+         approved = load_approved_admission(approvals, source_revision=source_revision)
+         # Remove the read credential before any candidate checkout measurement so
+         # ambient child Git processes cannot inherit it.
+         token = os.environ.pop("PLATFORM_EVIDENCE_TOKEN", "")
+         _require(bool(token), "missing read-only Platform evidence credential")
+         binding = build_release_binding(
+             approved, repository_id=repository_id, run_id=run_id,
+             run_attempt=run_attempt, workflow_sha=workflow_sha,
+         )
+-        facts = checkout_facts(candidate, approved, policy)
++        checkout = checkout_facts(candidate, approved, policy)
+         result = admit_from_provider(
+             admissions=(ClientAdmission(
+-                binding=binding, source_pins=approved.source, checkout=facts,
++                binding=binding, source_pins=approved.source, checkout=checkout,
+             ),),
+-            platform_pins=approved.platform_pins, now=datetime.now(timezone.utc),
++            platform_pins=approved.platform_pins,
++            now=lambda: datetime.now(timezone.utc),
+             fetch=partial(provider_fetch, token=token),
+         )
+         _require(result.qualification_sha256 == binding["qualificationSha256"],
+                  "verified Platform qualification digest differs from approval")
+         _require(result.bindings[0] == binding,
+                  "verified release binding differs from the admitted release")
+         raw_binding = json.dumps(result.bindings[0], separators=(",", ":"), sort_keys=True).encode()
+         record = admission_record(
+             approved, result.bindings[0], raw_binding, run_id=run_id,
+             run_attempt=run_attempt, workflow_sha=workflow_sha,
+diff --git a/.github/release-drafts/release_qualification_readback.py b/.github/release-drafts/release_qualification_readback.py
+index af67a2e..4a75588 100644
+--- a/.github/release-drafts/release_qualification_readback.py
++++ b/.github/release-drafts/release_qualification_readback.py
+@@ -1,12 +1,13 @@
+ """Read a pinned Platform eligibility archive through a trusted GitHub client."""
+ 
++from datetime import datetime
+ import json
+ import re
+ 
+ from platform_eligibility_artifact import PlatformEligibilityArtifactPins
+ from platform_release_eligibility import PlatformEligibilityPins
+ from release_candidate_qualification import (
+     CandidateQualificationError,
+     admit_release,
+     qualify_release_candidate,
+ )
+@@ -57,47 +58,66 @@ def _metadata(fetch, path):
+ 
+ def _provider_evidence(*, platform_pins, fetch):
+     if type(platform_pins) is not PlatformEligibilityArtifactPins or type(platform_pins.record) is not PlatformEligibilityPins:
+         raise CandidateQualificationError("Invalid Platform eligibility provider pins.")
+     run_id = platform_pins.record.run_id
+     job_id, artifact_id = platform_pins.gate_job_id, platform_pins.artifact_id
+     if not all(type(value) is int and 0 < value < 10**20
+                for value in (run_id, platform_pins.workflow_id, job_id, artifact_id)):
+         raise CandidateQualificationError("Invalid Platform eligibility provider IDs.")
+ 
+-    run = _metadata(fetch, f"runs/{run_id}")
+-    attempt_jobs = _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
++    # Read the initial snapshot before the slow log/ZIP reads; the final
++    # run, attempt-jobs and artifact snapshots below are authoritative.
++    _metadata(fetch, f"runs/{run_id}")
++    _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
+     artifact = _metadata(fetch, f"artifacts/{artifact_id}")
+     size = artifact.get("size_in_bytes")
+     if type(size) is not int or not 0 < size <= _ARCHIVE_BYTES:
+         raise CandidateQualificationError("Invalid Platform eligibility artifact size.")
+     log = _read(fetch, f"jobs/{job_id}/logs", _LOG_BYTES)
+     expected = (f"platform-release-eligibility-{run_id}-1".encode("ascii"),
+                 str(size).encode("ascii"), str(artifact_id).encode("ascii"))
+     receipts = [receipt.groups() for line in log.splitlines()
+                 if (receipt := _UPLOAD_RECEIPT.fullmatch(line)) is not None]
+     if receipts != [expected]:
+         raise CandidateQualificationError("Platform gate upload receipt does not match the approved artifact.")
+     raw_archive = _read(fetch, f"artifacts/{artifact_id}/zip", _ARCHIVE_BYTES)
++    # The log and ZIP reads are the slowest steps. Re-read the current run,
++    # attempt-jobs and artifact snapshots afterwards so a rerun, status change,
++    # expiry or replacement before the grant is refused by the verifier.
++    run = _metadata(fetch, f"runs/{run_id}")
++    attempt_jobs = _metadata(fetch, f"runs/{run_id}/attempts/1/jobs?per_page=10")
++    artifact = _metadata(fetch, f"artifacts/{artifact_id}")
+     return {
+         "run": run, "attempt_jobs": attempt_jobs, "artifact": artifact, "raw_archive": raw_archive,
+     }
+ 
+ 
++def _sample_now(now):
++    value = now() if callable(now) else now
++    if type(value) is not datetime:
++        raise CandidateQualificationError("Invalid Platform eligibility admission time.")
++    return value
++
++
+ def qualify_from_provider(*, approved_binding, source_pins, checkout, platform_pins, now, fetch):
+     """Qualify from fixed by-ID routes; the caller authenticates and bounds transport.
+ 
+     ``fetch(path, limit)`` must return bytes from the exact GitHub API route,
+     not follow caller-controlled endpoints, and stop reading at the limit.
+     The run, job, artifact, and digests must be approved independently of it.
++    ``now`` may be a callable; it is sampled only after the final snapshots.
+     """
+     evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
+     return qualify_release_candidate(
+         approved_binding=approved_binding, source_pins=source_pins, checkout=checkout,
+-        platform_pins=platform_pins, now=now, **evidence,
++        platform_pins=platform_pins, now=_sample_now(now), **evidence,
+     )
+ 
+ 
+ def admit_from_provider(*, admissions, platform_pins, now, fetch):
+-    """Read one approved Platform record once and bind distinct Client admissions."""
++    """Read one approved Platform record once and bind distinct Client admissions.
++
++    ``now`` may be a callable; it is sampled only after the final snapshots.
++    """
+     evidence = _provider_evidence(platform_pins=platform_pins, fetch=fetch)
+-    return admit_release(admissions=admissions, platform_pins=platform_pins, now=now, **evidence)
++    return admit_release(admissions=admissions, platform_pins=platform_pins, now=_sample_now(now), **evidence)
+diff --git a/.github/release-drafts/test_release_admission_qualification.py b/.github/release-drafts/test_release_admission_qualification.py
+index 535629f..181f99f 100644
+--- a/.github/release-drafts/test_release_admission_qualification.py
++++ b/.github/release-drafts/test_release_admission_qualification.py
+@@ -17,20 +17,52 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ import desktop_build_policy as policy
+ 
+ 
+ CLIENT_REF = "refs/heads/int1501/desktop-test-0.1.4"
+ CLIENT_SHA = "1" * 40
+ CLIENT_TREE = "2" * 40
+ CLIENT_LOCK = "sha256:" + "3" * 64
+ CONTRACT = "sha256:" + "4" * 64
+ ARCHIVE = "sha256:" + "5" * 64
+ RECORD = "sha256:" + "6" * 64
++RELEASE_CALLER = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
++SIGNED_HOST = "productionresultssa0.blob.core.windows.net"
++
++
++def release_event():
++    return {
++        "inputs": None,
++        "repository": {
++            "id": 1472230509, "full_name": "intgral-ai/intcad-client",
++            "private": True, "default_branch": "main",
++        },
++        "sender": {"id": 61653609},
++    }
++
++
++def release_env():
++    return {
++        "GITHUB_EVENT_NAME": "workflow_dispatch",
++        "GITHUB_REF": "refs/heads/main",
++        "GITHUB_REF_PROTECTED": "true",
++        "GITHUB_REPOSITORY": "intgral-ai/intcad-client",
++        "GITHUB_REPOSITORY_ID": "1472230509",
++        "GITHUB_ACTOR_ID": "61653609",
++        "GITHUB_RUN_ID": "12345",
++        "GITHUB_RUN_ATTEMPT": "1",
++        "GITHUB_SHA": CONTROL,
++        "GITHUB_WORKFLOW_SHA": CONTROL,
++        "GITHUB_WORKFLOW_REF": RELEASE_CALLER,
++        "CONTROL_JOB_CONTEXT": json.dumps({
++            "workflow_ref": policy.WORKFLOW_REF, "workflow_sha": CONTROL,
++        }),
++    }
+ 
+ 
+ def approval(source_revision=SOURCE, **changes):
+     value = {
+         "source": {
+             "ref": CLIENT_REF, "revision": source_revision, "tree": CLIENT_TREE,
+             "lockSha256": CLIENT_LOCK,
+         },
+         "release": {"version": "0.1.4", "contractSha256": CONTRACT},
+         "platform": {
+@@ -66,20 +98,56 @@ def cargo_lock(revision=SOURCE):
+         'version = "0.1.3"\n'
+         f'source = "git+https://github.com/intgral-ai/intcad-platform?rev={revision}#{revision}"\n'
+         'dependencies = []\n\n'
+         '[[package]]\n'
+         'name = "unrelated"\n'
+         'version = "1.0.0"\n'
+         'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+     ).encode()
+ 
+ 
++class FakeResponse:
++    def __init__(self, url, payload):
++        self.url = url
++        self.payload = payload
++        self.status = 200
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *_):
++        return False
++
++    def geturl(self):
++        return self.url
++
++    def read(self, _limit):
++        return self.payload
++
++
++class FakeOpener:
++    def __init__(self, final_url, payload):
++        self.final_url = final_url
++        self.payload = payload
++        self.request = None
++        self.timeout = None
++        self.redirect = None
++
++    def open(self, request, timeout):
++        self.request = request
++        self.timeout = timeout
++        self.redirect = admission._BoundedGitHubRedirect().redirect_request(
++            request, None, 302, "Found", {}, self.final_url,
++        )
++        return FakeResponse(self.final_url, self.payload)
++
++
+ class ReleaseAdmissionTests(unittest.TestCase):
+     def setUp(self):
+         self.temporary = tempfile.TemporaryDirectory()
+         self.addCleanup(self.temporary.cleanup)
+         self.root = Path(self.temporary.name)
+ 
+     def write(self, value):
+         path = self.root / "approvals.json"
+         path.write_text(json.dumps(value), encoding="utf-8")
+         return path
+@@ -209,52 +277,111 @@ class ReleaseAdmissionTests(unittest.TestCase):
+                 with self.subTest(source=field), self.assertRaises(admission.AdmissionError):
+                     admission.checkout_facts(
+                         candidate, replace(approved, source=replace(approved.source, **{field: value})),
+                         policy,
+                     )
+ 
+     def test_empty_owner_channel_fails_closed_before_any_provider_read(self):
+         script = Path(__file__).resolve().parent / "release_admission.py"
+         approvals = Path(__file__).resolve().parent / "platform_eligibility_approvals.json"
+         output = self.root / "output"
++        event_path = self.root / "event.json"
++        event_path.write_text(json.dumps(release_event()), encoding="utf-8")
+         result = subprocess.run(
+             [sys.executable, "-B", str(script)],
+-            env={
+-                "GITHUB_REPOSITORY_ID": "1472230509", "GITHUB_RUN_ID": "1234",
+-                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW_SHA": "a" * 40,
++            env=release_env() | {
++                "GITHUB_EVENT_PATH": str(event_path),
+                 "RELEASE_SOURCE_COMMIT": SOURCE, "RELEASE_CANDIDATE": str(self.root),
+                 "RELEASE_APPROVALS": str(approvals), "RUNNER_TEMP": str(self.root),
+                 "GITHUB_OUTPUT": str(output),
+             },
+             capture_output=True, text=True, timeout=5,
+         )
+         self.assertNotEqual(result.returncode, 0)
+         self.assertIn("no approved release admission", result.stderr)
+         self.assertFalse(output.exists())
+ 
++    def test_release_caller_requires_the_exact_protected_release_root(self):
++        env, event = release_env(), release_event()
++        for event_name in ("workflow_dispatch", "workflow_call"):
++            with self.subTest(event_name=event_name):
++                facts = admission.require_release_caller(
++                    env | {"GITHUB_EVENT_NAME": event_name}, event, policy,
++                )
++                self.assertEqual(
++                    (facts["run_id"], facts["run_attempt"], facts["workflow_sha"]),
++                    (12345, 1, CONTROL),
++                )
++        for label, change in {
++            "ordinary desktop-build root": {"GITHUB_WORKFLOW_REF": policy.WORKFLOW_REF},
++            "wrong actor": {"GITHUB_ACTOR_ID": "99"},
++            "second attempt": {"GITHUB_RUN_ATTEMPT": "2"},
++            "unprotected ref": {"GITHUB_REF": "refs/tags/main"},
++            "wrong control sha": {"CONTROL_JOB_CONTEXT": json.dumps({
++                "workflow_ref": policy.WORKFLOW_REF, "workflow_sha": "b" * 40,
++            })},
++            "wrong event": {"GITHUB_EVENT_NAME": "push"},
++        }.items():
++            with self.subTest(label=label), self.assertRaises(admission.AdmissionError):
++                admission.require_release_caller(env | change, event, policy)
++        with self.assertRaises(admission.AdmissionError):
++            admission.require_release_caller(env, release_event() | {"inputs": {"source": SOURCE}}, policy)
++
+     def test_provider_redirects_are_limited_and_drop_the_bearer_token(self):
+         handler = admission._BoundedGitHubRedirect()
+-        followed = handler.redirect_request(
+-            None, None, 302, "Found", {},
+-            "https://pipelines.actions.githubusercontent.com/signed/download",
+-        )
+-        self.assertIsNone(followed.get_header("Authorization"))
+-        self.assertEqual(followed.get_header("User-agent"), admission._USER_AGENT)
++        for host in ("pipelines.actions.githubusercontent.com", SIGNED_HOST):
++            with self.subTest(host=host):
++                followed = handler.redirect_request(
++                    None, None, 302, "Found", {}, f"https://{host}/signed/download",
++                )
++                self.assertIsNone(followed.get_header("Authorization"))
++                self.assertEqual(followed.get_header("User-agent"), admission._USER_AGENT)
+         for url in (
+             "https://example.test/signed/download",
+-            "http://pipelines.actions.githubusercontent.com/signed/download",
+-            "https://user:secret@pipelines.actions.githubusercontent.com/signed/download",
+-            "https://pipelines.actions.githubusercontent.com:8443/signed/download",
++            "http://productionresultssa0.blob.core.windows.net/signed/download",
++            "https://user:secret@productionresultssa0.blob.core.windows.net/signed/download",
++            "https://productionresultssa0.blob.core.windows.net:8443/signed/download",
++            "https://productionresultssa1.blob.core.windows.net/signed/download",
++            "https://productionresultssa0.blob.core.windows.net.evil.test/signed/download",
+         ):
+             with self.subTest(url=url), self.assertRaises(admission.AdmissionError):
+                 handler.redirect_request(None, None, 302, "Found", {}, url)
+ 
++    def test_provider_fetch_accepts_the_observed_signed_host_for_both_routes(self):
++        for route, limit in (
++            ("artifacts/15988266976/zip", 64 * 1024),
++            ("jobs/146085786682/logs", 2 * 1024 * 1024),
++        ):
++            with self.subTest(route=route):
++                opener = FakeOpener(f"https://{SIGNED_HOST}/signed/{route}", b"bounded payload")
++                with patch.object(admission, "build_opener", return_value=opener):
++                    self.assertEqual(
++                        admission.provider_fetch(admission._API + route, limit, token="secret"),
++                        b"bounded payload",
++                    )
++                self.assertTrue(opener.request.full_url.startswith("https://api.github.com/"))
++                self.assertEqual(opener.request.get_header("Authorization"), "Bearer secret")
++                self.assertIsNone(opener.redirect.get_header("Authorization"))
++                self.assertLessEqual(opener.timeout, 30)
++
++    def test_provider_fetch_bounds_bytes_and_total_deadline(self):
++        route = admission._API + "artifacts/15988266976/zip"
++        opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
++        with patch.object(admission, "build_opener", return_value=opener):
++            with self.assertRaises(admission.AdmissionError):
++                admission.provider_fetch(route, 64 * 1024, token="secret")
++        opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"ok")
++        with patch.object(admission, "build_opener", return_value=opener), \
++                patch.object(admission.time, "monotonic", side_effect=[0.0, 31.0]):
++            with self.assertRaises(admission.AdmissionError):
++                admission.provider_fetch(route, 64 * 1024, token="secret")
++
+     def test_admission_record_binds_the_binding_and_platform_identity(self):
+         approved = self.load(control([approval()]))
+         binding = admission.build_release_binding(
+             approved, repository_id=1472230509, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+         )
+         raw = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()
+         record = admission.admission_record(
+             approved, binding, raw, run_id=1234, run_attempt=1, workflow_sha="a" * 40,
+         )
+         self.assertEqual(record["kind"], "intcad-client-release-admission")
+diff --git a/.github/release-drafts/test_release_candidate_qualification.py b/.github/release-drafts/test_release_candidate_qualification.py
+index e2aaf98..ab70f4b 100644
+--- a/.github/release-drafts/test_release_candidate_qualification.py
++++ b/.github/release-drafts/test_release_candidate_qualification.py
+@@ -227,40 +227,48 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
+     """Static wiring only; no workflow run or provider read is performed."""
+ 
+     def test_release_admission_is_separate_default_closed_and_read_only(self):
+         text = WORKFLOW.read_text(encoding="utf-8")
+         top, jobs = text.split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+         self.assertIn("release_admission", lanes)
+         job = lanes["release_admission"]
+         self.assertIn("needs: admit\n", job)
+-        self.assertIn("github.event_name == 'workflow_call'", job)
+-        self.assertNotIn("workflow_dispatch", job)
+-        self.assertIn("github.run_attempt == '1'", job)
++        self.assertIn("github.event_name == 'workflow_dispatch'", job)
++        self.assertIn("github.workflow_ref == "
++                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'", job)
++        for guard in ("github.repository_id == '1472230509'", "github.ref == 'refs/heads/main'",
++                      "github.ref_protected", "github.actor_id == '61653609'",
++                      "github.run_attempt == '1'"):
++            with self.subTest(guard=guard):
++                self.assertIn(guard, job)
++        self.assertNotIn("workflows/*", job)
++        self.assertIn("CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}", job)
+         self.assertIn("permissions:\n      contents: read\n", job)
+         self.assertIn("PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}", job)
+         for output in ("binding_sha256", "qualification_sha256", "engine_revision"):
+             with self.subTest(output=output):
+                 self.assertIn(f"{output}: ${{{{ steps.admission.outputs.{output} }}}}", job)
+         self.assertIn("release_admission.py", job)
+         self.assertIn("platform_eligibility_approvals.json", job)
+         self.assertIn("path: candidate\n", job)
+         self.assertIn("persist-credentials: false", job)
+         self.assertNotIn("id-token", job)
+         self.assertEqual(job.count("secrets."), 1)
+         self.assertIsNone(re.search(
+             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+             r"statuses|deployments|issues|discussions|attestations):\s*write\b", job,
+         ))
+         for ordinary in ("build", "windows", "macos"):
+             with self.subTest(ordinary=ordinary):
++                self.assertIn("needs: admit\n", lanes[ordinary])
+                 self.assertNotIn("release_admission", lanes[ordinary])
+                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
+         self.assertIn(
+             "secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n",
+             top,
+         )
+         # Historical IDs are evidence, not protected active approval pins.
+diff --git a/.github/release-drafts/test_release_qualification_readback.py b/.github/release-drafts/test_release_qualification_readback.py
+index a6bcd0f..fbc118d 100644
+--- a/.github/release-drafts/test_release_qualification_readback.py
++++ b/.github/release-drafts/test_release_qualification_readback.py
+@@ -1,24 +1,35 @@
+ from dataclasses import replace
++from datetime import datetime, timezone
+ import json
+ import unittest
+ 
+ from release_qualification_readback import admit_from_provider, qualify_from_provider
+ from release_candidate_qualification import CandidateQualificationError
+ import test_release_candidate_qualification as candidate
+ 
+ 
+ PREFIX = "repos/intgral-ai/intcad-platform/actions/"
+ UPLOAD = (
+     "2026-01-01T12:10:00.5287563Z Artifact {} has been successfully uploaded! "
+     "Final size is {} bytes. Artifact ID is {}"
+ )
++READBACK_ROUTES = (
++    PREFIX + "runs/2001",
++    PREFIX + "runs/2001/attempts/1/jobs?per_page=10",
++    PREFIX + "artifacts/58",
++    PREFIX + "jobs/56/logs",
++    PREFIX + "artifacts/58/zip",
++)
++CHECK_ROUTES = READBACK_ROUTES[:3]
++READBACK_LIMITS = [1024 * 1024] * 3 + [2 * 1024 * 1024, 64 * 1024]
++CHECK_LIMITS = [1024 * 1024] * 3
+ 
+ 
+ class ReleaseQualificationReadbackTests(unittest.TestCase):
+     def setUp(self):
+         fixture = candidate.ReleaseCandidateQualificationTests()
+         fixture.setUp()
+         provider = fixture.provider
+         self.arguments = {
+             "approved_binding": fixture.approved, "source_pins": fixture.pins,
+             "checkout": fixture.checkout, "platform_pins": provider["platform_pins"],
+@@ -29,43 +40,53 @@ class ReleaseQualificationReadbackTests(unittest.TestCase):
+             PREFIX + "runs/2001": json.dumps(provider["run"]).encode(),
+             PREFIX + "runs/2001/attempts/1/jobs?per_page=10": json.dumps(provider["attempt_jobs"]).encode(),
+             PREFIX + "artifacts/58": json.dumps(provider["artifact"]).encode(),
+             PREFIX + "jobs/56/logs": (
+                 UPLOAD.format(provider["artifact"]["name"], len(provider["raw_archive"]), 58) + "\n"
+             ).encode(),
+             PREFIX + "artifacts/58/zip": provider["raw_archive"],
+         }
+         self.requested = []
+         self.limits = []
++        self.sequences = {}
+ 
+     def fetch(self, path, limit):
+         self.requested.append(path)
+         self.limits.append(limit)
++        sequence = self.sequences.get(path)
++        if sequence:
++            return sequence.pop(0)
+         return self.responses[path]
+ 
++    def recheck(self):
++        return list(READBACK_ROUTES) + list(CHECK_ROUTES)
++
++    def recheck_limits(self):
++        return READBACK_LIMITS + CHECK_LIMITS
++
+     def qualify(self, **changes):
+         return qualify_from_provider(fetch=self.fetch, **(self.arguments | changes))
+ 
+     def test_authenticates_exact_attempt_and_by_id_archive_before_admission(self):
+         self.assertEqual(self.qualify(), self.arguments["approved_binding"])
+-        self.assertEqual(self.requested, list(self.responses))
+-        self.assertEqual(self.limits, [1024 * 1024] * 3 + [2 * 1024 * 1024, 64 * 1024])
++        self.assertEqual(self.requested, self.recheck())
++        self.assertEqual(self.limits, self.recheck_limits())
+ 
+     def test_two_client_admissions_reuse_one_authenticated_provider_readback(self):
+         result = admit_from_provider(
+             admissions=self.admissions, platform_pins=self.arguments["platform_pins"],
+             now=self.arguments["now"], fetch=self.fetch,
+         )
+         self.assertEqual(result.qualification_sha256, self.arguments["approved_binding"]["qualificationSha256"])
+         self.assertEqual(result.bindings, tuple(admission.binding for admission in self.admissions))
+-        self.assertEqual(self.requested, list(self.responses))
+-        self.assertEqual(self.limits, [1024 * 1024] * 3 + [2 * 1024 * 1024, 64 * 1024])
++        self.assertEqual(self.requested, self.recheck())
++        self.assertEqual(self.limits, self.recheck_limits())
+ 
+     def test_malformed_ids_never_become_provider_paths(self):
+         for field, value in (("artifact_id", "../zip"), ("gate_job_id", True), ("workflow_id", 0)):
+             with self.subTest(field=field), self.assertRaises(CandidateQualificationError):
+                 self.qualify(platform_pins=replace(self.arguments["platform_pins"], **{field: value}))
+         self.assertEqual(self.requested, [])
+ 
+     def test_missing_conflicting_or_duplicate_gate_receipt_blocks_download(self):
+         log_route = PREFIX + "jobs/56/logs"
+         receipt = self.responses[log_route]
+@@ -91,21 +112,77 @@ class ReleaseQualificationReadbackTests(unittest.TestCase):
+                 self.requested.clear()
+                 self.responses[PREFIX + "runs/2001"] = raw
+                 with self.assertRaises(CandidateQualificationError):
+                     self.qualify()
+                 self.assertEqual(self.requested, [PREFIX + "runs/2001"])
+ 
+     def test_checks_zip_bytes_after_authenticated_gate_receipt(self):
+         self.responses[PREFIX + "artifacts/58/zip"] = b"wrong bytes"
+         with self.assertRaises(CandidateQualificationError):
+             self.qualify()
+-        self.assertEqual(self.requested[-1], PREFIX + "artifacts/58/zip")
++        self.assertIn(PREFIX + "artifacts/58/zip", self.requested)
++
++    def test_rechecks_current_run_jobs_and_artifact_after_the_slow_reads(self):
++        runs = PREFIX + "runs/2001"
++        jobs = PREFIX + "runs/2001/attempts/1/jobs?per_page=10"
++        artifact = PREFIX + "artifacts/58"
++        run = json.loads(self.responses[runs])
++        attempt_jobs = json.loads(self.responses[jobs])
++        final_jobs = attempt_jobs | {"jobs": [
++            job | {"status": "in_progress"} if job["name"] == "Bind three native results" else job
++            for job in attempt_jobs["jobs"]
++        ]}
++        artifact_value = json.loads(self.responses[artifact])
++        for label, route, final in (
++            ("rerun attempt", runs, run | {"run_attempt": 2}),
++            ("changed conclusion", runs, run | {"conclusion": "cancelled"}),
++            ("gate still running", jobs, final_jobs),
++            ("artifact expired", artifact, artifact_value | {"expires_at": "2025-12-31T23:59:59Z"}),
++            ("artifact marked expired", artifact, artifact_value | {"expired": True}),
++            ("artifact replaced", artifact, artifact_value | {"digest": "sha256:" + "0" * 64}),
++        ):
++            with self.subTest(label=label):
++                self.requested.clear()
++                self.sequences[route] = [self.responses[route], json.dumps(final).encode()]
++                with self.assertRaises(CandidateQualificationError):
++                    self.qualify()
++                self.assertEqual(self.requested, self.recheck())
++                self.sequences.clear()
++
++    def test_samples_the_clock_only_after_the_final_provider_snapshot(self):
++        calls = []
++
++        def clock():
++            calls.append(len(self.requested))
++            return self.arguments["now"]
++
++        result = admit_from_provider(
++            admissions=self.admissions, platform_pins=self.arguments["platform_pins"],
++            now=clock, fetch=self.fetch,
++        )
++        self.assertEqual(result.qualification_sha256, self.arguments["approved_binding"]["qualificationSha256"])
++        self.assertEqual(calls, [8])
++        self.assertEqual(self.requested, self.recheck())
++
++    def test_end_sampled_clock_enforces_expiry_after_readback(self):
++        calls = []
++
++        def clock():
++            calls.append(len(self.requested))
++            return datetime(2026, 1, 9, tzinfo=timezone.utc)
++
++        with self.assertRaises(CandidateQualificationError):
++            admit_from_provider(
++                admissions=self.admissions, platform_pins=self.arguments["platform_pins"],
++                now=clock, fetch=self.fetch,
++            )
++        self.assertEqual(calls, [8])
+ 
+     def test_rejects_oversized_log_and_zip_at_their_separate_limits(self):
+         for route, limit in (("jobs/56/logs", 2 * 1024 * 1024), ("artifacts/58/zip", 64 * 1024)):
+             with self.subTest(route=route):
+                 path = PREFIX + route
+                 original = self.responses[path]
+                 self.responses[path] = b"x" * (limit + 1)
+                 self.requested.clear()
+                 try:
+                     with self.assertRaisesRegex(CandidateQualificationError, "bounded"):
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 45632a2..c96be64 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -101,21 +101,24 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
+         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
+         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
+             with self.subTest(job=job):
+                 self.assertIn("needs: admit\n", lanes[job])
+                 self.assertIn("github.run_attempt == '1'", lanes[job])
+                 self.assertIn(f"runs-on: {runner}", lanes[job])
+                 self.assertNotIn("concurrency:", lanes[job])
+                 self.assertNotIn("release_admission", lanes[job])
+         self.assertIn("needs: admit\n", lanes["release_admission"])
+-        self.assertIn("github.event_name == 'workflow_call'", lanes["release_admission"])
++        self.assertIn("github.workflow_ref == "
++                      "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
++                      lanes["release_admission"])
++        self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
+ 
+     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
+         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
+         block = top.split("\n  workflow_call:\n", 1)[1]
+         self.assertEqual(
+             block,
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n"
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index dbeef2b..b10048d 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -66,29 +66,37 @@ jobs:
+         env:
+           GH_TOKEN: ${{ github.token }}
+           # github.* stays the caller context. toJSON(job) carries this reviewed
+           # file's workflow_ref/workflow_sha; actionlint 1.7.12 predates them.
+           CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: python3 -B control/.github/scripts/desktop_build_policy.py
+ 
+   release_admission:
+     name: Admit approved Platform evidence for a release
+     needs: admit
+-    # Release callers only. Ordinary dispatches and the three private build
+-    # lanes never wait for, or require, Platform release evidence.
++    # The intended release root is desktop-release.yml@main. A direct
++    # desktop-build.yml@main dispatch keeps its ordinary build lanes without
++    # this release-only node. A called run inherits the caller event name, so
++    # both admitted event names are accepted only with the exact caller root.
+     if: >-
+-      github.event_name == 'workflow_call' &&
+-      github.run_attempt == '1'
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1'
+     runs-on: ubuntu-22.04
+     timeout-minutes: 10
+     permissions:
+       contents: read
++    # Intra-workflow outputs only. They are not exported through
++    # on.workflow_call.outputs; a same-run consumer uses needs.release_admission.
+     outputs:
+       approved: ${{ steps.admission.outputs.approved }}
+       binding_sha256: ${{ steps.admission.outputs.binding_sha256 }}
+       qualification_sha256: ${{ steps.admission.outputs.qualification_sha256 }}
+       engine_revision: ${{ steps.admission.outputs.engine_revision }}
+       run_id: ${{ steps.admission.outputs.run_id }}
+       run_attempt: ${{ steps.admission.outputs.run_attempt }}
+     steps:
+       - *control
+       - name: Check out the admitted candidate commit
+@@ -101,20 +109,21 @@ jobs:
+       # The control file is empty by default. Only an independently reviewed
+       # owner pin selects an exact source and Platform record; this step never
+       # treats the uploaded record or a provider response as approval.
+       - name: Admit owner-approved Platform evidence for this candidate
+         id: admission
+         env:
+           PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}
+           RELEASE_APPROVALS: control/.github/release-drafts/platform_eligibility_approvals.json
+           RELEASE_CANDIDATE: candidate
+           RELEASE_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++          CONTROL_JOB_CONTEXT: ${{ toJSON(job) }}
+         run: python3 -B control/.github/release-drafts/release_admission.py
+ 
+       - name: Upload only the private release admission
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-release-admission
+           path: |
+             ${{ runner.temp }}/intcad-release-admission/binding.json
+             ${{ runner.temp }}/intcad-release-admission/admission.json
+           retention-days: 7

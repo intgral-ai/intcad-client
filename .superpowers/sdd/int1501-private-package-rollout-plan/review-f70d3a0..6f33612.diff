@@ -1,0 +1,754 @@
+6f33612 ci: add protected manual release caller
+ .../test_desktop_release_workflow.py               |  12 +-
+ .../test_release_candidate_qualification.py        |   8 +-
+ .github/scripts/test_desktop_build_native.py       |  27 +-
+ .github/scripts/test_desktop_release_caller.py     | 335 +++++++++++++++++++++
+ .github/workflows/desktop-build.yml                |  88 +++++-
+ .github/workflows/desktop-release.yml              |  33 ++
+ 6 files changed, 482 insertions(+), 21 deletions(-)
+diff --git a/.github/release-drafts/test_desktop_release_workflow.py b/.github/release-drafts/test_desktop_release_workflow.py
+index 5cca083..bb4947b 100644
+--- a/.github/release-drafts/test_desktop_release_workflow.py
++++ b/.github/release-drafts/test_desktop_release_workflow.py
+@@ -148,22 +148,30 @@ def outputs(job):
+         value = match.group(1).strip()
+         if value.startswith("*"):
+             return anchored_outputs(value[1:])
+         return parse_outputs(lines, index)
+     return {}
+ 
+ 
+ class DesktopReleaseWorkflowTests(unittest.TestCase):
+-    def test_workflow_stays_dormant_and_reusable_only(self):
++    def test_draft_stays_dormant_next_to_the_thin_registered_caller(self):
+         self.assertTrue(WORKFLOW.is_file())
+-        self.assertFalse(REGISTERED.exists(), "draft must stay under release-drafts")
++        self.assertTrue(REGISTERED.is_file(), "the thin manual caller must be registered")
+         text = WORKFLOW.read_text(encoding="utf-8")
+         self.assertIn("\non:\n  workflow_call:\n", text)
+         self.assertNotIn("workflow_dispatch", text)
++        # The registered path is a thin same-revision caller, not this dormant
++        # eight-format draft graph moved into the registered directory.
++        registered = REGISTERED.read_text(encoding="utf-8")
++        self.assertNotEqual(registered, text)
++        self.assertIn("uses: ./.github/workflows/desktop-build.yml", registered)
++        for draft_only in ("windows_msi", "macos_dmg", "linux_deb", "steps: [*hold]"):
++            with self.subTest(draft_only=draft_only):
++                self.assertNotIn(draft_only, registered)
+ 
+     def test_exactly_one_linux_build_producer(self):
+         builders = [job for job in JOBS if field(job, "name").startswith("Build Linux")]
+         self.assertEqual(builders, ["build"])
+         self.assertEqual(needs("build"), ["admit"])
+         self.assertNotIn("linux_x64", JOBS)
+         # No downstream node may start a second Linux build.
+         self.assertEqual(
+diff --git a/.github/release-drafts/test_release_candidate_qualification.py b/.github/release-drafts/test_release_candidate_qualification.py
+index 78f3f4c..aec2acb 100644
+--- a/.github/release-drafts/test_release_candidate_qualification.py
++++ b/.github/release-drafts/test_release_candidate_qualification.py
+@@ -257,18 +257,22 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
+         self.assertNotIn("id-token", job)
+         self.assertEqual(job.count("secrets."), 1)
+         self.assertIsNone(re.search(
+             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+             r"statuses|deployments|issues|discussions|attestations):\s*write\b", job,
+         ))
+         for ordinary in ("build", "windows", "macos"):
+             with self.subTest(ordinary=ordinary):
+-                self.assertIn("needs: admit\n", lanes[ordinary])
+-                self.assertNotIn("release_admission", lanes[ordinary])
++                self.assertIn("needs: [admit, release_admission]\n", lanes[ordinary])
++                self.assertIn("needs.release_admission.result == 'success'", lanes[ordinary])
++                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[ordinary])
++                self.assertIn("github.workflow_ref == "
++                              "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
++                              lanes[ordinary])
+                 self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[ordinary])
+         self.assertIn(
+             "secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n",
+             top,
+         )
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index f057f9d..f4cf489 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -82,16 +82,22 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "linux_tar", "linux_arch", "linux_flatpak",
+         })
+         self.assertIn("int1501-protected-desktop-build", top)
+         self.assertIn("cancel-in-progress: false", top)
+         self.assertIn(
+             "on:\n"
+             "  workflow_dispatch:\n"
+             "  workflow_call:\n"
++            "    inputs:\n"
++            "      package_linux_tarball:\n"
++            "        description: Enable the held Linux tarball path (default off)\n"
++            "        required: false\n"
++            "        type: boolean\n"
++            "        default: false\n"
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n"
+             "    outputs:\n",
+             top,
+         )
+         self.assertIn("contents: read", top)
+@@ -102,21 +108,28 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertIn("github.event_name == 'workflow_call'", top)
+         self.assertEqual(jobs.count("scripts/desktop_build_policy.py"), 1)
+         self.assertEqual(jobs.count("          GH_TOKEN: ${{ github.token }}\n"), 1)
+         self.assertEqual(jobs.count("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}"), 1)
+         self.assertIn("ref: ${{ github.workflow_sha }}", lanes["admit"])
+         self.assertIn("source_commit: ${{ steps.admission.outputs.source_commit }}", lanes["admit"])
+         for job, runner in (("build", "ubuntu-22.04"), ("windows", "windows-2025"), ("macos", "macos-15")):
+             with self.subTest(job=job):
+-                self.assertIn("needs: admit\n", lanes[job])
++                self.assertIn("needs: [admit, release_admission]\n", lanes[job])
++                self.assertIn("!cancelled()", lanes[job])
+                 self.assertIn("github.run_attempt == '1'", lanes[job])
++                self.assertIn("needs.release_admission.result == 'success'", lanes[job])
++                self.assertIn("needs.release_admission.outputs.approved == 'true'", lanes[job])
++                self.assertIn(
++                    "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
++                    lanes[job],
++                )
+                 self.assertIn(f"runs-on: {runner}", lanes[job])
+                 self.assertNotIn("concurrency:", lanes[job])
+-                self.assertNotIn("release_admission", lanes[job])
++                self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes[job])
+         self.assertIn("needs: admit\n", lanes["release_admission"])
+         self.assertIn("github.workflow_ref == "
+                       "'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main'",
+                       lanes["release_admission"])
+         self.assertIn("github.event_name == 'workflow_dispatch'", lanes["release_admission"])
+         self.assertIn("needs: [build, release_admission]\n", lanes["linux_build_payload"])
+         for token in (
+             "needs.build.result == 'success'",
+@@ -144,16 +157,22 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+         self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", lanes["linux_build_payload"])
+         self.assertNotIn("secrets.", lanes["linux_build_payload"])
+ 
+     def test_workflow_call_forwards_only_the_jammy_build_outputs(self):
+         top = WORKFLOW.read_text().split("\npermissions:\n", 1)[0]
+         block = top.split("\n  workflow_call:\n", 1)[1]
+         self.assertEqual(
+             block,
++            "    inputs:\n"
++            "      package_linux_tarball:\n"
++            "        description: Enable the held Linux tarball path (default off)\n"
++            "        required: false\n"
++            "        type: boolean\n"
++            "        default: false\n"
+             "    secrets:\n"
+             "      PLATFORM_EVIDENCE_TOKEN:\n"
+             "        description: Read-only Platform evidence credential\n"
+             "        required: false\n"
+             "    outputs:\n"
+             "      artifact_id:\n"
+             "        description: Jammy build evidence artifact ID\n"
+             "        value: ${{ jobs.build.outputs.artifact_id }}\n"
+@@ -165,21 +184,21 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "        value: ${{ jobs.build.outputs.receipt_artifact_id }}\n"
+             "      run_id:\n"
+             "        description: Producer run ID from the Jammy build job\n"
+             "        value: ${{ jobs.build.outputs.run_id }}\n"
+             "      run_attempt:\n"
+             "        description: Producer run attempt from the Jammy build job\n"
+             "        value: ${{ jobs.build.outputs.run_attempt }}\n",
+         )
++        outputs_block = block.split("    outputs:\n", 1)[1]
+         self.assertEqual(
+-            re.findall(r"^      ([a-z0-9_]+):$", block, flags=re.M),
++            re.findall(r"^      ([a-z0-9_]+):$", outputs_block, flags=re.M),
+             ["artifact_id", "archive_sha256", "receipt_artifact_id", "run_id", "run_attempt"],
+         )
+-        self.assertNotIn("inputs:", top)
+ 
+     def test_private_artifact_boundaries(self):
+         text = WORKFLOW.read_text()
+         self.assertEqual(text.count("scripts/desktop_build_run.py"), 1)
+         for member in ("intcad", "intcad-cli", "inventory.json"):
+             self.assertIn(f"/intcad-desktop-evidence/{member}\n", text)
+         native = text.split("\n  windows:\n", 1)
+         self.assertEqual(len(native), 2, "native release lane is missing")
+diff --git a/.github/scripts/test_desktop_release_caller.py b/.github/scripts/test_desktop_release_caller.py
+new file mode 100644
+index 0000000..b0f83e1
+--- /dev/null
++++ b/.github/scripts/test_desktop_release_caller.py
+@@ -0,0 +1,335 @@
++"""Static contract for the manual protected release caller and build gate.
++
++These checks read workflow text only. They do not dispatch, call, package,
++upload, or read a credential.
++"""
++
++from pathlib import Path
++import re
++from types import SimpleNamespace
++import unittest
++
++
++HERE = Path(__file__).resolve().parent
++CALLER = HERE.parent / "workflows/desktop-release.yml"
++BUILD = HERE.parent / "workflows/desktop-build.yml"
++REPOSITORY = "intgral-ai/intcad-client"
++REPOSITORY_ID = "1472230509"
++ACTOR_ID = "61653609"
++BUILD_REF = f"{REPOSITORY}/.github/workflows/desktop-build.yml@refs/heads/main"
++CALLER_REF = f"{REPOSITORY}/.github/workflows/desktop-release.yml@refs/heads/main"
++SOURCE = "628ad5cf3336213f5859f098e184078a6e1da869"
++WORKFLOW_SHA = "a" * 40
++BUILDERS = ("build", "windows", "macos")
++
++
++def split_workflow(path):
++    text = path.read_text(encoding="utf-8")
++    top, body = text.split("\njobs:\n", 1)
++    parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", body, flags=re.M)
++    return text, top, dict(zip(parts[1::2], parts[2::2]))
++
++
++def folded_field(block, name, indent="    "):
++    lines = block.splitlines()
++    pattern = re.compile(rf"{re.escape(indent)}{re.escape(name)}: ?(.*)")
++    for index, line in enumerate(lines):
++        match = pattern.fullmatch(line)
++        if not match:
++            continue
++        value = match.group(1).strip()
++        if value not in (">", ">-", "|", "|-"):
++            return value
++        parts = []
++        for follow in lines[index + 1:]:
++            if not follow.strip():
++                continue
++            if re.fullmatch(rf"{re.escape(indent)}[A-Za-z_][A-Za-z0-9_]*:.*", follow):
++                break
++            if not follow.startswith(indent + "  "):
++                break
++            parts.append(follow.strip())
++        return " ".join(parts)
++    raise AssertionError(f"missing field {name}")
++
++
++def needs(job):
++    value = folded_field(job, "needs")
++    if value.startswith("[") and value.endswith("]"):
++        return [item.strip() for item in value[1:-1].split(",") if item.strip()]
++    return [value]
++
++
++class _EmptyOutputs:
++    def __getattr__(self, _name):
++        return ""
++
++
++def translate(expression):
++    """Translate the GitHub expression subset used by the build gates."""
++    chunks = re.split(r"('(?:[^']*)')", expression)
++    translated = []
++    for chunk in chunks:
++        if chunk.startswith("'"):
++            translated.append(chunk)
++            continue
++        chunk = chunk.replace("&&", " and ").replace("||", " or ")
++        chunk = re.sub(r"!(?!=)", " not ", chunk)
++        chunk = re.sub(r"\btrue\b", "True", chunk)
++        chunk = re.sub(r"\bfalse\b", "False", chunk)
++        translated.append(chunk)
++    return "".join(translated)
++
++
++def evaluate(condition, github, contexts, *, cancelled=False):
++    namespace = {
++        "github": SimpleNamespace(**github),
++        "needs": SimpleNamespace(**contexts),
++        "cancelled": lambda: cancelled,
++        "__builtins__": {},
++    }
++    return bool(eval(translate(condition), namespace))
++
++
++def admission(*, result="success", approved="true", run_id="17",
++              run_attempt="1", workflow_sha=WORKFLOW_SHA,
++              source_revision=SOURCE):
++    return SimpleNamespace(result=result, outputs=SimpleNamespace(
++        approved=approved,
++        run_id=run_id,
++        run_attempt=run_attempt,
++        workflow_sha=workflow_sha,
++        source_revision=source_revision,
++    ))
++
++
++def contexts(*, release, result="success", approved="true", run_id="17",
++             run_attempt="1", workflow_sha=WORKFLOW_SHA,
++             source_revision=SOURCE):
++    admitted = SimpleNamespace(
++        result="success", outputs=SimpleNamespace(source_commit=SOURCE),
++    )
++    gate = admission(
++        result=result, approved=approved, run_id=run_id,
++        run_attempt=run_attempt, workflow_sha=workflow_sha,
++        source_revision=source_revision,
++    ) if release else SimpleNamespace(result="skipped", outputs=_EmptyOutputs())
++    return {"admit": admitted, "release_admission": gate}
++
++
++class ProtectedReleaseCallerTests(unittest.TestCase):
++    def setUp(self):
++        self.text, self.top, self.jobs = split_workflow(CALLER)
++
++    def test_caller_is_manual_only_with_no_dispatch_inputs(self):
++        self.assertIn("\non:\n  workflow_dispatch:\n", self.text)
++        for forbidden in ("workflow_call:", "workflow_run:", "push:",
++                          "pull_request:", "schedule:", "repository_dispatch:"):
++            with self.subTest(trigger=forbidden):
++                self.assertNotIn(forbidden, self.top)
++        self.assertNotIn("inputs:", self.top)
++        self.assertNotIn("${{ inputs.", self.text)
++        self.assertNotIn("with:", self.text)
++
++    def test_caller_is_the_exact_protected_main_identity(self):
++        self.assertEqual(set(self.jobs), {"qualify"})
++        gate = folded_field(self.jobs["qualify"], "if")
++        for expected in (
++            "github.event_name == 'workflow_dispatch'",
++            f"github.workflow_ref == '{CALLER_REF}'",
++            f"github.repository == '{REPOSITORY}'",
++            f"github.repository_id == '{REPOSITORY_ID}'",
++            "github.ref == 'refs/heads/main'",
++            "github.ref_protected",
++            f"github.actor_id == '{ACTOR_ID}'",
++            "github.run_attempt == '1'",
++        ):
++            with self.subTest(guard=expected):
++                self.assertIn(expected, gate)
++
++    def test_caller_makes_one_same_revision_local_call(self):
++        uses = re.findall(r"^\s+uses: (.+)$", self.text, flags=re.M)
++        self.assertEqual(uses, ["./.github/workflows/desktop-build.yml"])
++        self.assertNotIn("steps:", self.jobs["qualify"])
++        self.assertNotIn("runs-on:", self.jobs["qualify"])
++
++    def test_caller_passes_only_one_named_secret_without_inheritance(self):
++        secrets = re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", self.text)
++        self.assertEqual(secrets, ["PLATFORM_EVIDENCE_TOKEN"])
++        self.assertIn(
++            "    secrets:\n"
++            "      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n",
++            self.jobs["qualify"],
++        )
++        self.assertNotIn("secrets: inherit", self.text)
++        self.assertIsNone(re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", self.text))
++
++    def test_caller_permissions_are_read_only_but_cover_nested_readback(self):
++        self.assertIn("permissions:\n  contents: read\n", self.top)
++        self.assertIn(
++            "    permissions:\n"
++            "      actions: read\n"
++            "      contents: read\n",
++            self.jobs["qualify"],
++        )
++        self.assertNotIn("id-token", self.text)
++        self.assertNotIn("environment:", self.text)
++        self.assertIsNone(re.search(
++            r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
++            r"statuses|deployments|issues|discussions|attestations):\s*write\b",
++            self.text,
++        ))
++
++    def test_caller_has_no_package_release_or_publish_operation(self):
++        for forbidden in (
++            "cargo package", "cargo publish", "npm publish", "gh release",
++            "softprops/action-gh-release", "upload-artifact", "dpkg-deb",
++            "rpmbuild", "appimagetool", "makepkg", "flatpak-builder",
++            ".msi", ".dmg", ".deb", ".rpm", ".AppImage",
++        ):
++            with self.subTest(forbidden=forbidden):
++                self.assertNotIn(forbidden, self.text)
++
++
++class ProtectedBuildGateTests(unittest.TestCase):
++    def setUp(self):
++        self.text, self.top, self.jobs = split_workflow(BUILD)
++
++    def test_all_three_builders_require_the_admission_but_stay_siblings(self):
++        for builder in BUILDERS:
++            with self.subTest(builder=builder):
++                self.assertEqual(needs(self.jobs[builder]), ["admit", "release_admission"])
++        for builder in BUILDERS:
++            for sibling in BUILDERS:
++                if sibling != builder:
++                    with self.subTest(builder=builder, sibling=sibling):
++                        self.assertNotIn(f"needs: {sibling}", self.jobs[builder])
++
++    def test_builder_gate_names_both_flows_and_the_approved_same_run(self):
++        for builder in BUILDERS:
++            gate = folded_field(self.jobs[builder], "if")
++            with self.subTest(builder=builder):
++                for expected in (
++                    "!cancelled()",
++                    "needs.admit.result == 'success'",
++                    "github.run_attempt == '1'",
++                    f"github.workflow_ref == '{BUILD_REF}'",
++                    "needs.release_admission.result == 'skipped'",
++                    f"github.workflow_ref == '{CALLER_REF}'",
++                    "needs.release_admission.result == 'success'",
++                    "needs.release_admission.outputs.approved == 'true'",
++                    "needs.release_admission.outputs.run_id == github.run_id",
++                    "needs.release_admission.outputs.run_attempt == github.run_attempt",
++                    "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
++                    "needs.release_admission.outputs.source_revision == "
++                    "needs.admit.outputs.source_commit",
++                ):
++                    self.assertIn(expected, gate)
++
++    def test_direct_dispatch_keeps_its_ordinary_build_without_admission(self):
++        github = {
++            "event_name": "workflow_dispatch",
++            "workflow_ref": BUILD_REF,
++            "run_attempt": "1",
++            "run_id": "17",
++            "workflow_sha": WORKFLOW_SHA,
++        }
++        for builder in BUILDERS:
++            with self.subTest(builder=builder):
++                self.assertTrue(evaluate(
++                    folded_field(self.jobs[builder], "if"), github,
++                    contexts(release=False),
++                ))
++
++    def test_release_builder_requires_the_same_run_approved_admission(self):
++        github = {
++            "event_name": "workflow_call",
++            "workflow_ref": CALLER_REF,
++            "run_attempt": "1",
++            "run_id": "17",
++            "workflow_sha": WORKFLOW_SHA,
++        }
++        for builder in BUILDERS:
++            with self.subTest(builder=builder):
++                self.assertTrue(evaluate(
++                    folded_field(self.jobs[builder], "if"), github,
++                    contexts(release=True),
++                ))
++
++    def test_builders_fail_closed_on_missing_failed_or_mismatched_admission(self):
++        release_github = {
++            "event_name": "workflow_call",
++            "workflow_ref": CALLER_REF,
++            "run_attempt": "1",
++            "run_id": "17",
++            "workflow_sha": WORKFLOW_SHA,
++        }
++        scenarios = {
++            "skipped admission": (release_github, contexts(release=False)),
++            "failed admission": (release_github, contexts(release=True, result="failure")),
++            "unapproved admission": (release_github, contexts(release=True, approved="false")),
++            "different run": (release_github, contexts(release=True, run_id="18")),
++            "different attempt": (release_github, contexts(release=True, run_attempt="2")),
++            "different workflow revision": (
++                release_github, contexts(release=True, workflow_sha="b" * 40),
++            ),
++            "different source revision": (
++                release_github, contexts(release=True, source_revision="b" * 40),
++            ),
++            "failed base admission": (
++                release_github,
++                {"admit": SimpleNamespace(
++                    result="failure", outputs=SimpleNamespace(source_commit=SOURCE),
++                ), "release_admission": admission()},
++            ),
++            "second attempt": (
++                release_github | {"run_attempt": "2"}, contexts(release=True),
++            ),
++            "cancelled": (release_github, contexts(release=True)),
++        }
++        for builder in BUILDERS:
++            gate = folded_field(self.jobs[builder], "if")
++            for name, (github, gate_contexts) in scenarios.items():
++                with self.subTest(builder=builder, scenario=name):
++                    self.assertFalse(evaluate(
++                        gate, github, gate_contexts,
++                        cancelled=name == "cancelled",
++                    ))
++
++    def test_direct_builds_never_reuse_a_successful_release_admission(self):
++        github = {
++            "event_name": "workflow_dispatch",
++            "workflow_ref": BUILD_REF,
++            "run_attempt": "1",
++            "run_id": "17",
++            "workflow_sha": WORKFLOW_SHA,
++        }
++        for builder in BUILDERS:
++            with self.subTest(builder=builder):
++                self.assertFalse(evaluate(
++                    folded_field(self.jobs[builder], "if"), github,
++                    contexts(release=True),
++                ))
++
++    def test_tarball_path_is_default_off_and_never_enabled_by_the_caller(self):
++        call = self.top.split("\n  workflow_call:\n", 1)[1]
++        inputs = call.split("    inputs:\n", 1)[1].split("    secrets:\n", 1)[0]
++        self.assertIn("      package_linux_tarball:\n", inputs)
++        self.assertIn("        required: false\n", inputs)
++        self.assertIn("        type: boolean\n", inputs)
++        self.assertIn("        default: false\n", inputs)
++        for job in ("linux_tar_policy", "linux_tar_input"):
++            with self.subTest(job=job):
++                gate = folded_field(self.jobs[job], "if")
++                self.assertIn("inputs.package_linux_tarball == true", gate)
++        self.assertIn(
++            "needs.linux_tar_policy.outputs.enabled == 'true'",
++            folded_field(self.jobs["linux_tar_input"], "if"),
++        )
++        self.assertNotIn("vars.", self.text)
++        caller_text = CALLER.read_text(encoding="utf-8")
++        self.assertNotIn("package_linux_tarball", caller_text)
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 8e3084b..e74e4e4 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1,13 +1,19 @@
+ name: Protected Client desktop build
+ 
+ on:
+   workflow_dispatch:
+   workflow_call:
++    inputs:
++      package_linux_tarball:
++        description: Enable the held Linux tarball path (default off)
++        required: false
++        type: boolean
++        default: false
+     secrets:
+       PLATFORM_EVIDENCE_TOKEN:
+         description: Read-only Platform evidence credential
+         required: false
+     outputs:
+       artifact_id:
+         description: Jammy build evidence artifact ID
+         value: ${{ jobs.build.outputs.artifact_id }}
+@@ -132,19 +138,38 @@ jobs:
+           name: intcad-release-admission
+           path: |
+             ${{ runner.temp }}/intcad-release-admission/binding.json
+             ${{ runner.temp }}/intcad-release-admission/admission.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+   build:
+-    needs: admit
+-    # A failed-job rerun must not reuse a successful admission from attempt 1.
+-    if: github.run_attempt == '1'
++    needs: [admit, release_admission]
++    # A direct dispatch keeps the ordinary three-lane compile without release
++    # admission. A called release run may start only after the same-run,
++    # explicitly approved admission; a missing, failed, skipped or stale
++    # admission never starts a builder. The status function keeps the direct
++    # path running past the skipped release-only job without overriding an
++    # actual cancellation, and each builder remains an independent sibling.
++    if: >-
++      !cancelled() &&
++      needs.admit.result == 'success' &&
++      github.run_attempt == '1' &&
++      (
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
++         needs.release_admission.result == 'skipped') ||
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++         needs.release_admission.result == 'success' &&
++         needs.release_admission.outputs.approved == 'true' &&
++         needs.release_admission.outputs.run_id == github.run_id &&
++         needs.release_admission.outputs.run_attempt == github.run_attempt &&
++         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
++      )
+     runs-on: ubuntu-22.04
+     timeout-minutes: 90
+     permissions:
+       contents: read
+     # No OIDC identity or snapshot step is exposed here: candidate build
+     # scripts run in this job, so a cache restore/save must move to a separate
+     # trusted job before it can be wired again.
+     # Pin the successful upload identities for a same-run downstream consumer.
+@@ -266,18 +291,34 @@ jobs:
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-build-jammy-x86_64-upload-receipt
+           path: ${{ runner.temp }}/intcad-desktop-upload-receipt/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+   windows:
+-    needs: admit
+-    if: github.run_attempt == '1'
++    needs: [admit, release_admission]
++    # Same direct-or-approved gate as the Jammy builder; this lane still starts
++    # independently of the other two siblings.
++    if: >-
++      !cancelled() &&
++      needs.admit.result == 'success' &&
++      github.run_attempt == '1' &&
++      (
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
++         needs.release_admission.result == 'skipped') ||
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++         needs.release_admission.result == 'success' &&
++         needs.release_admission.outputs.approved == 'true' &&
++         needs.release_admission.outputs.run_id == github.run_id &&
++         needs.release_admission.outputs.run_attempt == github.run_attempt &&
++         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
++      )
+     runs-on: windows-2025
+     timeout-minutes: 90
+     permissions:
+       contents: read
+     env:
+       INTCAD_NATIVE_LABEL: windows-2025
+       INTCAD_NATIVE_PYTHON: python
+     steps:
+@@ -306,18 +347,34 @@ jobs:
+         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+         with:
+           name: intcad-desktop-native-${{ env.INTCAD_NATIVE_LABEL }}
+           path: ${{ runner.temp }}/intcad-desktop-native/receipt.json
+           retention-days: 7
+           if-no-files-found: error
+ 
+   macos:
+-    needs: admit
+-    if: github.run_attempt == '1'
++    needs: [admit, release_admission]
++    # Same direct-or-approved gate as the Jammy builder; this lane still starts
++    # independently of the other two siblings.
++    if: >-
++      !cancelled() &&
++      needs.admit.result == 'success' &&
++      github.run_attempt == '1' &&
++      (
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-build.yml@refs/heads/main' &&
++         needs.release_admission.result == 'skipped') ||
++        (github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++         needs.release_admission.result == 'success' &&
++         needs.release_admission.outputs.approved == 'true' &&
++         needs.release_admission.outputs.run_id == github.run_id &&
++         needs.release_admission.outputs.run_attempt == github.run_attempt &&
++         needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++         needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit)
++      )
+     runs-on: macos-15
+     timeout-minutes: 90
+     permissions:
+       contents: read
+     env:
+       INTCAD_NATIVE_LABEL: macos-15
+       INTCAD_NATIVE_PYTHON: python3
+     steps:
+@@ -431,20 +488,22 @@ jobs:
+           INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
+         run: |
+           INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
+           python3 -B control/.github/release-drafts/linux_build_payload_github.py
+ 
+   linux_tar_policy:
+     name: Check the versioned Linux tarball policy
+     # This node has no environment, no secret, no artifact token and no
+-    # artifact read. The checked-in policy is disabled, so the approval
+-    # environment is not scheduled on the default path.
++    # artifact read. The explicit reusable-workflow input defaults off and the
++    # registered caller never enables it, so this read is skipped even if the
++    # checked-in policy is later enabled.
+     needs: [linux_build_payload, release_admission]
+     if: >-
++      inputs.package_linux_tarball == true &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+       github.repository_id == '1472230509' &&
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' && github.run_attempt == '1' &&
+       needs.linux_build_payload.result == 'success' &&
+       needs.release_admission.result == 'success' &&
+@@ -465,22 +524,25 @@ jobs:
+           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+         run: |
+           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+           python3 -B control/.github/release-drafts/linux_tarball_workflow.py policy
+ 
+   linux_tar_input:
+     name: Produce and verify the private Linux tarball
+     # The tarball is a release format, not part of an ordinary direct dispatch.
+-    # It waits only for the verified Linux payload, protected admission and the
+-    # versioned enable switch. The protected approval environment is referenced
+-    # only on this job, so a disabled policy skips it without scheduling a
+-    # deployment or reading its secrets.
++    # It waits only for the verified Linux payload, protected admission, the
++    # explicit reusable-workflow input (default off, never enabled by the
++    # registered caller) and the versioned policy switch. The protected
++    # approval environment is referenced only on this job, so a disabled input
++    # or policy skips it without scheduling a deployment or reading its
++    # secrets.
+     needs: [linux_tar_policy, linux_build_payload, release_admission]
+     if: >-
++      inputs.package_linux_tarball == true &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+       github.repository_id == '1472230509' &&
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' &&
+diff --git a/.github/workflows/desktop-release.yml b/.github/workflows/desktop-release.yml
+new file mode 100644
+index 0000000..0375f68
+--- /dev/null
++++ b/.github/workflows/desktop-release.yml
+@@ -0,0 +1,33 @@
++# Manual, protected, same-revision release qualification caller.
++#
++# This file is the only registered entry root for the release admission. It
++# adds no dispatch inputs, package lane, environment, write permission or
++# secret inheritance: it only reuses the reviewed desktop build at this same
++# revision and forwards the one read-only Platform evidence credential.
++name: Protected Client release qualification
++
++on:
++  workflow_dispatch:
++
++permissions:
++  contents: read
++
++jobs:
++  qualify:
++    name: Qualify the pinned Client with the protected desktop build
++    if: >-
++      github.event_name == 'workflow_dispatch' &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1'
++    # The nested payload verification reads uploaded artifacts by ID; that
++    # downstream read-only permission must be granted by the caller because a
++    # called workflow cannot elevate the token it receives.
++    permissions:
++      actions: read
++      contents: read
++    uses: ./.github/workflows/desktop-build.yml
++    secrets:
++      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}

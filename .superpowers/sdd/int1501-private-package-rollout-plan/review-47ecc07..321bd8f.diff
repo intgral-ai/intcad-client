@@ -1,0 +1,1108 @@
+# Review package: 47ecc07849812436285d307402b0646067ea8851..321bd8f48b0cd4c94a5ad4ee337e26db03a525ac
+
+## Commits
+321bd8f ci: separate historical promotion evidence from decision control
+
+## Files changed
+ .github/release-drafts/aggregate_release_draft.py  | 143 +++++++++-----
+ .github/release-drafts/desktop-release.yml         |  12 +-
+ .../release-drafts/test_aggregate_release_draft.py | 218 +++++++++++++++++++--
+ .../test_desktop_release_workflow.py               |  44 ++++-
+ .github/release-drafts/verify_release_bytes.py     | 133 ++++++++++---
+ 5 files changed, 461 insertions(+), 89 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/aggregate_release_draft.py b/.github/release-drafts/aggregate_release_draft.py
+index 33abf90..c9cd9ba 100644
+--- a/.github/release-drafts/aggregate_release_draft.py
++++ b/.github/release-drafts/aggregate_release_draft.py
+@@ -1,33 +1,43 @@
+ """Offline entry for the unregistered exact-eight release aggregate.
+ 
+-RELEASE_NEEDS must come from the protected scheduler, not an artifact.
+-The caller supplies a separate --controller record and its independent
+-RELEASE_CONTROLLER_SHA256. That record pins the admitted binding, release
+-expectations and download observations. The verifier's current repository,
+-workflow SHA, run ID and attempt come from separate RELEASE_* context.
+-Never substitute the identity reported by a producer.
+-
+-After the existing exact-eight receipt and byte checks pass, a separate
+---promotion authorization and its independent RELEASE_PROMOTION_SHA256 bind the
+-exact accepted candidate, historical producer run and per-format evidence to
+-the current frozen Client source/tree/lock, Engine and qualification supplied
++The historical producer snapshot is supplied by protected control, not by the
++current run or an offered artifact. --producer, pinned by
++RELEASE_PRODUCER_SHA256, pins the old repository, run, attempt, workflow, its
++validity window and the exact historical scheduler bytes in --scheduler. The
++separate --controller and RELEASE_CONTROLLER_SHA256 pin the admitted binding,
++release expectations and download observations. The scheduler, controller,
++binding, receipts and expected run all use that historical identity.
++
++The current protected final decision supplies its own repository, workflow ref,
++workflow SHA, run and attempt through RELEASE_* context. --authority, pinned by
++RELEASE_AUTHORITY_SHA256, must be freshly selected from independently refreshed
++authoritative control and must name the active promotion authorization pin.
++That pin, not a current-run fallback, loads --promotion. The authorization binds
++the historical producer and the intended final decision context, including the
++current workflow/run/attempt, and is checked only after the exact-eight receipt
++and byte checks pass. A superseded or withdrawn active selection refuses an old
++authorization even if its own window has not expired.
++
++The current frozen Client source/tree/lock, Engine and qualification come
+ through RELEASE_SOURCE_REVISION, RELEASE_SOURCE_TREE, RELEASE_LOCK_SHA256,
+-RELEASE_ENGINE_REVISION and RELEASE_QUALIFICATION_SHA256. The promotion
+-decision time is separate from the producer run. Missing, revoked, expired or
+-changed authorization blocks the gate.
+-
+-The isolated read-only stage contains binding.json, expected.json,
+-inventory.json, downloads.json, packages/ and transports/. There is no
+-receipt-file or pin fallback.
+-This tool does not authenticate the caller, fetch artifacts, rebuild, sign or
+-grant publication authority. The dormant graph supplies neither control pin.
++RELEASE_ENGINE_REVISION and RELEASE_QUALIFICATION_SHA256. The isolated
++read-only stage contains binding.json, expected.json, inventory.json,
++downloads.json, packages/ and transports/. There is no receipt-file, scheduler
++environment or pin fallback.
++
++This tool does not authenticate the caller, fetch fresh control, check current
++artifact availability online, rebuild, sign or grant publication authority.
++The dormant graph supplies no real control pin or promotion selection. A live
++caller must attest that the authority record was just read from the
++independently refreshed authoritative control and that its active selection is
++current.
+ """
+ 
+ import argparse
+ import json
+ import os
+ from pathlib import Path
+ import sys
+ from types import SimpleNamespace
+ 
+ from client_release_contract import ReleaseContractError
+@@ -49,20 +59,27 @@ JOB_FORMAT = {
+     "linux_flatpak": "flatpak",
+ }
+ MAX_RECEIPT = 4096
+ FROZEN_ENV = {
+     "sourceRevision": "RELEASE_SOURCE_REVISION",
+     "sourceTree": "RELEASE_SOURCE_TREE",
+     "lockSha256": "RELEASE_LOCK_SHA256",
+     "engineRevision": "RELEASE_ENGINE_REVISION",
+     "qualificationSha256": "RELEASE_QUALIFICATION_SHA256",
+ }
++CONTROL_PATHS = (
++    ("producer snapshot", "producer"),
++    ("historical scheduler metadata", "scheduler"),
++    ("controller record", "controller"),
++    ("promotion authority", "authority"),
++    ("promotion authorization", "promotion"),
++)
+ 
+ 
+ def frozen_context(env):
+     """Read the independently supplied current frozen release pins."""
+     values = {}
+     for key, name in FROZEN_ENV.items():
+         value = env.get(name, "")
+         readback.require(bool(value), f"missing current frozen release context: {name}")
+         values[key] = value
+     readback.require(
+@@ -71,20 +88,31 @@ def frozen_context(env):
+         "invalid current frozen release source or Engine",
+     )
+     readback.require(
+         all(readback.SHA256.fullmatch(values[key])
+             for key in ("lockSha256", "qualificationSha256")),
+         "invalid current frozen release digest",
+     )
+     return values
+ 
+ 
++def decision_context(env):
++    """Read the current protected final-decision identity."""
++    context = job_context(env, "RELEASE")
++    workflow_ref = env.get("RELEASE_WORKFLOW_REF", "")
++    readback.require(type(workflow_ref) is str
++                     and readback.WORKFLOW_REF.fullmatch(workflow_ref) is not None,
++                     "invalid current decision workflow ref")
++    context["workflowRef"] = workflow_ref
++    return context
++
++
+ def collect_receipts(needs, release):
+     assets = {asset.format: asset for asset in release.assets}
+     receipts, encoded = {}, {}
+     for job in scheduler.FORMATS:
+         raw = needs[job]["outputs"].get("upload_receipt")
+         readback.require(type(raw) is str and bool(raw.strip()), f"{job} upload receipt missing")
+         readback.require(len(raw) <= MAX_RECEIPT, f"{job} upload receipt exceeds limit")
+         try:
+             receipt = json.loads(raw, object_pairs_hook=readback.unique_object)
+         except (ValueError, RecursionError):
+@@ -93,84 +121,111 @@ def collect_receipts(needs, release):
+         readback.require(type(receipt) is dict and receipt.get("archiveName") == name,
+                          f"{job} upload receipt transport mismatch")
+         # Canonical JSON preserves type differences that dict equality ignores.
+         canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+         readback.require(encoded.setdefault(name, canonical) == canonical,
+                          "conflicting upload receipts for shared transport")
+         receipts.setdefault(name, receipt)
+     return list(receipts.values())
+ 
+ 
+-def aggregate(stage, controller_path, promotion_path, env):
+-    raw = env.get("RELEASE_NEEDS", "")
+-    readback.require(len(raw) <= readback.MAX_METADATA, "scheduler metadata exceeds limit")
+-    needs = scheduler.check(raw, env.get("RELEASE_RUN_ID", ""), env.get("RELEASE_RUN_ATTEMPT", ""))
+-    current = job_context(env, "RELEASE")
++def aggregate(stage, producer_path, scheduler_path, controller_path, authority_path,
++              promotion_path, env):
+     frozen = frozen_context(env)
+-    readback.require(not controller_path.resolve().is_relative_to(stage.resolve()),
+-                     "controller record must be outside the offered stage")
+-    readback.require(not promotion_path.resolve().is_relative_to(stage.resolve()),
+-                     "promotion authorization must be outside the offered stage")
+-    controller = load_controller(controller_path, env.get("RELEASE_CONTROLLER_SHA256", ""), current)
++    decision = decision_context(env)
++    paths = {
++        "producer": producer_path, "scheduler": scheduler_path,
++        "controller": controller_path, "authority": authority_path,
++        "promotion": promotion_path,
++    }
++    for label, key in CONTROL_PATHS:
++        readback.require(not paths[key].resolve().is_relative_to(stage.resolve()),
++                         f"{label} must be outside the offered stage")
++
++    producer = readback.pinned_json(
++        producer_path, env.get("RELEASE_PRODUCER_SHA256", ""), "producer snapshot",
++    )
++    producer_context = readback.check_producer_snapshot(producer)
++    raw_scheduler = readback.pinned_bytes(
++        scheduler_path, producer["schedulerSha256"], "historical scheduler metadata",
++    )
++    try:
++        scheduler_text = raw_scheduler.decode("utf-8")
++    except UnicodeDecodeError:
++        raise readback.Blocked("invalid historical scheduler metadata") from None
++    needs = scheduler.check(
++        scheduler_text, str(producer_context["runId"]), str(producer_context["runAttempt"]),
++    )
++    controller = load_controller(
++        controller_path, env.get("RELEASE_CONTROLLER_SHA256", ""), producer_context,
++    )
+     binding_digest = controller["bindingSha256"]
+     readback.require(needs["admit"]["outputs"]["binding_sha256"] == binding_digest,
+                      "admit binding does not match independent pin")
+     binding = readback.pinned_json(stage / "binding.json", binding_digest, "admission binding")
+     check_binding(binding, "admission")
+-    readback.require(all(binding[key] == value for key, value in current.items()),
++    readback.require(all(binding[key] == value for key, value in producer_context.items()),
+                      "admission binding context mismatch")
+     args = SimpleNamespace(
+-        repository_id=current["repositoryId"],
+-        run_id=current["runId"],
+-        run_attempt=current["runAttempt"],
++        repository_id=producer_context["repositoryId"],
++        run_id=producer_context["runId"],
++        run_attempt=producer_context["runAttempt"],
+         contract=HERE / "client_release_formats.v1.json",
+         expected=stage / "expected.json",
+         expected_sha256=controller["expectedSha256"],
+         inventory=stage / "inventory.json",
+         downloads=stage / "downloads.json",
+         downloads_sha256=controller["downloadsSha256"],
+         packages=stage / "packages",
+         transports=stage / "transports",
+     )
+     release = readback.load_expectations(args)
+     readback.require(
+         (binding["version"], binding["sourceRevision"], binding["qualificationSha256"], binding["contractSha256"])
+         == (release.version, release.source_sha, release.qualification_sha256, release.contract_sha256),
+         "release expectations disagree with admission binding",
+     )
++    authority = readback.pinned_json(
++        authority_path, env.get("RELEASE_AUTHORITY_SHA256", ""), "promotion authority",
++    )
++    active_pin = readback.check_promotion_authority(authority, decision=decision)
+     receipts = collect_receipts(needs, release)
+     packages, transports = readback.verify_release(args, release, receipts)
+-    promotion = readback.pinned_json(
+-        promotion_path, env.get("RELEASE_PROMOTION_SHA256", ""), "promotion authorization",
+-    )
++    promotion = readback.pinned_json(promotion_path, active_pin, "promotion authorization")
+     evidence = {job: needs[job]["outputs"]["evidence_sha256"] for job in scheduler.FORMATS}
+     readback.check_promotion(
+-        promotion, context=current, frozen=frozen, binding=binding, release=release,
+-        controller=controller, evidence=evidence,
++        promotion, producer_context=producer_context, decision=decision, frozen=frozen,
++        binding=binding, release=release, controller=controller, evidence=evidence,
+     )
+-    return packages, transports, release.run_id, release.run_attempt, promotion, frozen
++    return packages, transports, producer_context, decision, promotion, frozen
+ 
+ 
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("--stage", type=Path, required=True)
++    parser.add_argument("--producer", type=Path, required=True)
++    parser.add_argument("--scheduler", type=Path, required=True)
+     parser.add_argument("--controller", type=Path, required=True)
++    parser.add_argument("--authority", type=Path, required=True)
+     parser.add_argument("--promotion", type=Path, required=True)
+     args = parser.parse_args()
+     try:
+-        packages, transports, run, attempt, promotion, frozen = aggregate(
+-            args.stage, args.controller, args.promotion, os.environ,
++        packages, transports, producer, decision, promotion, frozen = aggregate(
++            args.stage, args.producer, args.scheduler, args.controller,
++            args.authority, args.promotion, os.environ,
+         )
+     except (readback.Blocked, scheduler.Blocked, ReceiptError, ReleaseContractError, IntakeError) as exc:
+         parser.exit(1, f"Draft aggregation blocked: {exc}\n")
+     except OSError:
+         parser.exit(1, "Draft aggregation blocked: cannot read local inputs\n")
+     except (ValueError, RecursionError):
+         parser.exit(1, "Draft aggregation blocked: invalid local metadata\n")
+     print(f"PASS: 8/8 producer receipts; {packages} packages and {transports} transports "
+-          f"match for producer run {run}/{attempt}; promotion gate satisfied for frozen source "
+-          f"{frozen['sourceRevision']} (decision {promotion['decidedAt']}); "
++          f"match for producer run {producer['runId']}/{producer['runAttempt']}; "
++          f"current decision run {decision['runId']}/{decision['runAttempt']}; promotion gate "
++          f"satisfied for frozen source {frozen['sourceRevision']} "
++          f"(authorized decision time {promotion['decidedAt']}); "
+           f"no signing, publication or release authorization.")
+ 
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/.github/release-drafts/desktop-release.yml b/.github/release-drafts/desktop-release.yml
+index 94a4b5f..0066c4f 100644
+--- a/.github/release-drafts/desktop-release.yml
++++ b/.github/release-drafts/desktop-release.yml
+@@ -244,21 +244,29 @@ jobs:
+     runs-on: ubuntu-24.04
+     permissions:
+       contents: read
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+         with:
+           ref: ${{ github.workflow_sha }}
+           persist-credentials: false
+       - name: Check qualified outputs and independently pinned bytes
+         env:
+-          RELEASE_NEEDS: ${{ toJSON(needs) }}
+           RELEASE_REPOSITORY_ID: ${{ github.repository_id }}
+           RELEASE_RUN_ID: ${{ github.run_id }}
+           RELEASE_RUN_ATTEMPT: ${{ github.run_attempt }}
+           RELEASE_WORKFLOW_SHA: ${{ github.workflow_sha }}
+-          # No source of an independent controller pin is admitted here.
++          RELEASE_WORKFLOW_REF: ${{ github.workflow_ref }}
++          # No historical producer, active authority selection or frozen
++          # candidate pin is admitted here. The held graph still exits on the
++          # first controlled refusal, not an argparse error.
++          RELEASE_PRODUCER_SHA256: ''
+           RELEASE_CONTROLLER_SHA256: ''
++          RELEASE_AUTHORITY_SHA256: ''
+         run: >-
+           python3 -B .github/release-drafts/aggregate_release_draft.py
++          --producer "$RUNNER_TEMP/intcad-release-control/producer.json"
++          --scheduler "$RUNNER_TEMP/intcad-release-control/scheduler.json"
+           --controller "$RUNNER_TEMP/intcad-release-control/controller.json"
++          --authority "$RUNNER_TEMP/intcad-release-control/authority.json"
++          --promotion "$RUNNER_TEMP/intcad-release-control/promotion.json"
+           --stage "$RUNNER_TEMP/intcad-release-readback"
+diff --git a/.github/release-drafts/test_aggregate_release_draft.py b/.github/release-drafts/test_aggregate_release_draft.py
+index d0bffaa..7debac1 100644
+--- a/.github/release-drafts/test_aggregate_release_draft.py
++++ b/.github/release-drafts/test_aggregate_release_draft.py
+@@ -1,45 +1,52 @@
+-"""Synthetic exact-eight needs → receipt → ZIP readback, with no network."""
++"""Synthetic historical exact-eight needs → receipt → ZIP readback, no network."""
+ 
+ from copy import deepcopy
+ from datetime import datetime, timedelta, timezone
+ import json
+ from pathlib import Path
+ import subprocess
+ import sys
+ import tempfile
+ import unittest
+ 
+ from test_release_controller import emit_controller
+ import test_verify_release_bytes as fixtures
+ 
+ 
+ AGGREGATE = Path(__file__).with_name("aggregate_release_draft.py").resolve()
+ JOBS = {
+     "windows_msi": "msi", "macos_dmg": "dmg", "linux_deb": "deb", "linux_rpm": "rpm",
+     "linux_appimage": "appimage", "linux_tar": "tar.gz", "linux_arch": "arch",
+     "linux_flatpak": "flatpak",
+ }
++WORKFLOW_REF = "intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main"
+ 
+ 
+ class DraftAggregateTests(unittest.TestCase):
+     def setUp(self):
+         self.fixture = fixtures.ReleaseByteTests()
+         self.addCleanup(self.fixture.doCleanups)
+         self.fixture.setUp()
+         fixture = self.fixture
+         out_of_stage = tempfile.TemporaryDirectory()
+         self.addCleanup(out_of_stage.cleanup)
+         self.trusted = Path(out_of_stage.name)
+         self.stage = fixture.independent.parent
+         self.controller = self.trusted / "controller.json"
++        self.scheduler = self.trusted / "scheduler.json"
++        self.producer = self.trusted / "producer.json"
++        self.promotion = self.trusted / "promotion-authorization.json"
++        self.authority = self.trusted / "promotion-authority.json"
+         self.workflow = "b" * 40
++        self.decision_workflow = "a" * 40
++        self.workflow_ref = WORKFLOW_REF
+         self.admission = {
+             "repositoryId": fixture.repository_id, "runId": fixture.current[0], "runAttempt": fixture.current[1],
+             "workflowSha": self.workflow, "version": fixture.expected["version"], "sourceRef": "refs/heads/fixture",
+             "sourceRevision": fixture.expected["source_sha"], "sourceTree": "c" * 40,
+             "lockSha256": fixtures.sha(b"synthetic lock"), "qualificationSha256": fixture.expected["qualification_sha256"],
+             "contractSha256": fixture.expected["contract_sha256"],
+         }
+         # The approved control copies and offered stage copies are separate.
+         trusted_expected = self.trusted / "approved-expected.json"
+         trusted_expected.write_bytes(fixture.independent.read_bytes())
+@@ -59,64 +66,110 @@ class DraftAggregateTests(unittest.TestCase):
+         self.needs = {"admit": {"result": "success", "outputs": common | {"approved": "true"}}}
+         for job, format_ in JOBS.items():
+             name = assets[format_]["archive_name"]
+             self.needs[job] = {
+                 "result": "success",
+                 "outputs": common | {
+                     "qualified": "true", "evidence_sha256": fixtures.sha(job.encode()),
+                     "upload_receipt": json.dumps(fixture.upload_receipts[name]),
+                 },
+             }
++        self.scheduler.write_text(json.dumps(self.needs, sort_keys=True), encoding="utf-8")
++        self.producer_record = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-release-producer",
++            "repositoryId": fixture.repository_id,
++            "runId": fixture.current[0],
++            "runAttempt": fixture.current[1],
++            "workflowSha": self.workflow,
++            "capturedAt": self.stamp(-300),
++            "expiresAt": self.stamp(3600),
++            "schedulerSha256": fixtures.sha(self.scheduler.read_bytes()),
++        }
++        self.publish_producer()
++        # The later decision has a different workflow, run and attempt.
++        self.decision = {
++            "repositoryId": fixture.repository_id,
++            "workflowRef": self.workflow_ref,
++            "workflowSha": self.decision_workflow,
++            "runId": fixture.current[0] + 99,
++            "runAttempt": 1,
++        }
+         self.frozen = {
+             "RELEASE_SOURCE_REVISION": fixture.expected["source_sha"],
+             "RELEASE_SOURCE_TREE": self.admission["sourceTree"],
+             "RELEASE_LOCK_SHA256": self.admission["lockSha256"],
+             "RELEASE_ENGINE_REVISION": "d" * 40,
+             "RELEASE_QUALIFICATION_SHA256": fixture.expected["qualification_sha256"],
+         }
+-        self.promotion = self.trusted / "promotion-authorization.json"
+         self.promotion_record = {
+             "schemaVersion": 1,
+             "kind": "intcad-client-release-promotion-authorization",
+             "decidedAt": self.stamp(-300),
+             "expiresAt": self.stamp(3600),
+             "revoked": False,
+             "producer": {
+                 "repositoryId": fixture.repository_id, "runId": fixture.current[0],
+                 "runAttempt": fixture.current[1], "workflowSha": self.workflow,
+             },
++            "decision": dict(self.decision),
+             "candidate": {
+                 "version": fixture.expected["version"], "sourceRef": self.admission["sourceRef"],
+                 "sourceRevision": self.admission["sourceRevision"],
+                 "sourceTree": self.admission["sourceTree"], "lockSha256": self.admission["lockSha256"],
+                 "engineRevision": self.frozen["RELEASE_ENGINE_REVISION"],
+                 "bindingSha256": self.approved["RELEASE_BINDING_SHA256"],
+                 "expectedSha256": self.approved["RELEASE_EXPECTED_SHA256"],
+             },
+             "approvals": {
+                 "qualificationSha256": fixture.expected["qualification_sha256"],
+                 "contractSha256": fixture.expected["contract_sha256"],
+             },
+             "formats": {
+                 job: {"evidenceSha256": self.needs[job]["outputs"]["evidence_sha256"]}
+                 for job in JOBS
+             },
+         }
++        self.authority_record = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-release-promotion-authority",
++            "refreshedAt": self.stamp(-60),
++            "expiresAt": self.stamp(1800),
++            "decision": dict(self.decision),
++            "activePromotionSha256": "",
++        }
+         self.publish_promotion()
++        self.publish_authority()
+ 
+     @staticmethod
+     def stamp(offset):
+         return (datetime.now(timezone.utc) + timedelta(seconds=offset)).strftime("%Y-%m-%dT%H:%M:%SZ")
+ 
++    def publish_scheduler(self):
++        self.scheduler.write_text(json.dumps(self.needs, sort_keys=True), encoding="utf-8")
++        self.producer_record["schedulerSha256"] = fixtures.sha(self.scheduler.read_bytes())
++        self.publish_producer()
++
++    def publish_producer(self):
++        self.producer.write_text(json.dumps(self.producer_record, sort_keys=True), encoding="utf-8")
++        self.producer_pin = fixtures.sha(self.producer.read_bytes())
++
+     def publish_promotion(self):
+         self.promotion.write_text(json.dumps(self.promotion_record, sort_keys=True), encoding="utf-8")
+         self.promotion_pin = fixtures.sha(self.promotion.read_bytes())
++        if hasattr(self, "authority_record"):
++            self.authority_record["activePromotionSha256"] = self.promotion_pin
++            self.publish_authority()
++
++    def publish_authority(self):
++        self.authority.write_text(json.dumps(self.authority_record, sort_keys=True), encoding="utf-8")
++        self.authority_pin = fixtures.sha(self.authority.read_bytes())
+ 
+     def admit_fixture(self, binding):
+         data = json.dumps(binding, sort_keys=True).encode()
+         approved_binding = self.trusted / "approved-binding.json"
+         approved_binding.write_bytes(data)
+         (self.stage / "binding.json").write_bytes(data)
+         digest = fixtures.sha(approved_binding.read_bytes())
+         self.approved["RELEASE_BINDING_SHA256"] = digest
+         for needed in self.needs.values():
+             needed["outputs"]["binding_sha256"] = digest
+@@ -126,54 +179,74 @@ class DraftAggregateTests(unittest.TestCase):
+         fixture = self.fixture
+         result = emit_controller(self.approved | {
+             "GITHUB_REPOSITORY_ID": str(fixture.repository_id),
+             "GITHUB_RUN_ID": str(fixture.current[0]), "GITHUB_RUN_ATTEMPT": str(fixture.current[1]),
+             "GITHUB_WORKFLOW_SHA": self.workflow,
+         } | override)
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.controller.write_bytes(result.stdout.encode())
+         self.controller_pin = fixtures.sha(self.controller.read_bytes())
+ 
+-    def readback(self, *, controller_path=None, promotion_path=None, **override):
++    def readback(
++        self, *, producer_path=None, scheduler_path=None, controller_path=None,
++        authority_path=None, promotion_path=None, publish_scheduler=True, publish_authority=True,
++        **override,
++    ):
++        if publish_scheduler:
++            self.publish_scheduler()
++        if publish_authority:
++            self.publish_authority()
+         fixture = self.fixture
+         return subprocess.run(
+             [sys.executable, "-B", str(AGGREGATE), "--stage", str(self.stage),
++             "--producer", str(producer_path or self.producer),
++             "--scheduler", str(scheduler_path or self.scheduler),
+              "--controller", str(controller_path or self.controller),
++             "--authority", str(authority_path or self.authority),
+              "--promotion", str(promotion_path or self.promotion)],
+             env={
+-                "RELEASE_NEEDS": json.dumps(self.needs),
+-                "RELEASE_REPOSITORY_ID": str(fixture.repository_id),
+-                "RELEASE_RUN_ID": str(fixture.current[0]),
+-                "RELEASE_RUN_ATTEMPT": str(fixture.current[1]),
+-                "RELEASE_WORKFLOW_SHA": self.workflow,
++                "RELEASE_REPOSITORY_ID": str(self.decision["repositoryId"]),
++                "RELEASE_RUN_ID": str(self.decision["runId"]),
++                "RELEASE_RUN_ATTEMPT": str(self.decision["runAttempt"]),
++                "RELEASE_WORKFLOW_SHA": self.decision["workflowSha"],
++                "RELEASE_WORKFLOW_REF": self.decision["workflowRef"],
+                 "RELEASE_CONTROLLER_SHA256": self.controller_pin,
+-                "RELEASE_PROMOTION_SHA256": self.promotion_pin,
++                "RELEASE_PRODUCER_SHA256": self.producer_pin,
++                "RELEASE_AUTHORITY_SHA256": self.authority_pin,
+                 **self.frozen,
+             } | override,
+             capture_output=True, text=True, timeout=5,
+         )
+ 
+     def blocked(self, reason, **override):
+         result = self.readback(**override)
+         self.assertEqual(result.returncode, 1, result.stderr)
+         self.assertIn(reason, result.stderr)
+         self.assertEqual(result.stdout, "")
+ 
+-    def test_qualified_current_needs_feed_eight_packages_and_three_transports(self):
++    def test_old_producer_run_promotes_after_a_later_decision(self):
++        self.assertNotEqual(self.fixture.current[0], self.decision["runId"])
++        self.assertNotEqual(self.workflow, self.decision["workflowSha"])
+         result = self.readback()
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertIn("8/8 producer receipts; 8 packages and 3 transports", result.stdout)
+-        self.assertIn("9101/2", result.stdout)
++        self.assertIn("producer run 9101/2", result.stdout)
++        self.assertIn("current decision run 9200/1", result.stdout)
+         self.assertIn("promotion gate satisfied", result.stdout)
+         self.assertIn("frozen source", result.stdout)
+         self.assertIn("no signing, publication or release authorization", result.stdout)
+ 
++    def test_arbitrary_release_needs_environment_is_not_the_scheduler_snapshot(self):
++        result = self.readback(RELEASE_NEEDS='{"arbitrary":"environment"}')
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn("8/8 producer receipts", result.stdout)
++
+     def test_missing_receipt_from_each_job_blocks_even_with_local_receipt_file(self):
+         self.assertTrue(self.fixture.receipts.is_file())
+         for job in JOBS:
+             with self.subTest(job=job):
+                 outputs = self.needs[job]["outputs"]
+                 original = outputs.pop("upload_receipt")
+                 self.blocked(f"{job} upload receipt missing")
+                 outputs["upload_receipt"] = original
+ 
+     def test_old_job_status_or_old_receipt_blocks_even_with_unchanged_zip(self):
+@@ -267,33 +340,98 @@ class DraftAggregateTests(unittest.TestCase):
+     def test_valid_pins_cannot_admit_a_different_binding_context_or_release(self):
+         self.admit_fixture(self.admission | {"runAttempt": 1})
+         self.blocked("admission binding context mismatch")
+         self.admit_fixture(self.admission | {"sourceRevision": "f" * 40})
+         self.blocked("release expectations disagree with admission binding")
+ 
+     def test_changed_zip_bytes_block_even_with_all_receipts(self):
+         self.fixture.transport.write_bytes(b"changed bytes")
+         self.blocked("transport digest mismatch")
+ 
+-    def test_promotion_authorization_requires_an_independent_pin_and_lives_outside_stage(self):
+-        self.blocked("invalid promotion authorization digest pin", RELEASE_PROMOTION_SHA256="")
+-        self.blocked("promotion authorization digest mismatch", RELEASE_PROMOTION_SHA256=fixtures.sha(b"wrong"))
+-        nested = self.stage / "promotion.json"
+-        nested.write_bytes(self.promotion.read_bytes())
+-        self.blocked("promotion authorization must be outside the offered stage", promotion_path=nested)
++    def test_control_records_require_independent_pins_and_live_outside_stage(self):
++        self.blocked("invalid producer snapshot digest pin", RELEASE_PRODUCER_SHA256="")
++        self.blocked("producer snapshot digest mismatch", RELEASE_PRODUCER_SHA256=fixtures.sha(b"wrong producer"))
++        self.blocked("invalid promotion authority digest pin", RELEASE_AUTHORITY_SHA256="")
++        self.blocked("promotion authority digest mismatch", RELEASE_AUTHORITY_SHA256=fixtures.sha(b"wrong authority"))
++        for name, path, override in (
++            ("producer snapshot", self.producer, "producer_path"),
++            ("historical scheduler metadata", self.scheduler, "scheduler_path"),
++            ("promotion authority", self.authority, "authority_path"),
++            ("promotion authorization", self.promotion, "promotion_path"),
++        ):
++            with self.subTest(record=name):
++                nested = self.stage / f"nested-{path.name}"
++                nested.write_bytes(path.read_bytes())
++                self.blocked(f"{name} must be outside the offered stage",
++                             **{override: nested, "publish_scheduler": False, "publish_authority": False})
++
++    def test_missing_control_record_blocks(self):
++        self.producer.unlink()
++        self.blocked("cannot open producer snapshot file", publish_scheduler=False)
++        self.publish_producer()
++        self.controller.unlink()
++        self.blocked("cannot open controller file")
++        self.issue_controller()
++        self.scheduler.unlink()
++        self.blocked("cannot open historical scheduler metadata file", publish_scheduler=False)
++        self.publish_scheduler()
++        self.authority.unlink()
++        self.blocked("cannot open promotion authority file", publish_authority=False)
++        self.publish_authority()
+         self.promotion.unlink()
+         self.blocked("cannot open promotion authorization file")
+ 
++    def test_changed_scheduler_snapshot_or_pin_blocks(self):
++        self.scheduler.write_bytes(self.scheduler.read_bytes() + b"\n")
++        self.blocked("historical scheduler metadata digest mismatch", publish_scheduler=False)
++        self.publish_scheduler()
++        record = deepcopy(self.producer_record)
++        record["schedulerSha256"] = fixtures.sha(b"other scheduler")
++        self.producer_record = record
++        self.publish_producer()
++        self.blocked("historical scheduler metadata digest mismatch", publish_scheduler=False)
++        self.publish_scheduler()
++
++    def test_producer_snapshot_identity_and_age_block(self):
++        original = deepcopy(self.producer_record)
++        for key, value, reason in (
++            ("capturedAt", self.stamp(600), "producer snapshot capture time is in the future"),
++            ("expiresAt", self.stamp(-60), "producer snapshot has expired"),
++            ("capturedAt", "not-a-timestamp", "invalid producer snapshot capture time"),
++            ("expiresAt", self.stamp(-7200), "invalid producer snapshot window"),
++        ):
++            with self.subTest(field=key):
++                record = deepcopy(original)
++                record[key] = value
++                self.producer_record = record
++                self.publish_producer()
++                self.blocked(reason)
++        self.producer_record = original
++        self.publish_producer()
++        for key, value, reason in (
++            ("runId", self.fixture.current[0] + 1, "admit run_id mismatch"),
++            ("runAttempt", self.fixture.current[1] + 1, "admit run_attempt mismatch"),
++            ("workflowSha", "e" * 40, "controller context mismatch"),
++        ):
++            with self.subTest(identity=key):
++                record = deepcopy(original)
++                record[key] = value
++                self.producer_record = record
++                self.publish_producer()
++                self.blocked(reason)
++        self.producer_record = original
++        self.publish_producer()
++
+     def test_promotion_authorization_schema_is_exact_and_complete(self):
+         original = deepcopy(self.promotion_record)
+         for key in ("schemaVersion", "kind", "decidedAt", "expiresAt", "revoked",
+-                    "producer", "candidate", "approvals", "formats"):
++                    "producer", "decision", "candidate", "approvals", "formats"):
+             with self.subTest(field=key):
+                 record = deepcopy(original)
+                 record.pop(key)
+                 self.promotion_record = record
+                 self.publish_promotion()
+                 self.blocked("invalid promotion authorization fields")
+         self.promotion_record = original
+         self.publish_promotion()
+ 
+     def test_promotion_authorization_must_cover_all_eight_formats(self):
+@@ -371,20 +509,60 @@ class DraftAggregateTests(unittest.TestCase):
+             ("invalid time", {"decidedAt": "not-a-timestamp"}, "invalid promotion decision time"),
+         )
+         for label, changes, reason in cases:
+             with self.subTest(case=label):
+                 record = deepcopy(original)
+                 record.update(changes)
+                 self.promotion_record = record
+                 self.publish_promotion()
+                 self.blocked(reason)
+ 
++    def test_authority_window_selection_and_decision_context_block(self):
++        original = deepcopy(self.authority_record)
++        for changes, reason in (
++            ({"expiresAt": self.stamp(-30)}, "promotion authority has expired"),
++            ({"refreshedAt": self.stamp(600), "expiresAt": self.stamp(1200)},
++             "promotion authority refresh time is in the future"),
++            ({"refreshedAt": "not-a-timestamp"}, "invalid promotion authority refresh time"),
++            ({"activePromotionSha256": ""}, "invalid promotion authority active selection"),
++            ({"activePromotionSha256": "sha256:bad"}, "invalid promotion authority active selection"),
++        ):
++            with self.subTest(changes=changes):
++                record = deepcopy(original)
++                record.update(changes)
++                self.authority_record = record
++                self.publish_authority()
++                self.blocked(reason)
++        self.authority_record = original
++        self.publish_authority()
++        for name, value in (
++            ("RELEASE_RUN_ID", str(self.decision["runId"] + 1)),
++            ("RELEASE_RUN_ATTEMPT", str(self.decision["runAttempt"] + 1)),
++            ("RELEASE_WORKFLOW_SHA", "e" * 40),
++            ("RELEASE_WORKFLOW_REF", "intgral-ai/intcad-client/.github/workflows/other.yml@refs/heads/main"),
++            ("RELEASE_REPOSITORY_ID", str(self.fixture.repository_id + 1)),
++        ):
++            with self.subTest(decision=name):
++                self.blocked("promotion authority decision differs from the current decision",
++                             **{name: value})
++
++    def test_superseded_active_selection_refuses_old_authorization_even_if_unexpired(self):
++        self.authority_record["activePromotionSha256"] = fixtures.sha(b"new active selection")
++        self.publish_authority()
++        self.blocked("promotion authorization digest mismatch")
++
++    def test_promotion_decision_context_is_bound_separately_from_producer(self):
++        self.decision = self.decision | {"runId": self.decision["runId"] + 1}
++        self.authority_record["decision"] = dict(self.decision)
++        self.publish_authority()
++        self.blocked("promotion authorization decision differs from the current decision")
++
+     def test_missing_or_changed_frozen_release_context_blocks(self):
+         for name in self.frozen:
+             with self.subTest(missing=name):
+                 self.blocked("missing current frozen release context", **{name: ""})
+         changed = (
+             ("RELEASE_SOURCE_REVISION", "e" * 40, "current frozen source revision differs"),
+             ("RELEASE_SOURCE_TREE", "e" * 40, "current frozen source tree differs"),
+             ("RELEASE_LOCK_SHA256", fixtures.sha(b"other lock"), "current frozen lock differs"),
+             ("RELEASE_ENGINE_REVISION", "e" * 40, "current frozen Engine differs"),
+             ("RELEASE_QUALIFICATION_SHA256", fixtures.sha(b"other qualification"),
+@@ -395,10 +573,14 @@ class DraftAggregateTests(unittest.TestCase):
+                 self.blocked(reason, **{name: value})
+ 
+     def test_missing_retained_package_or_transport_bytes_blocks_promotion(self):
+         for path, reason in ((self.fixture.package, "package file set mismatch"),
+                              (self.fixture.transport, "transport file set mismatch")):
+             with self.subTest(file=path.name):
+                 content = path.read_bytes()
+                 path.unlink()
+                 self.blocked(reason)
+                 path.write_bytes(content)
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+diff --git a/.github/release-drafts/test_desktop_release_workflow.py b/.github/release-drafts/test_desktop_release_workflow.py
+index 219d77f..5cca083 100644
+--- a/.github/release-drafts/test_desktop_release_workflow.py
++++ b/.github/release-drafts/test_desktop_release_workflow.py
+@@ -1,19 +1,23 @@
+ """Static wiring contract for the dormant Linux payload release fan-out.
+ 
+ The workflow is not registered. These checks only read its text and fixed job
+ structure; they do not run GitHub Actions, download artifacts, build, package,
+ publish, or authorize a release.
+ """
+ 
+ from pathlib import Path
+ import re
++import shlex
++import subprocess
++import sys
++import tempfile
+ import unittest
+ 
+ 
+ HERE = Path(__file__).resolve().parent
+ WORKFLOW = HERE / "desktop-release.yml"
+ REGISTERED = HERE.parent / "workflows" / "desktop-release.yml"
+ 
+ FORMATS = (
+     "windows_msi", "macos_dmg", "linux_deb", "linux_rpm", "linux_appimage",
+     "linux_tar", "linux_arch", "linux_flatpak",
+@@ -67,20 +71,27 @@ def field(job, name):
+             if re.fullmatch(r"    [A-Za-z_][A-Za-z0-9_]*:.*", follow):
+                 break
+             if not follow.startswith("      "):
+                 break
+             parts.append(follow.strip())
+         prefix = value if value.startswith("&") else ""
+         return " ".join([prefix, *parts]).strip()
+     raise AssertionError(f"{job}.{name} is missing")
+ 
+ 
++def step_command(job):
++    match = re.search(r"^        run: >-\n((?:          .*\n?)+)", JOBS[job], flags=re.M)
++    if not match:
++        raise AssertionError(f"{job} step run is missing")
++    return " ".join(line.strip() for line in match.group(1).splitlines())
++
++
+ def optional_needs(job):
+     try:
+         value = field(job, "needs")
+     except AssertionError:
+         return []
+     if value.startswith("[") and value.endswith("]"):
+         return [item.strip() for item in value[1:-1].split(",") if item.strip()]
+     return [value]
+ 
+ 
+@@ -311,21 +322,52 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
+                 self.assertEqual(field(job, "steps"), "[*hold]")
+         text = WORKFLOW.read_text(encoding="utf-8")
+         self.assertIn("- &hold", text)
+         self.assertIn("exit 78", text)
+         for command in ("dpkg-deb", "rpmbuild", "appimagetool", "makepkg", "flatpak-builder"):
+             self.assertNotIn(command, text)
+ 
+     def test_aggregate_still_needs_exactly_the_eight_formats(self):
+         self.assertEqual(set(needs("aggregate")), {"admit", *FORMATS})
+         self.assertEqual(len(needs("aggregate")), len(FORMATS) + 1)
+-        self.assertIn("RELEASE_NEEDS: ${{ toJSON(needs) }}", JOBS["aggregate"])
++
++    def test_aggregate_command_matches_the_held_control_inputs(self):
++        command = step_command("aggregate")
++        for option in ("--stage", "--producer", "--scheduler", "--controller",
++                       "--authority", "--promotion"):
++            with self.subTest(option=option):
++                self.assertIn(option, command)
++        for name in ("RELEASE_PRODUCER_SHA256", "RELEASE_CONTROLLER_SHA256",
++                     "RELEASE_AUTHORITY_SHA256"):
++            with self.subTest(pin=name):
++                self.assertIn(f"{name}: ''", JOBS["aggregate"])
++        self.assertNotIn("RELEASE_NEEDS:", JOBS["aggregate"])
++
++    def test_aggregate_command_reaches_the_controlled_refusal_not_argparse(self):
++        words = shlex.split(step_command("aggregate"))
++        self.assertEqual(words[:2], ["python3", "-B"])
++        with tempfile.TemporaryDirectory() as scratch:
++            args = [word.replace("$RUNNER_TEMP", scratch) for word in words[2:]]
++            result = subprocess.run(
++                [sys.executable, "-B", *args],
++                cwd=str(HERE.parent.parent),
++                env={
++                    "RUNNER_TEMP": scratch,
++                    "RELEASE_PRODUCER_SHA256": "",
++                    "RELEASE_CONTROLLER_SHA256": "",
++                    "RELEASE_AUTHORITY_SHA256": "",
++                },
++                capture_output=True, text=True, timeout=5,
++            )
++        self.assertEqual(result.returncode, 1, result.stderr)
++        self.assertIn("Draft aggregation blocked", result.stderr)
++        self.assertNotIn("unrecognized arguments", result.stderr)
+ 
+     def test_no_new_permissions_secrets_or_oidc(self):
+         text = WORKFLOW.read_text(encoding="utf-8")
+         self.assertIn("\npermissions: {}\n", text)
+         self.assertIn("permissions:\n      contents: read\n", JOBS["aggregate"])
+         self.assertNotIn("id-token", text)
+         self.assertNotIn("secrets:", text)
+         self.assertNotIn("secrets.", text)
+         self.assertIsNone(re.search(
+             r"\b(?:contents|actions|checks|packages|pull-requests|security-events|"
+diff --git a/.github/release-drafts/verify_release_bytes.py b/.github/release-drafts/verify_release_bytes.py
+index dc6b136..eea1bc0 100644
+--- a/.github/release-drafts/verify_release_bytes.py
++++ b/.github/release-drafts/verify_release_bytes.py
+@@ -17,23 +17,25 @@ contract_sha256, qualification_sha256, and assets fields of ExpectedRelease.
+ Each asset uses the ExpectedAsset field names. --upload-receipts is a JSON
+ array of versioned receipts emitted in the protected upload jobs. --downloads
+ maps each transport basename to `requestedArtifactId` (the actual ID requested
+ by the independent download step) and `metadata` (the by-ID REST response).
+ Get the observations and their pin from the trusted fetch boundary, not from
+ the artifact. REST metadata does not supply the upload attempt.
+ 
+ Use client_release_formats.v1.json and client_release_contract.py from the
+ same trusted draft revision (imported unchanged from contract candidate
+ 21cbc73e06a6e99863f79d31efca1e6ea97e9018). This tool only measures local data.
+-It also checks the final freeze/promotion authorization only after the
+-exact-eight bytes pass. It does not fetch or authenticate provenance, validate
+-lifecycle execution, rebuild, sign, publish, or grant release authorization.
++It also validates a pinned historical producer snapshot, a refreshed current
++authority selection, and the final freeze/promotion authorization only after
++the exact-eight bytes pass. It does not fetch or authenticate provenance,
++check current artifact availability online, validate lifecycle execution,
++rebuild, sign, publish, or grant release authorization.
+ """
+ 
+ import argparse
+ from contextlib import contextmanager
+ from datetime import datetime, timezone
+ import hashlib
+ import json
+ import os
+ from pathlib import Path
+ import re
+@@ -50,31 +52,45 @@ from client_release_contract import (
+     load_contract,
+ )
+ from release_upload_receipts import ReceiptError, check_receipts
+ 
+ 
+ MAX_METADATA = 256 * 1024
+ BLOCK = 1024 * 1024
+ SHA256 = re.compile(r"sha256:[0-9a-f]{64}")
+ GIT_SHA = re.compile(r"[0-9a-f]{40}")
+ TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
++PRODUCER_KIND = "intcad-client-release-producer"
++PRODUCER_FIELDS = {
++    "schemaVersion", "kind", "repositoryId", "runId", "runAttempt", "workflowSha",
++    "capturedAt", "expiresAt", "schedulerSha256",
++}
++AUTHORITY_KIND = "intcad-client-release-promotion-authority"
++AUTHORITY_FIELDS = {
++    "schemaVersion", "kind", "refreshedAt", "expiresAt", "decision", "activePromotionSha256",
++}
++DECISION_FIELDS = {"repositoryId", "workflowRef", "workflowSha", "runId", "runAttempt"}
+ PROMOTION_KIND = "intcad-client-release-promotion-authorization"
+ PROMOTION_FIELDS = {
+     "schemaVersion", "kind", "decidedAt", "expiresAt", "revoked",
+-    "producer", "candidate", "approvals", "formats",
++    "producer", "decision", "candidate", "approvals", "formats",
+ }
+-PRODUCER_FIELDS = {"repositoryId", "runId", "runAttempt", "workflowSha"}
++CONTEXT_FIELDS = {"repositoryId", "runId", "runAttempt", "workflowSha"}
+ CANDIDATE_FIELDS = {
+     "version", "sourceRef", "sourceRevision", "sourceTree", "lockSha256",
+     "engineRevision", "bindingSha256", "expectedSha256",
+ }
+ APPROVAL_FIELDS = {"qualificationSha256", "contractSha256"}
++WORKFLOW_REF = re.compile(
++    r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+"
++    r"@refs/(?:heads|tags)/[A-Za-z0-9._/-]+"
++)
+ LOCAL_ZIP_HEADER = struct.Struct("<4s5H3I2H")
+ ZIP_DESCRIPTOR = struct.Struct("<4s3I")
+ 
+ 
+ class Blocked(ValueError):
+     """Byte readback cannot establish a required check."""
+ 
+ 
+ def require(condition, message):
+     if not condition:
+@@ -103,78 +119,147 @@ def metadata(path, label):
+     require(len(raw) <= MAX_METADATA, f"{label} exceeds metadata limit")
+     return raw
+ 
+ 
+ def unique_object(pairs):
+     result = dict(pairs)
+     require(len(result) == len(pairs), "duplicate metadata key")
+     return result
+ 
+ 
+-def pinned_json(path, digest, label):
++def pinned_bytes(path, digest, label):
+     require(SHA256.fullmatch(digest), f"invalid {label} digest pin")
+     raw = metadata(path, label)
+     require("sha256:" + hashlib.sha256(raw).hexdigest() == digest, f"{label} digest mismatch")
+-    return json.loads(raw, object_pairs_hook=unique_object)
++    return raw
++
++
++def pinned_json(path, digest, label):
++    return json.loads(pinned_bytes(path, digest, label), object_pairs_hook=unique_object)
+ 
+ 
+ def _prefixed_digest(value):
+     return type(value) is str and SHA256.fullmatch(value) is not None
+ 
+ 
++def _positive_int(value):
++    return type(value) is int and 0 < value < 10**20
++
++
+ def _promotion_time(value, label):
+     require(type(value) is str and TIMESTAMP.fullmatch(value) is not None, f"invalid {label}")
+     try:
+         return datetime.fromisoformat(value[:-1] + "+00:00")
+     except ValueError:
+         raise Blocked(f"invalid {label}") from None
+ 
+ 
+-def check_promotion(record, *, context, frozen, binding, release, controller, evidence, now=None):
++def _clock(now):
++    current = now if now is not None else datetime.now(timezone.utc)
++    require(type(current) is datetime and current.utcoffset() is not None, "invalid promotion clock")
++    return current
++
++
++def _decision(value):
++    require(type(value) is dict and value.keys() == DECISION_FIELDS,
++            "invalid promotion decision fields")
++    require(all(_positive_int(value[key]) for key in ("repositoryId", "runId", "runAttempt"))
++            and type(value["workflowRef"]) is str
++            and WORKFLOW_REF.fullmatch(value["workflowRef"]) is not None
++            and type(value["workflowSha"]) is str
++            and GIT_SHA.fullmatch(value["workflowSha"]) is not None,
++            "invalid promotion decision fields")
++
++
++def check_producer_snapshot(record, *, now=None):
++    """Return the historical producer context from a pinned snapshot record."""
++    require(type(record) is dict and record.keys() == PRODUCER_FIELDS,
++            "invalid producer snapshot fields")
++    require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
++            and record["kind"] == PRODUCER_KIND, "invalid producer snapshot schema")
++    require(all(_positive_int(record[key]) for key in ("repositoryId", "runId", "runAttempt"))
++            and type(record["workflowSha"]) is str
++            and GIT_SHA.fullmatch(record["workflowSha"]) is not None,
++            "invalid producer snapshot identity")
++    require(_prefixed_digest(record["schedulerSha256"]),
++            "invalid producer snapshot scheduler digest")
++    captured = _promotion_time(record["capturedAt"], "producer snapshot capture time")
++    expires = _promotion_time(record["expiresAt"], "producer snapshot expiry time")
++    current_time = _clock(now)
++    require(captured < expires, "invalid producer snapshot window")
++    require(captured <= current_time, "producer snapshot capture time is in the future")
++    require(current_time < expires, "producer snapshot has expired")
++    return {key: record[key] for key in CONTEXT_FIELDS}
++
++
++def check_promotion_authority(record, *, decision, now=None):
++    """Return the active authorization pin from a refreshed current control."""
++    require(type(record) is dict and record.keys() == AUTHORITY_FIELDS,
++            "invalid promotion authority fields")
++    require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
++            and record["kind"] == AUTHORITY_KIND, "invalid promotion authority schema")
++    refreshed = _promotion_time(record["refreshedAt"], "promotion authority refresh time")
++    expires = _promotion_time(record["expiresAt"], "promotion authority expiry time")
++    current_time = _clock(now)
++    require(refreshed < expires, "invalid promotion authority window")
++    require(refreshed <= current_time, "promotion authority refresh time is in the future")
++    require(current_time < expires, "promotion authority has expired")
++    _decision(record["decision"])
++    require(record["decision"] == decision,
++            "promotion authority decision differs from the current decision")
++    require(_prefixed_digest(record["activePromotionSha256"]),
++            "invalid promotion authority active selection")
++    return record["activePromotionSha256"]
++
++
++def check_promotion(record, *, producer_context, decision, frozen, binding, release, controller,
++                    evidence, now=None):
+     """Refuse a freeze/promotion authorization that is missing, stale or changed.
+ 
+     The record must arrive through a separately pinned control channel outside
+-    the offered stage. This binds the authorization to the already verified
+-    exact-eight bytes and the current frozen Client, Engine and qualification
+-    context. Each formats entry repeats the protected job's independently
+-    approved per-format tool/rights/staging/lifecycle dossier digest, so seven
+-    formats cannot roll forward. It grants no signing, publication or release
+-    authorization.
++    the offered stage, selected by the current authority record. Its producer
++    is the historical accepted run; its decision is the current final-decision
++    context. This binds the authorization to the already verified exact-eight
++    bytes and the current frozen Client, Engine and qualification context. Each
++    formats entry repeats the protected job's independently approved per-format
++    tool/rights/staging/lifecycle dossier digest, so seven formats cannot roll
++    forward. It grants no signing, publication or release authorization.
+     """
+     require(type(record) is dict and record.keys() == PROMOTION_FIELDS,
+             "invalid promotion authorization fields")
+     require(type(record["schemaVersion"]) is int and record["schemaVersion"] == 1
+             and record["kind"] == PROMOTION_KIND, "invalid promotion authorization schema")
+     require(type(record["revoked"]) is bool and record["revoked"] is False,
+             "release promotion authorization is revoked")
+     decided = _promotion_time(record["decidedAt"], "promotion decision time")
+     expires = _promotion_time(record["expiresAt"], "promotion expiry time")
+-    current_time = now if now is not None else datetime.now(timezone.utc)
+-    require(type(current_time) is datetime and current_time.utcoffset() is not None,
+-            "invalid promotion clock")
++    current_time = _clock(now)
+     require(decided < expires, "invalid promotion decision window")
+     require(decided <= current_time, "promotion decision time is in the future")
+     require(current_time < expires, "promotion authorization has expired")
+ 
++    _decision(record["decision"])
++    require(record["decision"] == decision,
++            "promotion authorization decision differs from the current decision")
++
+     producer = record["producer"]
+-    require(type(producer) is dict and producer.keys() == PRODUCER_FIELDS,
++    require(type(producer) is dict and producer.keys() == CONTEXT_FIELDS,
+             "invalid promotion producer fields")
+-    require(all(type(producer[key]) is int and 0 < producer[key] < 10**20
+-                for key in ("repositoryId", "runId", "runAttempt"))
++    require(all(_positive_int(producer[key]) for key in ("repositoryId", "runId", "runAttempt"))
+             and type(producer["workflowSha"]) is str
+             and GIT_SHA.fullmatch(producer["workflowSha"]) is not None,
+             "invalid promotion producer fields")
+-    require(producer["repositoryId"] == context["repositoryId"] == binding["repositoryId"]
+-            and producer["runId"] == context["runId"] == release.run_id
+-            and producer["runAttempt"] == context["runAttempt"] == release.run_attempt,
++    require(producer["repositoryId"] == producer_context["repositoryId"] == binding["repositoryId"]
++            and producer["runId"] == producer_context["runId"] == release.run_id
++            and producer["runAttempt"] == producer_context["runAttempt"] == release.run_attempt,
+             "promotion producer differs from the historical release run")
+-    require(producer["workflowSha"] == context["workflowSha"]
++    require(producer["workflowSha"] == producer_context["workflowSha"]
+             == controller["workflowSha"] == binding["workflowSha"],
+             "promotion producer workflow differs")
+ 
+     candidate = record["candidate"]
+     require(type(candidate) is dict and candidate.keys() == CANDIDATE_FIELDS,
+             "invalid promotion candidate fields")
+     require(type(candidate["version"]) is str and type(candidate["sourceRef"]) is str
+             and all(type(candidate[key]) is str and GIT_SHA.fullmatch(candidate[key]) is not None
+                     for key in ("sourceRevision", "sourceTree", "engineRevision"))
+             and all(_prefixed_digest(candidate[key])

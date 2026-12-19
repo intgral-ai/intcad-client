@@ -1,0 +1,692 @@
+# Review package: 555a1515d15a7ad61dcb18d9f56478cd40f95ed7..70ea0d755043b261e054af1dc80e2cfb68d9e0b0
+
+## Commits
+70ea0d7 ci: pin the verifier GitHub CLI without PATH
+
+## Files changed
+ .../test_linux_build_payload_github.py             |  37 ++++
+ .github/scripts/desktop_build_gh.py                | 203 ++++++++++++++++++
+ .github/scripts/test_desktop_build_gh.py           | 230 +++++++++++++++++++++
+ .github/scripts/test_desktop_build_native.py       |  25 +++
+ .github/workflows/desktop-build.yml                |  15 +-
+ 5 files changed, 504 insertions(+), 6 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/test_linux_build_payload_github.py b/.github/release-drafts/test_linux_build_payload_github.py
+index c04b977..c297288 100644
+--- a/.github/release-drafts/test_linux_build_payload_github.py
++++ b/.github/release-drafts/test_linux_build_payload_github.py
+@@ -7,44 +7,60 @@ reads real credentials, or writes outside its private temporary directory.
+ from copy import deepcopy
+ import io
+ import json
+ import os
+ from pathlib import Path
+ import re
+ import stat
+ import subprocess
+ import sys
+ import tempfile
++import textwrap
+ import unittest
+ from unittest.mock import patch
+ from zipfile import ZipInfo
+ 
+ import linux_build_payload as payload
+ import linux_build_payload_github as bridge
+ import test_linux_build_payload as fixture
+ 
+ 
++WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/desktop-build.yml"
+ ARTIFACT = fixture.ARTIFACT
+ RECEIPT_ARTIFACT = 3768310999
+ RECEIPT_NAME = f"{payload.ARTIFACT_NAME}-upload-receipt"
+ TOKEN = "synthetic-test-token"
+ PREFIX = f"repos/{payload.REPOSITORY}/actions/"
+ 
+ 
+ def digest(data):
+     return fixture.digest(data)
+ 
+ 
+ def encode(document):
+     return fixture.encode(document)
+ 
+ 
++def workflow_receipt_script():
++    lines = WORKFLOW.read_text().splitlines()
++    try:
++        start = lines.index("          python3 -B - <<'PY'")
++    except ValueError:
++        raise AssertionError("producer receipt script is missing") from None
++    body = []
++    for line in lines[start + 1:]:
++        if line == "          PY":
++            return textwrap.dedent("\n".join(body)) + "\n"
++        body.append(line)
++    raise AssertionError("producer receipt script is unterminated")
++
++
+ class GitHubPayloadTests(fixture.PayloadFixture):
+     def setUp(self):
+         super().setUp()
+         directory = tempfile.TemporaryDirectory()
+         self.addCleanup(directory.cleanup)
+         self.directory = Path(directory.name)
+         self.root = self.directory / "temporary"
+         self.root.mkdir()
+         self.pins_path = self.directory / "pins.json"
+         self.receipt_path = self.directory / "receipt.json"
+@@ -723,20 +739,41 @@ class PayloadPreparationTests(fixture.PayloadFixture):
+             "GITHUB_REPOSITORY": payload.REPOSITORY,
+             "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
+             "RUNNER_TEMP": str(self.runner_temp),
+             "GITHUB_OUTPUT": str(self.output),
+         }
+ 
+     def prepare(self, **changes):
+         environment = self.environment | changes
+         return bridge.prepare_from_environment(environment)
+ 
++    def test_prepare_matches_the_exact_literal_workflow_receipt_emitter(self):
++        result = subprocess.run(
++            [sys.executable, "-B", "-"],
++            input=workflow_receipt_script(), text=True, capture_output=True,
++            env={
++                "RUNNER_TEMP": str(self.runner_temp),
++                "EVIDENCE_ARTIFACT_ID": str(ARTIFACT),
++                "EVIDENCE_ARTIFACT_DIGEST": digest(self.archive).removeprefix("sha256:"),
++                "GITHUB_REPOSITORY_ID": str(payload.REPOSITORY_ID),
++                "GITHUB_RUN_ID": str(fixture.RUN),
++                "GITHUB_RUN_ATTEMPT": "1",
++                "GITHUB_WORKFLOW_SHA": fixture.CONTROL,
++            },
++        )
++        self.assertEqual(result.returncode, 0, result.stderr)
++        emitted = (
++            self.runner_temp / "intcad-desktop-upload-receipt/receipt.json"
++        )
++        _, prepared = self.prepare()
++        self.assertEqual(prepared.read_bytes(), emitted.read_bytes())
++
+     def test_prepare_reads_the_process_environment_when_no_mapping_is_given(self):
+         with patch.dict(os.environ, self.environment, clear=True):
+             pins, receipt = bridge.prepare_from_environment()
+         self.assertTrue(pins.is_file())
+         self.assertTrue(receipt.is_file())
+ 
+     def test_prepare_writes_only_admitted_pins_and_callers_provenance(self):
+         pins_path, receipt_path = self.prepare()
+         self.assertEqual(pins_path.parent, self.runner_temp / "intcad-linux-build-payload")
+         self.assertEqual(receipt_path.parent, pins_path.parent)
+diff --git a/.github/scripts/desktop_build_gh.py b/.github/scripts/desktop_build_gh.py
+new file mode 100644
+index 0000000..30a18f4
+--- /dev/null
++++ b/.github/scripts/desktop_build_gh.py
+@@ -0,0 +1,203 @@
++"""Provision the pinned official GitHub CLI for the Linux payload verifier.
++
++The verifier needs a fixed GitHub CLI executable to read the exact Client
++artifact IDs. This trusted control script downloads only the official Linux
++amd64 CLI release, requires HTTPS, verifies the archive SHA-256 before opening
++it, reads only the exact regular ``bin/gh`` member, verifies that member's
++SHA-256, and writes it into a private runner-temp directory. The credentialed
++verifier receives only that absolute path; there is no PATH fallback and no
++token is used for the download itself.
++
++This script does not authenticate a release, grant package rights, or publish
++anything. The archive and binary pins below are public release identities, not
++credentials.
++"""
++
++from hashlib import sha256
++from io import BytesIO
++import http.client
++import os
++from pathlib import Path
++import re
++import shutil
++import stat
++import sys
++import tarfile
++from urllib.error import HTTPError, URLError
++from urllib.parse import urlsplit
++from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
++
++REPOSITORY = "cli/cli"
++VERSION = "2.102.0"
++ASSET = "gh_2.102.0_linux_amd64.tar.gz"
++URL = f"https://github.com/{REPOSITORY}/releases/download/v{VERSION}/{ASSET}"
++ARCHIVE_SHA256 = "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386"
++MEMBER = "gh_2.102.0_linux_amd64/bin/gh"
++BINARY_SHA256 = "7469124f706944133d6a169691dd1c6c3511b12e85878d255e044e2948df4c9b"
++MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
++MAX_BINARY_BYTES = 64 * 1024 * 1024
++DIRECTORY = "intcad-gh-cli"
++BINARY = "gh"
++TIMEOUT_SECONDS = 120
++_FAILURE = "Pinned GitHub CLI provisioning failed."
++_USER_AGENT = "intcad-client-gh-cli-provisioner"
++_BARE_SHA256 = re.compile(r"[0-9a-f]{64}")
++
++
++class GhCliError(ValueError):
++    """The pinned official GitHub CLI could not be provisioned safely."""
++
++
++def _require(condition, message=_FAILURE):
++    if not condition:
++        raise GhCliError(message)
++
++
++def _approved_download_url(url):
++    try:
++        target = urlsplit(url)
++        port = target.port
++    except ValueError:
++        return False
++    return (target.scheme == "https" and port in (None, 443)
++            and target.username is None and target.password is None
++            and bool(target.hostname))
++
++
++class _HttpsRedirect(HTTPRedirectHandler):
++    """Follow only credential-free HTTPS redirects; the digest is the pin."""
++
++    def redirect_request(self, request, fp, code, msg, headers, newurl):
++        _require(_approved_download_url(newurl))
++        return Request(newurl, headers={
++            "Accept": "application/octet-stream", "User-Agent": _USER_AGENT,
++        })
++
++
++def _read_bounded(response, limit):
++    raw = response.read(limit + 1)
++    _require(type(raw) is bytes and 0 < len(raw) <= limit)
++    return raw
++
++
++def download_archive(opener=None):
++    """Return the exact pinned official archive bytes without any credential."""
++    if opener is None:
++        # A fixed empty ProxyHandler prevents ambient proxy state from choosing
++        # the release host. No Authorization header is ever added.
++        opener = build_opener(ProxyHandler({}), _HttpsRedirect())
++    request = Request(URL, headers={
++        "Accept": "application/octet-stream", "User-Agent": _USER_AGENT,
++    })
++    try:
++        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
++            _require(response.status == 200)
++            _require(_approved_download_url(response.geturl()))
++            raw = _read_bounded(response, MAX_ARCHIVE_BYTES)
++    except GhCliError:
++        raise
++    except (HTTPError, URLError, http.client.HTTPException, OSError, ValueError):
++        raise GhCliError(_FAILURE) from None
++    _require(sha256(raw).hexdigest() == ARCHIVE_SHA256)
++    return raw
++
++
++def _target_member(raw_archive, member_name):
++    target = None
++    try:
++        with tarfile.open(fileobj=BytesIO(raw_archive), mode="r:gz") as archive:
++            for member in archive:
++                if member.name != member_name:
++                    continue
++                _require(target is None)
++                _require(member.isreg() and not member.isdir()
++                         and not member.issym() and not member.islnk())
++                _require(0 < member.size <= MAX_BINARY_BYTES)
++                source = archive.extractfile(member)
++                _require(source is not None)
++                with source:
++                    content = source.read(MAX_BINARY_BYTES + 1)
++                _require(len(content) == member.size
++                         and 0 < len(content) <= MAX_BINARY_BYTES)
++                target = content
++    except GhCliError:
++        raise
++    except (tarfile.TarError, EOFError, OSError, ValueError, UnicodeError):
++        raise GhCliError(_FAILURE) from None
++    _require(type(target) is bytes)
++    return target
++
++
++def provision_archive(raw_archive, root, *, archive_sha256=None,
++                      member_name=None, binary_sha256=None):
++    """Verify and write the exact binary member into a new private directory."""
++    archive_sha256 = ARCHIVE_SHA256 if archive_sha256 is None else archive_sha256
++    member_name = MEMBER if member_name is None else member_name
++    binary_sha256 = BINARY_SHA256 if binary_sha256 is None else binary_sha256
++    _require(_BARE_SHA256.fullmatch(archive_sha256) is not None
++             and _BARE_SHA256.fullmatch(binary_sha256) is not None)
++    _require(type(raw_archive) is bytes and 0 < len(raw_archive) <= MAX_ARCHIVE_BYTES)
++    _require(sha256(raw_archive).hexdigest() == archive_sha256)
++    path = Path(root)
++    _require(path.is_absolute() and not path.exists())
++    content = _target_member(raw_archive, member_name)
++    _require(sha256(content).hexdigest() == binary_sha256)
++    path.mkdir(mode=0o700)
++    try:
++        path.chmod(0o700)
++        descriptor = os.open(path / BINARY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
++        try:
++            os.fchmod(descriptor, 0o700)
++            with os.fdopen(descriptor, "wb") as output:
++                descriptor = None
++                output.write(content)
++        finally:
++            if descriptor is not None:
++                os.close(descriptor)
++        info = (path / BINARY).lstat()
++        _require(stat.S_ISREG(info.st_mode)
++                 and sha256((path / BINARY).read_bytes()).hexdigest()
++                 == binary_sha256)
++    except Exception:
++        shutil.rmtree(path, ignore_errors=True)
++        raise
++    return path / BINARY
++
++
++def _provision_from_environment(environ):
++    runner_temp = environ.get("RUNNER_TEMP")
++    output_path = environ.get("GITHUB_OUTPUT")
++    _require(type(runner_temp) is str and os.path.isabs(runner_temp))
++    _require(type(output_path) is str and os.path.isabs(output_path))
++    _require(Path(runner_temp).is_dir())
++    raw = download_archive()
++    path = provision_archive(raw, Path(runner_temp) / DIRECTORY)
++    with Path(output_path).open("a", encoding="utf-8") as output:
++        print(f"path={path}", file=output)
++    return path
++
++
++def provision_from_environment(environ=None):
++    """Download, verify, provision, and emit only the absolute executable path."""
++    environ = os.environ if environ is None else environ
++    try:
++        return _provision_from_environment(environ)
++    except GhCliError as error:
++        if str(error) == _FAILURE:
++            raise
++        raise GhCliError(_FAILURE) from None
++    except Exception:
++        raise GhCliError(_FAILURE) from None
++
++
++def main():
++    try:
++        provision_from_environment()
++    except Exception:
++        print(_FAILURE, file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/.github/scripts/test_desktop_build_gh.py b/.github/scripts/test_desktop_build_gh.py
+new file mode 100644
+index 0000000..58afbf2
+--- /dev/null
++++ b/.github/scripts/test_desktop_build_gh.py
+@@ -0,0 +1,230 @@
++"""Offline tests for the pinned official GitHub CLI provisioner.
++
++No test opens a network connection or uses a real credential. The archive is a
++synthetic tar.gz built in a private temporary directory; one optional local
++check outside the suite uses the controller's downloaded official archive.
++"""
++
++import hashlib
++import io
++from pathlib import Path
++import stat
++import tarfile
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import desktop_build_gh as gh
++
++
++BINARY = b"synthetic pinned gh binary\n"
++
++
++def digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def make_archive(members):
++    stream = io.BytesIO()
++    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
++        for name, content, kind in members:
++            info = tarfile.TarInfo(name)
++            info.mode = 0o755
++            if kind == "file":
++                info.size = len(content)
++                archive.addfile(info, io.BytesIO(content))
++            elif kind == "symlink":
++                info.type = tarfile.SYMTYPE
++                info.linkname = content.decode()
++                archive.addfile(info)
++            elif kind == "directory":
++                info.type = tarfile.DIRTYPE
++                archive.addfile(info)
++            else:
++                raise AssertionError(kind)
++    return stream.getvalue()
++
++
++class GhCliContractTests(unittest.TestCase):
++    def test_contract_pins_the_official_linux_amd64_release(self):
++        self.assertEqual(
++            gh.URL,
++            "https://github.com/cli/cli/releases/download/v2.102.0/"
++            "gh_2.102.0_linux_amd64.tar.gz",
++        )
++        self.assertEqual(
++            gh.ARCHIVE_SHA256,
++            "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386",
++        )
++        self.assertEqual(gh.MEMBER, "gh_2.102.0_linux_amd64/bin/gh")
++        self.assertEqual(
++            gh.BINARY_SHA256,
++            "7469124f706944133d6a169691dd1c6c3511b12e85878d255e044e2948df4c9b",
++        )
++        self.assertLessEqual(gh.MAX_ARCHIVE_BYTES, 32 * 1024 * 1024)
++        self.assertLessEqual(gh.MAX_BINARY_BYTES, 64 * 1024 * 1024)
++
++    def test_provisioner_never_reads_a_token_or_searches_path(self):
++        source = Path(gh.__file__).read_text(encoding="utf-8")
++        for forbidden in ("GH_TOKEN", '"Authorization"', "shutil.which",
++                          "os.environ.get(\"PATH\")"):
++            with self.subTest(forbidden=forbidden):
++                self.assertNotIn(forbidden, source)
++
++
++class GhCliProvisionTests(unittest.TestCase):
++    def setUp(self):
++        directory = tempfile.TemporaryDirectory()
++        self.addCleanup(directory.cleanup)
++        self.root = Path(directory.name)
++        self.archive = make_archive([
++            ("gh_2.102.0_linux_amd64/LICENSE", b"license\n", "file"),
++            (gh.MEMBER, BINARY, "file"),
++            ("gh_2.102.0_linux_amd64/share/man/man1/gh.1", b"man\n", "file"),
++        ])
++        self.target = self.root / "provisioned"
++
++    def provision(self, **changes):
++        arguments = {
++            "archive_sha256": digest(self.archive),
++            "binary_sha256": digest(BINARY),
++        }
++        arguments.update(changes)
++        return gh.provision_archive(self.archive, self.target, **arguments)
++
++    def test_provisions_only_the_exact_regular_member_into_private_directory(self):
++        path = self.provision()
++        self.assertEqual(path, self.target / "gh")
++        self.assertEqual(path.read_bytes(), BINARY)
++        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
++        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o700)
++        self.assertEqual({item.name for item in self.target.iterdir()}, {"gh"})
++
++    def test_refuses_archive_digest_before_opening_the_tar(self):
++        with patch.object(gh.tarfile, "open", side_effect=AssertionError("must not extract")):
++            with self.assertRaises(gh.GhCliError):
++                self.provision(archive_sha256=digest(b"other"))
++        self.assertFalse(self.target.exists())
++
++    def test_refuses_missing_duplicate_symlink_directory_or_nested_target(self):
++        cases = {
++            "missing": [("gh_2.102.0_linux_amd64/LICENSE", b"license\n", "file")],
++            "duplicate": [(gh.MEMBER, BINARY, "file"), (gh.MEMBER, BINARY, "file")],
++            "symlink": [(gh.MEMBER, b"elsewhere", "symlink")],
++            "directory": [(gh.MEMBER, b"", "directory")],
++            "nested name": [("nested/" + gh.MEMBER, BINARY, "file")],
++        }
++        for name, members in cases.items():
++            with self.subTest(case=name):
++                archive = make_archive(members)
++                with self.assertRaises(gh.GhCliError):
++                    gh.provision_archive(
++                        archive, self.root / name,
++                        archive_sha256=digest(archive),
++                        binary_sha256=digest(BINARY),
++                    )
++                self.assertFalse((self.root / name).exists())
++
++    def test_refuses_binary_digest_and_size_mismatch(self):
++        with self.assertRaises(gh.GhCliError):
++            self.provision(binary_sha256=digest(b"other"))
++        self.assertFalse(self.target.exists())
++        with patch.object(gh, "MAX_BINARY_BYTES", len(BINARY) - 1):
++            with self.assertRaises(gh.GhCliError):
++                self.provision()
++        self.assertFalse(self.target.exists())
++
++    def test_refuses_an_existing_target_directory_and_never_overwrites(self):
++        self.target.mkdir(mode=0o700)
++        marker = self.target / "gh"
++        marker.write_bytes(b"keep")
++        with self.assertRaises(gh.GhCliError):
++            self.provision()
++        self.assertEqual(marker.read_bytes(), b"keep")
++
++
++class _Response:
++    def __init__(self, body, url=gh.URL, status=200):
++        self.body = body
++        self.url = url
++        self.status = status
++        self.offset = 0
++
++    def read(self, limit):
++        chunk = self.body[self.offset:self.offset + limit]
++        self.offset += len(chunk)
++        return chunk
++
++    def geturl(self):
++        return self.url
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *args):
++        return False
++
++
++class _Opener:
++    def __init__(self, response):
++        self.response = response
++        self.requests = []
++
++    def open(self, request, timeout):
++        self.requests.append((request, timeout))
++        return self.response
++
++
++class GhCliDownloadTests(unittest.TestCase):
++    def setUp(self):
++        self.archive = make_archive([(gh.MEMBER, BINARY, "file")])
++
++    def test_bounded_https_download_has_no_authorization_header(self):
++        opener = _Opener(_Response(self.archive))
++        with patch.object(gh, "ARCHIVE_SHA256", digest(self.archive)):
++            self.assertEqual(gh.download_archive(opener), self.archive)
++        self.assertEqual(len(opener.requests), 1)
++        request, timeout = opener.requests[0]
++        self.assertEqual(request.full_url, gh.URL)
++        self.assertIsNone(request.get_header("Authorization"))
++        self.assertNotIn("TOKEN", repr(request.header_items()))
++        self.assertGreater(timeout, 0)
++
++    def test_refuses_wrong_digest(self):
++        with self.assertRaises(gh.GhCliError):
++            gh.download_archive(_Opener(_Response(self.archive)))
++
++    def test_refuses_oversized_body(self):
++        with patch.object(gh, "ARCHIVE_SHA256", digest(self.archive)), \
++                patch.object(gh, "MAX_ARCHIVE_BYTES", len(self.archive)):
++            with self.assertRaises(gh.GhCliError):
++                gh.download_archive(_Opener(_Response(self.archive + b"x")))
++
++    def test_refuses_non_https_final_url(self):
++        with patch.object(gh, "ARCHIVE_SHA256", digest(self.archive)):
++            with self.assertRaises(gh.GhCliError):
++                gh.download_archive(
++                    _Opener(_Response(self.archive, url="http://example.test/gh")),
++                )
++
++    def test_environment_provisioning_emits_only_the_absolute_path(self):
++        root = tempfile.TemporaryDirectory()
++        self.addCleanup(root.cleanup)
++        output = Path(root.name) / "output"
++        archive = make_archive([(gh.MEMBER, BINARY, "file")])
++        environment = {
++            "RUNNER_TEMP": root.name,
++            "GITHUB_OUTPUT": str(output),
++        }
++        with patch.object(gh, "download_archive", return_value=archive), \
++                patch.multiple(
++                    gh, ARCHIVE_SHA256=digest(archive),
++                    BINARY_SHA256=digest(BINARY),
++                ):
++            path = gh.provision_from_environment(environment)
++        self.assertEqual(path, Path(root.name) / "intcad-gh-cli/gh")
++        self.assertEqual(output.read_text().splitlines(), [f"path={path}"])
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 9fff883..d13f7fe 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -298,20 +298,40 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+             "      contents: read\n",
+             verifier,
+         )
+         self.assertIn("steps:\n      - *control\n", verifier)
+         self.assertIn("ref: ${{ github.workflow_sha }}", text)
+         self.assertIn("persist-credentials: false", text)
+         self.assertNotIn("path: candidate", verifier)
+         self.assertNotIn("secrets.", verifier)
+         self.assertNotIn("PLATFORM_EVIDENCE_TOKEN", verifier)
+         self.assertNotIn("id-token", verifier)
++        self.assertIn(
++            "      - name: Provision the pinned official GitHub CLI\n"
++            "        id: provision_gh\n"
++            "        run: python3 -B control/.github/scripts/desktop_build_gh.py\n",
++            verifier,
++        )
++        self.assertLess(verifier.index("id: provision_gh"), verifier.index("id: verify"))
++        self.assertIn(
++            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
++            verifier,
++        )
++        self.assertNotIn("command -v gh", verifier)
++        self.assertNotIn("gh_path=", verifier)
++        self.assertEqual(verifier.count("INTCAD_LINUX_BUILD_GH_TOKEN"), 1)
++        self.assertEqual(verifier.count("github.token"), 1)
++        provision = verifier.split("      - name: Provision the pinned official GitHub CLI\n", 1)[1]
++        provision = provision.split("      - name: Prepare the fixed payload pins", 1)[0]
++        for forbidden in ("GH_TOKEN", "secrets.", "github.token", "PLATFORM_EVIDENCE_TOKEN"):
++            self.assertNotIn(forbidden, provision)
++        self.assertIn("desktop_build_gh.py", provision)
+         for output, source in (
+             ("verified", "steps.verify.outputs.verified"),
+             ("artifact_id", "steps.verify.outputs.artifact_id"),
+             ("archive_sha256", "steps.verify.outputs.archive_sha256"),
+             ("archive_bytes", "steps.verify.outputs.archive_bytes"),
+             ("inventory_sha256", "steps.verify.outputs.inventory_sha256"),
+             ("inventory_bytes", "steps.verify.outputs.inventory_bytes"),
+             ("intcad_sha256", "steps.verify.outputs.intcad_sha256"),
+             ("intcad_bytes", "steps.verify.outputs.intcad_bytes"),
+             ("intcad_cli_sha256", "steps.verify.outputs.intcad_cli_sha256"),
+@@ -345,20 +365,25 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+                 self.assertIn(f"needs.build.outputs.{fact}", verifier)
+         for fact in (
+             "approved", "binding_sha256", "qualification_sha256",
+             "engine_revision", "source_revision", "source_tree",
+             "lock_sha256", "workflow_sha", "run_id", "run_attempt",
+         ):
+             with self.subTest(admission_fact=fact):
+                 self.assertIn(f"needs.release_admission.outputs.{fact}", verifier)
+         self.assertIn("linux_build_payload_github.py", verifier)
+         self.assertIn("prepare_from_environment", verifier)
++        self.assertIn("desktop_build_gh.py", verifier)
++        self.assertIn(
++            "INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}",
++            verifier,
++        )
+         self.assertIn("INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}", verifier)
+         self.assertIn("INTCAD_LINUX_BUILD_FACTS_OUTPUT", verifier)
+         self.assertIn("steps.prepare.outputs.pins", verifier)
+         self.assertIn("steps.prepare.outputs.receipt", verifier)
+ 
+     def test_registered_linux_payload_path_has_no_native_dependency(self):
+         text = WORKFLOW.read_text()
+         _, jobs = text.split("\njobs:\n", 1)
+         parts = re.split(r"^  ([a-z][a-z0-9_-]*):\n", jobs, flags=re.M)
+         lanes = dict(zip(parts[1::2], parts[2::2]))
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 9e6dcda..59d8dc4 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -357,20 +357,28 @@ jobs:
+       engine_revision: ${{ steps.verify.outputs.engine_revision }}
+       source_revision: ${{ steps.verify.outputs.source_revision }}
+       source_tree: ${{ steps.verify.outputs.source_tree }}
+       lock_sha256: ${{ steps.verify.outputs.lock_sha256 }}
+       run_id: ${{ steps.verify.outputs.run_id }}
+       run_attempt: ${{ steps.verify.outputs.run_attempt }}
+       binding_sha256: ${{ needs.release_admission.outputs.binding_sha256 }}
+       qualification_sha256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+     steps:
+       - *control
++      # The verifier must not use whichever `gh` happens to be on PATH. This
++      # separate no-token step downloads the official pinned Linux amd64 CLI,
++      # verifies the archive and binary digests, and exposes only a private
++      # absolute path. The token is added later, only to the verifier step.
++      - name: Provision the pinned official GitHub CLI
++        id: provision_gh
++        run: python3 -B control/.github/scripts/desktop_build_gh.py
++
+       # Release identity comes from the protected admission; inventory and
+       # binary pins come from the trusted controller's staged output measured
+       # before upload. No pin is read from the downloaded ZIP.
+       - name: Prepare the fixed payload pins from admitted facts
+         id: prepare
+         env:
+           RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+           RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
+           RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+           RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+@@ -398,20 +406,15 @@ jobs:
+           BUILD_INTCAD_CLI_BYTES: ${{ needs.build.outputs.intcad_cli_bytes }}
+         run: >-
+           python3 -B -c "import sys; sys.path.insert(0, 'control/.github/release-drafts'); import linux_build_payload_github as m; m.prepare_from_environment()"
+ 
+       - name: Verify the one Linux build payload by ID
+         id: verify
+         env:
+           INTCAD_LINUX_BUILD_PINS: ${{ steps.prepare.outputs.pins }}
+           INTCAD_LINUX_BUILD_PRODUCER_RECEIPT: ${{ steps.prepare.outputs.receipt }}
+           INTCAD_LINUX_BUILD_RECEIPT_ARTIFACT_ID: ${{ needs.build.outputs.receipt_artifact_id }}
++          INTCAD_LINUX_BUILD_GH_PATH: ${{ steps.provision_gh.outputs.path }}
+           INTCAD_LINUX_BUILD_GH_TOKEN: ${{ github.token }}
+         run: |
+-          gh_path="$(command -v gh)"
+-          case "$gh_path" in
+-            /*) ;;
+-            *) echo "GitHub CLI is not an absolute executable" >&2; exit 1 ;;
+-          esac
+-          INTCAD_LINUX_BUILD_GH_PATH="$gh_path" \
+           INTCAD_LINUX_BUILD_FACTS_OUTPUT="$GITHUB_OUTPUT" \
+           python3 -B control/.github/release-drafts/linux_build_payload_github.py
