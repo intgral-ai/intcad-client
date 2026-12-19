@@ -2512,10 +2512,33 @@ pub fn set_host_agent(app: &mut SolveApp, agent: Option<&str>) {
     app.tickets.host.agent = agent.map(str::to_owned);
 }
 
+/// Host tests: the value [`computer_user_name`] returns on this thread, so a fixture can set an
+/// account id and a different display name without depending on the machine's user record.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_COMPUTER_USER_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Host tests: set or clear the display name [`computer_user_name`] returns on this thread.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_computer_user_name(name: Option<&str>) {
+    TEST_COMPUTER_USER_NAME.with(|slot| *slot.borrow_mut() = name.map(str::to_owned));
+}
+
+/// Host tests: the computer user name the host would already be using for people.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_computer_user_name() -> Option<String> {
+    computer_user_name()
+}
+
 /// The computer user's full name, read once: the account record's full name on macOS (the source
 /// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
 /// Windows (its full name is not read yet). None in the browser.
 pub(crate) fn computer_user_name() -> Option<String> {
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    if let Some(name) = TEST_COMPUTER_USER_NAME.with(|slot| slot.borrow().clone()) {
+        return Some(name);
+    }
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         #[cfg(unix)]

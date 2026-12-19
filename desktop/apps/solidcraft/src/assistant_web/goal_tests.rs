@@ -8307,6 +8307,130 @@ fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice()
     assert_eq!(notice["file"], "Box.sc", "{state}");
 }
 
+/// Sign the window in as an account whose id differs from the computer user's display name —
+/// the name `Person::shown` gives people. The override is test-support and thread-local.
+fn sign_in_as(fixture: &mut Goal, account: &'static str, display_name: &str) {
+    ui::tickets::test_set_computer_user_name(Some(display_name));
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in(account)));
+    ui::tickets::pass_host(&mut fixture.app);
+    assert_eq!(ui::tickets::test_computer_user_name().as_deref(), Some(display_name));
+    assert_ne!(Some(display_name), Some(account), "the fixture must sign in with an id unlike its display name");
+}
+
+/// The page classifies a notice actor as self only when it equals `workItemsSelfActor.human`.
+/// Assert that relation between the two values the host sends in one state, never a literal id.
+fn assert_notice_actor_is_self(state: &Value, operation: &str) {
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["operation"], operation, "the write left its notice: {state}");
+    let self_actor = state["workItemsSelfActor"]["human"].as_str()
+        .unwrap_or_else(|| panic!("signed in, the state carries the self actor: {state}"));
+    let actor = notice["actor"].as_str()
+        .unwrap_or_else(|| panic!("{operation}: the notice carries its actor: {state}"));
+    assert_eq!(actor, self_actor,
+        "{operation}: a notice for the signed-in person must carry the account id the page classifies as self: {state}");
+}
+
+#[test]
+fn a_persons_own_delivery_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsSelfActor"]["human"], "acct_123", "{state}");
+    assert_eq!(state["workItemsNotice"]["commit"], commit, "{state}");
+    assert_notice_actor_is_self(&state, "delivered");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_acceptance_delivery_notice_carries_their_account_id() {
+    let mut fixture = acceptance_goal();
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    assert_eq!(fixture.state()["workItemsSelfActor"]["human"], "acct_123");
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let state = fixture.state();
+    assert_eq!(state["workItemsGoal"]["result"]["status"], "recorded", "{state}");
+    assert_notice_actor_is_self(&state, "delivered");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_undo_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_notice_actor_is_self(&fixture.state(), "delivered");
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "{state}");
+    assert_notice_actor_is_self(&state, "delivery_undone");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_restore_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "{state}");
+    assert_eq!(state["workItemsNotice"]["file"], "Box.sc", "{state}");
+    assert_notice_actor_is_self(&state, "file_restored");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn another_accounts_notice_is_not_self_and_keeps_ids_out_of_plain_text() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let under_a = fixture.state();
+    let a_self = under_a["workItemsSelfActor"]["human"].as_str().expect("A is signed in").to_owned();
+    assert_eq!(under_a["workItemsNotice"]["actor"].as_str(), Some(a_self.as_str()),
+        "A's own notice carries A's account id: {under_a}");
+
+    sign_in_as(&mut fixture, "acct_456", "Bob");
+    ui::tickets::test_account_changed(&mut fixture.app);
+    let under_b = fixture.state();
+    let b_self = under_b["workItemsSelfActor"]["human"].as_str().expect("B is signed in").to_owned();
+    assert_ne!(b_self, a_self, "the fixture switched account: {under_b}");
+    let notice = &under_b["workItemsNotice"];
+    assert_eq!(notice["operation"], "delivered", "{under_b}");
+    assert_eq!(notice["actor"].as_str(), Some(a_self.as_str()),
+        "another account's notice keeps the account that wrote it: {under_b}");
+    assert_ne!(notice["actor"].as_str(), Some(b_self.as_str()),
+        "A's change is not self for B: {under_b}");
+    // The page names an unknown account "Another account"; the raw id belongs to its technical
+    // details only. The host's own plain text must never embed the id.
+    for field in ["headline", "summary", "title", "itemName"] {
+        let text = notice[field].as_str().unwrap_or_default();
+        assert!(!text.contains(&a_self) && !text.contains(&b_self),
+            "{field} carries no raw account id: {text:?}");
+    }
+    ui::tickets::test_set_computer_user_name(None);
+}
+
 #[test]
 fn forced_uncertain_and_needs_recovery_notices_keep_the_hold_and_survive_the_project() {
     for (force_uncertain, expected) in [(true, "uncertain"), (false, "needs_recovery")] {
