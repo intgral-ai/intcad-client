@@ -1,0 +1,186 @@
+test_changed_binary_bytes_are_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_changed_binary_bytes_are_rejected) ... ok
+test_changed_package_bytes_are_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_changed_package_bytes_are_rejected) ... ok
+test_failed_behavioral_result_is_rejected_even_with_valid_platform_metadata (test_client_self_test_handoff.HandoffVerifierTests.test_failed_behavioral_result_is_rejected_even_with_valid_platform_metadata) ... ok
+test_mismatched_platform_revision_is_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_mismatched_platform_revision_is_rejected) ... ok
+test_missing_behavioral_result_is_rejected_even_with_valid_platform_metadata (test_client_self_test_handoff.HandoffVerifierTests.test_missing_behavioral_result_is_rejected_even_with_valid_platform_metadata) ... ok
+test_stale_run_attempt_is_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_stale_run_attempt_is_rejected) ... ok
+test_stale_run_id_is_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_stale_run_id_is_rejected) ... ok
+test_valid_handoff_passes (test_client_self_test_handoff.HandoffVerifierTests.test_valid_handoff_passes) ... ok
+test_wrong_client_source_sha_is_rejected (test_client_self_test_handoff.HandoffVerifierTests.test_wrong_client_source_sha_is_rejected) ... ok
+test_fetch_socket_is_opt_in_and_connects_to_benign_fixture (test_desktop_build_isolation.ActualSandboxTests.test_fetch_socket_is_opt_in_and_connects_to_benign_fixture) ... skipped 'set INTCAD_TEST_BWRAP for real namespace tests'
+test_mounts_identity_workflow_channels_network_and_descendant_lifetime (test_desktop_build_isolation.ActualSandboxTests.test_mounts_identity_workflow_channels_network_and_descendant_lifetime) ... skipped 'set INTCAD_TEST_BWRAP for real namespace tests'
+test_accepts_exact_0_1_4_for_each_binary (test_desktop_build_isolation.BinaryEvidenceTests.test_accepts_exact_0_1_4_for_each_binary) ... ok
+test_rejects_0_1_3_and_non_exact_0_1_4_for_each_binary (test_desktop_build_isolation.BinaryEvidenceTests.test_rejects_0_1_3_and_non_exact_0_1_4_for_each_binary) ... ok
+test_only_fixed_public_https_connect_targets_are_accepted (test_desktop_build_isolation.FetchPolicyTests.test_only_fixed_public_https_connect_targets_are_accepted) ... ok
+test_copies_regular_bytes_without_sharing_the_producer_inode (test_desktop_build_isolation.ProducerHandoffTests.test_copies_regular_bytes_without_sharing_the_producer_inode) ... ok
+test_refuses_artifact_if_any_binary_differs_from_tested_bytes (test_desktop_build_isolation.ProducerHandoffTests.test_refuses_artifact_if_any_binary_differs_from_tested_bytes) ... ok
+test_rejects_linked_ancestors_nonregular_and_empty_output (test_desktop_build_isolation.ProducerHandoffTests.test_rejects_linked_ancestors_nonregular_and_empty_output) ... ok
+test_admits_only_the_protected_first_dispatch (test_desktop_build_policy.DesktopBuildPolicyTests.test_admits_only_the_protected_first_dispatch) ... ok
+test_advertised_ref_requires_exact_branch_and_commit (test_desktop_build_policy.DesktopBuildPolicyTests.test_advertised_ref_requires_exact_branch_and_commit) ... ok
+test_checkout_requires_exact_commit_tree_and_lock_digest (test_desktop_build_policy.DesktopBuildPolicyTests.test_checkout_requires_exact_commit_tree_and_lock_digest) ... ok
+test_cli_measurements_require_closed_bodies_with_the_expected_volumes (test_desktop_build_policy.DesktopBuildPolicyTests.test_cli_measurements_require_closed_bodies_with_the_expected_volumes) ... ok
+test_engine_must_be_sole_and_in_resolve_graph_at_exact_pin (test_desktop_build_policy.DesktopBuildPolicyTests.test_engine_must_be_sole_and_in_resolve_graph_at_exact_pin) ... ok
+test_qualification_bytes_and_artifact_identity_are_pinned (test_desktop_build_policy.DesktopBuildPolicyTests.test_qualification_bytes_and_artifact_identity_are_pinned) ... ok
+test_rejects_wrong_or_malformed_event_facts (test_desktop_build_policy.DesktopBuildPolicyTests.test_rejects_wrong_or_malformed_event_facts) ... ok
+test_upload_requires_exact_names_and_nonempty_regular_files (test_desktop_build_policy.DesktopBuildPolicyTests.test_upload_requires_exact_names_and_nonempty_regular_files) ... ok
+test_failure_leaves_scratch_and_propagates_the_original_build_error (test_desktop_build_scratch.ScratchLifecycleTests.test_failure_leaves_scratch_and_propagates_the_original_build_error) ... INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+ok
+test_success_leaves_cross_uid_scratch_for_vm_and_writes_inventory (test_desktop_build_scratch.ScratchLifecycleTests.test_success_leaves_cross_uid_scratch_for_vm_and_writes_inventory) ... INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+ok
+test_build_stages_are_bracketed_without_changing_their_results (test_desktop_build_timing.BuildTimingTests.test_build_stages_are_bracketed_without_changing_their_results) ... ok
+test_only_the_fixed_phase_ids_are_accepted (test_desktop_build_timing.BuildTimingTests.test_only_the_fixed_phase_ids_are_accepted) ... ok
+test_stage_exception_is_preserved_and_reported_failed (test_desktop_build_timing.BuildTimingTests.test_stage_exception_is_preserved_and_reported_failed) ... ok
+test_success_reports_integer_elapsed_milliseconds_and_status (test_desktop_build_timing.BuildTimingTests.test_success_reports_integer_elapsed_milliseconds_and_status) ... ok
+test_trusted_release_runner_retains_cargo_argv_and_native_checks (test_desktop_build_timing.BuildTimingTests.test_trusted_release_runner_retains_cargo_argv_and_native_checks) ... ok
+test_stage_errors_of_sink_error_types_are_never_suppressed (test_desktop_build_timing.TimingOutputSinkTests.test_stage_errors_of_sink_error_types_are_never_suppressed) ... ok
+test_stream_without_fileno_gets_no_buffered_fallback (test_desktop_build_timing.TimingOutputSinkTests.test_stream_without_fileno_gets_no_buffered_fallback) ... ok
+test_closed_pipe_keeps_chosen_failure_exit (test_desktop_build_timing.TimingShutdownTests.test_closed_pipe_keeps_chosen_failure_exit) ... ok
+test_closed_pipe_keeps_success_exit_zero (test_desktop_build_timing.TimingShutdownTests.test_closed_pipe_keeps_success_exit_zero) ... ok
+test_closed_pipe_keeps_the_original_stage_error (test_desktop_build_timing.TimingShutdownTests.test_closed_pipe_keeps_the_original_stage_error) ... ok
+test_healthy_pipe_receives_one_timing_event (test_desktop_build_timing.TimingShutdownTests.test_healthy_pipe_receives_one_timing_event) ... ok
+test_install_failure_is_propagated_without_using_a_policy_fallback (test_desktop_build_toolchain.TrustedBootstrapTests.test_install_failure_is_propagated_without_using_a_policy_fallback) ... ok
+test_runner_rustup_installs_and_reports_from_clean_private_homes (test_desktop_build_toolchain.TrustedBootstrapTests.test_runner_rustup_installs_and_reports_from_clean_private_homes) ... ok
+test_corrupt_deflate_fails_before_storage_even_when_archive_hash_matches (test_desktop_cache_admission.ProducerAdmissionTests.test_corrupt_deflate_fails_before_storage_even_when_archive_hash_matches) ... ok
+test_independent_shared_read_precedes_private_conditional_put (test_desktop_cache_admission.ProducerAdmissionTests.test_independent_shared_read_precedes_private_conditional_put) ... ok
+test_wrong_or_missing_toolchain_versions_fail_before_storage (test_desktop_cache_admission.ProducerAdmissionTests.test_wrong_or_missing_toolchain_versions_fail_before_storage) ... ok
+test_wrong_remote_stock_key_size_or_digest_never_writes_private (test_desktop_cache_admission.ProducerAdmissionTests.test_wrong_remote_stock_key_size_or_digest_never_writes_private) ... ok
+test_wrong_run_job_artifact_archive_or_receipt_never_opens_storage (test_desktop_cache_admission.ProducerAdmissionTests.test_wrong_run_job_artifact_archive_or_receipt_never_opens_storage) ... ok
+test_binds_strict_trace_to_copy_ledger_and_exact_inventory (test_desktop_cache_capture_result.CaptureResultTests.test_binds_strict_trace_to_copy_ledger_and_exact_inventory) ... ok
+test_candidate_visible_file_changed_after_write_is_not_an_export_source (test_desktop_cache_capture_result.CaptureResultTests.test_candidate_visible_file_changed_after_write_is_not_an_export_source) ... ok
+test_mismatched_novel_bytes_never_yield_an_exportable_result (test_desktop_cache_capture_result.CaptureResultTests.test_mismatched_novel_bytes_never_yield_an_exportable_result) ... ok
+test_trace_through_gate_exports_only_the_new_key_in_simulated_storage (test_desktop_cache_capture_result.CaptureResultTests.test_trace_through_gate_exports_only_the_new_key_in_simulated_storage) ... ok
+test_aws_egress_rejects_non_service_destinations (test_desktop_cache_copy_runner.CopyRunnerTests.test_aws_egress_rejects_non_service_destinations) ... ok
+test_bad_sts_endpoint_never_sends_web_identity (test_desktop_cache_copy_runner.CopyRunnerTests.test_bad_sts_endpoint_never_sends_web_identity) ... ok
+test_broker_admits_github_evidence_before_requesting_scoped_store (test_desktop_cache_copy_runner.CopyRunnerTests.test_broker_admits_github_evidence_before_requesting_scoped_store) ... ok
+test_client_policy_scopes_shared_read_and_private_conditional_write (test_desktop_cache_copy_runner.CopyRunnerTests.test_client_policy_scopes_shared_read_and_private_conditional_write) ... ok
+test_copy_is_disabled_without_explicit_main_authority (test_desktop_cache_copy_runner.CopyRunnerTests.test_copy_is_disabled_without_explicit_main_authority) ... ok
+test_operator_zip_must_match_pin_and_github_metadata_is_fetched_without_secrets (test_desktop_cache_copy_runner.CopyRunnerTests.test_operator_zip_must_match_pin_and_github_metadata_is_fetched_without_secrets) ... ok
+test_private_writer_blocks_regional_redirect_before_second_http_put (test_desktop_cache_copy_runner.CopyRunnerTests.test_private_writer_blocks_regional_redirect_before_second_http_put) ... ok
+test_controller_binds_one_run_and_writes_only_novel_key (test_desktop_cache_desktop_controller.DesktopControllerTests.test_controller_binds_one_run_and_writes_only_novel_key) ... INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+ok
+test_controller_never_requests_writer_on_failure (test_desktop_cache_desktop_controller.DesktopControllerTests.test_controller_never_requests_writer_on_failure) ... INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+ok
+test_consumed_hit_is_traced_to_daemon_and_cargo_not_stdout (test_desktop_cache_live_trace.LiveTraceTests.test_consumed_hit_is_traced_to_daemon_and_cargo_not_stdout) ... ok
+test_noncanonical_compiler_execution_never_qualifies_as_zero_codegen (test_desktop_cache_live_trace.LiveTraceTests.test_noncanonical_compiler_execution_never_qualifies_as_zero_codegen) ... ok
+test_nonzero_or_missing_client_and_cargo_exit_fail_closed (test_desktop_cache_live_trace.LiveTraceTests.test_nonzero_or_missing_client_and_cargo_exit_fail_closed) ... ok
+test_only_daemon_prelookup_dependency_and_file_name_probes_are_not_compiles (test_desktop_cache_live_trace.LiveTraceTests.test_only_daemon_prelookup_dependency_and_file_name_probes_are_not_compiles) ... ok
+test_only_legacy_readback_allows_unknown_exit_of_untracked_task (test_desktop_cache_live_trace.LiveTraceTests.test_only_legacy_readback_allows_unknown_exit_of_untracked_task) ... ok
+test_opaque_rustc_response_file_before_cargo_exit_fails_closed (test_desktop_cache_live_trace.LiveTraceTests.test_opaque_rustc_response_file_before_cargo_exit_fails_closed) ... ok
+test_quoted_unfinished_marker_is_not_a_syscall_boundary (test_desktop_cache_live_trace.LiveTraceTests.test_quoted_unfinished_marker_is_not_a_syscall_boundary) ... ok
+test_repeated_touch_records_count_toward_budget (test_desktop_cache_live_trace.LiveTraceTests.test_repeated_touch_records_count_toward_budget) ... ok
+test_store_needs_daemon_miss_compiler_exit_and_exact_snapshot (test_desktop_cache_live_trace.LiveTraceTests.test_store_needs_daemon_miss_compiler_exit_and_exact_snapshot) ... ok
+test_two_interleaved_lanes_never_allow_a_cross_lane_connection (test_desktop_cache_live_trace.LiveTraceTests.test_two_interleaved_lanes_never_allow_a_cross_lane_connection) ... ok
+test_wrong_lineage_ambiguous_rpc_and_truncated_terminal_are_unknown (test_desktop_cache_live_trace.LiveTraceTests.test_wrong_lineage_ambiguous_rpc_and_truncated_terminal_are_unknown) ... ok
+test_adapter_mounts_dependencies_readonly_and_output_separately (test_desktop_cache_observer.ProofObserverTests.test_adapter_mounts_dependencies_readonly_and_output_separately) ... ok
+test_duplicate_ledger_run_is_rejected_before_fetch_or_replay (test_desktop_cache_observer.ProofObserverTests.test_duplicate_ledger_run_is_rejected_before_fetch_or_replay) ... ok
+test_duplicate_recipe_field_is_rejected_before_fetch (test_desktop_cache_observer.ProofObserverTests.test_duplicate_recipe_field_is_rejected_before_fetch) ... ok
+test_duplicate_stats_field_is_not_credited (test_desktop_cache_observer.ProofObserverTests.test_duplicate_stats_field_is_not_credited) ... ok
+test_hit_reported_before_lookup_is_not_credited (test_desktop_cache_observer.ProofObserverTests.test_hit_reported_before_lookup_is_not_credited) ... ok
+test_import_and_observe_returns_one_bound_hit_record (test_desktop_cache_observer.ProofObserverTests.test_import_and_observe_returns_one_bound_hit_record) ... ok
+test_missing_duplicate_or_conflicting_terminal_is_not_credited (test_desktop_cache_observer.ProofObserverTests.test_missing_duplicate_or_conflicting_terminal_is_not_credited) ... ok
+test_seed_mutation_after_observation_is_not_credited (test_desktop_cache_observer.ProofObserverTests.test_seed_mutation_after_observation_is_not_credited) ... ok
+test_unpinned_recipe_not_launched_or_fetched (test_desktop_cache_observer.ProofObserverTests.test_unpinned_recipe_not_launched_or_fetched) ... ok
+test_worker_error_or_oversize_capture_is_not_credited (test_desktop_cache_observer.ProofObserverTests.test_worker_error_or_oversize_capture_is_not_credited) ... ok
+test_worker_refuses_changed_mounted_request_before_starting_daemon (test_desktop_cache_observer.ProofObserverTests.test_worker_refuses_changed_mounted_request_before_starting_daemon) ... ok
+test_failed_seed_storage_capability_never_runs_desktop_or_export (test_desktop_cache_qualification.QualificationTests.test_failed_seed_storage_capability_never_runs_desktop_or_export) ... ok
+test_full_build_bound_hit_and_novel_store_export_only_after_seal_check (test_desktop_cache_qualification.QualificationTests.test_full_build_bound_hit_and_novel_store_export_only_after_seal_check) ... ok
+test_incomplete_or_contradictory_elf_and_cli_evidence_denies_writer (test_desktop_cache_qualification.QualificationTests.test_incomplete_or_contradictory_elf_and_cli_evidence_denies_writer) ... ok
+test_replay_unknown_hit_changed_seed_or_unattributed_bytes_never_open_writer (test_desktop_cache_qualification.QualificationTests.test_replay_unknown_hit_changed_seed_or_unattributed_bytes_never_open_writer) ... ok
+test_cargo_failure_still_stops_both_daemons (test_desktop_cache_release_launch.ReleaseWorkerTests.test_cargo_failure_still_stops_both_daemons) ... ok
+test_final_sandbox_command_and_failed_probe (test_desktop_cache_release_launch.ReleaseWorkerTests.test_final_sandbox_command_and_failed_probe) ... ok
+test_successful_stop_does_not_admit_a_remaining_child (test_desktop_cache_release_launch.ReleaseWorkerTests.test_successful_stop_does_not_admit_a_remaining_child) ... ok
+test_traced_release_mounts_only_approved_inputs (test_desktop_cache_release_launch.ReleaseWorkerTests.test_traced_release_mounts_only_approved_inputs) ... ok
+test_worker_routes_exactly_two_pinned_invocations (test_desktop_cache_release_launch.ReleaseWorkerTests.test_worker_routes_exactly_two_pinned_invocations) ... ok
+test_guard_keeps_bytes_but_allows_times_and_separate_new_file (test_desktop_cache_seed_guard.SeedGuardTests.test_guard_keeps_bytes_but_allows_times_and_separate_new_file) ... skipped 'fs-verity unavailable on this cache filesystem'
+test_seed_layout_never_accepts_symlinks (test_desktop_cache_seed_guard.SeedGuardTests.test_seed_layout_never_accepts_symlinks) ... ok
+test_wrong_digest_or_unlisted_item_prevents_guard (test_desktop_cache_seed_guard.SeedGuardTests.test_wrong_digest_or_unlisted_item_prevents_guard) ... ok
+test_capture_bound_accepts_full_escaped_object_and_rejects_one_more_byte (test_desktop_cache_store_snapshot.StoreSnapshotTests.test_capture_bound_accepts_full_escaped_object_and_rejects_one_more_byte) ... ok
+test_only_full_daemon_bytes_after_commit_become_detached_snapshot (test_desktop_cache_store_snapshot.StoreSnapshotTests.test_only_full_daemon_bytes_after_commit_become_detached_snapshot) ... ok
+test_truncation_partial_write_other_process_and_uncertain_close_fail_closed (test_desktop_cache_store_snapshot.StoreSnapshotTests.test_truncation_partial_write_other_process_and_uncertain_close_fail_closed) ... ok
+test_child_host_pids_must_match_distinct_socket_lanes (test_desktop_cache_trace_probe.CapabilityProbeTests.test_child_host_pids_must_match_distinct_socket_lanes) ... ok
+test_pid_translation_must_exist (test_desktop_cache_trace_probe.CapabilityProbeTests.test_pid_translation_must_exist) ... ok
+test_probe_job_is_separately_gated_without_oidc (test_desktop_cache_trace_probe.CapabilityProbeTests.test_probe_job_is_separately_gated_without_oidc) ... ok
+test_store_tracer_and_parser_share_the_bounded_payload_budget (test_desktop_cache_trace_probe.CapabilityProbeTests.test_store_tracer_and_parser_share_the_bounded_payload_budget) ... ok
+test_changed_or_extra_private_object_does_not_create_cache (test_desktop_cache_transfer.OfflineImportTests.test_changed_or_extra_private_object_does_not_create_cache) ... ok
+test_import_keeps_exact_key_and_uses_only_independent_private_reads (test_desktop_cache_transfer.OfflineImportTests.test_import_keeps_exact_key_and_uses_only_independent_private_reads) ... ok
+test_invalid_pin_prefix_or_suffix_never_access_store_or_stage_cache (test_desktop_cache_transfer.OfflineImportTests.test_invalid_pin_prefix_or_suffix_never_access_store_or_stage_cache) ... ok
+test_linked_cache_parent_is_rejected_before_requests (test_desktop_cache_transfer.OfflineImportTests.test_linked_cache_parent_is_rejected_before_requests) ... ok
+test_changed_source_same_size_is_never_written (test_desktop_cache_transfer.PrivateCopyTests.test_changed_source_same_size_is_never_written) ... ok
+test_extra_private_key_inserted_during_readback_returns_no_ledger (test_desktop_cache_transfer.PrivateCopyTests.test_extra_private_key_inserted_during_readback_returns_no_ledger) ... ok
+test_identical_bytes_at_unadmitted_shared_prefix_are_rejected_before_requests (test_desktop_cache_transfer.PrivateCopyTests.test_identical_bytes_at_unadmitted_shared_prefix_are_rejected_before_requests) ... ok
+test_malformed_duplicate_and_oversize_entries_fail_before_requests (test_desktop_cache_transfer.PrivateCopyTests.test_malformed_duplicate_and_oversize_entries_fail_before_requests) ... ok
+test_missing_build_context_is_rejected_before_requests (test_desktop_cache_transfer.PrivateCopyTests.test_missing_build_context_is_rejected_before_requests) ... ok
+test_nonempty_destination_is_never_written (test_desktop_cache_transfer.PrivateCopyTests.test_nonempty_destination_is_never_written) ... ok
+test_private_byte_mismatch_returns_no_ledger (test_desktop_cache_transfer.PrivateCopyTests.test_private_byte_mismatch_returns_no_ledger) ... ok
+test_racing_destination_is_not_overwritten (test_desktop_cache_transfer.PrivateCopyTests.test_racing_destination_is_not_overwritten) ... ok
+test_same_suffix_create_only_and_verified_readback (test_desktop_cache_transfer.PrivateCopyTests.test_same_suffix_create_only_and_verified_readback) ... ok
+test_second_write_failure_keeps_first_object_but_returns_no_ledger (test_desktop_cache_transfer.PrivateCopyTests.test_second_write_failure_keeps_first_object_but_returns_no_ledger) ... ok
+test_source_set_must_not_include_unadmitted_objects (test_desktop_cache_transfer.PrivateCopyTests.test_source_set_must_not_include_unadmitted_objects) ... ok
+test_tampered_receipt_and_wrong_prefix_fail_before_cloud_calls (test_desktop_cache_transfer.PrivateCopyTests.test_tampered_receipt_and_wrong_prefix_fail_before_cloud_calls) ... ok
+test_truncated_listing_without_continuation_fails_closed (test_desktop_cache_transfer.PrivateCopyTests.test_truncated_listing_without_continuation_fails_closed) ... ok
+test_two_pages_are_verified_in_both_namespaces (test_desktop_cache_transfer.PrivateCopyTests.test_two_pages_are_verified_in_both_namespaces) ... ok
+test_cannot_export_seed_key_or_unattributed_bytes (test_desktop_cache_transfer.PrivateExportTests.test_cannot_export_seed_key_or_unattributed_bytes) ... ok
+test_combined_seed_and_export_budget_checked_before_provider_calls (test_desktop_cache_transfer.PrivateExportTests.test_combined_seed_and_export_budget_checked_before_provider_calls) ... ok
+test_conflicting_or_unknown_outcome_does_not_access_store (test_desktop_cache_transfer.PrivateExportTests.test_conflicting_or_unknown_outcome_does_not_access_store) ... ok
+test_corrupt_novel_readback_returns_no_receipt (test_desktop_cache_transfer.PrivateExportTests.test_corrupt_novel_readback_returns_no_receipt) ... ok
+test_creates_only_attributed_key_and_reads_back_seed_and_novel_objects (test_desktop_cache_transfer.PrivateExportTests.test_creates_only_attributed_key_and_reads_back_seed_and_novel_objects) ... ok
+test_extra_object_inserted_during_novel_readback_returns_no_receipt (test_desktop_cache_transfer.PrivateExportTests.test_extra_object_inserted_during_novel_readback_returns_no_receipt) ... ok
+test_mutated_novel_bytes_never_written (test_desktop_cache_transfer.PrivateExportTests.test_mutated_novel_bytes_never_written) ... ok
+test_preexisting_novel_key_never_overwritten (test_desktop_cache_transfer.PrivateExportTests.test_preexisting_novel_key_never_overwritten) ... ok
+test_seed_changes_during_export_returns_no_receipt (test_desktop_cache_transfer.PrivateExportTests.test_seed_changes_during_export_returns_no_receipt) ... ok
+test_unpinned_or_wrong_build_attribution_does_not_access_store (test_desktop_cache_transfer.PrivateExportTests.test_unpinned_or_wrong_build_attribution_does_not_access_store) ... ok
+test_upload_uses_validated_snapshot_when_caller_replaces_value (test_desktop_cache_transfer.PrivateExportTests.test_upload_uses_validated_snapshot_when_caller_replaces_value) ... ok
+
+----------------------------------------------------------------------
+Ran 128 tests in 2.221s
+
+OK (skipped=3)
