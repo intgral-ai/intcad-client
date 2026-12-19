@@ -550,6 +550,16 @@ def readback(kind, env, work):
 REFUSED_MESSAGE = (
     "Tar format operation refused; check approved inputs, tools and digests.")
 FAILED_MESSAGE = "Tar format operation failed: unexpected control error."
+_FIXED_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:;()'_-]{0,240}")
+
+
+def _refusal_message(error):
+    reason = str(error)
+    if (_FIXED_REASON.fullmatch(reason) is not None
+            and "/" not in reason and "\\" not in reason
+            and "://" not in reason and "@" not in reason):
+        return f"{REFUSED_MESSAGE} {reason}"
+    return REFUSED_MESSAGE
 
 
 def main():
@@ -563,8 +573,8 @@ def main():
         work = intake._runner_temp(env) / f"intcad-format-{args.kind}"
         {"prepare": prepare_format, "build": build_format, "readback": readback}[args.phase](
             args.kind, env, work)
-    except (Refused, intake.Held, intake.producer.Refused):
-        print(REFUSED_MESSAGE, file=sys.stderr)
+    except (Refused, intake.Held, intake.producer.Refused) as error:
+        print(_refusal_message(error), file=sys.stderr)
         return 1
     except Exception:
         print(FAILED_MESSAGE, file=sys.stderr)
