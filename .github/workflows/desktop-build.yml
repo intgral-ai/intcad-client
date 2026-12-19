@@ -3459,6 +3459,12 @@ jobs:
     steps:
       - *control
 
+      - name: Provision and verify the pinned Jammy Flatpak prerequisites
+        env:
+          INTCAD_PACKAGE_INPUTS_CONTROL: ${{ github.workspace }}/control
+          INTCAD_PACKAGE_INPUTS_POLICY_ENABLED: "true"
+        run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py provision
+
       - name: Provision the pinned official GitHub CLI
         id: provision_gh
         run: python3 -B control/.github/scripts/desktop_build_gh.py
