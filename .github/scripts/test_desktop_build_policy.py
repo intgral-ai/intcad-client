@@ -12,8 +12,8 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
-SOURCE = "5c0b918c38f4e80178428c346d3126b9ce8318a3"
-TREE = "7dfe2d0609261e96f7fc02038f04d6a96ae7dc37"
+SOURCE = "ff380df29064d454d11f83c052d12ffd19aba783"
+TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
 REF = "refs/heads/release-candidate/0.1.4"
 CONTROL = "a" * 40
 ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"

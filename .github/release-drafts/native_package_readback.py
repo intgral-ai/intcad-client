@@ -288,7 +288,7 @@ def check_build_info(kind, stage, expected):
     This reads the staged, pinned bytes in a job that has run no candidate
     code, so it is the build-info check later jobs rely on (design W,
     section 4). The pinned candidate (``release-candidate/0.1.4`` at
-    ``5c0b918``) includes develop #232 and carries the record.
+    ``ff380df``) includes develop #232 and carries the record.
     """
     _require(kind in DESKTOP_PROGRAMS, "invalid native package kind")
     name, executable = DESKTOP_PROGRAMS[kind]

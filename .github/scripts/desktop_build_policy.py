@@ -36,8 +36,8 @@ REHEARSAL_CALLER_WORKFLOW_REF = f"{REPOSITORY}/.github/workflows/desktop-rehears
 ALLOWED_WORKFLOW_REFS = (WORKFLOW_REF, CALLER_WORKFLOW_REF, REHEARSAL_CALLER_WORKFLOW_REF)
 REHEARSAL_LANES = ("linux", "msi", "dmg")
 SOURCE_REF = "refs/heads/release-candidate/0.1.4"
-SOURCE_COMMIT = "5c0b918c38f4e80178428c346d3126b9ce8318a3"
-SOURCE_TREE = "7dfe2d0609261e96f7fc02038f04d6a96ae7dc37"
+SOURCE_COMMIT = "ff380df29064d454d11f83c052d12ffd19aba783"
+SOURCE_TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
 LOCK_SHA256 = "070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
 # The Rust toolchain both build controllers install. It is part of the
 # compiler cache key (desktop_build_cache.snapshot_key).
