@@ -95,6 +95,18 @@ REPOSITORY_ENV = inputs_workflow.REPOSITORY_ENV
 REFUSED_MESSAGE = (
     "Flatpak inputs refused: invalid or mismatched release inputs.")
 FAILED_MESSAGE = "Flatpak inputs failed: unexpected control error."
+_FIXED_REASON = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.:;()'_-]{0,240}")
+
+
+def _refusal_message(error):
+    if isinstance(error, inputs_workflow._ArgumentRefused):
+        return REFUSED_MESSAGE
+    reason = str(error)
+    if (_FIXED_REASON.fullmatch(reason) is not None
+            and "/" not in reason and "\\" not in reason
+            and "://" not in reason and "@" not in reason):
+        return f"{REFUSED_MESSAGE} {reason}"
+    return REFUSED_MESSAGE
 
 MAX_HANDOFF_BYTES = 1024 * 1024
 MAX_PREPARE_HANDOFF_BYTES = 16 * 1024 * 1024
@@ -1399,7 +1411,10 @@ def main(argv=None, environ=None):
             if token is not None:
                 raise Refused("credential-free step received a read token")
             emit_pins_from_environment(env)
-    except (Refused, producer.Refused, SystemExit):
+    except (Refused, producer.Refused) as error:
+        print(_refusal_message(error), file=sys.stderr)
+        return 1
+    except SystemExit:
         print(REFUSED_MESSAGE, file=sys.stderr)
         return 1
     except Exception:

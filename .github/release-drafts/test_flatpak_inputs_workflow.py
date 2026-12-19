@@ -773,6 +773,37 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue().strip(), expected)
 
+    def test_cli_surfaces_fixed_refusal_reason_without_input_echo(self):
+        env = self.make_env("msi")[0]
+        env = dict(env)
+        env[module.TOKEN_ENV] = "fixture-read-token"
+        reason = "existing flatpak differs from the pinned tool lock"
+        cases = (
+            ("provision", "provision_from_environment", module.Refused(reason),
+             f"{module.REFUSED_MESSAGE} {reason}"),
+            ("assemble", "assemble_from_environment",
+             module.producer.Refused(reason), f"{module.REFUSED_MESSAGE} {reason}"),
+            ("prepare", "prepare_from_environment",
+             module.Refused(f"{SENTINEL} /secret/path"), module.REFUSED_MESSAGE),
+            ("runtime", "runtime_from_environment",
+             RuntimeError(f"{SENTINEL} https://example.test/api"),
+             module.FAILED_MESSAGE),
+        )
+        for phase, target, error, expected in cases:
+            clean = {key: value for key, value in env.items()
+                     if key != module.TOKEN_ENV}
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(module, target, side_effect=error), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = module.main([phase], environ=clean)
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue().strip(), expected)
+            output = stdout.getvalue() + stderr.getvalue()
+            self.assertNotIn(SENTINEL, output)
+            self.assertNotIn("example.test", output)
+            self.assertNotIn(str(self.directory), output)
+
     def test_cli_argument_errors_print_only_fixed_category(self):
         env = self.make_env("msi")[0]
         env = dict(env)

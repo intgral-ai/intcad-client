@@ -847,3 +847,29 @@ class CliCategoryTests(unittest.TestCase):
                 self.assertEqual(stderr.getvalue().strip(), expected)
                 self.assertNotIn(sentinel, stderr.getvalue())
                 self.assertNotIn("example.test", stderr.getvalue())
+
+    def test_main_surfaces_fixed_refusal_reason_without_input_echo(self):
+        sentinel = "intcad-format-sentinel-token"
+        reason = "Flatpak production or readback failed"
+        cases = (
+            (formats.Refused(reason),
+             f"{formats.REFUSED_MESSAGE} {reason}"),
+            (formats.intake.producer.Refused(reason),
+             f"{formats.REFUSED_MESSAGE} {reason}"),
+            (formats.Refused(f"{sentinel} /secret/path"), formats.REFUSED_MESSAGE),
+            (formats.Refused(f"{sentinel} https://example.test/api"),
+             formats.REFUSED_MESSAGE),
+            (formats.Refused(f"{sentinel} @user"), formats.REFUSED_MESSAGE),
+            (formats.Refused(f"bad\n{sentinel}"), formats.REFUSED_MESSAGE),
+        )
+        for error, expected in cases:
+            with self.subTest(error=str(error)):
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", ["linux_tar_formats.py", "arch", "prepare"]), \
+                        patch.object(formats.intake, "_load_policy", side_effect=error), \
+                        redirect_stderr(stderr):
+                    status = formats.main()
+                self.assertEqual(status, 1)
+                self.assertEqual(stderr.getvalue().strip(), expected)
+                self.assertNotIn(sentinel, stderr.getvalue())
+                self.assertNotIn("example.test", stderr.getvalue())
