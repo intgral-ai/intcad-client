@@ -1,0 +1,4 @@
+.github/workflows/desktop-build.yml:42:3: unexpected key "queue" for "concurrency" section. expected one of "cancel-in-progress", "group" [syntax-check]
+   |
+42 |   queue: max
+   |   ^~~~~~

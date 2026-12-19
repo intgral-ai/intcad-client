@@ -1,0 +1,38 @@
+....F...F......F........
+======================================================================
+FAIL: test_creates_reads_back_verifies_and_deletes_draft_and_tag (test_release_verify_secrets.DraftRehearsalTests.test_creates_reads_back_verifies_and_deletes_draft_and_tag)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_verify_secrets.py", line 306, in test_creates_reads_back_verifies_and_deletes_draft_and_tag
+    self.assertTrue(all(
+    ~~~~~~~~~~~~~~~^^^^^
+        request["headers"].get("Authorization") == "Bearer " + WRITE_TOKEN
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        for request in dist_reads))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not true
+
+======================================================================
+FAIL: test_preflight_refuses_stale_draft_before_any_creation (test_release_verify_secrets.DraftRehearsalTests.test_preflight_refuses_stale_draft_before_any_creation)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_verify_secrets.py", line 422, in test_preflight_refuses_stale_draft_before_any_creation
+    with self.assertRaises(release_publish.StaleDraftRefused) as caught:
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: StaleDraftRefused not raised
+
+======================================================================
+FAIL: test_without_server_created_tag_confirms_absent_tag_without_delete (test_release_verify_secrets.DraftRehearsalTests.test_without_server_created_tag_confirms_absent_tag_without_delete)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_verify_secrets.py", line 406, in test_without_server_created_tag_confirms_absent_tag_without_delete
+    self.assertEqual(tag_gets[0]["headers"].get("Authorization"),
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                     "Bearer " + WRITE_TOKEN)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != 'Bearer synthetic-release-publish-write-token'
+
+----------------------------------------------------------------------
+Ran 24 tests in 1.462s
+
+FAILED (failures=3)

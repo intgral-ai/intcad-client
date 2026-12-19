@@ -1,0 +1,73 @@
+..FFFF
+======================================================================
+FAIL: test_native_steps_need_the_admitted_rehearsal_purpose (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_steps_need_the_admitted_rehearsal_purpose) (kind='msi', admitted=None)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2443, in test_native_steps_need_the_admitted_rehearsal_purpose
+    self.assertEqual((code, outputs), (1, {}), phase)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (0, {'approval_sha256': 'sha256:0491c56944[52 chars]68'}) != (1, {})
+
+First differing element 0:
+0
+1
+
++ (1, {})
+- (0,
+-  {'approval_sha256': 'sha256:0491c569446dd6a2167891b05fe2469ac35ba620da69fa6ed150a0fd9cd97868'}) : prepare
+
+======================================================================
+FAIL: test_native_steps_need_the_admitted_rehearsal_purpose (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_steps_need_the_admitted_rehearsal_purpose) (kind='msi', admitted='release')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2443, in test_native_steps_need_the_admitted_rehearsal_purpose
+    self.assertEqual((code, outputs), (1, {}), phase)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (0, {'approval_sha256': 'sha256:0491c56944[52 chars]68'}) != (1, {})
+
+First differing element 0:
+0
+1
+
++ (1, {})
+- (0,
+-  {'approval_sha256': 'sha256:0491c569446dd6a2167891b05fe2469ac35ba620da69fa6ed150a0fd9cd97868'}) : prepare
+
+======================================================================
+FAIL: test_native_steps_need_the_admitted_rehearsal_purpose (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_steps_need_the_admitted_rehearsal_purpose) (kind='dmg', admitted=None)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2443, in test_native_steps_need_the_admitted_rehearsal_purpose
+    self.assertEqual((code, outputs), (1, {}), phase)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (0, {'approval_sha256': 'sha256:1b32d67bc6[52 chars]23'}) != (1, {})
+
+First differing element 0:
+0
+1
+
++ (1, {})
+- (0,
+-  {'approval_sha256': 'sha256:1b32d67bc6f6b3af5bf63c0c6846d9a7162de7efc63c4cc2f7c67e901db2d523'}) : prepare
+
+======================================================================
+FAIL: test_native_steps_need_the_admitted_rehearsal_purpose (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_steps_need_the_admitted_rehearsal_purpose) (kind='dmg', admitted='release')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2443, in test_native_steps_need_the_admitted_rehearsal_purpose
+    self.assertEqual((code, outputs), (1, {}), phase)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Tuples differ: (0, {'approval_sha256': 'sha256:1b32d67bc6[52 chars]23'}) != (1, {})
+
+First differing element 0:
+0
+1
+
++ (1, {})
+- (0,
+-  {'approval_sha256': 'sha256:1b32d67bc6f6b3af5bf63c0c6846d9a7162de7efc63c4cc2f7c67e901db2d523'}) : prepare
+
+----------------------------------------------------------------------
+Ran 3 tests in 1.347s
+
+FAILED (failures=4)

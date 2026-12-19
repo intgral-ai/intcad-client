@@ -1,0 +1,23 @@
+EE
+======================================================================
+ERROR: test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules (test_package_assemble_native.MsiRuntimeEvidenceTests.test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 1019, in test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules
+    record = workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'native_package_workflow' has no attribute '_msi_runtime_evidence'
+
+======================================================================
+ERROR: test_runtime_measurement_refuses_drift_from_the_lock_or_placement (test_package_assemble_native.MsiRuntimeEvidenceTests.test_runtime_measurement_refuses_drift_from_the_lock_or_placement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 1053, in test_runtime_measurement_refuses_drift_from_the_lock_or_placement
+    workflow._msi_runtime_evidence(stage, approval, self.native_lock)
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'native_package_workflow' has no attribute '_msi_runtime_evidence'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.138s
+
+FAILED (errors=2)

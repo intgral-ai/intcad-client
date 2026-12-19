@@ -1,0 +1,27 @@
+.E................
+======================================================================
+ERROR: test_rehearsal_native_stage_writes_its_record_without_fchmod (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_rehearsal_native_stage_writes_its_record_without_fchmod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 1004, in test_rehearsal_native_stage_writes_its_record_without_fchmod
+    outputs = self.run_msi_lane_stage(
+        artifacts, lane, context=self.stage_context("msi"))
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 1087, in run_msi_lane_stage
+    workflow.stage("msi", env, work, context)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 789, in stage
+    runtime = _msi_runtime_evidence(
+        root, approval, _trusted_tool_lock(env, context))
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 717, in _msi_runtime_evidence
+    intake._require(bool(modules),
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+                    "a runtime placement is not beside a native module")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: a runtime placement is not beside a native module
+
+----------------------------------------------------------------------
+Ran 18 tests in 6.917s
+
+FAILED (errors=1)

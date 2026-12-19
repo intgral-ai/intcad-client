@@ -1,0 +1,1460 @@
+diff --git a/.github/release-drafts/flatpak_inputs_workflow.py b/.github/release-drafts/flatpak_inputs_workflow.py
+index bf7f096e..fcb24d2b 100644
+--- a/.github/release-drafts/flatpak_inputs_workflow.py
++++ b/.github/release-drafts/flatpak_inputs_workflow.py
+@@ -364,7 +364,37 @@ def _verify_linux_outer_upload(reader, context, pins, destination, *, now):
+     return actual
+ 
+ 
+-def _reconstruct_linux(env, root, *, reader, image, now):
++def _reuse_locator_for_pins(env, pins):
++    """Validate the environment reuse locator against the Linux pins reuse."""
++    env_reuse = intake.reuse_environment(env)
++    if env_reuse is not None:
++        import payload_reuse
++        payload_reuse.validate_reuse_locator(env_reuse)
++    pins_reuse = pins.get("reuse")
++    if pins_reuse is not None:
++        import payload_reuse
++        payload_reuse.validate_reuse_document(pins_reuse)
++        if env_reuse is None or not payload_reuse.matches_locator(
++                pins_reuse, env_reuse):
++            raise Refused(
++                "Flatpak inputs pins reuse differs from the environment "
++                "reuse locator")
++    elif env_reuse is not None:
++        raise Refused(
++            "Flatpak inputs pins lack the environment reuse locator")
++    return pins_reuse, env_reuse
++
++
++def _flatpak_reader(token, context, reuse):
++    """Construct the one scoped GitHub reader shared by both entries."""
++    if reuse is None:
++        return package_inputs.GitHubReader(token, run_id=context["run_id"])
++    return package_inputs.GitHubReader(
++        token, run_id=context["run_id"],
++        reuse_run_id=reuse["sourceRunId"])
++
++
++def _reconstruct_linux(env, root, *, reader, image, now, token=None):
+     context = inputs_workflow._trusted_context(env)
+     admit_source = inputs_workflow._pattern_env(
+         env, inputs_workflow.ADMIT_SOURCE_ENV, re.compile(intake.COMMIT))
+@@ -376,10 +406,12 @@ def _reconstruct_linux(env, root, *, reader, image, now):
+     tools_lock = agent_inputs._control_tool_lock(control, context["workflow_sha"])
+     pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
+         env.get(LINUX_PINS_ENV), "linux", context, tools_lock)
+-    reuse = pins.get("reuse")
+-    if reuse is not None:
+-        import payload_reuse
+-        payload_reuse.validate_reuse_document(reuse)
++    reuse, env_reuse = _reuse_locator_for_pins(env, pins)
++    if reader is None:
++        _require(type(token) is str and bool(token),
++                 "missing artifact read token")
++        reader = _flatpak_reader(token, context,
++                                 reuse if reuse is not None else env_reuse)
+     lane_input = package_inputs.load_inputs(
+         context["run_id"], reader, root / "lane-inputs",
+         control=control, trusted_control_sha=context["workflow_sha"],
+@@ -420,7 +452,7 @@ def _reconstruct_linux(env, root, *, reader, image, now):
+         "pins": pins, "pins_raw": pins_raw, "pins_sha": pins_sha,
+         "lane_input": lane_input, "agent": agent, "candidate": candidate,
+         "staged": staged, "tar_artifacts": tar_artifacts,
+-        "predicted": predicted, "image": image,
++        "predicted": predicted, "image": image, "reader": reader,
+     }
+ 
+ 
+@@ -475,14 +507,9 @@ def prepare_from_environment(environ=None, *, reader=None, image=None, now=None,
+     context = inputs_workflow._trusted_context(env)
+     _require(reader is not None or (type(token_value) is str and bool(token_value)),
+              "missing artifact read token")
+-    if reader is None:
+-        reuse = intake.reuse_environment(env)
+-        reader = package_inputs.GitHubReader(
+-            token_value, run_id=context["run_id"],
+-            reuse_run_id=None if reuse is None else reuse["sourceRunId"])
+     root = _runtime_root(env, create=True)
+     parts = _reconstruct_linux(
+-        env, root, reader=reader, image=image, now=now)
++        env, root, reader=reader, image=image, now=now, token=token_value)
+     staged = parts["staged"]
+     predicted = parts["predicted"]
+     handoff = {
+@@ -1093,12 +1120,10 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
+         env, RUNTIME_ARTIFACT_DIGEST_ENV, re.compile(intake.SHA))
+     _require(reader is not None or (type(token_value) is str and bool(token_value)),
+              "missing artifact read token")
+-    if reader is None:
+-        reader = package_inputs.GitHubReader(
+-            token_value, run_id=context["run_id"])
+     root = inputs_workflow._work_root(env, "flatpak", create=True)
+     parts = _reconstruct_linux(
+-        env, root, reader=reader, image=image, now=now)
++        env, root, reader=reader, image=image, now=now, token=token_value)
++    reader = parts["reader"]
+     # Independently require the selected control jobs to have succeeded.
+     jobs_document = package_inputs._document(
+         reader, package_inputs.JOBS_ROUTE.format(run_id=context["run_id"]),
+@@ -1257,6 +1282,20 @@ def emit_pins_from_environment(environ=None):
+         "id": context["run_id"], "attempt": context["attempt"],
+         "workflowSha": context["workflow_sha"]},
+         "Flatpak inputs handoff names another run")
++    env_reuse = intake.reuse_environment(env)
++    if "reuse" in handoff:
++        if env_reuse is None:
++            raise Refused(
++                "Flatpak inputs handoff lacks the environment reuse locator")
++        import payload_reuse
++        payload_reuse.validate_reuse_locator(env_reuse)
++        _require(payload_reuse.matches_locator(
++                     handoff["reuse"], env_reuse),
++                 "Flatpak inputs handoff reuse differs from the environment "
++                 "reuse locator")
++    elif env_reuse is not None:
++        raise Refused(
++            "Flatpak inputs handoff has no environment reuse locator")
+     control = inputs_workflow._path_env(env, CONTROL_ENV, "control checkout")
+     tools_lock = agent_inputs._control_tool_lock(control, context["workflow_sha"])
+     _require(handoff["toolLockSha256"] == tools_lock.sha256,
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index e865c517..c2068f0d 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -804,7 +804,9 @@ def _validate_same_run(run, run_id):
+ 
+ def _validate_run_identity(run, run_id):
+     intake._require(type(run) is dict, "invalid release run record")
+-    intake._require(type(run.get("id")) is int and run.get("id") == run_id,
++    intake._require(type(run_id) is int
++                    and type(run.get("id")) is int
++                    and run["id"] == run_id,
+                     "release run identity mismatch")
+     intake._require(run.get("path") == RELEASE_WORKFLOW_PATH,
+                     "run is not the protected desktop release workflow")
+@@ -817,14 +819,18 @@ def _validate_run_identity(run, run_id):
+                     "release run is not the first attempt")
+     repository = run.get("repository")
+     intake._require(type(repository) is dict
+-                    and repository.get("id") == payload.REPOSITORY_ID,
++                    and type(repository.get("id")) is int
++                    and repository["id"] == payload.REPOSITORY_ID,
+                     "wrong release repository")
+     head_repository = run.get("head_repository")
+     intake._require(type(head_repository) is dict
+-                    and head_repository.get("id") == payload.REPOSITORY_ID,
++                    and type(head_repository.get("id")) is int
++                    and head_repository["id"] == payload.REPOSITORY_ID,
+                     "wrong release head repository")
+     actor = run.get("actor")
+-    intake._require(type(actor) is dict and actor.get("id") == payload.ACTOR_ID,
++    intake._require(type(actor) is dict
++                    and type(actor.get("id")) is int
++                    and actor["id"] == payload.ACTOR_ID,
+                     "wrong release actor")
+     workflow_sha = run.get("head_sha")
+     intake._require(intake._matches(intake.COMMIT, workflow_sha),
+@@ -884,7 +890,9 @@ def _require_job(rows, counts, name, *, run_id, workflow_sha):
+     intake._require(row.get("status") == "completed"
+                     and row.get("conclusion") == "success",
+                     f"release job {name!r} did not succeed")
+-    intake._require(row.get("run_id") == run_id
++    intake._require(type(run_id) is int
++                    and type(row.get("run_id")) is int
++                    and row["run_id"] == run_id
+                     and ("run_attempt" not in row
+                          or (type(row["run_attempt"]) is int
+                              and row["run_attempt"] == 1)),
+@@ -947,9 +955,12 @@ def _single_artifact(records, name, *, run_id, workflow_sha):
+                     f"release artifact {name!r} identity is invalid")
+     run = record.get("workflow_run")
+     intake._require(type(run) is dict
+-                    and run.get("id") == run_id
+-                    and run.get("repository_id") == payload.REPOSITORY_ID
+-                    and run.get("head_repository_id") == payload.REPOSITORY_ID
++                    and type(run.get("id")) is int
++                    and run["id"] == run_id
++                    and type(run.get("repository_id")) is int
++                    and run["repository_id"] == payload.REPOSITORY_ID
++                    and type(run.get("head_repository_id")) is int
++                    and run["head_repository_id"] == payload.REPOSITORY_ID
+                     and run.get("head_branch") == RELEASE_BRANCH
+                     and run.get("head_sha") == workflow_sha,
+                     f"release artifact {name!r} is not from this protected run")
+@@ -1361,7 +1372,9 @@ def _release_documents(path, context, approved):
+         producer._validate_binding(binding)
+     except producer.Refused as error:
+         raise Refused(str(error)) from None
+-    intake._require(binding["runId"] == context["run_id"]
++    intake._require(type(binding["runId"]) is int
++                    and binding["runId"] == context["run_id"]
++                    and type(binding["runAttempt"]) is int
+                     and binding["runAttempt"] == 1
+                     and binding["workflowSha"] == context["workflow_sha"],
+                     "release binding is not for this protected attempt")
+@@ -1479,7 +1492,9 @@ def _located_artifact(records, name, *, artifact_id, digest=None, run_id,
+                       workflow_sha):
+     record = _single_artifact(records, name, run_id=run_id,
+                               workflow_sha=workflow_sha)
+-    intake._require(record["id"] == artifact_id,
++    intake._require(type(artifact_id) is int
++                    and type(record["id"]) is int
++                    and record["id"] == artifact_id,
+                     f"release artifact {name!r} ID differs from its upstream locator")
+     if digest is not None:
+         intake._require(record["digest"] == digest,
+@@ -2078,7 +2093,9 @@ def _validate_admission_locators(locators, *, binding, binding_sha256,
+                     and source["tree"] == locators["source_tree"]
+                     and source["lockSha256"] == locators["lock_sha256"],
+                     "release admission source differs from the admission outputs")
+-    intake._require(admission["runId"] == locators["run_id"]
++    intake._require(type(admission["runId"]) is int
++                    and admission["runId"] == locators["run_id"]
++                    and type(admission["runAttempt"]) is int
+                     and admission["runAttempt"] == locators["run_attempt"]
+                     and admission["workflowSha"] == locators["workflow_sha"],
+                     "release admission run differs from the admission outputs")
+@@ -2120,11 +2137,14 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
+                     "invalid native build receipt scope")
+     run = receipt.get("run")
+     intake._require(type(run) is dict
+-                    and run.get("repository_id") == payload.REPOSITORY_ID
+-                    and run.get("actor_id") == payload.ACTOR_ID
+-                    and run.get("run_id") == run_id
++                    and type(run.get("repository_id")) is int
++                    and run["repository_id"] == payload.REPOSITORY_ID
++                    and type(run.get("actor_id")) is int
++                    and run["actor_id"] == payload.ACTOR_ID
++                    and type(run.get("run_id")) is int
++                    and run["run_id"] == run_id
+                     and type(run.get("run_attempt")) is int
+-                    and run.get("run_attempt") == 1
++                    and run["run_attempt"] == 1
+                     and run.get("workflow_sha") == workflow_sha,
+                     "native build receipt is not from this protected run")
+     intake._require(run.get("workflow_ref") == payload.WORKFLOW_REF,
+diff --git a/.github/release-drafts/payload_reuse.py b/.github/release-drafts/payload_reuse.py
+index 7aad5f67..7a043ff9 100644
+--- a/.github/release-drafts/payload_reuse.py
++++ b/.github/release-drafts/payload_reuse.py
+@@ -21,7 +21,7 @@ original artifact pins.
+ 
+ import argparse
+ from copy import deepcopy
+-from datetime import timedelta
++from datetime import datetime, timedelta, timezone
+ import json
+ import os
+ from pathlib import Path
+@@ -43,6 +43,7 @@ LANES = ("linux", "msi", "dmg")
+ MAX_RECORD_BYTES = 256 * 1024
+ MAX_RECORD_ARCHIVE_BYTES = 2 * 1024 * 1024
+ REQUEST_ENV = "INTCAD_REUSE_REQUESTED_RUN_ID"
++REUSE_CHAIN_REFUSED = "chained reuse payload record is not allowed"
+ 
+ _DECIMAL = package_inputs._DECIMAL
+ _SHA = intake.SHA
+@@ -271,12 +272,30 @@ def build_reuse_document(record, record_pin):
+     return document
+ 
+ 
+-def _validate_prior_run(reader, reuse_run_id, *,
++def _strict_timestamp(value, label):
++    _require(type(value) is str
++             and package_inputs._TIMESTAMP.fullmatch(value) is not None,
++             f"invalid {label} creation time")
++    try:
++        return datetime.fromisoformat(value[:-1] + "+00:00")
++    except ValueError:
++        raise Refused(f"invalid {label} creation time") from None
++
++
++def _validate_prior_run(reader, reuse_run_id, *, current_created_at,
+                         expected_workflow_sha=None):
+     run = package_inputs._document(
+         reader, package_inputs.RUN_ROUTE.format(run_id=reuse_run_id),
+         package_inputs.MAX_RUN_BYTES, "prior release run record")
+     state = package_inputs._validate_run_identity(run, reuse_run_id)
++    _require(state["status"] == "completed",
++             "prior release run is not completed")
++    prior_created = _strict_timestamp(
++        state["created_at"], "prior release run")
++    current_created = _strict_timestamp(
++        current_created_at, "current release run")
++    _require(prior_created < current_created,
++             "prior release run was not created before the current run")
+     if expected_workflow_sha is not None:
+         _require(state["workflow_sha"] == expected_workflow_sha,
+                  "prior release run names another workflow SHA")
+@@ -298,8 +317,10 @@ def _prior_metadata(reader, *, name, artifact_id, digest, size,
+         reader,
+         f"repos/{payload.REPOSITORY}/actions/artifacts/{artifact_id}",
+         transport.MAX_METADATA_BYTES, f"{label} metadata")
+-    _require(type(metadata) is dict and metadata.get("id") == artifact_id
++    _require(type(metadata) is dict
+              and type(metadata.get("id")) is int
++             and type(artifact_id) is int
++             and metadata["id"] == artifact_id
+              and metadata.get("name") == name
+              and metadata.get("digest") == digest
+              and metadata.get("expired") is False
+@@ -309,9 +330,13 @@ def _prior_metadata(reader, *, name, artifact_id, digest, size,
+              f"invalid prior {label} artifact metadata")
+     run = metadata.get("workflow_run")
+     _require(type(run) is dict
+-             and run.get("id") == prior_run_id
+-             and run.get("repository_id") == payload.REPOSITORY_ID
+-             and run.get("head_repository_id") == payload.REPOSITORY_ID
++             and type(run.get("id")) is int
++             and type(prior_run_id) is int
++             and run["id"] == prior_run_id
++             and type(run.get("repository_id")) is int
++             and run["repository_id"] == payload.REPOSITORY_ID
++             and type(run.get("head_repository_id")) is int
++             and run["head_repository_id"] == payload.REPOSITORY_ID
+              and run.get("head_branch") == "main"
+              and run.get("head_sha") == prior_workflow_sha,
+              f"prior {label} artifact is not from the source run")
+@@ -332,11 +357,13 @@ def _download_prior(reader, metadata, destination, *, prior_run_id,
+         reader, metadata, metadata["name"], limit, destination, context,
+         now=now, min_lifetime=min_lifetime)
+     _require(type(actual) is dict
+-             and actual.get("id") == metadata["id"]
++             and type(actual.get("id")) is int
++             and actual["id"] == metadata["id"]
+              and actual.get("name") == metadata["name"]
+              and actual.get("digest") == metadata["digest"]
+              and actual.get("expired") is False
+-             and actual.get("size_in_bytes") == metadata["size_in_bytes"],
++             and type(actual.get("size_in_bytes")) is int
++             and actual["size_in_bytes"] == metadata["size_in_bytes"],
+              f"prior {label} artifact changed while downloading")
+     _remaining(actual, f"prior {label}", now, min_lifetime)
+     return actual
+@@ -371,6 +398,8 @@ def _read_record_archive(archive_path, record_pin=None):
+                  + "\n").encode("utf-8")
+     _require(raw == canonical,
+              "payload record is not canonical deterministic JSON")
++    _require(not (type(record) is dict and "reuse" in record),
++             REUSE_CHAIN_REFUSED)
+     import payload_record_workflow as record_workflow
+     record_workflow._validate_record(record)
+     return record, raw
+@@ -469,7 +498,8 @@ def verify_reuse(reader, reuse, *, current_run_id, shared, control,
+     prior_run_id = locator["sourceRunId"]
+     prior_workflow_sha = locator["workflowSha"]
+     _validate_prior_run(
+-        reader, prior_run_id, expected_workflow_sha=prior_workflow_sha)
++        reader, prior_run_id, current_created_at=shared.created_at,
++        expected_workflow_sha=prior_workflow_sha)
+     pin = locator["record"]
+     metadata = _prior_metadata(
+         reader, name=pin["artifactName"], artifact_id=pin["artifactId"],
+@@ -512,7 +542,8 @@ def resolve_reuse(reader, *, current_run_id, shared, control,
+     _require(reuse_run_id != current_run_id,
+              "reuse source run must be an earlier run")
+     now, min_lifetime = package_inputs._sampled_time(now, min_lifetime)
+-    state = _validate_prior_run(reader, reuse_run_id)
++    state = _validate_prior_run(
++        reader, reuse_run_id, current_created_at=shared.created_at)
+     prior_workflow_sha = state["workflow_sha"]
+     records = package_inputs._artifact_listing(reader, reuse_run_id)
+     found = [row for row in records if row.get("name") == ARTIFACT_NAME]
+@@ -527,9 +558,12 @@ def resolve_reuse(reader, *, current_run_id, shared, control,
+              "prior payload record identity is invalid")
+     prior_run = row.get("workflow_run")
+     _require(type(prior_run) is dict
+-             and prior_run.get("id") == reuse_run_id
+-             and prior_run.get("repository_id") == payload.REPOSITORY_ID
+-             and prior_run.get("head_repository_id") == payload.REPOSITORY_ID
++             and type(prior_run.get("id")) is int
++             and prior_run["id"] == reuse_run_id
++             and type(prior_run.get("repository_id")) is int
++             and prior_run["repository_id"] == payload.REPOSITORY_ID
++             and type(prior_run.get("head_repository_id")) is int
++             and prior_run["head_repository_id"] == payload.REPOSITORY_ID
+              and prior_run.get("head_branch") == "main"
+              and prior_run.get("head_sha") == prior_workflow_sha,
+              "prior payload record is not from the source run")
+diff --git a/.github/release-drafts/test_flatpak_inputs_workflow.py b/.github/release-drafts/test_flatpak_inputs_workflow.py
+index e32ead81..2371fc55 100644
+--- a/.github/release-drafts/test_flatpak_inputs_workflow.py
++++ b/.github/release-drafts/test_flatpak_inputs_workflow.py
+@@ -42,6 +42,7 @@ from test_package_inputs_workflow import (  # noqa: E402
+     SENTINEL,
+ )
+ from test_package_tools import Opener  # noqa: E402
++from test_payload_reuse import ReuseFixture  # noqa: E402
+ from test_package_assemble import TOOL_BYTES, GIT_SOURCE  # noqa: E402
+ from test_package_assemble_fanout import FakeFlatpak  # noqa: E402
+ 
+@@ -1191,5 +1192,161 @@ class PinsRefusalTests(FlatpakWorkflowFixture):
+             pins, sort_keys=True, separators=(",", ":")))
+ 
+ 
++class _OfflineResponse:
++    def __init__(self, raw):
++        self._raw = raw
++
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *_args):
++        return False
++
++    def read(self, size=-1):
++        if size is None or size < 0:
++            data, self._raw = self._raw, b""
++            return data
++        data, self._raw = self._raw[:size], self._raw[size:]
++        return data
++
++
++class _OfflineOpener:
++    def __init__(self, routes, *, third_run_id=None):
++        self.reader = FakeReader(routes)
++        self.third_run_id = third_run_id
++        self.requests = []
++
++    def open(self, request, timeout=None):
++        path = request.full_url.removeprefix("https://api.github.com/")
++        self.requests.append(path)
++        if (self.third_run_id is not None
++                and f"/runs/{self.third_run_id}" in path):
++            raise AssertionError(f"third run route reached transport: {path}")
++        return _OfflineResponse(self.reader.fetch(path, 64 * 1024 * 1024))
++
++
++class ReuseFlatpakWorkflowTests(ReuseFixture, FlatpakWorkflowFixture):
++    def ensure_flatpak_new_jobs(self):
++        names = {row["name"] for row in self.new_jobs}
++        for name in (module.LINUX_INPUTS_JOB_NAME, module.RUNTIME_JOB_NAME):
++            if name not in names:
++                self.new_jobs.append({
++                    "id": 149700020000 + len(self.new_jobs),
++                    "run_id": self._new_run_id(),
++                    "run_attempt": 1, "head_sha": self.head_sha,
++                    "name": name, "status": "completed",
++                    "conclusion": "success",
++                    "workflow_name":
++                        "Protected Client release qualification",
++                })
++
++    def _new_run_id(self):
++        return self.reuse["sourceRunId"] + 1000
++
++    def new_flatpak_env(self, runtime_id, runtime_digest, *, runner=None,
++                        output=None):
++        runner = self.new_runner() if runner is None else runner
++        output = self.new_output() if output is None else output
++        env = self.new_input_env("linux", runner, output)
++        env.pop("INTCAD_PACKAGE_INPUTS_LANE", None)
++        env["INTCAD_FLATPAK_LINUX_PINS"] = self.new_linux_pins_text
++        env[module.RUNTIME_ARTIFACT_ID_ENV] = str(runtime_id)
++        env[module.RUNTIME_ARTIFACT_DIGEST_ENV] = runtime_digest
++        return env
++
++    def install_new_runtime(self, publish, artifact_id=1930001):
++        wrapped = outer_zip(publish)
++        name = module.RUNTIME_ARTIFACT_NAME
++        self.new_records[name] = self.record(
++            artifact_id, name, wrapped, run_id=self._new_run_id(),
++            head_sha=self.head_sha)
++        self.new_blobs[name] = wrapped
++        return wrapped
++
++    def test_prepare_and_assemble_without_injected_reader_reuse_old_run(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires the measured Jammy tar and gzip")
++        handoff, self.new_linux_pins, self.new_linux_pins_text = (
++            self.assemble_new_inputs("linux"))
++        self.assertEqual(handoff["run"]["id"], self._new_run_id())
++        self.assertEqual(handoff["reuse"], self.reuse)
++        self.ensure_flatpak_new_jobs()
++        self.new_linux_stage = handoff["stage"]
++
++        prepare_env = self.new_flatpak_env(0, "sha256:" + "0" * 64)
++        opener = _OfflineOpener(self.routes(), third_run_id=RUN_ID + 777)
++        with patch.object(package_inputs, "build_opener",
++                          return_value=opener):
++            prepared = module.prepare_from_environment(
++                prepare_env, reader=None, image=JAMMY, now=NOW,
++                token="fixture-read-token")
++        prepare_outputs = read_outputs(Path(prepare_env["GITHUB_OUTPUT"]))
++        self.assertEqual(prepared["linuxPinsSha256"],
++                         sha(self.new_linux_pins_text.encode()))
++        self.assertTrue(any(
++            f"/runs/{RUN_ID}/" in path for path in opener.requests))
++
++        runtime_env = dict(prepare_env)
++        runtime_env["GITHUB_OUTPUT"] = str(self.new_output())
++        runtime_env["INTCAD_FLATPAK_PREPARE_SHA256"] = (
++            prepare_outputs["handoff_sha256"])
++        runtime_env.pop(module.TOKEN_ENV, None)
++        git_tree = self.fixture_git_tree(name="reuse-runtime-git")
++        runner = SimulatedRuntimeFlatpak(self)
++
++        def build(_lock, _home, _work, **_options):
++            return git_tree
++
++        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
++            record = module.runtime_from_environment(
++                runtime_env, runner=runner,
++                flatpak=self.fixture_flatpak(),
++                host_check=lambda _lock: None, build_git_tree=build)
++        self.assertEqual(record["run"]["id"], self._new_run_id())
++        publish = Path(read_outputs(
++            Path(runtime_env["GITHUB_OUTPUT"]))["publish"])
++        wrapped = self.install_new_runtime(publish)
++        assemble_env = self.new_flatpak_env(
++            self.new_records[module.RUNTIME_ARTIFACT_NAME]["id"], sha(wrapped))
++        assemble_opener = _OfflineOpener(
++            self.routes(), third_run_id=RUN_ID + 777)
++        with patch.object(package_inputs, "build_opener",
++                          return_value=assemble_opener), \
++                patch.object(flatpak_git, "GIT_FILES",
++                             dict(git_tree.files)):
++            control = module.assemble_from_environment(
++                assemble_env, reader=None,
++                opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW,
++                token="fixture-read-token")
++        self.assertEqual(control["reuse"], self.reuse)
++        self.assertEqual(control["run"]["id"], self._new_run_id())
++        self.assertEqual(control["reuse"]["sourceRunId"], RUN_ID)
++        self.assertTrue(any(
++            f"/runs/{RUN_ID}/" in path
++            for path in assemble_opener.requests))
++        self.assertNotIn(f"/runs/{RUN_ID + 777}/",
++                         " ".join(assemble_opener.requests))
++
++    def test_shared_reader_reads_old_run_and_refuses_third_run(self):
++        context = {"run_id": self._new_run_id(),
++                   "workflow_sha": self.head_sha}
++        opener = _OfflineOpener(self.routes(), third_run_id=RUN_ID + 777)
++        reuse = self.reuse
++        with patch.object(package_inputs, "build_opener",
++                          return_value=opener):
++            reader = module._flatpak_reader(
++                "fixture-token", context, reuse)
++        self.assertEqual(reader.allowed_run_ids, frozenset({
++            context["run_id"], reuse["sourceRunId"]}))
++        old_path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
++                    f"runs/{RUN_ID}/artifacts?per_page=100&page=1")
++        self.assertTrue(reader.fetch(old_path, 4 * 1024 * 1024))
++        third_path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
++                      f"runs/{RUN_ID + 777}/artifacts?per_page=100&page=1")
++        with self.assertRaises(package_inputs.Refused):
++            reader.fetch(third_path, 4 * 1024 * 1024)
++        self.assertEqual(opener.requests, [old_path])
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 689a57a6..65a6357e 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -1678,6 +1678,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+     FOUR_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
+                  "linux_appimage")
+     LINUX_CONSUMER_GATE = (
++        '!cancelled()',
+         "needs.linux_tar_policy.result == 'success'",
+         "needs.linux_tar_policy.outputs.enabled == 'true'",
+         "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')",
+@@ -1687,7 +1688,7 @@ class RegisteredWorkflowContractTests(unittest.TestCase):
+         "github.ref == 'refs/heads/main' && github.ref_protected",
+         "github.actor_id == '61653609'",
+         "github.run_attempt == '1'",
+-        "(needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success')",
++        "((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped'))",
+         "needs.release_admission.result == 'success'",
+         "(needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true'",
+         "needs.release_admission.outputs.approved == 'true'",
+diff --git a/.github/release-drafts/test_payload_reuse.py b/.github/release-drafts/test_payload_reuse.py
+index 79e8af60..5ab39759 100644
+--- a/.github/release-drafts/test_payload_reuse.py
++++ b/.github/release-drafts/test_payload_reuse.py
+@@ -9,6 +9,7 @@ runner or upload is touched.
+ 
+ from contextlib import redirect_stderr, redirect_stdout
+ from copy import deepcopy
++from datetime import timedelta
+ import io
+ import json
+ from pathlib import Path
+@@ -104,6 +105,7 @@ class ReuseFixture(PayloadRecordFixture):
+         self.new_run = deepcopy(self.prior_run)
+         self.new_run.update({
+             "id": NEW_RUN_ID, "head_sha": self.head_sha,
++            "created_at": "2026-12-14T10:00:00Z",
+             "status": "in_progress", "conclusion": None,
+             "referenced_workflows": [{
+                 "path": f"{package_inputs.CALLED_WORKFLOW}@{self.head_sha}",
+@@ -256,7 +258,8 @@ class ReuseFixture(PayloadRecordFixture):
+         publish = Path(outputs["publish"])
+         wrapped = outer_zip(publish)
+         artifact_name = inputs_workflow.ARTIFACT_NAMES[lane]
+-        artifact_id = 1920001 if lane == "msi" else 1930001
++        artifact_id = {"linux": 1910001, "msi": 1920001,
++                       "dmg": 1930001}[lane]
+         self.new_records[artifact_name] = self.record(
+             artifact_id, artifact_name, wrapped, run_id=NEW_RUN_ID,
+             head_sha=self.head_sha)
+@@ -397,6 +400,37 @@ class ReuseFixture(PayloadRecordFixture):
+             candidate=self.source if candidate is None else candidate,
+         )
+ 
++    def fabricated_older_reuse(self):
++        original = deepcopy(payload_reuse.original_pins(self.prior_record_doc))
++        original["admission"]["artifactId"] += 500000
++        original["admission"]["digest"] = sha(b"older-admission")
++        original["admission"]["size"] = 101
++        for lane in ("linux", "msi", "dmg"):
++            for kind in ("payload", "receipt"):
++                pin = original["lanes"][lane][kind]
++                pin["artifactId"] += 500000
++                pin["digest"] = sha(
++                    f"older-{lane}-{kind}".encode())
++                pin["size"] = 102
++        for lane in ("msi", "dmg"):
++            row = original["packageInputs"][lane]
++            row["pinsSha256"] = sha(f"older-{lane}-pins".encode())
++            row["upload"]["artifactId"] += 500000
++            row["upload"]["digest"] = sha(
++                f"older-{lane}-upload".encode())
++        return {
++            "sourceRunId": 123456,
++            "workflowSha": "d" * 40,
++            "sourceToolLockSha256": "sha256:" + "c" * 64,
++            "record": {
++                "artifactName": payload_reuse.ARTIFACT_NAME,
++                "artifactId": 888888,
++                "digest": sha(b"older-record-outer"),
++                "recordSha256": sha(b"older-record-member"),
++            },
++            "originalPins": original,
++        }
++
+     def install_prior_record(self, document, *, canonical=True):
+         raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+                + "\n").encode()
+@@ -421,6 +455,17 @@ class ReuseFixture(PayloadRecordFixture):
+             })
+         return raw, wrapped
+ 
++    def load_reuse_shared(self):
++        root = self.directory / f"shared-work-{getattr(self, '_shared', 0)}"
++        self._shared = getattr(self, "_shared", 0) + 1
++        root.mkdir(mode=0o700)
++        reader = FakeReader(self.routes())
++        return package_inputs.load_shared_inputs(
++            NEW_RUN_ID, reader, root, control=self.control,
++            trusted_control_sha=self.head_sha,
++            locators=self.locators_for("linux"), now=NOW,
++            require_lane_jobs=False)
++
+     def refusal(self):
+         return self.assertRaises(package_inputs.Refused)
+ 
+@@ -474,16 +519,6 @@ class ReusePositiveTests(ReuseFixture):
+         self.assertEqual(resolved["reuse"], self.reuse)
+         self.assertEqual(resolved["record"], self.prior_record_doc)
+ 
+-    def load_reuse_shared(self):
+-        root = self.directory / "shared-work"
+-        root.mkdir(mode=0o700, exist_ok=True)
+-        reader = FakeReader(self.routes())
+-        return package_inputs.load_shared_inputs(
+-            NEW_RUN_ID, reader, root, control=self.control,
+-            trusted_control_sha=self.head_sha,
+-            locators=self.locators_for("linux"), now=NOW,
+-            require_lane_jobs=False)
+-
+     def test_package_inputs_workflow_reuse_records_original_pins(self):
+         for lane in ("msi", "dmg"):
+             with self.subTest(lane=lane):
+@@ -675,6 +710,39 @@ class ReusePriorRunRefusalTests(ReuseFixture):
+         with self.refusal():
+             self.load_reuse("linux")
+ 
++    def test_prior_run_must_be_earlier_and_completed(self):
++        for created_at in (
++            "2026-12-14T10:00:00Z",  # same second as the current run
++            "2026-12-14T11:00:00Z",  # later than the current run
++            "2026-02-30T09:00:00Z",  # malformed calendar timestamp
++            "2026-12-14T09:00:00+00:00",
++        ):
++            with self.subTest(created_at=created_at):
++                self.prior_run["created_at"] = created_at
++                with self.refusal():
++                    self.load_reuse("linux")
++        self.prior_run["created_at"] = "2026-12-14T09:00:00Z"
++        for status in ("in_progress", "queued", "waiting", "pending"):
++            with self.subTest(status=status):
++                self.prior_run["status"] = status
++                with self.refusal():
++                    self.load_reuse("linux")
++        self.prior_run["status"] = "completed"
++        for conclusion in ("success", "failure", "cancelled", "timed_out"):
++            with self.subTest(conclusion=conclusion):
++                self.prior_run["conclusion"] = conclusion
++                self.assertEqual(self.load_reuse("linux").shared.run_id,
++                                 NEW_RUN_ID)
++
++    def test_chained_reuse_record_is_refused(self):
++        document = deepcopy(self.prior_record_doc)
++        document["reuse"] = self.fabricated_older_reuse()
++        self.install_prior_record(document)
++        with self.assertRaisesRegex(
++                package_inputs.Refused,
++                payload_reuse.REUSE_CHAIN_REFUSED):
++            self.load_reuse("linux")
++
+     def test_wrong_prior_workflow_sha_is_refused(self):
+         reuse = deepcopy(self.reuse)
+         reuse["workflowSha"] = "f" * 40
+@@ -926,6 +994,110 @@ class ReuseInputValidationTests(unittest.TestCase):
+                     stale, run_ids=(bad,))
+ 
+ 
++class StrictIntegerComparisonTests(ReuseFixture):
++    def test_current_run_identity_rejects_float_repository_and_actor_ids(self):
++        for section, field, value in (
++            ("repository", "id", float(REPOSITORY_ID)),
++            ("head_repository", "id", float(REPOSITORY_ID)),
++            ("actor", "id", float(package_inputs.payload.ACTOR_ID)),
++        ):
++            with self.subTest(section=section, field=field):
++                original = self.new_run[section][field]
++                self.new_run[section][field] = value
++                try:
++                    with self.refusal():
++                        self.load_reuse("linux")
++                finally:
++                    self.new_run[section][field] = original
++
++    def test_job_run_id_and_artifact_workflow_run_id_are_strict_ints(self):
++        sha_commit = "a" * 40
++        for value in (1.0, True):
++            with self.subTest(kind="job", value=value):
++                row = {
++                    "name": "x", "status": "completed",
++                    "conclusion": "success", "run_id": value,
++                    "head_sha": sha_commit,
++                }
++                with self.assertRaises(package_inputs.Refused):
++                    package_inputs._require_job(
++                        [row], {"x": 1}, "x", run_id=1,
++                        workflow_sha=sha_commit)
++            with self.subTest(kind="artifact", value=value):
++                record = self.record(
++                    999001, "x", b"data", run_id=1,
++                    head_sha=sha_commit)
++                record["workflow_run"]["id"] = value
++                with self.assertRaises(package_inputs.Refused):
++                    package_inputs._single_artifact(
++                        [record], "x", run_id=1,
++                        workflow_sha=sha_commit)
++
++    def test_native_receipt_run_id_is_a_strict_int(self):
++        receipt = self.native_receipt("msi")
++        receipt["run"]["run_id"] = NEW_RUN_ID
++        package_inputs._validate_native_receipt(
++            receipt, "msi", self.binding, run_id=NEW_RUN_ID,
++            workflow_sha=self.head_sha)
++        for value in (float(NEW_RUN_ID),):
++            with self.subTest(value=value):
++                changed = deepcopy(receipt)
++                changed["run"]["run_id"] = value
++                with self.assertRaises(package_inputs.Refused):
++                    package_inputs._validate_native_receipt(
++                        changed, "msi", self.binding,
++                        run_id=NEW_RUN_ID, workflow_sha=self.head_sha)
++        changed = deepcopy(receipt)
++        changed["run"]["run_id"] = True
++        with self.assertRaises(package_inputs.Refused):
++            package_inputs._validate_native_receipt(
++                changed, "msi", self.binding, run_id=1,
++                workflow_sha=self.head_sha)
++
++    def test_prior_artifact_metadata_run_id_is_a_strict_int(self):
++        digest = sha(b"artifact")
++        metadata = {
++            "id": 950001, "name": "intcad-payload-record",
++            "digest": digest, "expired": False, "size_in_bytes": 4,
++            "expires_at": "2026-12-20T12:00:00Z",
++            "workflow_run": {
++                "id": 18, "repository_id": REPOSITORY_ID,
++                "head_repository_id": REPOSITORY_ID,
++                "head_branch": "main", "head_sha": "c" * 40,
++            },
++        }
++        path = (f"repos/{package_inputs.payload.REPOSITORY}/actions/"
++                "artifacts/950001")
++        for prior_run_id, value in ((18, 18.0), (1, True)):
++            with self.subTest(prior_run_id=prior_run_id, value=value):
++                changed = deepcopy(metadata)
++                changed["workflow_run"]["id"] = value
++                reader = FakeReader({path: encode(changed)})
++                with self.assertRaises(package_inputs.Refused):
++                    payload_reuse._prior_metadata(
++                        reader, name="intcad-payload-record",
++                        artifact_id=950001, digest=digest, size=4,
++                        prior_run_id=prior_run_id,
++                        prior_workflow_sha="c" * 40, limit=1024,
++                        label="prior artifact", now=NOW,
++                        min_lifetime=timedelta(0))
++
++    def test_resolve_rejects_float_workflow_run_id_in_prior_listing(self):
++        record = self.prior_records[RECORD_NAME]
++        clean = deepcopy(record)
++        record["workflow_run"]["id"] = float(RUN_ID)
++        self.prior_records[RECORD_NAME] = record
++        self.metadata_overrides[record["id"]] = clean
++        shared = self.load_reuse_shared()
++        with self.refusal():
++            payload_reuse.resolve_reuse(
++                FakeReader(self.routes()), current_run_id=NEW_RUN_ID,
++                shared=shared, control=self.control,
++                trusted_control_sha=self.head_sha, candidate=self.source,
++                reuse_run_id=RUN_ID, work=self.directory / "resolved-float",
++                now=NOW)
++
++
+ class ReuseCliTests(unittest.TestCase):
+     def test_cli_refuses_with_fixed_category_without_echoing_input(self):
+         for argv, env in (([], {}), (["bad"], {}),
+diff --git a/.github/scripts/desktop_build_policy.py b/.github/scripts/desktop_build_policy.py
+index b08cdc30..cacf8e77 100644
+--- a/.github/scripts/desktop_build_policy.py
++++ b/.github/scripts/desktop_build_policy.py
+@@ -169,6 +169,11 @@ def admit_run(env, event):
+                 and (reuse_run_id == "" or re.fullmatch(
+                     r"[1-9][0-9]{0,19}", reuse_run_id) is not None),
+                 "invalid reuse_run_id input")
++        if reuse_run_id != "":
++            require(env.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
++                    "reuse_run_id requires the protected release caller")
++            require(int(reuse_run_id) != int(run_id),
++                    "reuse_run_id names the current run")
+     require_fields(event.get("repository"), {
+         "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
+     }, "event repository")
+diff --git a/.github/scripts/test_desktop_release_caller.py b/.github/scripts/test_desktop_release_caller.py
+index 47a51e3e..d18e65b7 100644
+--- a/.github/scripts/test_desktop_release_caller.py
++++ b/.github/scripts/test_desktop_release_caller.py
+@@ -115,18 +115,48 @@ def translate(expression):
+     return "".join(translated)
+ 
+ 
++_STATUS_FUNCTION = re.compile(r"\b(?:success|failure|always|cancelled)\s*\(")
++
++
+ def evaluate(condition, github, contexts=None, *, cancelled=False, variables=None,
+-             inputs=None):
++             inputs=None, needs_names=None):
++    facts = contexts or {}
++    names = tuple(facts) if needs_names is None else tuple(needs_names)
++
++    def success():
++        if cancelled:
++            return False
++        return all(getattr(facts.get(name), "result", None) == "success"
++                   for name in names)
++
++    def failure():
++        return any(getattr(facts.get(name), "result", None) == "failure"
++                   for name in names)
++
++    def always():
++        return True
++
++    def cancelled_fn():
++        return cancelled
++
+     namespace = {
+         "github": SimpleNamespace(**github),
+-        "needs": SimpleNamespace(**(contexts or {})),
+-        "cancelled": lambda: cancelled,
++        "needs": SimpleNamespace(**facts),
++        "success": success,
++        "failure": failure,
++        "always": always,
++        "cancelled": cancelled_fn,
+         "vars": SimpleNamespace(**(variables or {})),
+         "inputs": SimpleNamespace(**({"reuse_run_id": ""} | (inputs or {}))),
+         "format": gh_format,
+         "__builtins__": {},
+     }
+-    return bool(eval(translate(condition), namespace))
++    expression = translate(condition)
++    if _STATUS_FUNCTION.search(condition) is None:
++        # GitHub applies success() implicitly when the if expression contains
++        # no status check function; every needed job must have succeeded.
++        expression = f"success() and ({expression})"
++    return bool(eval(expression, namespace))
+ 
+ 
+ def gh_format(template, *args):
+@@ -395,6 +425,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         self.text, self.top, self.jobs = split_workflow(BUILD)
+ 
+     MSI_GATE = (
++        "!cancelled()",
+         "needs.linux_tar_policy.result == 'success'",
+         "needs.linux_tar_policy.outputs.enabled == 'true'",
+         "needs.release_admission.result == 'success'",
+@@ -403,7 +434,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         "needs.release_admission.outputs.run_attempt == github.run_attempt",
+         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+         "needs.release_admission.outputs.source_date_epoch != ''",
+-        "(needs.windows.result == 'success' || needs.reuse_payloads.result == 'success')",
++        "((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped'))",
+         "(needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != ''",
+         "(needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != ''",
+         "needs.inputs_windows.result == 'success'",
+@@ -483,6 +514,8 @@ class ProtectedBuildGateTests(unittest.TestCase):
+                          {"windows", "agent_windows_smoke", "windows_msi"})
+ 
+     DMG_GATE = (
++        "!cancelled()",
++        "needs.admit.result == 'success'",
+         "needs.linux_tar_policy.result == 'success'",
+         "needs.linux_tar_policy.outputs.enabled == 'true'",
+         "needs.release_admission.result == 'success'",
+@@ -491,7 +524,7 @@ class ProtectedBuildGateTests(unittest.TestCase):
+         "needs.release_admission.outputs.run_attempt == github.run_attempt",
+         "needs.release_admission.outputs.workflow_sha == github.workflow_sha",
+         "needs.release_admission.outputs.source_date_epoch != ''",
+-        "(needs.macos.result == 'success' || needs.reuse_payloads.result == 'success')",
++        "((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped'))",
+         "(needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != ''",
+         "(needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != ''",
+         "needs.inputs_macos.result == 'success'",
+diff --git a/.github/scripts/test_payload_reuse_jobs.py b/.github/scripts/test_payload_reuse_jobs.py
+index 382c55ee..797977d6 100644
+--- a/.github/scripts/test_payload_reuse_jobs.py
++++ b/.github/scripts/test_payload_reuse_jobs.py
+@@ -23,8 +23,8 @@ import payload_record_workflow  # noqa: E402
+ import release_workflow_rules as rules  # noqa: E402
+ from test_desktop_release_caller import (  # noqa: E402
+     ACTOR_ID, BUILD_REF, CALLER, CALLER_REF, REPOSITORY, REPOSITORY_ID,
+-    RUN_ID, SOURCE, WORKFLOW_SHA, evaluate, github_context, needs,
+-    split_workflow,
++    RUN_ID, SOURCE, WORKFLOW_SHA, evaluate, gate_value, github_context,
++    needs, split_workflow,
+ )
+ 
+ NAME = "workflows/desktop-build.yml"
+@@ -117,6 +117,147 @@ def base_contexts():
+     }
+ 
+ 
++SELECTED_PAIR_JOBS = {
++    "inputs_linux": ["build", "linux_build_payload"],
++    "inputs_windows": ["windows"],
++    "inputs_macos": ["macos"],
++    "payload_record": ["build", "windows", "macos", "linux_build_payload"],
++    "flatpak_runtime_check": ["build", "linux_build_payload"],
++    "inputs_flatpak": ["build", "linux_build_payload"],
++    "linux_tar_input": ["linux_build_payload"],
++    "linux_deb": ["linux_build_payload"],
++    "linux_rpm": ["linux_build_payload"],
++    "linux_appimage": ["linux_build_payload"],
++    "windows_msi": ["windows"],
++    "macos_dmg": ["macos"],
++}
++
++AUDIT_JOBS = ("linux_tar", "linux_arch", "linux_flatpak", "release_stage")
++
++
++def job_outputs(*, result="success", **values):
++    return SimpleNamespace(result=result, outputs=Outputs(**values))
++
++
++def eval_job(jobs, name, contexts, *, cancelled=False, inputs_value=""):
++    needed = tuple(needs(jobs[name]))
++    return evaluate(
++        gate_value(jobs, name), github_context(), contexts,
++        cancelled=cancelled, inputs={"reuse_run_id": inputs_value},
++        needs_names=needed,
++    )
++
++
++def complete_contexts(*, fresh=True):
++    sha = "sha256:" + "a" * 64
++    binding = "sha256:" + "c" * 64
++    qualification = "sha256:" + "e" * 64
++    common = {
++        "engine_revision": "f" * 40,
++        "source_revision": SOURCE,
++        "source_tree": "1" * 40,
++        "lock_sha256": "sha256:" + "2" * 64,
++        "workflow_sha": WORKFLOW_SHA,
++        "run_id": RUN_ID,
++        "run_attempt": "1",
++    }
++    values = reuse_outputs_values()
++    contexts = {
++        "admit": job_outputs(source_commit=SOURCE),
++        "release_admission": job_outputs(
++            approved="true", artifact_id="11",
++            artifact_digest="d" * 64, binding_sha256=binding,
++            qualification_sha256=qualification,
++            engine_revision=common["engine_revision"],
++            source_revision=SOURCE, source_tree=common["source_tree"],
++            lock_sha256=common["lock_sha256"], workflow_sha=WORKFLOW_SHA,
++            run_id=RUN_ID, run_attempt="1", version="0.1.4",
++            source_date_epoch="1797316305"),
++        "linux_tar_policy": job_outputs(enabled="true"),
++        "agent_linux": job_outputs(
++            artifact_id="31", artifact_digest=sha, tree_sha256=sha,
++            record_sha256=sha),
++        "agent_windows": job_outputs(
++            artifact_id="32", artifact_digest=sha, tree_sha256=sha,
++            record_sha256=sha),
++        "agent_windows_smoke": job_outputs(
++            artifact_id="33", artifact_digest=sha, tree_sha256=sha,
++            smoke_sha256=sha),
++        "agent_macos": job_outputs(
++            artifact_id="34", artifact_digest=sha, tree_sha256=sha,
++            record_sha256=sha),
++        "agent_macos_smoke": job_outputs(
++            artifact_id="35", artifact_digest=sha, tree_sha256=sha,
++            smoke_sha256=sha),
++        "inputs_linux": job_outputs(pins='{"x":1}'),
++        "inputs_windows": job_outputs(pins='{"x":1}'),
++        "inputs_macos": job_outputs(pins='{"x":1}'),
++        "inputs_flatpak": job_outputs(pins='{"x":1}'),
++        "flatpak_runtime_check": job_outputs(
++            artifact_id="41", artifact_digest=sha),
++        "linux_tar_input": job_outputs(
++            verified="true", artifact_id="101", archive_sha256=sha,
++            archive_bytes="100",
++            tarball_name="intcad-0.1.4-linux-x86_64.tar.gz",
++            tarball_sha256=sha, tarball_bytes="1024",
++            handoff_sha256=sha, handoff_bytes="64",
++            binding_sha256=binding, **common),
++        "linux_tar": job_outputs(
++            smoke_verified="true", smoke_evidence_id="61",
++            smoke_evidence_archive_sha256=sha),
++    }
++    for lane in ("linux_deb", "linux_rpm", "linux_appimage", "linux_arch",
++                 "linux_flatpak", "windows_msi", "macos_dmg"):
++        lane_values = {
++            "verified": "true", "artifact_id": "201",
++            "archive_sha256": sha, "package_sha256": sha,
++            "package_bytes": "512", "binding_sha256": binding,
++        }
++        if lane == "linux_appimage":
++            lane_values.update({
++                "zsync_artifact_id": "301",
++                "zsync_archive_sha256": sha, "zsync_sha256": sha})
++        contexts[lane] = job_outputs(**lane_values)
++    if fresh:
++        contexts.update({
++            "build": job_outputs(
++                run_id=RUN_ID, run_attempt="1",
++                workflow_sha=WORKFLOW_SHA, artifact_id="11",
++                archive_sha256=sha, receipt_artifact_id="12",
++                receipt_artifact_digest=sha, inventory_sha256=sha,
++                inventory_bytes="20", intcad_sha256=sha, intcad_bytes="21",
++                intcad_cli_sha256=sha, intcad_cli_bytes="22",
++                cache_handoff=""),
++            "linux_build_payload": job_outputs(
++                verified="true", artifact_id="11", archive_sha256=sha,
++                archive_bytes="100", inventory_sha256=sha,
++                inventory_bytes="20", intcad_sha256=sha, intcad_bytes="21",
++                intcad_cli_sha256=sha, intcad_cli_bytes="22",
++                binding_sha256=binding, qualification_sha256=qualification,
++                **common),
++            "windows": job_outputs(
++                package_payload_id="51", package_payload_sha256=sha,
++                package_binary_pins='{"intcad.exe":{}}',
++                receipt_artifact_id="52", receipt_artifact_digest=sha,
++                cache_handoff=""),
++            "macos": job_outputs(
++                package_payload_id="53", package_payload_sha256=sha,
++                package_binary_pins='{"intcad":{}}',
++                receipt_artifact_id="54", receipt_artifact_digest=sha,
++                cache_handoff=""),
++            "reuse_payloads": job_outputs(result="skipped"),
++        })
++    else:
++        contexts.update({
++            "build": job_outputs(result="skipped"),
++            "linux_build_payload": job_outputs(result="skipped"),
++            "windows": job_outputs(result="skipped"),
++            "macos": job_outputs(result="skipped"),
++            "reuse_payloads": job_outputs(result="success", **values),
++        })
++    return contexts
++
++
+ class ReuseWorkflowJobTests(unittest.TestCase):
+     @classmethod
+     def setUpClass(cls):
+@@ -177,14 +318,11 @@ class ReuseWorkflowJobTests(unittest.TestCase):
+             "linux_build_payload": arm(verified="true"),
+         }
+         for job in ("build", "windows", "macos", "linux_build_payload"):
+-            gate = " ".join(self.scalar(job, "if").split())
+             with self.subTest(job=job):
+-                self.assertTrue(evaluate(
+-                    gate, github_context(), contexts,
+-                    inputs={"reuse_run_id": ""}))
+-                self.assertFalse(evaluate(
+-                    gate, github_context(), contexts,
+-                    inputs={"reuse_run_id": "17"}))
++                self.assertTrue(eval_job(
++                    self.jobs, job, contexts, inputs_value=""))
++                self.assertFalse(eval_job(
++                    self.jobs, job, contexts, inputs_value="17"))
+ 
+     def test_reuse_job_is_isolated_control_only_with_exact_outputs(self):
+         job = "reuse_payloads"
+@@ -418,6 +556,103 @@ class ReuseWorkflowJobTests(unittest.TestCase):
+         self.assertNotIn("secrets[", self.text)
+         self.assertEqual(self.text.count("id-token:"), 6)
+ 
++    def test_skippable_path_jobs_need_status_and_selected_path_when_both_exist(self):
++        for job in SELECTED_PAIR_JOBS:
++            gate = gate_value(self.jobs, job)
++            with self.subTest(job=job):
++                self.assertIn("!cancelled()", gate)
++                self.assertIn("needs.reuse_payloads.result == 'skipped'", gate)
++        self.assertIn("needs.admit.result == 'success'",
++                      gate_value(self.jobs, "macos_dmg"))
++
++    def test_implicit_success_and_cancellation_for_fresh_and_reuse_paths(self):
++        fresh = complete_contexts(fresh=True)
++        reuse = complete_contexts(fresh=False)
++        for job in SELECTED_PAIR_JOBS:
++            with self.subTest(path="fresh", job=job):
++                self.assertTrue(eval_job(
++                    self.jobs, job, fresh, inputs_value=""))
++            with self.subTest(path="reuse", job=job):
++                self.assertTrue(eval_job(
++                    self.jobs, job, reuse, inputs_value="17"))
++            with self.subTest(path="cancelled-fresh", job=job):
++                self.assertFalse(eval_job(
++                    self.jobs, job, fresh, cancelled=True,
++                    inputs_value=""))
++            with self.subTest(path="cancelled-reuse", job=job):
++                self.assertFalse(eval_job(
++                    self.jobs, job, reuse, cancelled=True,
++                    inputs_value="17"))
++        for job in AUDIT_JOBS:
++            with self.subTest(path="audit-fresh", job=job):
++                self.assertTrue(eval_job(
++                    self.jobs, job, fresh, inputs_value=""))
++            with self.subTest(path="audit-reuse", job=job):
++                self.assertTrue(eval_job(
++                    self.jobs, job, reuse, inputs_value="17"))
++            with self.subTest(path="audit-cancelled", job=job):
++                self.assertFalse(eval_job(
++                    self.jobs, job, fresh, cancelled=True,
++                    inputs_value=""))
++
++    def test_upstream_failure_skipped_and_dual_success_are_refused(self):
++        fresh = complete_contexts(fresh=True)
++        reuse = complete_contexts(fresh=False)
++        for job, producers in SELECTED_PAIR_JOBS.items():
++            for producer in producers:
++                with self.subTest(path="fresh-producer-failure",
++                                  job=job, producer=producer):
++                    changed = dict(fresh)
++                    original = fresh[producer].outputs
++                    changed[producer] = job_outputs(
++                        result="failure", **original.__dict__)
++                    self.assertFalse(eval_job(
++                        self.jobs, job, changed, inputs_value=""))
++                with self.subTest(path="reuse-producer-not-skipped",
++                                  job=job, producer=producer):
++                    changed = dict(reuse)
++                    changed[producer] = fresh[producer]
++                    self.assertFalse(eval_job(
++                        self.jobs, job, changed, inputs_value="17"))
++                with self.subTest(path="fresh-reuse-not-skipped",
++                                  job=job, producer=producer):
++                    changed = dict(fresh)
++                    changed["reuse_payloads"] = reuse["reuse_payloads"]
++                    self.assertFalse(eval_job(
++                        self.jobs, job, changed, inputs_value=""))
++                with self.subTest(path="fresh-producer-skipped",
++                                  job=job, producer=producer):
++                    changed = dict(fresh)
++                    changed[producer] = job_outputs(result="skipped")
++                    self.assertFalse(eval_job(
++                        self.jobs, job, changed, inputs_value=""))
++            with self.subTest(path="reuse-failure", job=job):
++                changed = dict(reuse)
++                original = reuse["reuse_payloads"].outputs
++                changed["reuse_payloads"] = job_outputs(
++                    result="failure", **original.__dict__)
++                self.assertFalse(eval_job(
++                    self.jobs, job, changed, inputs_value="17"))
++            with self.subTest(path="reuse-skipped", job=job):
++                changed = dict(reuse)
++                changed["reuse_payloads"] = job_outputs(result="skipped")
++                self.assertFalse(eval_job(
++                    self.jobs, job, changed, inputs_value="17"))
++        # Audit consumers must be skipped when their direct upstream fails or
++        # is unexpectedly skipped, and cancelled runs never execute them.
++        for job, upstream in (
++            ("linux_tar", "linux_tar_input"),
++            ("linux_arch", "linux_tar_input"),
++            ("linux_flatpak", "linux_tar_input"),
++            ("release_stage", "linux_deb"),
++        ):
++            for result in ("failure", "skipped"):
++                with self.subTest(audit=job, result=result):
++                    changed = dict(fresh)
++                    changed[upstream] = job_outputs(result=result)
++                    self.assertFalse(eval_job(
++                        self.jobs, job, changed, inputs_value=""))
++
+     def test_policy_admits_only_the_optional_strict_reuse_input(self):
+         control = "a" * 40
+         env = {
+@@ -453,13 +688,22 @@ class ReuseWorkflowJobTests(unittest.TestCase):
+             {"reuse_run_id": "0"}, {"reuse_run_id": "01"},
+             {"reuse_run_id": " 1"}, {"reuse_run_id": "-1"},
+             {"reuse_run_id": 123}, {"reuse_run_id": True},
+-            {"reuse_run_id": "1" * 21},
++            {"reuse_run_id": "1" * 21}, {"reuse_run_id": "12345"},
+             {"reuse_run_id": "1", "source": SOURCE},
+             {"source": SOURCE},
+         ):
+             with self.subTest(inputs=inputs), self.assertRaises(
+                     policy.PolicyError):
+                 policy.admit_run(env, event | {"inputs": inputs})
++        direct_env = {key: value for key, value in env.items()
++                      if not key.startswith("CONTROL_")}
++        direct_env["GITHUB_WORKFLOW_REF"] = policy.WORKFLOW_REF
++        self.assertEqual(policy.admit_run(
++            direct_env, event | {"inputs": {"reuse_run_id": ""}})["run_id"],
++            12345)
++        with self.assertRaises(policy.PolicyError):
++            policy.admit_run(
++                direct_env, event | {"inputs": {"reuse_run_id": "1"}})
+ 
+     def test_reuse_document_builder_matches_runtime_schema(self):
+         self.assertEqual(payload_reuse.ARTIFACT_NAME, "intcad-payload-record")
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 45513c31..4791e3d4 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1393,7 +1393,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
+       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
+       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
+@@ -1407,7 +1407,7 @@ jobs:
+       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
+       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
+       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
+       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
+@@ -1579,7 +1579,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
+       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
+       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
+@@ -1703,7 +1703,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
+       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
+       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
+@@ -1821,7 +1821,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
+       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
+       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
+@@ -1835,7 +1835,7 @@ jobs:
+       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
+       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
+       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
+       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
+@@ -1843,13 +1843,13 @@ jobs:
+       (needs.linux_build_payload.outputs.inventory_bytes || needs.reuse_payloads.outputs.linux_inventory_bytes) != '' &&
+       (needs.linux_build_payload.outputs.intcad_sha256 || needs.reuse_payloads.outputs.linux_intcad_sha256) != '' &&
+       (needs.linux_build_payload.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.linux_intcad_cli_sha256) != '' &&
+-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
+       (needs.windows.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.windows_package_payload_sha256) != '' &&
+       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
+       (needs.windows.outputs.receipt_artifact_id || needs.reuse_payloads.outputs.windows_receipt_artifact_id) != '' &&
+       (needs.windows.outputs.receipt_artifact_digest || needs.reuse_payloads.outputs.windows_receipt_artifact_digest) != '' &&
+-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
+       (needs.macos.outputs.package_payload_sha256 || needs.reuse_payloads.outputs.macos_package_payload_sha256) != '' &&
+       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
+@@ -1997,7 +1997,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
+       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
+       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
+@@ -2011,7 +2011,7 @@ jobs:
+       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
+       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
+       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
+       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
+@@ -2157,7 +2157,7 @@ jobs:
+       needs.release_admission.outputs.source_date_epoch != '' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+-      (needs.build.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.build.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.build.result == 'skipped')) &&
+       (needs.build.outputs.run_id || needs.reuse_payloads.outputs.build_run_id) == github.run_id &&
+       (needs.build.outputs.run_attempt || needs.reuse_payloads.outputs.build_run_attempt) == github.run_attempt &&
+       (needs.build.outputs.workflow_sha || needs.reuse_payloads.outputs.build_workflow_sha) == github.workflow_sha &&
+@@ -2171,7 +2171,7 @@ jobs:
+       (needs.build.outputs.intcad_bytes || needs.reuse_payloads.outputs.build_intcad_bytes) != '' &&
+       (needs.build.outputs.intcad_cli_sha256 || needs.reuse_payloads.outputs.build_intcad_cli_sha256) != '' &&
+       (needs.build.outputs.intcad_cli_bytes || needs.reuse_payloads.outputs.build_intcad_cli_bytes) != '' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       (needs.linux_build_payload.outputs.artifact_id || needs.reuse_payloads.outputs.linux_artifact_id) != '' &&
+       (needs.linux_build_payload.outputs.archive_sha256 || needs.reuse_payloads.outputs.linux_archive_sha256) != '' &&
+@@ -2321,6 +2321,7 @@ jobs:
+     # policy skips it before any download.
+     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
+     if: >-
++      !cancelled() &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+@@ -2330,7 +2331,7 @@ jobs:
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' &&
+       github.run_attempt == '1' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       needs.release_admission.result == 'success' &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       needs.release_admission.outputs.approved == 'true' &&
+@@ -2497,6 +2498,7 @@ jobs:
+     name: Package and verify DEB independently
+     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
+     if: >-
++      !cancelled() &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+@@ -2506,7 +2508,7 @@ jobs:
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' &&
+       github.run_attempt == '1' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       needs.release_admission.result == 'success' &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       needs.release_admission.outputs.approved == 'true' &&
+@@ -2653,6 +2655,7 @@ jobs:
+     name: Package and verify RPM independently
+     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
+     if: >-
++      !cancelled() &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+@@ -2662,7 +2665,7 @@ jobs:
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' &&
+       github.run_attempt == '1' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       needs.release_admission.result == 'success' &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       needs.release_admission.outputs.approved == 'true' &&
+@@ -2809,6 +2812,7 @@ jobs:
+     name: Package and verify AppImage independently
+     needs: [linux_tar_policy, linux_build_payload, release_admission, inputs_linux, reuse_payloads]
+     if: >-
++      !cancelled() &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+@@ -2818,7 +2822,7 @@ jobs:
+       github.ref == 'refs/heads/main' && github.ref_protected &&
+       github.actor_id == '61653609' &&
+       github.run_attempt == '1' &&
+-      (needs.linux_build_payload.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.linux_build_payload.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.linux_build_payload.result == 'skipped')) &&
+       needs.release_admission.result == 'success' &&
+       (needs.linux_build_payload.outputs.verified || needs.reuse_payloads.outputs.linux_verified) == 'true' &&
+       needs.release_admission.outputs.approved == 'true' &&
+@@ -3342,6 +3346,7 @@ jobs:
+     name: Produce and verify private MSI
+     needs: [linux_tar_policy, release_admission, windows, inputs_windows, reuse_payloads]
+     if: >-
++      !cancelled() &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       needs.release_admission.result == 'success' &&
+@@ -3350,7 +3355,7 @@ jobs:
+       needs.release_admission.outputs.run_attempt == github.run_attempt &&
+       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+       needs.release_admission.outputs.source_date_epoch != '' &&
+-      (needs.windows.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.windows.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.windows.result == 'skipped')) &&
+       (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) != '' &&
+       (needs.windows.outputs.package_binary_pins || needs.reuse_payloads.outputs.windows_package_binary_pins) != '' &&
+       needs.inputs_windows.result == 'success' &&
+@@ -3416,6 +3421,8 @@ jobs:
+     name: Produce and verify private DMG
+     needs: [linux_tar_policy, release_admission, macos, inputs_macos, agent_macos, agent_macos_smoke, admit, reuse_payloads]
+     if: >-
++      !cancelled() &&
++      needs.admit.result == 'success' &&
+       needs.linux_tar_policy.result == 'success' &&
+       needs.linux_tar_policy.outputs.enabled == 'true' &&
+       needs.release_admission.result == 'success' &&
+@@ -3424,7 +3431,7 @@ jobs:
+       needs.release_admission.outputs.run_attempt == github.run_attempt &&
+       needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
+       needs.release_admission.outputs.source_date_epoch != '' &&
+-      (needs.macos.result == 'success' || needs.reuse_payloads.result == 'success') &&
++      ((needs.macos.result == 'success' && needs.reuse_payloads.result == 'skipped') || (needs.reuse_payloads.result == 'success' && needs.macos.result == 'skipped')) &&
+       (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) != '' &&
+       (needs.macos.outputs.package_binary_pins || needs.reuse_payloads.outputs.macos_package_binary_pins) != '' &&
+       needs.inputs_macos.result == 'success' &&

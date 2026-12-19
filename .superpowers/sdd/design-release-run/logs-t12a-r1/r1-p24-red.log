@@ -1,0 +1,80 @@
+.F.....FFFFFF...
+======================================================================
+FAIL: test_linux_evidence_marks_self_attested_records_and_collects_tools (test_rehearsal_evidence.EvidenceCollectionTests.test_linux_evidence_marks_self_attested_records_and_collects_tools)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 362, in test_linux_evidence_marks_self_attested_records_and_collects_tools
+    self.assertIs(flatpak_git["selfAttested"], True)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False is not True
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts) (label='record digest')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 544, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "Git archive"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts) (label='record size')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 544, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "Git archive"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts) (label='control evidence digest')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 544, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "Git archive"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts) (label='control evidence binding')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 544, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "Git archive"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts) (label='control evidence check')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 544, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "Git archive"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_a_git_archive_the_control_measurement_contradicts (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_a_git_archive_the_control_measurement_contradicts)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 555, in test_refuses_a_git_archive_the_control_measurement_contradicts
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "package-inputs-flatpak"):
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.040s
+
+FAILED (failures=7)

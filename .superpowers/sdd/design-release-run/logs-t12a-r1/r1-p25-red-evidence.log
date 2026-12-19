@@ -1,0 +1,47 @@
+..E........F
+======================================================================
+ERROR: test_msi_evidence_collects_build_info_wix_and_dll_records (test_rehearsal_evidence.EvidenceCollectionTests.test_msi_evidence_collects_build_info_wix_and_dll_records)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 430, in test_msi_evidence_collects_build_info_wix_and_dll_records
+    result = self.collect("msi")
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 371, in collect
+    return rehearsal_evidence.collect_from_environment(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        env, reader=self.reader, now=NOW,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        release_api=self.release_api())
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/rehearsal_evidence.py", line 752, in collect_from_environment
+    lane_evidence = _collect_msi(
+        reader_object, records, work, run_id=run_id,
+        workflow_sha=workflow_sha)
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/rehearsal_evidence.py", line 500, in _collect_msi
+    _require(document.get("schemaVersion") == 1
+    ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+             and document.get("kind") == "intcad-client-rehearsal-msi-record"
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+             and document.get("staticCrt") == "PASS",
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+             "MSI readback control record is invalid")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: MSI readback control record is invalid
+
+======================================================================
+FAIL: test_refuses_msi_runtime_evidence_without_lock_identity_or_placement (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_msi_runtime_evidence_without_lock_identity_or_placement) (label='old static-CRT label')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 640, in test_refuses_msi_runtime_evidence_without_lock_identity_or_placement
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "MSI|Windows"):
+                                ^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.050s
+
+FAILED (failures=1, errors=1)

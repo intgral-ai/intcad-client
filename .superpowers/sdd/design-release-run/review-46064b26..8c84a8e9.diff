@@ -1,0 +1,947 @@
+diff --git a/.github/release-drafts/flatpak_inputs_workflow.py b/.github/release-drafts/flatpak_inputs_workflow.py
+index a1124442..e86f1cf9 100644
+--- a/.github/release-drafts/flatpak_inputs_workflow.py
++++ b/.github/release-drafts/flatpak_inputs_workflow.py
+@@ -31,7 +31,6 @@ approval digest.  Re-zipped bytes are never assumed equal across hosts.
+ 
+ import argparse
+ from datetime import timedelta
+-import io
+ import json
+ import os
+ from pathlib import Path
+@@ -101,7 +100,6 @@ MAX_PREPARE_HANDOFF_BYTES = 16 * 1024 * 1024
+ MAX_RUNTIME_RECORD_BYTES = 64 * 1024
+ MAX_RUNTIME_ARCHIVE_BYTES = fanout.MAX_TOOL_BYTES
+ MAX_RUNTIME_UPLOAD_BYTES = 256 * 1024 * 1024
+-MAX_LINUX_ARTIFACT_BYTES = 1024 * 1024 * 1024
+ MAX_PROGRAM_BYTES = 128 * 1024 * 1024
+ 
+ FLATPAK_BIN = Path("/usr/bin/flatpak")
+@@ -287,18 +285,6 @@ def provision_from_environment(environ=None):
+ # Trusted Linux pins, exact outer uploads, and focused stage/tar reconstruction.
+ # ---------------------------------------------------------------------------
+ 
+-def _linux_member_limits():
+-    limits = {}
+-    for name in inputs_workflow.member_set("linux"):
+-        if name.startswith("approval-"):
+-            limits[name] = intake.MAX_APPROVAL_ARCHIVE_BYTES
+-        elif name == inputs_workflow.AUXILIARY_MEMBER:
+-            limits[name] = intake.MAX_AUXILIARY_ARCHIVE_BYTES
+-        else:
+-            limits[name] = inputs_workflow.EVIDENCE_LIMIT
+-    return limits
+-
+-
+ def _validate_stage_pin(stage, version, label="Linux stage pin"):
+     _require(type(stage) is dict
+              and set(stage) == {"identity", "auxiliaryMember",
+@@ -320,49 +306,6 @@ def _validate_stage_pin(stage, version, label="Linux stage pin"):
+     return stage
+ 
+ 
+-def _parse_linux_pins(raw_text, context, tools_lock):
+-    _require(type(raw_text) is str and bool(raw_text),
+-             "missing trusted Linux inputs pins")
+-    raw = raw_text.encode("utf-8")
+-    _require(0 < len(raw) <= MAX_HANDOFF_BYTES,
+-             "trusted Linux inputs pins exceed their size limit")
+-    document = intake._json(raw, "trusted Linux inputs pins")
+-    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+-    _require(raw_text == canonical,
+-             "trusted Linux inputs pins are not canonical compact JSON")
+-    _require(type(document) is dict
+-             and set(document) == {
+-                 "schemaVersion", "kind", "lane", "run", "version",
+-                 "bindingSha256", "source", "sourceDateEpoch",
+-                 "toolLockSha256", "artifacts", "agent", "members",
+-                 "formats", "stage", "upload"},
+-             "invalid trusted Linux inputs pins fields")
+-    _require(document["schemaVersion"] == 1
+-             and document["kind"] == "intcad-client-package-inputs-pins"
+-             and document["lane"] == "linux",
+-             "trusted Linux inputs pins identity is invalid")
+-    upload = document["upload"]
+-    _require(type(upload) is dict
+-             and set(upload) == {"artifactName", "artifactId", "digest"}
+-             and upload["artifactName"] == "intcad-package-inputs-linux"
+-             and type(upload["artifactId"]) is int
+-             and 0 < upload["artifactId"] < 10**20
+-             and intake._matches(intake.SHA, upload["digest"]),
+-             "invalid trusted Linux inputs upload identity")
+-    handoff = {key: value for key, value in document.items()
+-               if key != "upload"}
+-    handoff["artifactName"] = upload["artifactName"]
+-    handoff["kind"] = inputs_workflow.PLACEHOLDER
+-    inputs_workflow._validate_handoff(handoff, "linux")
+-    _require(document["run"] == {
+-        "id": context["run_id"], "attempt": context["attempt"],
+-        "workflowSha": context["workflow_sha"]},
+-        "trusted Linux inputs pins name another run")
+-    _require(document["toolLockSha256"] == tools_lock.sha256,
+-             "trusted Linux inputs pins name another tool lock")
+-    return document, raw, intake._sha(raw)
+-
+-
+ def _validate_linux_pins_parts(pins, lane_input, agent):
+     shared = lane_input.shared
+     _require(pins["version"] == shared.version
+@@ -378,15 +321,25 @@ def _validate_linux_pins_parts(pins, lane_input, agent):
+              "trusted Linux inputs pins differ from the measured payload or agent")
+ 
+ 
+-def _zip_approval_digest(raw_zip, limit, label):
++def _zip_approval_digest(archive_path, member, limit, label):
++    """Hash only ``approval.json`` inside one pinned outer approval member."""
+     try:
+-        with ZipFile(io.BytesIO(raw_zip)) as archive:
+-            entries = [entry for entry in archive.infolist()
+-                       if entry.filename == "approval.json"]
+-            _require(len(entries) == 1 and not entries[0].is_dir()
+-                     and 0 < entries[0].file_size <= limit,
+-                     f"{label} approval is missing or invalid")
+-            data = archive.read(entries[0])
++        with open(archive_path, "rb") as stream:
++            with ZipFile(stream) as archive:
++                entries = [entry for entry in archive.infolist()
++                           if entry.filename == member]
++                _require(len(entries) == 1 and not entries[0].is_dir()
++                         and entries[0].file_size > 0,
++                         f"{label} approval archive is missing or invalid")
++                with archive.open(entries[0]) as nested_stream:
++                    with ZipFile(nested_stream) as nested:
++                        rows = [entry for entry in nested.infolist()
++                                if entry.filename == "approval.json"]
++                        _require(len(rows) == 1 and not rows[0].is_dir()
++                                 and 0 < rows[0].file_size <= limit,
++                                 f"{label} approval is missing or invalid")
++                        with nested.open(rows[0]) as handle:
++                            data = handle.read(limit + 1)
+     except Refused:
+         raise
+     except Exception:
+@@ -396,39 +349,19 @@ def _zip_approval_digest(raw_zip, limit, label):
+ 
+ 
+ def _verify_linux_outer_upload(reader, context, pins, destination, *, now):
+-    run_id = context["run_id"]
+-    workflow_sha = context["workflow_sha"]
+-    records = package_inputs._artifact_listing(reader, run_id)
+-    upload = pins["upload"]
+-    record = package_inputs._located_artifact(
+-        records, upload["artifactName"], artifact_id=upload["artifactId"],
+-        digest=upload["digest"], run_id=run_id, workflow_sha=workflow_sha)
+     sampled, _ = package_inputs._sampled_time(now, timedelta(0))
+-    package_inputs._remaining_lifetime(
+-        record, upload["artifactName"], sampled, timedelta(0))
+-    size = record["size_in_bytes"]
+-    _require(type(size) is int and 0 < size <= MAX_LINUX_ARTIFACT_BYTES,
+-             "trusted Linux inputs artifact size is out of bounds")
+-    destination.parent.mkdir(parents=True, exist_ok=True)
+-    intake._download_artifact(
+-        reader, upload["artifactId"], upload["artifactName"], upload["digest"],
+-        MAX_LINUX_ARTIFACT_BYTES, destination,
+-        same_run={"run_id": run_id, "workflow_sha": workflow_sha},
+-        expected_size=size)
+-    limits = _linux_member_limits()
+-    members = intake._read_zip_entries(destination, limits)
+-    measured = {name: intake._sha(data) for name, data in members.items()}
+-    _require(measured == pins["members"],
+-             "trusted Linux inputs outer members differ from their pins")
++    actual = inputs_workflow.verify_input_upload(
++        reader, context, pins, destination,
++        now=sampled, min_lifetime=timedelta(0))
+     for kind in inputs_workflow.LINUX_FORMATS:
+         record_pin = pins["formats"][kind]
+         member = record_pin["approvalMember"]
+         limit = (fanout.MAX_APPROVAL_BYTES if kind == "arch"
+                  else intake.MAX_APPROVAL_BYTES)
+-        _require(_zip_approval_digest(members[member], limit, kind)
++        _require(_zip_approval_digest(destination, member, limit, kind)
+                  == record_pin["approvalSha256"],
+                  f"{kind} approval JSON differs from the trusted Linux pins")
+-    return record
++    return actual
+ 
+ 
+ def _reconstruct_linux(env, root, *, reader, image, now):
+@@ -441,8 +374,8 @@ def _reconstruct_linux(env, root, *, reader, image, now):
+     locators = inputs_workflow._locators(env, "linux")
+     agent_locators = inputs_workflow._agent_locators(env, "linux")
+     tools_lock = agent_inputs._control_tool_lock(control, context["workflow_sha"])
+-    pins, pins_raw, pins_sha = _parse_linux_pins(
+-        env.get(LINUX_PINS_ENV), context, tools_lock)
++    pins, pins_raw, pins_sha = inputs_workflow.parse_input_pins(
++        env.get(LINUX_PINS_ENV), "linux", context, tools_lock)
+     lane_input = package_inputs.load_inputs(
+         context["run_id"], reader, root / "lane-inputs",
+         control=control, trusted_control_sha=context["workflow_sha"],
+@@ -579,13 +512,21 @@ def _validate_prepare_handoff(handoff, context):
+                  "linuxPinsSha256", "stage", "predictedTarball",
+                  "runtime", "sdk"},
+              "invalid Flatpak runtime prepare handoff")
+-    _require(handoff["schemaVersion"] == 1
++    _require(type(handoff["schemaVersion"]) is int
++             and handoff["schemaVersion"] == 1
++             and type(handoff["kind"]) is str
+              and handoff["kind"] == "intcad-client-flatpak-runtime-handoff",
+              "invalid Flatpak runtime prepare handoff identity")
+-    _require(handoff["run"] == {
+-        "id": context["run_id"], "attempt": context["attempt"],
+-        "workflowSha": context["workflow_sha"]},
+-        "Flatpak runtime prepare handoff names another run")
++    run = handoff["run"]
++    _require(type(run) is dict
++             and set(run) == {"id", "attempt", "workflowSha"}
++             and type(run["id"]) is int
++             and type(run["attempt"]) is int
++             and type(run["workflowSha"]) is str
++             and run == {
++                 "id": context["run_id"], "attempt": context["attempt"],
++                 "workflowSha": context["workflow_sha"]},
++             "Flatpak runtime prepare handoff names another run")
+     _require(intake._matches(intake.SHA, handoff["bindingSha256"])
+              and intake._matches(intake.SHA, handoff["toolLockSha256"])
+              and intake._matches(intake.SHA, handoff["linuxPinsSha256"]),
+@@ -952,7 +893,9 @@ def _validate_flatpak_handoff(handoff):
+                  "linuxPinsSha256", "linux", "artifacts", "agent", "runtime",
+                  "members", "formats", "gitSource"},
+              "invalid Flatpak inputs handoff fields")
+-    _require(handoff["schemaVersion"] == 1
++    _require(type(handoff["schemaVersion"]) is int
++             and handoff["schemaVersion"] == 1
++             and type(handoff["kind"]) is str
+              and handoff["kind"] == "intcad-client-flatpak-inputs-handoff",
+              "invalid Flatpak inputs handoff identity")
+     run = handoff["run"]
+diff --git a/.github/release-drafts/package_inputs.py b/.github/release-drafts/package_inputs.py
+index b43798e9..52b340e6 100644
+--- a/.github/release-drafts/package_inputs.py
++++ b/.github/release-drafts/package_inputs.py
+@@ -2032,6 +2032,7 @@ def _validate_native_receipt(receipt, kind, binding, *, run_id, workflow_sha):
+                     and run.get("repository_id") == payload.REPOSITORY_ID
+                     and run.get("actor_id") == payload.ACTOR_ID
+                     and run.get("run_id") == run_id
++                    and type(run.get("run_attempt")) is int
+                     and run.get("run_attempt") == 1
+                     and run.get("workflow_sha") == workflow_sha,
+                     "native build receipt is not from this protected run")
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index add832a1..ecd6231e 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -234,6 +234,104 @@ def upload_limit(lane):
+     return sum(limits.values()) + 1024 * 1024
+ 
+ 
++def parse_input_pins(raw_text, lane, context, tools_lock):
++    """Parse and strictly validate one same-run lane inputs pins document.
++
++    The pins text is compact deterministic JSON with the exact lane field set,
++    the production ``PINS_KIND`` string, this protected run's identity, the
++    committed control tool lock and an exact outer upload identity.  Handoff
++    structure and inner member pins are validated through
++    :func:`_validate_handoff`; lane semantics against measured release inputs
++    stay in the consuming lane code.  Returns ``(document, raw, sha256)``.
++    """
++    _require(lane in LANES, "invalid package input lane")
++    _require(type(tools_lock) is package_tools.ToolLock, "invalid tool lock")
++    _require(type(raw_text) is str and bool(raw_text),
++             f"missing trusted {lane} inputs pins")
++    raw = raw_text.encode("utf-8")
++    _require(0 < len(raw) <= MAX_HANDOFF_BYTES,
++             f"trusted {lane} inputs pins exceed their size limit")
++    document = intake._json(raw, f"trusted {lane} inputs pins")
++    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
++    _require(raw_text == canonical,
++             f"trusted {lane} inputs pins are not canonical compact JSON")
++    keys = {"schemaVersion", "kind", "lane", "run", "version",
++            "bindingSha256", "source", "sourceDateEpoch",
++            "toolLockSha256", "artifacts", "agent", "members",
++            "formats", "upload"}
++    if lane == "linux":
++        keys.add("stage")
++    _require(type(document) is dict and set(document) == keys,
++             f"invalid trusted {lane} inputs pins fields")
++    _require(type(document["schemaVersion"]) is int
++             and document["schemaVersion"] == 1
++             and type(document["kind"]) is str
++             and document["kind"] == PINS_KIND
++             and document["lane"] == lane,
++             f"trusted {lane} inputs pins identity is invalid")
++    upload = document["upload"]
++    _require(type(upload) is dict
++             and set(upload) == {"artifactName", "artifactId", "digest"}
++             and upload["artifactName"] == ARTIFACT_NAMES[lane]
++             and type(upload["artifactId"]) is int
++             and 0 < upload["artifactId"] < 10**20
++             and intake._matches(intake.SHA, upload["digest"]),
++             f"invalid trusted {lane} inputs upload identity")
++    handoff = {key: value for key, value in document.items()
++               if key != "upload"}
++    handoff["artifactName"] = upload["artifactName"]
++    handoff["kind"] = PLACEHOLDER
++    _validate_handoff(handoff, lane)
++    _require(document["run"] == {
++        "id": context["run_id"], "attempt": context["attempt"],
++        "workflowSha": context["workflow_sha"]},
++        f"trusted {lane} inputs pins name another run")
++    _require(document["toolLockSha256"] == tools_lock.sha256,
++             f"trusted {lane} inputs pins name another tool lock")
++    return document, raw, intake._sha(raw)
++
++
++def verify_input_upload(reader, context, document, destination, *, now,
++                        min_lifetime):
++    """Measure one pinned outer inputs upload by ID and match every member.
++
++    The live listing record must uniquely match the pinned name, ID, digest
++    and run.  The archive is downloaded by ID with :func:`upload_limit` and
++    its exact inner members are streamed through
++    :func:`intake._measure_zip_entries` under :func:`member_limits` and matched
++    to the pinned member digests.  Returns the measured ``ArtifactPin``.
++    """
++    lane = document["lane"]
++    _require(lane in LANES, "invalid package input lane")
++    upload = document["upload"]
++    _require(type(upload) is dict
++             and set(upload) == {"artifactName", "artifactId", "digest"}
++             and upload["artifactName"] == ARTIFACT_NAMES[lane]
++             and type(upload["artifactId"]) is int
++             and 0 < upload["artifactId"] < 10**20
++             and intake._matches(intake.SHA, upload["digest"]),
++             f"invalid trusted {lane} inputs upload identity")
++    records = package_inputs._artifact_listing(reader, context["run_id"])
++    record = package_inputs._located_artifact(
++        records, upload["artifactName"], artifact_id=upload["artifactId"],
++        digest=upload["digest"], run_id=context["run_id"],
++        workflow_sha=context["workflow_sha"])
++    destination = Path(destination)
++    destination.parent.mkdir(parents=True, exist_ok=True)
++    _, actual = package_inputs._download_checked(
++        reader, record, upload["artifactName"], upload_limit(lane),
++        destination, context, now=now, min_lifetime=min_lifetime)
++    limits = member_limits(lane)
++    _require(type(document["members"]) is dict
++             and set(document["members"]) == set(limits),
++             f"trusted {lane} inputs members differ from their pins")
++    measured = intake._measure_zip_entries(
++        destination, limits, label=f"trusted {lane} inputs outer archive")
++    _require(measured == document["members"],
++             f"trusted {lane} inputs outer members differ from their pins")
++    return package_inputs._artifact_pin(actual)
++
++
+ def _lane(environ):
+     lane = environ.get(LANE_ENV)
+     _require(lane in LANES, "invalid package input lane")
+diff --git a/.github/release-drafts/payload_record_workflow.py b/.github/release-drafts/payload_record_workflow.py
+index 116d1526..2df399f8 100644
+--- a/.github/release-drafts/payload_record_workflow.py
++++ b/.github/release-drafts/payload_record_workflow.py
+@@ -423,60 +423,10 @@ def _lane_record(lane, lane_input):
+     }
+ 
+ 
+-def _verify_input_upload(reader, context, upload, destination, *, limit,
+-                         now, min_lifetime):
+-    records = package_inputs._artifact_listing(reader, context["run_id"])
+-    record = package_inputs._located_artifact(
+-        records, upload["artifactName"], artifact_id=upload["artifactId"],
+-        digest=upload["digest"], run_id=context["run_id"],
+-        workflow_sha=context["workflow_sha"])
+-    _, actual = package_inputs._download_checked(
+-        reader, record, upload["artifactName"], limit,
+-        destination, context, now=now, min_lifetime=min_lifetime)
+-    return package_inputs._artifact_pin(actual)
+-
+-
+ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
+                      reader, destination, now, min_lifetime):
+-    _require(type(raw_text) is str and bool(raw_text),
+-             f"missing trusted {lane} inputs pins")
+-    raw = raw_text.encode("utf-8")
+-    _require(0 < len(raw) <= inputs_workflow.MAX_HANDOFF_BYTES,
+-             f"trusted {lane} inputs pins exceed their size limit")
+-    document = intake._json(raw, f"trusted {lane} inputs pins")
+-    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+-    _require(raw_text == canonical,
+-             f"trusted {lane} inputs pins are not canonical compact JSON")
+-    _require(type(document) is dict
+-             and set(document) == {
+-                 "schemaVersion", "kind", "lane", "run", "version",
+-                 "bindingSha256", "source", "sourceDateEpoch",
+-                 "toolLockSha256", "artifacts", "agent", "members",
+-                 "formats", "upload"},
+-             f"invalid trusted {lane} inputs pins fields")
+-    upload = document["upload"]
+-    _require(type(upload) is dict
+-             and set(upload) == {"artifactName", "artifactId", "digest"}
+-             and upload.get("artifactName")
+-             == inputs_workflow.ARTIFACT_NAMES[lane]
+-             and type(upload.get("artifactId")) is int
+-             and 0 < upload["artifactId"] < 10**20
+-             and intake._matches(_SHA, upload.get("digest")),
+-             f"invalid trusted {lane} inputs upload identity")
+-    _require(type(document.get("kind")) is str
+-             and document["kind"] == inputs_workflow.PINS_KIND,
+-             f"invalid trusted {lane} inputs pins kind")
+-    handoff = {key: value for key, value in document.items()
+-               if key != "upload"}
+-    handoff["artifactName"] = upload["artifactName"]
+-    handoff["kind"] = inputs_workflow.PLACEHOLDER
+-    inputs_workflow._validate_handoff(handoff, lane)
+-    _require(document["run"] == {
+-        "id": context["run_id"], "attempt": context["attempt"],
+-        "workflowSha": context["workflow_sha"]},
+-        f"trusted {lane} inputs pins name another run")
+-    _require(document["toolLockSha256"] == tools_lock.sha256,
+-             f"trusted {lane} inputs pins name another tool lock")
++    document, raw, _ = inputs_workflow.parse_input_pins(
++        raw_text, lane, context, tools_lock)
+     shared = lane_input.shared
+     _require(document["version"] == shared.version
+              and document["bindingSha256"] == shared.binding_sha256
+@@ -495,18 +445,9 @@ def _load_input_pins(raw_text, context, tools_lock, lane, lane_input, *,
+                  lane_input.receipt, label=f"{lane} receipt artifact"),
+              f"trusted {lane} inputs pins differ from the measured payload "
+              "or receipt")
+-    actual = _verify_input_upload(
+-        reader, context, upload, destination,
+-        limit=inputs_workflow.upload_limit(lane), now=now,
+-        min_lifetime=min_lifetime)
+-    limits = inputs_workflow.member_limits(lane)
+-    _require(type(document["members"]) is dict
+-             and set(document["members"]) == set(limits),
+-             f"trusted {lane} inputs members differ from their pins")
+-    measured = intake._measure_zip_entries(
+-        destination, limits, label=f"trusted {lane} inputs outer archive")
+-    _require(measured == document["members"],
+-             f"trusted {lane} inputs outer members differ from their pins")
++    actual = inputs_workflow.verify_input_upload(
++        reader, context, document, destination,
++        now=now, min_lifetime=min_lifetime)
+     return raw, document, actual
+ 
+ 
+diff --git a/.github/release-drafts/test_flatpak_inputs_workflow.py b/.github/release-drafts/test_flatpak_inputs_workflow.py
+index 8b7f901a..864afced 100644
+--- a/.github/release-drafts/test_flatpak_inputs_workflow.py
++++ b/.github/release-drafts/test_flatpak_inputs_workflow.py
+@@ -26,10 +26,12 @@ if SCRIPTS not in sys.path:
+     sys.path.append(SCRIPTS)
+ import flatpak_git  # noqa: E402
+ import flatpak_inputs_workflow as module  # noqa: E402
++import linux_tarball_workflow as intake  # noqa: E402
+ import make_linux_tarball as producer  # noqa: E402
+ import package_assemble  # noqa: E402
+ import package_assemble_fanout as fanout  # noqa: E402
+ import package_inputs  # noqa: E402
++import package_inputs_workflow as inputs_workflow  # noqa: E402
+ import real_tools  # noqa: E402
+ import test_package_assemble_same_run as same_run  # noqa: E402
+ from test_package_inputs import (  # noqa: E402
+@@ -790,6 +792,175 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
+             module.runtime_from_environment(env)
+ 
+ 
++class FlatpakArchiveLimitTests(FlatpakWorkflowFixture):
++    def test_linux_outer_uses_shared_limits_and_streams_members(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires the measured Jammy tar and gzip")
++        self.make_linux_inputs()
++        real_members = inputs_workflow.member_limits
++
++        def tight(lane):
++            limits = dict(real_members(lane))
++            if lane == "linux":
++                limits["auxiliary.zip"] = 1
++            return limits
++
++        with patch.object(inputs_workflow, "member_limits", side_effect=tight):
++            with self.refusal():
++                module.prepare_from_environment(
++                    self.make_job_env(), reader=FakeReader(self.routes()),
++                    image=JAMMY, now=NOW, token="fixture-read-token")
++        with patch.object(inputs_workflow, "upload_limit", return_value=1):
++            with self.refusal():
++                module.prepare_from_environment(
++                    self.make_job_env(), reader=FakeReader(self.routes()),
++                    image=JAMMY, now=NOW, token="fixture-read-token")
++
++        real_read = intake._read_zip_entries
++
++        def guarded(path, limits):
++            if Path(path).name == "linux-inputs-upload.zip":
++                raise AssertionError(
++                    "the Linux outer upload was read as whole members")
++            return real_read(path, limits)
++
++        env = self.make_job_env()
++        with patch.object(intake, "_read_zip_entries", side_effect=guarded):
++            module.prepare_from_environment(
++                env, reader=FakeReader(self.routes()), image=JAMMY,
++                now=NOW, token="fixture-read-token")
++
++
++class HandoffIdentityTests(unittest.TestCase):
++    """Strict handoff schema and run identities reject bool/float/string ints."""
++
++    def setUp(self):
++        digest = "sha256:" + "b" * 64
++        commit = "c" * 40
++        self.context = {"run_id": 1, "attempt": 1, "workflow_sha": "a" * 40}
++        self.prepare = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-flatpak-runtime-handoff",
++            "run": {"id": 1, "attempt": 1,
++                    "workflowSha": self.context["workflow_sha"]},
++            "version": "0.1.4",
++            "bindingSha256": digest,
++            "source": {"revision": commit, "tree": "d" * 40,
++                       "lockSha256": digest},
++            "sourceDateEpoch": "1797316305",
++            "toolLockSha256": digest,
++            "linuxPinsSha256": digest,
++            "stage": {
++                "identity": digest,
++                "files": {"bin/intcad": {
++                    "size": 1, "mode": "0755", "sha256": digest}},
++            },
++            "predictedTarball": {
++                "name": "intcad-0.1.4-linux-x86_64.tar.gz",
++                "sha256": digest, "bytes": 1},
++            "runtime": {
++                "ref": fanout.FLATPAK_RUNTIME,
++                "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
++            "sdk": {
++                "ref": fanout.FLATPAK_SDK,
++                "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
++        }
++        pin = {"name": "intcad-release-admission", "artifactId": 1,
++               "digest": digest, "size": 1}
++        members = {
++            name: digest for name in module.FLATPAK_MEMBERS
++        }
++        platform, target = package_assemble.LANE_PLATFORMS["linux"]
++        self.inputs = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-flatpak-inputs-handoff",
++            "run": {"id": 1, "attempt": 1,
++                    "workflowSha": self.context["workflow_sha"]},
++            "version": "0.1.4",
++            "bindingSha256": digest,
++            "source": {"revision": commit, "tree": "d" * 40,
++                       "lockSha256": digest},
++            "sourceDateEpoch": "1797316305",
++            "toolLockSha256": digest,
++            "linuxPinsSha256": digest,
++            "linux": {
++                "upload": {
++                    "artifactName": "intcad-package-inputs-linux",
++                    "artifactId": 920001, "digest": digest},
++                "stage": {
++                    "identity": digest,
++                    "auxiliaryMember": "auxiliary.zip",
++                    "auxiliarySha256": digest,
++                    "predictedTarball": {
++                        "name": "intcad-0.1.4-linux-x86_64.tar.gz",
++                        "sha256": digest, "bytes": 1},
++                },
++            },
++            "artifacts": {
++                label: dict(pin, name=f"intcad-{label}-artifact")
++                for label in ("admission", "payload", "receipt", "agentTree")
++            },
++            "agent": {
++                "lane": "linux", "platform": platform, "target": target,
++                "treeSha256": digest, "recordSha256": digest,
++            },
++            "runtime": {
++                "artifactName": module.RUNTIME_ARTIFACT_NAME,
++                "artifactId": 930001, "digest": digest,
++                "members": {
++                    "runtime.json": digest, "extra.tar": digest},
++            },
++            "members": members,
++            "formats": {"flatpak": {
++                "approvalMember": "approval-flatpak.zip",
++                "approvalArchiveSha256": members["approval-flatpak.zip"],
++                "approvalSha256": digest,
++                "approvalArtifact": "intcad-flatpak-approval",
++                "evidence": {
++                    key: {"member": f"evidence-flatpak-{key}.json",
++                          "sha256": digest}
++                    for key in ("runtimeAbi", "toolchain")
++                },
++            }},
++            "gitSource": {
++                "tool": flatpak_git.SOURCE_TOOL,
++                "version": flatpak_git.GIT_VERSION,
++                "member": module.GIT_SOURCE_MEMBER,
++                "memberSha256": digest, "bytes": 1,
++            },
++        }
++
++    def test_prepare_handoff_schema_and_run_identity_are_strict_ints(self):
++        module._validate_prepare_handoff(self.prepare, self.context)
++        mutations = {
++            "schemaVersion": lambda d, v: d.__setitem__("schemaVersion", v),
++            "run.id": lambda d, v: d["run"].__setitem__("id", v),
++            "run.attempt": lambda d, v: d["run"].__setitem__("attempt", v),
++        }
++        for field, mutate in mutations.items():
++            for value in (True, 1.0, "1"):
++                with self.subTest(field=field, value=value):
++                    document = json.loads(json.dumps(self.prepare))
++                    mutate(document, value)
++                    with self.assertRaises(package_inputs.Refused):
++                        module._validate_prepare_handoff(document, self.context)
++
++    def test_inputs_handoff_schema_and_run_identity_are_strict_ints(self):
++        module._validate_flatpak_handoff(self.inputs)
++        mutations = {
++            "schemaVersion": lambda d, v: d.__setitem__("schemaVersion", v),
++            "run.id": lambda d, v: d["run"].__setitem__("id", v),
++            "run.attempt": lambda d, v: d["run"].__setitem__("attempt", v),
++        }
++        for field, mutate in mutations.items():
++            for value in (True, 1.0, "1"):
++                with self.subTest(field=field, value=value):
++                    document = json.loads(json.dumps(self.inputs))
++                    mutate(document, value)
++                    with self.assertRaises(package_inputs.Refused):
++                        module._validate_flatpak_handoff(document)
++
++
+ class HostProvisionTests(FlatpakWorkflowFixture):
+     def healthy_state(self):
+         lock = self.tools_lock
+diff --git a/.github/release-drafts/test_linux_tarball_workflow.py b/.github/release-drafts/test_linux_tarball_workflow.py
+index 2fd946d0..96b6e42b 100644
+--- a/.github/release-drafts/test_linux_tarball_workflow.py
++++ b/.github/release-drafts/test_linux_tarball_workflow.py
+@@ -13,13 +13,15 @@ import json
+ import os
+ from pathlib import Path
+ import re
++import stat
++import struct
+ import subprocess
+ import sys
+ import tarfile
+ import tempfile
+ import unittest
+ from unittest.mock import patch
+-from zipfile import ZIP_DEFLATED, ZipFile
++from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+ 
+ import linux_build_payload as payload
+ import linux_build_payload_github as transport
+@@ -1010,6 +1012,103 @@ class PhaseOutputTests(ConsumerFixture):
+         self.assertIn("read back", stdout.lower())
+ 
+ 
++class MeasureZipEntriesTests(unittest.TestCase):
++    """Every explicit refusal branch of the streamed outer ZIP reader."""
++
++    def setUp(self):
++        directory = tempfile.TemporaryDirectory()
++        self.addCleanup(directory.cleanup)
++        self.directory = Path(directory.name)
++
++    def measure(self, raw, limits=None, label="fixture ZIP"):
++        path = self.directory / "outer.zip"
++        path.write_bytes(raw)
++        return consumer._measure_zip_entries(
++            path, {"member": 1024} if limits is None else limits, label=label)
++
++    def test_encrypted_member_flag_is_refused(self):
++        data = bytearray(zip_bytes({"member": b"plain data"}))
++        local = data.find(b"PK\x03\x04")
++        central = data.find(b"PK\x01\x02")
++        self.assertGreater(local, -1)
++        self.assertGreater(central, -1)
++        flags = struct.unpack_from("<H", data, local + 6)[0]
++        struct.pack_into("<H", data, local + 6, flags | 1)
++        flags = struct.unpack_from("<H", data, central + 8)[0]
++        struct.pack_into("<H", data, central + 8, flags | 1)
++        with self.assertRaisesRegex(
++                consumer.Refused, "member uses unsupported ZIP options"):
++            self.measure(bytes(data))
++
++    def test_symlink_member_external_attributes_are_refused(self):
++        stream = io.BytesIO()
++        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
++            info = ZipInfo("member")
++            info.external_attr = (stat.S_IFLNK | 0o777) << 16
++            archive.writestr(info, b"../other")
++        with self.assertRaisesRegex(
++                consumer.Refused, "member is not a regular file"):
++            self.measure(stream.getvalue())
++
++    def test_crc_mismatch_is_refused(self):
++        stream = io.BytesIO()
++        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
++            archive.writestr("member", b"crc mismatch payload")
++        data = bytearray(stream.getvalue())
++        local = data.find(b"PK\x03\x04")
++        central = data.find(b"PK\x01\x02")
++        self.assertGreater(local, -1)
++        self.assertGreater(central, -1)
++        crc = struct.unpack_from("<I", data, local + 14)[0]
++        wrong = crc ^ 0xFFFFFFFF
++        struct.pack_into("<I", data, local + 14, wrong)
++        struct.pack_into("<I", data, central + 16, wrong)
++        with self.assertRaisesRegex(consumer.Refused, "member CRC mismatch"):
++            self.measure(bytes(data))
++
++    def test_descriptor_mismatch_is_refused(self):
++        class Unseekable:
++            def __init__(self):
++                self.buffer = io.BytesIO()
++
++            def write(self, data):
++                return self.buffer.write(data)
++
++            def flush(self):
++                pass
++
++            def tell(self):
++                return self.buffer.tell()
++
++        stream = Unseekable()
++        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
++            archive.writestr("member", b"descriptor payload")
++        data = bytearray(stream.buffer.getvalue())
++        descriptor = data.find(b"PK\x07\x08")
++        self.assertGreater(descriptor, -1)
++        data[descriptor + 4] ^= 1
++        with self.assertRaisesRegex(
++                consumer.Refused, "member descriptor is inconsistent"):
++            self.measure(bytes(data))
++
++    def test_zip64_member_is_refused(self):
++        stream = io.BytesIO()
++        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
++            archive.writestr("member", b"zip64 payload")
++        data = bytearray(stream.getvalue())
++        local = data.find(b"PK\x03\x04")
++        central = data.find(b"PK\x01\x02")
++        self.assertGreater(local, -1)
++        self.assertGreater(central, -1)
++        struct.pack_into("<H", data, local + 4, 45)
++        struct.pack_into("<H", data, central + 6, 45)
++        raw = bytes(data)
++        with ZipFile(io.BytesIO(raw)) as archive:
++            self.assertEqual(archive.read("member"), b"zip64 payload")
++        with self.assertRaisesRegex(consumer.Refused, "ZIP64 zip is invalid"):
++            self.measure(raw, label="ZIP64 zip")
++
++
+ class RegisteredWorkflowContractTests(unittest.TestCase):
+     def test_deb_reads_its_own_approved_inputs_after_the_shared_linux_build(self):
+         job = JOBS["linux_deb"]
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index d9af6e03..3dae5658 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -2332,6 +2332,17 @@ class LoadInputsTests(SameRunFixture):
+                 with self.refusal():
+                     self.load_inputs("linux")
+ 
++    def test_native_receipt_run_attempt_must_be_a_strict_int_one(self):
++        for lane in ("msi", "dmg"):
++            for value in (True, 1.0, "1", 2, None):
++                with self.subTest(lane=lane, value=value):
++                    self.setUp()
++                    receipt = self.mutate_receipt(lane)
++                    receipt["run"]["run_attempt"] = value
++                    self.replace_native_receipt(lane, receipt)
++                    with self.refusal():
++                        self.load_inputs(lane)
++
+     def test_run_record_attempt_stays_strict_at_start_and_end(self):
+         for value in (2, True, "1", None):
+             with self.subTest(start=value):
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index eb7cac43..6f4c4be3 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -19,7 +19,7 @@ import subprocess
+ import sys
+ import unittest
+ from unittest.mock import patch
+-from zipfile import ZipFile
++from zipfile import ZIP_DEFLATED, ZipFile
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+@@ -973,6 +973,166 @@ class HandoffBindingTests(PackageInputsWorkflowFixture):
+                 victim.write_bytes(backup[victim.name])
+ 
+ 
++class SharedPinsParserTests(PackageInputsWorkflowFixture):
++    def _msi_upload(self):
++        handoff, env, outputs, runner, output = self.assemble("msi")
++        publish = Path(outputs["publish"])
++        buffer = io.BytesIO()
++        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++            for path in sorted(publish.iterdir(), key=lambda item: item.name):
++                archive.writestr(path.name, path.read_bytes())
++        wrapped = buffer.getvalue()
++        artifact_name = module.ARTIFACT_NAMES["msi"]
++        artifact_id = 920001
++        self.replace(artifact_name, artifact_id, wrapped)
++        pins_text, pins = self.emit(
++            env, upload_id=str(artifact_id), digest=sha(wrapped))
++        context = module._trusted_context(env)
++        return pins_text, pins, context, wrapped, artifact_id
++
++    def test_parse_input_pins_checks_canonical_fields_kind_run_and_upload(self):
++        pins_text, pins, context, _, _ = self._msi_upload()
++        document, raw, digest = module.parse_input_pins(
++            pins_text, "msi", context, self.tools_lock)
++        self.assertEqual(document, pins)
++        self.assertEqual(raw, pins_text.encode("utf-8"))
++        self.assertEqual(digest, sha(raw))
++
++        def canonical(value):
++            return json.dumps(value, sort_keys=True, separators=(",", ":"))
++
++        mutations = {
++            "non-canonical": pins_text + " ",
++            "indented": json.dumps(pins, sort_keys=True, indent=1),
++            "missing field": canonical(
++                {key: value for key, value in pins.items()
++                 if key != "formats"}),
++            "extra field": canonical(pins | {"extra": 1}),
++            "wrong kind": canonical(pins | {"kind": module.PLACEHOLDER}),
++            "kind int": canonical(pins | {"kind": 1}),
++            "kind bool": canonical(pins | {"kind": True}),
++            "schema bool": canonical(pins | {"schemaVersion": True}),
++            "schema float": canonical(pins | {"schemaVersion": 1.0}),
++            "schema str": canonical(pins | {"schemaVersion": "1"}),
++            "wrong lane": canonical(pins | {"lane": "dmg"}),
++            "wrong run": canonical(
++                pins | {"run": pins["run"] | {"id": RUN_ID + 1}}),
++            "wrong attempt": canonical(
++                pins | {"run": pins["run"] | {"attempt": True}}),
++            "wrong workflow": canonical(
++                pins | {"run": pins["run"] | {"workflowSha": "e" * 40}}),
++            "wrong upload name": canonical(pins | {
++                "upload": pins["upload"] | {
++                    "artifactName": module.ARTIFACT_NAMES["dmg"]}}),
++            "upload id zero": canonical(pins | {
++                "upload": pins["upload"] | {"artifactId": 0}}),
++            "upload id bool": canonical(pins | {
++                "upload": pins["upload"] | {"artifactId": True}}),
++            "upload id float": canonical(pins | {
++                "upload": pins["upload"] | {"artifactId": 1.0}}),
++            "upload id str": canonical(pins | {
++                "upload": pins["upload"] | {"artifactId": "1"}}),
++            "upload digest": canonical(pins | {
++                "upload": pins["upload"] | {"digest": "0" * 64}}),
++            "wrong tool lock": canonical(
++                pins | {"toolLockSha256": "sha256:" + "1" * 64}),
++            "extra member pin": canonical(pins | {
++                "members": pins["members"] | {"extra.json": sha(b"x")}}),
++        }
++        for label, text in mutations.items():
++            with self.subTest(label=label):
++                with self.refusal():
++                    module.parse_input_pins(
++                        text, "msi", context, self.tools_lock)
++        for label, wrong_context in (
++                ("context run", context | {"run_id": RUN_ID + 1}),
++                ("context attempt", context | {"attempt": 2}),
++                ("context workflow", context | {"workflow_sha": "f" * 40})):
++            with self.subTest(label=label):
++                with self.refusal():
++                    module.parse_input_pins(
++                        pins_text, "msi", wrong_context, self.tools_lock)
++        with self.subTest(label="wrong lane argument"):
++            with self.refusal():
++                module.parse_input_pins(
++                    pins_text, "linux", context, self.tools_lock)
++
++    def test_verify_input_upload_measures_by_id_and_matches_members(self):
++        pins_text, pins, context, wrapped, artifact_id = self._msi_upload()
++        destination = self.directory / "shared-msi-outer.zip"
++        actual = module.verify_input_upload(
++            FakeReader(self.routes()), context, pins, destination,
++            now=NOW, min_lifetime=package_inputs.MIN_LIFETIME)
++        self.assertEqual(actual.name, "intcad-package-inputs-msi")
++        self.assertEqual(actual.artifact_id, artifact_id)
++        self.assertEqual(actual.digest, sha(wrapped))
++        self.assertTrue(destination.is_file())
++
++        def outer_bytes(members):
++            buffer = io.BytesIO()
++            with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
++                for name in sorted(members):
++                    archive.writestr(name, members[name])
++            return buffer.getvalue()
++
++        with ZipFile(io.BytesIO(wrapped)) as archive:
++            members = {name: archive.read(name)
++                       for name in archive.namelist()}
++        changed_members = dict(members)
++        changed_members["inventory-msi.json"] += b" "
++        changed = outer_bytes(changed_members)
++        self.replace("intcad-package-inputs-msi", artifact_id, changed)
++        changed_pins = json.dumps(
++            pins | {"upload": pins["upload"] | {"digest": sha(changed)}},
++            sort_keys=True, separators=(",", ":"))
++        changed_doc, _, _ = module.parse_input_pins(
++            changed_pins, "msi", context, self.tools_lock)
++        with self.subTest(label="member digest differs"):
++            with self.refusal():
++                module.verify_input_upload(
++                    FakeReader(self.routes()), context, changed_doc,
++                    self.directory / "changed-msi.zip", now=NOW,
++                    min_lifetime=package_inputs.MIN_LIFETIME)
++
++        self.replace("intcad-package-inputs-msi", artifact_id + 1, wrapped)
++        with self.subTest(label="same name other artifact ID"):
++            with self.refusal():
++                module.verify_input_upload(
++                    FakeReader(self.routes()), context, pins,
++                    self.directory / "other-id.zip", now=NOW,
++                    min_lifetime=package_inputs.MIN_LIFETIME)
++
++        extra = outer_bytes(members | {"extra.json": b"{}"})
++        self.replace("intcad-package-inputs-msi", artifact_id, extra)
++        extra_doc, _, _ = module.parse_input_pins(
++            json.dumps(
++                pins | {"upload": pins["upload"] | {"digest": sha(extra)}},
++                sort_keys=True, separators=(",", ":")),
++            "msi", context, self.tools_lock)
++        with self.subTest(label="extra outer member"):
++            with self.refusal():
++                module.verify_input_upload(
++                    FakeReader(self.routes()), context, extra_doc,
++                    self.directory / "extra-msi.zip", now=NOW,
++                    min_lifetime=package_inputs.MIN_LIFETIME)
++
++        self.replace("intcad-package-inputs-msi", artifact_id, wrapped)
++        real_members = module.member_limits
++
++        def tiny(lane):
++            return {name: 1 for name in real_members(lane)}
++
++        with self.subTest(label="shared member limits"):
++            with patch.object(module, "member_limits", side_effect=tiny), \
++                    patch.object(module, "upload_limit",
++                                 return_value=len(wrapped) + 1024):
++                with self.refusal():
++                    module.verify_input_upload(
++                        FakeReader(self.routes()), context, pins,
++                        self.directory / "tight-msi.zip", now=NOW,
++                        min_lifetime=package_inputs.MIN_LIFETIME)
++
++
+ class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
+     """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
+ 

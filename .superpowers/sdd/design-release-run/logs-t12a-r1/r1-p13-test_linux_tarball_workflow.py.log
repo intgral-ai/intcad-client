@@ -1,0 +1,148 @@
+...Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball held: policy or inputs unavailable.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball held: policy or inputs unavailable.
+.Linux tarball staging refused.
+.Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+...s............Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+.Linux tarball staging refused.
+..Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+Linux tarball staging refused.
+................Linux tarball staging refused.
+..
+----------------------------------------------------------------------
+Ran 50 tests in 5.508s
+
+OK (skipped=1)
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: default-closed tarball policy read; no artifact or secret access.
+PASS: default-closed tarball policy read; no artifact or secret access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.

@@ -1,0 +1,111 @@
+...Linux tarball staging refused: artifact digest mismatch
+.Linux tarball staging refused: artifact metadata size differs from the trusted length
+.Linux tarball staging refused: invalid fan-out consumer
+Linux tarball staging refused: the same-run tar input is not verified
+Linux tarball staging refused: tar input is not from this protected run
+Linux tarball staging refused: tar input is not from this protected run
+Linux tarball staging refused: tar input is not from this protected run
+Linux tarball staging refused: tar and release bindings differ
+Linux tarball staging refused: release admission is not approved
+Linux tarball staging refused: release admission is not from this protected run
+Linux tarball staging refused: release admission is not from this protected run
+Linux tarball staging refused: release admission is not from this protected run
+Linux tarball staging refused: tar and release bindings differ
+.Linux tarball staging refused: artifact IDs must be independent
+Linux tarball staging refused: artifact digest mismatch
+Linux tarball staging refused: artifact metadata size differs from the trusted length
+Linux tarball staging refused: invalid INTCAD_LINUX_TAR_TARBALL_NAME
+Linux tarball staging refused: uploaded tar artifact members differ from the produced result
+Linux tarball staging refused: uploaded tar artifact members differ from the produced result
+Linux tarball staging refused: uploaded tar artifact members differ from the produced result
+Linux tarball staging refused: uploaded tar artifact members differ from the produced result
+Linux tarball staging refused: artifact metadata is unavailable
+Linux tarball staging refused: artifact digest mismatch
+Linux tarball staging refused: release admission qualification mismatch
+Linux tarball staging refused: release admission Engine mismatch
+Linux tarball staging refused: release admission source mismatch
+Linux tarball staging refused: release admission source mismatch
+...........s...........
+----------------------------------------------------------------------
+Ran 29 tests in 6.257s
+
+OK (skipped=1)
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.
+PASS: same-run Linux inputs pins selected; no artifact or token access.
+PASS: exact approved inputs acquired and measured privately; no tar produced.
+PASS: private tarball produced and local readback complete; no upload verification.
+PASS: uploaded tar bytes, handoff and binding were read back; no release authorization.
+PASS: exact remote tar bytes staged for one consumer; input verification only, not qualified and no package acceptance.

@@ -1,0 +1,575 @@
+.E.......FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF...
+======================================================================
+ERROR: test_linux_evidence_marks_self_attested_records_and_collects_tools (test_rehearsal_evidence.EvidenceCollectionTests.test_linux_evidence_marks_self_attested_records_and_collects_tools)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 459, in test_linux_evidence_marks_self_attested_records_and_collects_tools
+    self.assertEqual(result["requiredJobs"], required)
+                     ~~~~~~^^^^^^^^^^^^^^^^
+KeyError: 'requiredJobs'
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='empty job list')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='missing build job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='missing lane job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='missing control job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='duplicate display name')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='failed')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='cancelled')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='skipped required job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='still running')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='no start time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='no completion time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='another run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='second attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='float attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='boolean attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='string run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='linux', case='another lane ran')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='empty job list')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='missing build job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='missing lane job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='missing control job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='duplicate display name')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='failed')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='cancelled')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='skipped required job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='still running')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='no start time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='no completion time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='another run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='second attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='float attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='boolean attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='string run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='msi', case='another lane ran')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='empty job list')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='missing build job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='missing lane job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='missing control job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='duplicate display name')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='failed')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='cancelled')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='skipped required job')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='still running')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='no start time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='no completion time')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='another run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='second attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='float attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='boolean attempt')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='string run')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_refuses_incomplete_or_unclear_cold_timings (test_rehearsal_evidence.EvidenceRefusalTests.test_refuses_incomplete_or_unclear_cold_timings) (lane='dmg', case='another lane ran')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 746, in test_refuses_incomplete_or_unclear_cold_timings
+    with self.assertRaisesRegex(rehearsal_evidence.Refused,
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                "job"):
+                                ^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.484s
+
+FAILED (failures=51, errors=1)

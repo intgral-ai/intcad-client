@@ -1,0 +1,157 @@
+FEFEEE.
+======================================================================
+ERROR: test_rehearsal_native_stage_writes_its_record_without_fchmod (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_rehearsal_native_stage_writes_its_record_without_fchmod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 991, in test_rehearsal_native_stage_writes_its_record_without_fchmod
+    artifacts = assemble_agent_lane(self, "dmg", lane, agent, "record")
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 924, in assemble_agent_lane
+    staged = native_assemble.stage_dmg(
+        lane, agent, case.tools_lock, work, source=case.candidate)
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble_native.py", line 417, in stage_dmg
+    payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
+                                                ~~~~~~~~~~~~^
+        lane, agent, tools, work, source)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble_native.py", line 356, in _prepare_dmg
+    agent_build, agent_pins = base._prepare_agent(
+                              ~~~~~~~~~~~~~~~~~~~^
+        agent, context, lane="dmg", local_reference=False)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 683, in _prepare_agent
+    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    "agent tree artifact pin names another lane")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: agent tree artifact pin names another lane
+
+======================================================================
+ERROR: test_three_lanes_assemble_from_measured_rehearsal_agent_pins (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_three_lanes_assemble_from_measured_rehearsal_agent_pins) (lane='linux')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 954, in test_three_lanes_assemble_from_measured_rehearsal_agent_pins
+    artifacts = assemble_agent_lane(
+        self, lane_name, lane, agent, "rehearsal")
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 921, in assemble_agent_lane
+    return case.assemble_lane("tar", lane, agent, work)
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 212, in assemble_lane
+    return assemble_module.assemble(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        kind, lane_input, agent_inputs_value, self.tools_lock, work,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        staged=staged, **defaults)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 346, in assemble
+    agent_build, pins = _prepare_agent(
+                        ~~~~~~~~~~~~~~^
+        agent, context, lane="linux", local_reference=local_reference)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 683, in _prepare_agent
+    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    "agent tree artifact pin names another lane")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: agent tree artifact pin names another lane
+
+======================================================================
+ERROR: test_three_lanes_assemble_from_measured_rehearsal_agent_pins (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_three_lanes_assemble_from_measured_rehearsal_agent_pins) (lane='msi')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 954, in test_three_lanes_assemble_from_measured_rehearsal_agent_pins
+    artifacts = assemble_agent_lane(
+        self, lane_name, lane, agent, "rehearsal")
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 923, in assemble_agent_lane
+    return case.assemble_lane("msi", lane, agent, work)
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 212, in assemble_lane
+    return assemble_module.assemble(
+           ~~~~~~~~~~~~~~~~~~~~~~~~^
+        kind, lane_input, agent_inputs_value, self.tools_lock, work,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        staged=staged, **defaults)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 322, in assemble
+    return package_assemble_native.assemble_native(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        kind, release, agent, tools, work, source=source, opener=opener, image=image,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        local_reference=local_reference)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble_native.py", line 230, in assemble_native
+    agent_build, agent_pins = base._prepare_agent(
+                              ~~~~~~~~~~~~~~~~~~~^
+        agent, context, lane=kind, local_reference=local_reference)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 683, in _prepare_agent
+    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    "agent tree artifact pin names another lane")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: agent tree artifact pin names another lane
+
+======================================================================
+ERROR: test_three_lanes_assemble_from_measured_rehearsal_agent_pins (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_three_lanes_assemble_from_measured_rehearsal_agent_pins) (lane='dmg')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 954, in test_three_lanes_assemble_from_measured_rehearsal_agent_pins
+    artifacts = assemble_agent_lane(
+        self, lane_name, lane, agent, "rehearsal")
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 924, in assemble_agent_lane
+    staged = native_assemble.stage_dmg(
+        lane, agent, case.tools_lock, work, source=case.candidate)
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble_native.py", line 417, in stage_dmg
+    payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
+                                                ~~~~~~~~~~~~^
+        lane, agent, tools, work, source)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble_native.py", line 356, in _prepare_dmg
+    agent_build, agent_pins = base._prepare_agent(
+                              ~~~~~~~~~~~~~~~~~~~^
+        agent, context, lane="dmg", local_reference=False)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/package_assemble.py", line 683, in _prepare_agent
+    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                    "agent tree artifact pin names another lane")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 302, in _require
+    raise Refused(message)
+linux_tarball_workflow.Refused: agent tree artifact pin names another lane
+
+======================================================================
+FAIL: test_lane_purpose_must_match_its_binding (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_lane_purpose_must_match_its_binding)
+----------------------------------------------------------------------
+linux_tarball_workflow.Refused: agent tree artifact pin names another lane
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 982, in test_lane_purpose_must_match_its_binding
+    with self.assertRaisesRegex(assemble_module.Refused, "purpose"):
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: "purpose" does not match "agent tree artifact pin names another lane"
+
+======================================================================
+FAIL: test_release_agent_names_are_refused_under_a_rehearsal_binding (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_release_agent_names_are_refused_under_a_rehearsal_binding) (lane='linux', pin='tree_artifact')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 974, in test_release_agent_names_are_refused_under_a_rehearsal_binding
+    with self.assertRaisesRegex(
+         ~~~~~~~~~~~~~~~~~~~~~~^
+            assemble_module.Refused,
+            ^^^^^^^^^^^^^^^^^^^^^^^^
+            "agent (tree|smoke) artifact pin"):
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.778s
+
+FAILED (failures=2, errors=4)

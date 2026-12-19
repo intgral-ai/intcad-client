@@ -1,0 +1,3038 @@
+diff --git a/.github/release-drafts/release_stage.py b/.github/release-drafts/release_stage.py
+new file mode 100644
+index 00000000..a26fa77f
+--- /dev/null
++++ b/.github/release-drafts/release_stage.py
+@@ -0,0 +1,1161 @@
++"""Control-only release staging: verify the exact 15 release files.
++
++The job runs after every packaging lane, the Linux tar smoke, the Flatpak
++inputs (including the Git corresponding-source archive) and the release
++admission succeeded, on the protected release caller's first attempt while the
++versioned packaging switch is enabled. It is control code only: no candidate
++program is executed.
++
++The step downloads each package, the AppImage ``.zsync`` and
++``intcad-git-source`` by the exact upstream artifact ID and outer digest
++through the bounded GitHub reader. Every outer upload is measured as a streamed
++ZIP, its exact package member must match the lane's read-back size and SHA-256,
++and the eight package names and formats are checked through
++``client_release_contract.check_inventory``. The staged AppImage is re-read for
++its ELF ``.upd_info`` section, its actual length and SHA-1 re-verify the
++``.zsync`` against the admitted ``SOURCE_DATE_EPOCH``. The Git archive's member
++name, size and SHA-256 must equal the tool lock's ``git-source`` entry.
++
++Five byte-copy aliases, the two identical checksum lists and the release notes
++read as a Git blob of the admitted commit are written to the private publish
++directory; ``manifest.json`` is canonical JSON naming every staged release file
++with its role and source artifact identity. The single upload artifact
++``intcad-release-manifest`` carries only ``manifest.json``, both checksum lists
++and the notes; package bytes are never re-uploaded. No signing or publication
++occurs here.
++"""
++
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import stat
++import sys
++import tempfile
++from zipfile import BadZipFile, ZipFile
++
++SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
++if str(SCRIPTS) not in sys.path:
++    sys.path.insert(0, str(SCRIPTS))
++
++import build_info_record  # noqa: E402
++import client_release_contract as contract_module  # noqa: E402
++import control_git  # noqa: E402
++import flatpak_git  # noqa: E402
++import linux_appimage_producer as appimage_producer  # noqa: E402
++import linux_appimage_zsync as appimage_zsync  # noqa: E402
++import linux_build_payload as payload  # noqa: E402
++import linux_tarball_workflow as intake  # noqa: E402
++import package_inputs  # noqa: E402
++import package_inputs_workflow as inputs_flow  # noqa: E402
++import package_tools  # noqa: E402
++
++
++Refused = intake.Refused
++_require = intake._require
++SHA = intake.SHA
++COMMIT = intake.COMMIT
++POSITIVE = intake.POSITIVE
++
++TOKEN_ENV = "INTCAD_RELEASE_STAGE_TOKEN"
++REFUSED_MESSAGE = "Release staging refused."
++FAILED_MESSAGE = "Release staging failed: unexpected control error."
++PASS_MESSAGE = (
++    "PASS: exact release files staged, verified and measured; "
++    "no signing or publication.")
++
++CALLER_WORKFLOW_REF = (
++    f"{payload.REPOSITORY}/.github/workflows/"
++    "desktop-release.yml@refs/heads/main")
++CONTROL_ENV = "INTCAD_RELEASE_STAGE_CONTROL"
++REPOSITORY_ENV = "INTCAD_RELEASE_STAGE_REPOSITORY"
++POLICY_ENV = "INTCAD_RELEASE_STAGE_POLICY_ENABLED"
++CONTRACT_RELATIVE = ".github/release-drafts/client_release_formats.v1.json"
++TOOL_LOCK_RELATIVE = ".github/release-drafts/package_tools.lock.json"
++
++WORK_NAME = "intcad-release-stage"
++DOWNLOAD_NAME = "downloads"
++PUBLISH_NAME = "publish"
++MANIFEST_NAME = "manifest.json"
++MANIFEST_KIND = "intcad-client-release-manifest"
++MANIFEST_SCHEMA_VERSION = 1
++SUMS_NAME = "SHA256SUMS"
++SUMS_TXT_NAME = "SHA256SUMS.txt"
++NOTES_DIRECTORY = "docs"
++TAR_HANDOFF_NAME = "tar-handoff.json"
++ROLES = ("package", "alias", "zsync", "source")
++
++MAX_NOTES_BYTES = 64 * 1024
++MAX_MANIFEST_BYTES = 256 * 1024
++MAX_SUMS_BYTES = 64 * 1024
++MAX_TAR_HANDOFF_BYTES = 16 * 1024
++MAX_PACKAGE_BYTES = payload.MAX_ARCHIVE_BYTES
++MAX_OVERHEAD = 64 * 1024 * 1024
++MAX_OUTER_ARCHIVE_BYTES = MAX_PACKAGE_BYTES + MAX_OVERHEAD
++MAX_CONTRACT_BYTES = 64 * 1024
++
++VERSION = re.compile(
++    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
++    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
++PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,254}")
++_CHECKSUM_LINE = re.compile(
++    r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,254})")
++# An @ mention is an @ at a word start (start of text or after a non-word
++# character), followed by a GitHub login character (ASCII letter, digit or
++# hyphen). An email address such as user@example.com is not a mention.
++_MENTION = re.compile(r"(?<![A-Za-z0-9_])@[A-Za-z0-9-]")
++_REPOSITORY_NAME = "intgral-ai/intcad-client"
++
++# The exact eight package lanes and their upstream job output prefixes.
++PACKAGE_LANES = (
++    {
++        "prefix": "LINUX_TAR_INPUT", "key": "tar", "format": "tar.gz",
++        "artifact": "intcad-client-linux-tarball-x86_64", "tar": True,
++    },
++    {
++        "prefix": "LINUX_DEB", "key": "deb", "format": "deb",
++        "artifact": "intcad-client-linux-deb-x86_64", "tar": False,
++    },
++    {
++        "prefix": "LINUX_RPM", "key": "rpm", "format": "rpm",
++        "artifact": "intcad-client-linux-rpm-x86_64", "tar": False,
++    },
++    {
++        "prefix": "LINUX_APPIMAGE", "key": "appimage",
++        "format": "appimage",
++        "artifact": "intcad-client-linux-appimage-x86_64", "tar": False,
++    },
++    {
++        "prefix": "LINUX_ARCH", "key": "arch", "format": "arch",
++        "artifact": "intcad-private-arch", "tar": False,
++    },
++    {
++        "prefix": "LINUX_FLATPAK", "key": "flatpak", "format": "flatpak",
++        "artifact": "intcad-private-flatpak", "tar": False,
++    },
++    {
++        "prefix": "WINDOWS_MSI", "key": "msi", "format": "msi",
++        "artifact": "intcad-private-msi", "tar": False,
++    },
++    {
++        "prefix": "MACOS_DMG", "key": "dmg", "format": "dmg",
++        "artifact": "intcad-private-dmg", "tar": False,
++    },
++)
++
++CANONICAL_ALIASES = {
++    "intcad-linux-x86_64.AppImage": "appimage",
++    "intcad-linux-x86_64.deb": "deb",
++    "intcad-linux-x86_64.rpm": "rpm",
++    "intcad-linux-x86_64.flatpak": "flatpak",
++    "intcad-windows-x64.msi": "msi",
++}
++ALIASES = (
++    ("intcad-linux-x86_64.AppImage", "appimage"),
++    ("intcad-linux-x86_64.deb", "deb"),
++    ("intcad-linux-x86_64.rpm", "rpm"),
++    ("intcad-linux-x86_64.flatpak", "flatpak"),
++    ("intcad-windows-x64.msi", "msi"),
++)
++
++
++def sha256_bytes(raw):
++    _require(type(raw) is bytes, "invalid bytes for digest")
++    return "sha256:" + hashlib.sha256(raw).hexdigest()
++
++
++def _env_text(environ, name, pattern=None):
++    value = environ.get(name)
++    _require(type(value) is str and bool(value), f"missing {name}")
++    if pattern is not None:
++        _require(intake._matches(pattern, value), f"invalid {name}")
++    return value
++
++
++def _env_number(environ, name):
++    return int(_env_text(environ, name, POSITIVE))
++
++
++def _prepare_environment(environ, token=None):
++    """Copy the step environment and remove the token before any child."""
++    source = os.environ if environ is None else environ
++    env = dict(source)
++    value = env.pop(TOKEN_ENV, None)
++    if token is not None:
++        value = token
++    if value is None and environ is not None and environ is not os.environ:
++        value = os.environ.get(TOKEN_ENV)
++    if environ is not None and environ is not os.environ:
++        environ.pop(TOKEN_ENV, None)
++    os.environ.pop(TOKEN_ENV, None)
++    return env, value
++
++
++def _trusted_context(environ):
++    run_id = _env_number(environ, "GITHUB_RUN_ID")
++    attempt = _env_number(environ, "GITHUB_RUN_ATTEMPT")
++    workflow_sha = _env_text(environ, "GITHUB_WORKFLOW_SHA", COMMIT)
++    _require(attempt == 1, "release staging requires the first attempt")
++    _require(environ.get("GITHUB_WORKFLOW_REF") == CALLER_WORKFLOW_REF,
++             "release staging requires the protected release caller")
++    _require(environ.get("GITHUB_EVENT_NAME") in (
++        "workflow_dispatch", "workflow_call"),
++        "release staging requires a protected dispatch or call")
++    _require(environ.get("GITHUB_REPOSITORY") == payload.REPOSITORY
++             and _env_number(environ, "GITHUB_REPOSITORY_ID")
++             == payload.REPOSITORY_ID,
++             "wrong release staging repository")
++    _require(environ.get("GITHUB_REF") == "refs/heads/main"
++             and environ.get("GITHUB_REF_PROTECTED") == "true",
++             "release staging requires protected main")
++    _require(_env_number(environ, "GITHUB_ACTOR_ID") == payload.ACTOR_ID,
++             "wrong release staging actor")
++    _require(environ.get(POLICY_ENV) == "true",
++             "the versioned packaging policy is not enabled")
++    return {
++        "run_id": run_id, "attempt": attempt,
++        "workflow_sha": workflow_sha,
++    }
++
++
++def _new_directory(path):
++    try:
++        path.mkdir(mode=0o700)
++    except FileExistsError:
++        raise Refused(f"release stage directory already exists: {path.name}") from None
++    except OSError:
++        raise Refused("release stage directory cannot be created") from None
++    path.chmod(0o700)
++    return path
++
++
++def _work_root(environ, *, create=True):
++    runner_temp = inputs_flow._path_env(
++        environ, "RUNNER_TEMP", "runner temporary")
++    root = runner_temp / WORK_NAME
++    _require(not root.is_symlink(), "release stage work directory is a link")
++    if create:
++        try:
++            root.mkdir(mode=0o700)
++        except FileExistsError:
++            raise Refused("release stage work directory already exists") from None
++        except OSError:
++            raise Refused("release stage work directory cannot be created") from None
++        root.chmod(0o700)
++    else:
++        _require(root.is_dir() and not root.is_symlink(),
++                 "release stage work directory is missing")
++        info = root.lstat()
++        _require(stat.S_ISDIR(info.st_mode)
++                 and not (stat.S_IMODE(info.st_mode) & 0o077),
++                 "release stage work directory is not private")
++    return root
++
++
++def _load_control(control, workflow_sha):
++    _require(isinstance(control, Path) and control.is_absolute()
++             and control.is_dir() and not control.is_symlink(),
++             "control checkout is missing")
++    try:
++        contract_raw = control_git.control_blob(
++            control, workflow_sha, CONTRACT_RELATIVE, MAX_CONTRACT_BYTES)
++    except control_git.ControlFileError as error:
++        raise Refused(str(error)) from None
++    try:
++        contract = contract_module.load_contract(contract_raw)
++    except contract_module.ReleaseContractError as error:
++        raise Refused(str(error)) from None
++    lock_path = control / TOOL_LOCK_RELATIVE
++    try:
++        tools_lock = package_tools.load_tool_lock(
++            lock_path, control=control, workflow_sha=workflow_sha,
++            relative=TOOL_LOCK_RELATIVE)
++    except control_git.ControlFileError as error:
++        raise Refused(str(error)) from None
++    return contract, tools_lock
++
++
++def _collect_admission(environ, context):
++    _require(environ.get("ADMISSION_APPROVED") == "true",
++             "release admission is not approved")
++    binding = _env_text(environ, "ADMISSION_BINDING_SHA256", SHA)
++    qualification = _env_text(
++        environ, "ADMISSION_QUALIFICATION_SHA256", SHA)
++    source_revision = _env_text(
++        environ, "ADMISSION_SOURCE_REVISION", COMMIT)
++    source_tree = _env_text(environ, "ADMISSION_SOURCE_TREE", COMMIT)
++    lock_sha256 = _env_text(environ, "ADMISSION_LOCK_SHA256", SHA)
++    version = _env_text(environ, "ADMISSION_VERSION", VERSION)
++    epoch = _env_number(environ, "ADMISSION_SOURCE_DATE_EPOCH")
++    _require(0 < epoch <= build_info_record.LAST_FOUR_DIGIT_YEAR,
++             "invalid ADMISSION_SOURCE_DATE_EPOCH")
++    workflow_sha = _env_text(environ, "ADMISSION_WORKFLOW_SHA", COMMIT)
++    run_id = _env_number(environ, "ADMISSION_RUN_ID")
++    attempt = _env_number(environ, "ADMISSION_RUN_ATTEMPT")
++    admit_source = _env_text(environ, "ADMIT_SOURCE_COMMIT", COMMIT)
++    _require(workflow_sha == context["workflow_sha"]
++             and run_id == context["run_id"] and attempt == 1,
++             "release admission outputs name another run")
++    _require(admit_source == source_revision,
++             "release admission source differs from the admitted commit")
++    return {
++        "binding": binding,
++        "qualification": qualification,
++        "source_revision": source_revision,
++        "source_tree": source_tree,
++        "lock_sha256": lock_sha256,
++        "version": version,
++        "epoch": epoch,
++        "workflow_sha": workflow_sha,
++        "run_id": run_id,
++    }
++
++
++def _load_pins(environ, context, tools_lock, admission):
++    raw = environ.get("INPUTS_FLATPAK_PINS")
++    _require(type(raw) is str and bool(raw),
++             "missing INPUTS_FLATPAK_PINS")
++    pins, pins_raw, pins_sha = inputs_flow.parse_input_pins(
++        raw, "flatpak", context, tools_lock)
++    _require(pins["bindingSha256"] == admission["binding"],
++             "Flatpak inputs pins binding differs from the release admission")
++    _require(pins["version"] == admission["version"],
++             "Flatpak inputs pins version differs from the release admission")
++    _require(pins["source"] == {
++        "revision": admission["source_revision"],
++        "tree": admission["source_tree"],
++        "lockSha256": admission["lock_sha256"],
++    }, "Flatpak inputs pins source differs from the release admission")
++    _require(pins["sourceDateEpoch"] == str(admission["epoch"]),
++             "Flatpak inputs pins epoch differs from the release admission")
++    _require(pins["toolLockSha256"] == tools_lock.sha256,
++             "Flatpak inputs pins tool lock differs from the control tool lock")
++    git_source = pins["gitSource"]
++    tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
++    _require(tool.name == flatpak_git.SOURCE_TOOL
++             and tool.version == flatpak_git.GIT_VERSION
++             and tool.version == "2.56.1"
++             and git_source["tool"] == tool.name
++             and git_source["version"] == tool.version
++             and git_source["member"] == "git-2.56.1.tar.xz"
++             and git_source["member"] == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
++             and git_source["memberSha256"] == tool.sha256
++             and git_source["bytes"] == tool.bytes,
++             "Git source pin differs from the control tool lock")
++    _require(git_source["upload"]["artifactName"] == "intcad-git-source",
++             "Git source upload artifact name is invalid")
++    return pins, tool, pins_sha
++
++
++def _collect_lanes(environ, admission, contract):
++    rows = {row.format: row for row in contract.rows}
++    expected_formats = {spec["format"] for spec in PACKAGE_LANES}
++    _require(len(contract.rows) == 8 and set(rows) == expected_formats,
++             "release contract formats differ from the eight package lanes")
++    lanes = {}
++    for spec in PACKAGE_LANES:
++        prefix = spec["prefix"]
++        format_name = spec["format"]
++        _require(environ.get(f"{prefix}_VERIFIED") == "true",
++                 f"{prefix} package is not verified")
++        binding = _env_text(environ, f"{prefix}_BINDING_SHA256", SHA)
++        _require(binding == admission["binding"],
++                 f"{prefix} binding differs from the release admission")
++        artifact_id = _env_number(environ, f"{prefix}_ARTIFACT_ID")
++        archive_sha = _env_text(
++            environ, f"{prefix}_ARCHIVE_SHA256", SHA)
++        row = rows[format_name]
++        name = row.asset.replace("{version}", admission["version"])
++        lane = {
++            "spec": spec,
++            "row": row,
++            "name": name,
++            "artifact_name": spec["artifact"],
++            "artifact_id": artifact_id,
++            "archive_sha256": archive_sha,
++            "tar": spec["tar"],
++        }
++        if spec["tar"]:
++            tarball_name = _env_text(
++                environ, f"{prefix}_TARBALL_NAME", intake.TARBALL_NAME)
++            _require(tarball_name == name,
++                     f"{prefix} tarball name differs from the release contract")
++            package_sha = _env_text(
++                environ, f"{prefix}_TARBALL_SHA256", SHA)
++            package_bytes = _env_number(
++                environ, f"{prefix}_TARBALL_BYTES")
++            handoff_sha = _env_text(
++                environ, f"{prefix}_HANDOFF_SHA256", SHA)
++            handoff_bytes = _env_number(
++                environ, f"{prefix}_HANDOFF_BYTES")
++            _require(0 < handoff_bytes <= MAX_TAR_HANDOFF_BYTES,
++                     f"{prefix} handoff size is out of bounds")
++            lane.update({
++                "sha256": package_sha,
++                "bytes": package_bytes,
++                "handoff_sha256": handoff_sha,
++                "handoff_bytes": handoff_bytes,
++            })
++        else:
++            lane.update({
++                "sha256": _env_text(
++                    environ, f"{prefix}_PACKAGE_SHA256", SHA),
++                "bytes": _env_number(
++                    environ, f"{prefix}_PACKAGE_BYTES"),
++            })
++        _require(0 < lane["bytes"] <= MAX_PACKAGE_BYTES,
++                 f"{prefix} package size is out of bounds")
++        if format_name == "appimage":
++            zsync_name = name + ".zsync"
++            lane.update({
++                "zsync_name": zsync_name,
++                "zsync_artifact_id": _env_number(
++                    environ, f"{prefix}_ZSYNC_ARTIFACT_ID"),
++                "zsync_archive_sha256": _env_text(
++                    environ, f"{prefix}_ZSYNC_ARCHIVE_SHA256", SHA),
++                "zsync_sha256": _env_text(
++                    environ, f"{prefix}_ZSYNC_SHA256", SHA),
++            })
++        lanes[format_name] = lane
++    _require(environ.get("LINUX_TAR_SMOKE_VERIFIED") == "true",
++             "linux_tar smoke is not verified")
++    return lanes
++
++
++def _verify_candidate_repository(repository, revision, tree):
++    _require(isinstance(repository, Path) and repository.is_absolute()
++             and repository.is_dir() and not repository.is_symlink(),
++             "candidate repository is missing")
++    with tempfile.TemporaryDirectory(
++            prefix="intcad-release-stage-git-") as home:
++        try:
++            refs = control_git._git_bytes(
++                repository, home, "for-each-ref", "--format=%(refname)",
++                "refs/replace/")
++            _require(not refs.strip(), "candidate repository uses replace objects")
++            resolved = control_git._git_bytes(
++                repository, home, "rev-parse", "--verify",
++                f"{revision}^{{commit}}").decode("ascii", "replace").strip()
++            _require(resolved == revision,
++                     "admitted candidate commit is unavailable")
++            actual_tree = control_git._git_bytes(
++                repository, home, "rev-parse", "--verify",
++                f"{revision}^{{tree}}").decode("ascii", "replace").strip()
++            _require(actual_tree == tree,
++                     "admitted candidate tree differs from the release admission")
++        except control_git.ControlFileError as error:
++            raise Refused(str(error)) from None
++
++
++def _outer_limit(expected_bytes):
++    return min(MAX_OUTER_ARCHIVE_BYTES, expected_bytes + MAX_OVERHEAD)
++
++
++def _located_artifact(records, name, artifact_id, digest, context):
++    return package_inputs._located_artifact(
++        records, name, artifact_id=artifact_id, digest=digest,
++        run_id=context["run_id"], workflow_sha=context["workflow_sha"])
++
++
++def _download_checked(reader, record, name, limit, destination, context, *,
++                      now, min_lifetime):
++    return package_inputs._download_checked(
++        reader, record, name, limit, destination, context,
++        now=now, min_lifetime=min_lifetime)
++
++
++def _measure_zip(archive_path, members, label):
++    """Stream the exact members and require their exact sizes and digests."""
++    limits = {name: size for name, (_digest, size) in members.items()}
++    measured = intake._measure_zip_entries(archive_path, limits, label=label)
++    _require(measured == {name: digest for name, (digest, _size)
++                          in members.items()},
++             f"{label} member digest mismatch")
++    try:
++        with ZipFile(archive_path) as archive:
++            sizes = {entry.filename: entry.file_size
++                     for entry in archive.infolist()}
++    except (OSError, BadZipFile, RuntimeError, ValueError):
++        raise Refused(f"{label} is invalid") from None
++    _require(sizes == {name: size for name, (_digest, size)
++                       in members.items()},
++             f"{label} member size mismatch")
++    return measured
++
++
++def _extract_and_hash(archive_path, member, digest, size, destination, label):
++    intake._extract_outer_member(
++        archive_path, member, digest, size, destination)
++    actual_size, actual_digest = intake._hash_path(destination)
++    _require(actual_size == size and actual_digest == digest,
++             f"{label} staged bytes differ")
++    return destination, actual_size, actual_digest
++
++
++def _measure_single_unknown_size(archive_path, member, digest, limit, label):
++    measured = intake._measure_zip_entries(
++        archive_path, {member: limit}, label=label)
++    _require(measured == {member: digest},
++             f"{label} member digest mismatch")
++    try:
++        with ZipFile(archive_path) as archive:
++            entries = archive.infolist()
++    except (OSError, BadZipFile, RuntimeError, ValueError):
++        raise Refused(f"{label} is invalid") from None
++    _require(len(entries) == 1 and entries[0].filename == member,
++             f"{label} member set mismatch")
++    size = entries[0].file_size
++    _require(0 < size <= limit, f"{label} member size is out of bounds")
++    return size
++
++
++def _manifest_entry(*, name, size, digest, role, artifact_name,
++                    artifact_id, outer_digest, member):
++    return {
++        "name": name,
++        "bytes": size,
++        "sha256": digest,
++        "role": role,
++        "sourceArtifact": {
++            "name": artifact_name,
++            "artifactId": artifact_id,
++            "outerDigest": outer_digest,
++            "member": member,
++        },
++    }
++
++
++def _alias_table():
++    seen = {}
++    for entry in ALIASES:
++        _require(type(entry) is tuple and len(entry) == 2
++                 and type(entry[0]) is str and type(entry[1]) is str,
++                 "invalid alias table")
++        alias, format_name = entry
++        _require(PLAIN_NAME.fullmatch(alias) is not None,
++                 "invalid alias name")
++        _require(alias not in seen, f"duplicate alias {alias}")
++        _require(format_name in {spec["format"] for spec in PACKAGE_LANES},
++                 "invalid alias source format")
++        seen[alias] = format_name
++    _require(seen == CANONICAL_ALIASES,
++             "alias table differs from the five release aliases")
++    return seen
++
++
++def _write_alias_copy(source, destination, expected_size, expected_sha, alias):
++    _require(isinstance(source, Path) and isinstance(destination, Path),
++             "invalid alias path")
++    destination = Path(destination)
++    _require(not os.path.lexists(destination), f"duplicate alias {alias}")
++    try:
++        with open(source, "rb") as reader, open(destination, "xb") as writer:
++            for block in iter(lambda: reader.read(1024 * 1024), b""):
++                writer.write(block)
++    except FileExistsError:
++        raise Refused(f"duplicate alias {alias}") from None
++    except OSError:
++        raise Refused(f"alias {alias} cannot be written") from None
++    destination.chmod(0o600)
++    size, digest = intake._hash_path(destination)
++    _require(size == expected_size and digest == expected_sha,
++             f"alias {alias} differs from its source package")
++    return size, digest
++
++
++def _verify_contract_inventory(contract, expected, observed_rows):
++    document = {
++        "schemaVersion": 1,
++        "kind": "intcad-client-release-inventory",
++        "contractSha256": expected.contract_sha256,
++        "qualificationSha256": expected.qualification_sha256,
++        "version": expected.version,
++        "sourceRevision": expected.source_sha,
++        "runId": expected.run_id,
++        "runAttempt": expected.run_attempt,
++        "rows": observed_rows,
++    }
++    raw = json.dumps(
++        document, sort_keys=True, separators=(",", ":")).encode("utf-8")
++    try:
++        contract_module.check_inventory(contract, raw, expected)
++    except contract_module.ReleaseContractError as error:
++        raise Refused(str(error)) from None
++
++
++def _contract_documents(contract, admission, lanes, measured):
++    expected_assets = []
++    observed_rows = []
++    try:
++        for row in contract.rows:
++            lane = lanes[row.format]
++            observed = measured[row.format]
++            canonical = row.asset.replace("{version}", admission["version"])
++            _require(lane["name"] == canonical
++                     and observed["name"] == canonical,
++                     f"package name for {row.format} differs from the release contract")
++            expected_assets.append(contract_module.ExpectedAsset(
++                target=row.target, format=row.format, name=canonical,
++                sha256=lane["sha256"],
++                archive_name=lane["artifact_name"],
++                archive_sha256=lane["archive_sha256"],
++                # release_stage has no separate source-binary pin; the exact
++                # package digest fills the contract field so check_inventory
++                # can verify the observed rows and the exact eight identities.
++                source_binary_sha256=lane["sha256"],
++            ))
++            observed_rows.append({
++                "target": row.target,
++                "format": row.format,
++                "sourceBinarySha256": observed["sha256"],
++                "transportArchive": {
++                    "name": lane["artifact_name"],
++                    "sha256": lane["archive_sha256"],
++                },
++                "asset": {
++                    "name": observed["name"],
++                    "sha256": observed["sha256"],
++                },
++                "evidence": [
++                    {"kind": kind, "assetSha256": observed["sha256"]}
++                    for kind in ("install", "launch", "upgrade")
++                ],
++            })
++        expected = contract_module.ExpectedRelease(
++            version=admission["version"],
++            source_sha=admission["source_revision"],
++            run_id=admission["run_id"],
++            run_attempt=1,
++            contract_sha256=contract.sha256,
++            qualification_sha256=admission["qualification"],
++            assets=tuple(expected_assets),
++        )
++    except contract_module.ReleaseContractError as error:
++        raise Refused(str(error)) from None
++    return expected, observed_rows
++
++
++def updater_expected_sha256(sums, name):
++    """Mirror install.rs ``expected_sha256`` over one checksum list.
++
++    Each line is trimmed; the first whitespace separates the hash from the
++    file name, which is left-trimmed and then stripped of every leading ``*``.
++    The first line whose file name matches and whose hash is 64 ASCII hex
++    digits wins, lowercased. This is the in-app updater's accepted grammar.
++    """
++    _require(type(sums) is str and type(name) is str,
++             "invalid checksum list parse arguments")
++    lines = sums.split("\n")
++    if lines and lines[-1] == "":
++        lines.pop()
++    for line in lines:
++        if line.endswith("\r"):
++            line = line[:-1]
++        trimmed = line.strip()
++        split = -1
++        for index, char in enumerate(trimmed):
++            if char.isspace():
++                split = index
++                break
++        if split < 0:
++            continue
++        hash_part = trimmed[:split]
++        file_part = trimmed[split + 1:].lstrip().lstrip("*")
++        if (file_part == name and len(hash_part) == 64
++                and all(char in "0123456789abcdefABCDEF"
++                        for char in hash_part)):
++            return hash_part.lower()
++    return None
++
++
++def _build_checksum_list(entries):
++    _require(type(entries) is dict and len(entries) == 15,
++             "checksum list must cover exactly 15 files")
++    lines = []
++    for name in sorted(entries):
++        digest = entries[name]
++        _require(type(name) is str and PLAIN_NAME.fullmatch(name) is not None,
++                 "invalid checksum list file name")
++        _require(type(digest) is str and SHA.fullmatch(digest) is not None,
++                 "invalid checksum list digest")
++        lines.append(f"{digest.removeprefix('sha256:')}  {name}\n")
++    raw = "".join(lines).encode("ascii")
++    _validate_checksum_lists(raw, entries)
++    return raw
++
++
++def _validate_checksum_lists(raw, expected):
++    _require(type(raw) is bytes, "checksum list must be bytes")
++    _require(type(expected) is dict and len(expected) == 15
++             and all(type(name) is str and PLAIN_NAME.fullmatch(name) is not None
++                     and type(digest) is str and SHA.fullmatch(digest) is not None
++                     for name, digest in expected.items()),
++             "invalid expected checksum files")
++    _require(0 < len(raw) <= MAX_SUMS_BYTES,
++             "checksum list exceeds its size limit")
++    _require(b"\r" not in raw, "checksum list must use LF line endings")
++    _require(raw.endswith(b"\n"), "checksum list must end with LF")
++    _require(raw.count(b"\n") == len(expected),
++             "checksum list line count differs from the 15 files")
++    try:
++        text = raw.decode("ascii")
++    except UnicodeDecodeError:
++        raise Refused("checksum list is not ASCII") from None
++    lines = text[:-1].split("\n")
++    seen = []
++    for line in lines:
++        match = _CHECKSUM_LINE.fullmatch(line)
++        _require(match is not None,
++                 "checksum list line is not canonical")
++        digest, name = match.group(1), match.group(2)
++        _require(name in expected,
++                 "checksum list names an unexpected file")
++        _require(digest == expected[name].removeprefix("sha256:"),
++                 "checksum list digest differs from the staged file")
++        seen.append(name)
++    _require(seen == sorted(seen) and len(set(seen)) == len(seen),
++             "checksum list is not sorted uniquely by name")
++    _require(set(seen) == set(expected),
++             "checksum list does not cover exactly the staged files")
++    for name, digest in expected.items():
++        parsed = updater_expected_sha256(text, name)
++        _require(parsed == digest.removeprefix("sha256:"),
++                 "updater checksum parseback differs from the staged file")
++
++
++def _write_checksum_lists(publish, raw, entries):
++    _validate_checksum_lists(raw, entries)
++    intake._write_private(publish / SUMS_NAME, raw)
++    intake._write_private(publish / SUMS_TXT_NAME, raw)
++    sums = intake._read_regular(
++        publish / SUMS_NAME, MAX_SUMS_BYTES, "SHA256SUMS")
++    sums_txt = intake._read_regular(
++        publish / SUMS_TXT_NAME, MAX_SUMS_BYTES, "SHA256SUMS.txt")
++    _require(sums == sums_txt, "checksum lists are not byte-identical")
++    _require(sums == raw, "checksum list bytes changed after writing")
++    _validate_checksum_lists(sums, entries)
++
++
++def _read_candidate_git(repository, home, *arguments):
++    return control_git._git_bytes(repository, home, *arguments)
++
++
++def read_release_notes(repository, revision, version):
++    """Read docs/release-notes-<version>.md from the admitted Git blob."""
++    _require(isinstance(repository, Path) and repository.is_absolute()
++             and repository.is_dir() and not repository.is_symlink(),
++             "candidate repository is missing")
++    _require(type(revision) is str and COMMIT.fullmatch(revision) is not None,
++             "invalid admitted source revision")
++    _require(type(version) is str and VERSION.fullmatch(version) is not None,
++             "invalid release version")
++    relative = f"{NOTES_DIRECTORY}/release-notes-{version}.md"
++    with tempfile.TemporaryDirectory(
++            prefix="intcad-release-stage-git-") as home:
++        try:
++            refs = _read_candidate_git(
++                repository, home, "for-each-ref", "--format=%(refname)",
++                "refs/replace/")
++        except control_git.ControlFileError:
++            raise Refused("candidate repository is unavailable") from None
++        _require(not refs.strip(), "candidate repository uses replace objects")
++        try:
++            resolved = _read_candidate_git(
++                repository, home, "rev-parse", "--verify",
++                f"{revision}^{{commit}}").decode("ascii", "replace").strip()
++        except control_git.ControlFileError:
++            raise Refused("release notes commit is missing") from None
++        _require(resolved == revision,
++                 "release notes commit is missing")
++        try:
++            listing = _read_candidate_git(
++                repository, home, "ls-tree", "-z", revision, "--", relative)
++        except control_git.ControlFileError:
++            raise Refused("release notes are missing") from None
++        entries = [entry for entry in listing.split(b"\0") if entry]
++        _require(len(entries) == 1, "release notes are missing")
++        meta, separator, raw_path = entries[0].partition(b"\t")
++        _require(bool(separator)
++                 and raw_path.decode("utf-8", "replace") == relative,
++                 "release notes are missing")
++        fields = meta.split(b" ")
++        _require(len(fields) == 3, "release notes entry is malformed")
++        mode = fields[0].decode("ascii", "replace")
++        kind = fields[1]
++        oid = fields[2].decode("ascii", "replace")
++        _require(mode == "100644" and kind == b"blob"
++                 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)
++                 is not None,
++                 "release notes are not a regular tracked file")
++        try:
++            size_raw = _read_candidate_git(
++                repository, home, "cat-file", "-s", oid)
++        except control_git.ControlFileError:
++            raise Refused("release notes blob is unavailable") from None
++        text_size = size_raw.decode("ascii", "replace").strip()
++        _require(text_size.isdigit(), "release notes blob size is invalid")
++        size = int(text_size)
++        if size == 0:
++            raise Refused("release notes are empty")
++        if size > MAX_NOTES_BYTES:
++            raise Refused("release notes exceed 64 KiB")
++        try:
++            raw = _read_candidate_git(
++                repository, home, "cat-file", "blob", oid)
++        except control_git.ControlFileError:
++            raise Refused("release notes blob is unavailable") from None
++        _require(len(raw) == size, "release notes blob changed while reading")
++    try:
++        text = raw.decode("utf-8")
++    except UnicodeDecodeError:
++        raise Refused("release notes are not UTF-8") from None
++    _require(_REPOSITORY_NAME not in text.casefold(),
++             f"release notes name {_REPOSITORY_NAME}")
++    _require(_MENTION.search(text) is None,
++             "release notes contain an @mention")
++    return raw
++
++
++def _verify_zsync_and_update_info(appimage_path, zsync_path, lane, epoch):
++    raw_image = intake._read_regular(
++        appimage_path, appimage_zsync.MAX_APPIMAGE_BYTES, "staged AppImage")
++    size = len(raw_image)
++    digest = sha256_bytes(raw_image)
++    _require(size == lane["bytes"] and digest == lane["sha256"],
++             "staged AppImage differs from the release output")
++    sha1 = hashlib.sha1(raw_image).hexdigest()  # noqa: S324 - zsync format
++    raw_zsync = intake._read_regular(
++        zsync_path, appimage_zsync.MAX_ZSYNC_BYTES,
++        "staged AppImage zsync")
++    try:
++        appimage_producer.read_update_info(raw_image)
++        appimage_zsync.verify_zsync(
++            raw_zsync, name=lane["name"], length=size, sha1=sha1, epoch=epoch)
++    except (appimage_producer.Refused, appimage_zsync.Refused) as error:
++        raise Refused(str(error)) from None
++
++
++def _validate_manifest(document, context, admission, expected_names):
++    _require(type(document) is dict and set(document) == {
++        "schemaVersion", "kind", "run", "bindingSha256", "version",
++        "source", "sourceDateEpoch", "files",
++    }, "invalid release manifest fields")
++    _require(type(document["schemaVersion"]) is int
++             and document["schemaVersion"] == MANIFEST_SCHEMA_VERSION
++             and document["kind"] == MANIFEST_KIND,
++             "invalid release manifest header")
++    run = document["run"]
++    _require(type(run) is dict and set(run) == {
++        "id", "attempt", "workflowSha"},
++        "invalid release manifest run")
++    _require(type(run["id"]) is int and run["id"] == context["run_id"]
++             and type(run["attempt"]) is int and run["attempt"] == 1
++             and type(run["workflowSha"]) is str
++             and run["workflowSha"] == context["workflow_sha"],
++             "release manifest run differs from this attempt")
++    _require(type(document["bindingSha256"]) is str
++             and document["bindingSha256"] == admission["binding"],
++             "release manifest binding differs from the release admission")
++    _require(type(document["version"]) is str
++             and document["version"] == admission["version"],
++             "release manifest version differs from the release admission")
++    source = document["source"]
++    _require(type(source) is dict and set(source) == {
++        "revision", "tree", "lockSha256"},
++        "invalid release manifest source")
++    _require(source == {
++        "revision": admission["source_revision"],
++        "tree": admission["source_tree"],
++        "lockSha256": admission["lock_sha256"],
++    }, "release manifest source differs from the release admission")
++    _require(type(document["sourceDateEpoch"]) is int
++             and document["sourceDateEpoch"] == admission["epoch"],
++             "release manifest epoch differs from the release admission")
++    files = document["files"]
++    _require(type(files) is list and len(files) == 15
++             and len(expected_names) == 15,
++             "release manifest must list exactly 15 staged files")
++    names = []
++    roles = set()
++    for row in files:
++        _require(type(row) is dict and set(row) == {
++            "name", "bytes", "sha256", "role", "sourceArtifact"},
++            "invalid release manifest file entry")
++        _require(type(row["name"]) is str
++                 and PLAIN_NAME.fullmatch(row["name"]) is not None,
++                 "invalid release manifest file name")
++        _require(type(row["bytes"]) is int and row["bytes"] > 0
++                 and type(row["sha256"]) is str
++                 and SHA.fullmatch(row["sha256"]) is not None,
++                 "invalid release manifest file size or digest")
++        _require(row["role"] in ROLES, "invalid release manifest file role")
++        roles.add(row["role"])
++        source = row["sourceArtifact"]
++        _require(type(source) is dict and set(source) == {
++            "name", "artifactId", "outerDigest", "member"},
++            "invalid release manifest source artifact")
++        _require(type(source["name"]) is str
++                 and PLAIN_NAME.fullmatch(source["name"]) is not None
++                 and type(source["artifactId"]) is int
++                 and 0 < source["artifactId"] < 10**20
++                 and type(source["outerDigest"]) is str
++                 and SHA.fullmatch(source["outerDigest"]) is not None
++                 and type(source["member"]) is str
++                 and PLAIN_NAME.fullmatch(source["member"]) is not None,
++                 "invalid release manifest source artifact identity")
++        names.append(row["name"])
++    _require(len(set(names)) == len(names)
++             and names == sorted(names)
++             and set(names) == set(expected_names),
++             "release manifest files differ from the exact staged set")
++    _require(roles == set(ROLES), "release manifest roles are incomplete")
++
++
++def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
++    env, token_value = _prepare_environment(environ, token)
++    context = _trusted_context(env)
++    _require(reader is not None
++             or (type(token_value) is str and bool(token_value)),
++             "missing release read token")
++    if reader is None:
++        reader = package_inputs.GitHubReader(token_value)
++    control = inputs_flow._path_env(env, CONTROL_ENV, "control checkout")
++    repository = inputs_flow._path_env(
++        env, REPOSITORY_ENV, "candidate repository")
++    contract, tools_lock = _load_control(control, context["workflow_sha"])
++    admission = _collect_admission(env, context)
++    pins, git_tool, pins_sha = _load_pins(
++        env, context, tools_lock, admission)
++    lanes = _collect_lanes(env, admission, contract)
++    _verify_candidate_repository(
++        repository, admission["source_revision"], admission["source_tree"])
++    notes = read_release_notes(
++        repository, admission["source_revision"], admission["version"])
++    root = _work_root(env, create=True)
++    downloads = _new_directory(root / DOWNLOAD_NAME)
++    publish = _new_directory(root / PUBLISH_NAME)
++    now, min_lifetime = package_inputs._sampled_time(
++        now, package_inputs.MIN_LIFETIME)
++    records = package_inputs._artifact_listing(reader, context["run_id"])
++    expected_artifact_names = {
++        spec["artifact"] for spec in PACKAGE_LANES
++    } | {"intcad-linux-appimage-zsync", "intcad-git-source"}
++    for record in records:
++        name = record.get("name")
++        if type(name) is str and name.startswith(
++                ("intcad-private-", "intcad-client-linux-")):
++            _require(name in expected_artifact_names,
++                     f"unexpected release package artifact {name!r}")
++
++    lane_records = {}
++    selected = []
++    for spec in PACKAGE_LANES:
++        lane = lanes[spec["format"]]
++        record = _located_artifact(
++            records, lane["artifact_name"], lane["artifact_id"],
++            lane["archive_sha256"], context)
++        lane_records[spec["format"]] = record
++        selected.append(record)
++    appimage_lane = lanes["appimage"]
++    zsync_record = _located_artifact(
++        records, "intcad-linux-appimage-zsync",
++        appimage_lane["zsync_artifact_id"],
++        appimage_lane["zsync_archive_sha256"], context)
++    selected.append(zsync_record)
++    git_upload = pins["gitSource"]["upload"]
++    git_record = _located_artifact(
++        records, git_upload["artifactName"], git_upload["artifactId"],
++        git_upload["digest"], context)
++    selected.append(git_record)
++    _require(len({row["id"] for row in selected}) == len(selected)
++             and len({row["name"] for row in selected}) == len(selected),
++             "release source artifacts must be unique")
++
++    manifest_files = {}
++    measured_packages = {}
++    for spec in PACKAGE_LANES:
++        format_name = spec["format"]
++        lane = lanes[format_name]
++        archive_path = downloads / f"{spec['key']}.zip"
++        outer_size = lane["bytes"] + (
++            lane["handoff_bytes"] if lane["tar"] else 0)
++        _download_checked(
++            reader, lane_records[format_name], lane["artifact_name"],
++            _outer_limit(outer_size), archive_path, context,
++            now=now, min_lifetime=min_lifetime)
++        if lane["tar"]:
++            _measure_zip(archive_path, {
++                lane["name"]: (lane["sha256"], lane["bytes"]),
++                TAR_HANDOFF_NAME: (
++                    lane["handoff_sha256"], lane["handoff_bytes"]),
++            }, f"{lane['artifact_name']} package archive")
++        else:
++            _measure_zip(archive_path, {
++                lane["name"]: (lane["sha256"], lane["bytes"]),
++            }, f"{lane['artifact_name']} package archive")
++        staged, size, digest = _extract_and_hash(
++            archive_path, lane["name"], lane["sha256"], lane["bytes"],
++            publish / lane["name"], f"{lane['name']} package")
++        measured_packages[format_name] = {
++            "name": lane["name"], "size": size, "sha256": digest,
++        }
++        manifest_files[lane["name"]] = _manifest_entry(
++            name=lane["name"], size=size, digest=digest, role="package",
++            artifact_name=lane["artifact_name"],
++            artifact_id=lane["artifact_id"],
++            outer_digest=lane["archive_sha256"], member=lane["name"])
++
++    expected_release, observed_rows = _contract_documents(
++        contract, admission, lanes, measured_packages)
++    _verify_contract_inventory(contract, expected_release, observed_rows)
++
++    zsync_archive = downloads / "appimage-zsync.zip"
++    _download_checked(
++        reader, zsync_record, "intcad-linux-appimage-zsync",
++        _outer_limit(appimage_zsync.MAX_ZSYNC_BYTES), zsync_archive, context,
++        now=now, min_lifetime=min_lifetime)
++    zsync_size = _measure_single_unknown_size(
++        zsync_archive, appimage_lane["zsync_name"],
++        appimage_lane["zsync_sha256"],
++        appimage_zsync.MAX_ZSYNC_BYTES, "intcad-linux-appimage-zsync")
++    zsync_path, zsize, zdigest = _extract_and_hash(
++        zsync_archive, appimage_lane["zsync_name"],
++        appimage_lane["zsync_sha256"], zsync_size,
++        publish / appimage_lane["zsync_name"], "AppImage zsync")
++    manifest_files[appimage_lane["zsync_name"]] = _manifest_entry(
++        name=appimage_lane["zsync_name"], size=zsize, digest=zdigest,
++        role="zsync", artifact_name="intcad-linux-appimage-zsync",
++        artifact_id=appimage_lane["zsync_artifact_id"],
++        outer_digest=appimage_lane["zsync_archive_sha256"],
++        member=appimage_lane["zsync_name"])
++    _verify_zsync_and_update_info(
++        publish / appimage_lane["name"], zsync_path, appimage_lane,
++        admission["epoch"])
++
++    git_member = pins["gitSource"]["member"]
++    git_sha = git_tool.sha256
++    git_bytes = git_tool.bytes
++    git_archive = downloads / "git-source.zip"
++    _download_checked(
++        reader, git_record, git_upload["artifactName"],
++        _outer_limit(git_bytes), git_archive, context,
++        now=now, min_lifetime=min_lifetime)
++    _measure_zip(git_archive, {
++        git_member: (git_sha, git_bytes),
++    }, "intcad-git-source archive")
++    _git_path, git_size, git_digest = _extract_and_hash(
++        git_archive, git_member, git_sha, git_bytes,
++        publish / git_member, "Git source archive")
++    manifest_files[git_member] = _manifest_entry(
++        name=git_member, size=git_size, digest=git_digest, role="source",
++        artifact_name=git_upload["artifactName"],
++        artifact_id=git_upload["artifactId"],
++        outer_digest=git_upload["digest"], member=git_member)
++
++    alias_table = _alias_table()
++    for alias in sorted(alias_table):
++        format_name = alias_table[alias]
++        lane = lanes[format_name]
++        _write_alias_copy(
++            publish / lane["name"], publish / alias, lane["bytes"],
++            lane["sha256"], alias)
++        manifest_files[alias] = _manifest_entry(
++            name=alias, size=lane["bytes"], digest=lane["sha256"],
++            role="alias", artifact_name=lane["artifact_name"],
++            artifact_id=lane["artifact_id"],
++            outer_digest=lane["archive_sha256"], member=lane["name"])
++
++    expected_names = (
++        {lane["name"] for lane in lanes.values()}
++        | set(alias_table)
++        | {appimage_lane["zsync_name"], git_member}
++    )
++    _require(len(expected_names) == 15
++             and set(manifest_files) == expected_names
++             and len(manifest_files) == 15,
++             "release files differ from the exact 15 files")
++    _require({path.name for path in publish.iterdir()} == expected_names,
++             "release publish directory differs from the exact 15 files")
++    for name, entry in manifest_files.items():
++        size, digest = intake._hash_path(publish / name)
++        _require(size == entry["bytes"] and digest == entry["sha256"],
++                 f"staged release file changed: {name}")
++
++    entries = {name: entry["sha256"] for name, entry in manifest_files.items()}
++    checksum_raw = _build_checksum_list(entries)
++    _write_checksum_lists(publish, checksum_raw, entries)
++
++    notes_name = f"release-notes-{admission['version']}.md"
++    intake._write_private(publish / notes_name, notes)
++
++    manifest = {
++        "schemaVersion": MANIFEST_SCHEMA_VERSION,
++        "kind": MANIFEST_KIND,
++        "run": {
++            "id": context["run_id"],
++            "attempt": context["attempt"],
++            "workflowSha": context["workflow_sha"],
++        },
++        "bindingSha256": admission["binding"],
++        "version": admission["version"],
++        "source": {
++            "revision": admission["source_revision"],
++            "tree": admission["source_tree"],
++            "lockSha256": admission["lock_sha256"],
++        },
++        "sourceDateEpoch": admission["epoch"],
++        "files": [manifest_files[name] for name in sorted(manifest_files)],
++    }
++    _validate_manifest(manifest, context, admission, expected_names)
++    manifest_raw = (json.dumps(
++        manifest, sort_keys=True, separators=(",", ":")) + "\n"
++    ).encode("utf-8")
++    _require(0 < len(manifest_raw) <= MAX_MANIFEST_BYTES,
++             "release manifest exceeds its size limit")
++    intake._write_private(publish / MANIFEST_NAME, manifest_raw)
++    written_manifest = intake._read_regular(
++        publish / MANIFEST_NAME, MAX_MANIFEST_BYTES, "release manifest")
++    _require(written_manifest == manifest_raw,
++             "release manifest changed after writing")
++    manifest_sha256 = sha256_bytes(written_manifest)
++    values = {
++        "publish": str(publish),
++        "manifest": str(publish / MANIFEST_NAME),
++        "manifest_sha256": manifest_sha256,
++        "sums": str(publish / SUMS_NAME),
++        "sums_txt": str(publish / SUMS_TXT_NAME),
++        "notes": str(publish / notes_name),
++    }
++    inputs_flow._write_outputs(env, values)
++    return values
++
++
++def main(argv=None, environ=None):
++    source = os.environ if environ is None else environ
++    env = dict(source)
++    token = env.pop(TOKEN_ENV, None)
++    if token is None and environ is not None and environ is not os.environ:
++        token = os.environ.get(TOKEN_ENV)
++    if environ is not None and environ is not os.environ:
++        environ.pop(TOKEN_ENV, None)
++    os.environ.pop(TOKEN_ENV, None)
++    parser = inputs_flow._RefusingArgumentParser(description=__doc__)
++    parser.add_argument("phase", choices=("stage",))
++    try:
++        arguments = parser.parse_args(argv)
++        if arguments.phase != "stage":
++            raise Refused("invalid release stage phase")
++        stage_from_environment(env, token=token)
++    except (Refused, SystemExit):
++        print(REFUSED_MESSAGE, file=sys.stderr)
++        return 1
++    except Exception:
++        print(FAILED_MESSAGE, file=sys.stderr)
++        return 1
++    print(PASS_MESSAGE)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/.github/release-drafts/test_release_stage.py b/.github/release-drafts/test_release_stage.py
+new file mode 100644
+index 00000000..2ecd07c1
+--- /dev/null
++++ b/.github/release-drafts/test_release_stage.py
+@@ -0,0 +1,1184 @@
++"""Offline contract for the control-only release_stage job.
++
++Every fixture is synthetic bytes, API-shaped GitHub responses and private Git
++repositories in a temporary directory. No test opens a network connection,
++reads a real credential, uploads an artifact, signs or publishes a release.
++"""
++
++from contextlib import redirect_stderr, redirect_stdout
++from copy import deepcopy
++from datetime import datetime, timezone
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++from zipfile import ZIP_DEFLATED, ZipFile
++
++import client_release_contract as contract_module
++import flatpak_git
++import linux_build_payload as payload
++import linux_appimage_zsync as zsync
++import package_assemble
++import package_inputs
++import package_inputs_workflow as inputs_flow
++import package_tools
++from test_linux_appimage_producer import synthetic_appimage
++from test_linux_appimage_zsync import zsync_bytes
++from test_package_inputs import FakeReader, encode, git, sha
++
++import release_stage
++
++
++REPOSITORY_ID = payload.REPOSITORY_ID
++REPOSITORY = payload.REPOSITORY
++RUN_ID = 47414539506
++ACTOR_ID = "61653609"
++CALLER_REF = (
++    "intgral-ai/intcad-client/.github/workflows/"
++    "desktop-release.yml@refs/heads/main")
++VERSION = "0.1.4"
++EPOCH = 1700000000
++NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
++EXPIRES = "2099-01-01T00:00:00Z"
++TOKEN = "synthetic-release-stage-token"
++SAFE_NOTES = b"# Intcad 0.1.4\n\nLinux, Windows and macOS packages are here.\n"
++CONTRACT_RELATIVE = ".github/release-drafts/client_release_formats.v1.json"
++LOCK_RELATIVE = ".github/release-drafts/package_tools.lock.json"
++HERE = Path(__file__).resolve().parent
++PACKAGE_LANES = (
++    ("LINUX_TAR_INPUT", "tar", "tar.gz",
++     "intcad-client-linux-tarball-x86_64"),
++    ("LINUX_DEB", "deb", "deb", "intcad-client-linux-deb-x86_64"),
++    ("LINUX_RPM", "rpm", "rpm", "intcad-client-linux-rpm-x86_64"),
++    ("LINUX_APPIMAGE", "appimage", "appimage",
++     "intcad-client-linux-appimage-x86_64"),
++    ("LINUX_ARCH", "arch", "arch", "intcad-private-arch"),
++    ("LINUX_FLATPAK", "flatpak", "flatpak", "intcad-private-flatpak"),
++    ("WINDOWS_MSI", "msi", "msi", "intcad-private-msi"),
++    ("MACOS_DMG", "dmg", "dmg", "intcad-private-dmg"),
++)
++ALIASES = {
++    "appimage": "intcad-linux-x86_64.AppImage",
++    "deb": "intcad-linux-x86_64.deb",
++    "rpm": "intcad-linux-x86_64.rpm",
++    "flatpak": "intcad-linux-x86_64.flatpak",
++    "msi": "intcad-windows-x64.msi",
++}
++
++
++def zip_archive(members):
++    stream = io.BytesIO()
++    with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
++        for name, content in members.items():
++            archive.writestr(name, content)
++    return stream.getvalue()
++
++
++def bare_digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++class ReleaseStageFixture(unittest.TestCase):
++    """One protected same-run release with fixture artifacts and Git checkouts."""
++
++    def setUp(self):
++        temporary = tempfile.TemporaryDirectory()
++        self.addCleanup(temporary.cleanup)
++        self.directory = Path(temporary.name)
++        self.runner_serial = 0
++        self.control = self.directory / "control"
++        self.control.mkdir()
++        contract_raw = (HERE / "client_release_formats.v1.json").read_bytes()
++        self.contract = contract_module.load_contract(contract_raw)
++        lock = json.loads((HERE / "package_tools.lock.json").read_text(encoding="utf-8"))
++        self.git_archive = b"synthetic git-2.56.1 source archive fixture\n"
++        for row in lock["tools"]:
++            if row["name"] == flatpak_git.SOURCE_TOOL:
++                row["sha256"] = sha(self.git_archive)
++                row["bytes"] = len(self.git_archive)
++        lock_raw = (json.dumps(lock, indent=2) + "\n").encode("utf-8")
++        for relative, raw in (
++            (CONTRACT_RELATIVE, contract_raw),
++            (LOCK_RELATIVE, lock_raw),
++        ):
++            path = self.control / relative
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_bytes(raw)
++        git(self.control, "init", "-q")
++        git(self.control, "add", "-A")
++        git(self.control, "commit", "-qm", "control fixture")
++        self.workflow_sha = git(self.control, "rev-parse", "HEAD")
++        self.tools_lock = package_tools.load_tool_lock(self.control / LOCK_RELATIVE)
++        self.source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
++        self.binding = sha(b"synthetic release binding")
++        self.qualification = sha(b"synthetic qualification")
++        self.lock_sha = sha(b"synthetic source lock")
++
++        self.candidate = self.directory / "candidate"
++        self.build_candidate(notes=SAFE_NOTES, tracked=True)
++        self.build_artifacts()
++        self.pins = {}
++        self.env = {}
++        self.refresh_pins_and_env()
++
++    # ----- fixture construction --------------------------------------------
++
++    def build_candidate(self, *, notes=None, tracked=True, extra=None):
++        if self.candidate.exists():
++            shutil.rmtree(self.candidate)
++        self.candidate.mkdir()
++        (self.candidate / "desktop").mkdir()
++        (self.candidate / "desktop/Cargo.lock").write_bytes(b"fixture lock\n")
++        note_path = self.candidate / f"docs/release-notes-{VERSION}.md"
++        if notes is not None and tracked:
++            note_path.parent.mkdir(parents=True, exist_ok=True)
++            note_path.write_bytes(notes)
++        if extra:
++            for relative, raw in extra.items():
++                path = self.candidate / relative
++                path.parent.mkdir(parents=True, exist_ok=True)
++                path.write_bytes(raw)
++        git(self.candidate, "init", "-q")
++        git(self.candidate, "add", "-A")
++        git(self.candidate, "commit", "--allow-empty", "-qm", "candidate fixture")
++        if notes is not None and not tracked:
++            note_path.parent.mkdir(parents=True, exist_ok=True)
++            note_path.write_bytes(notes)
++        self.source_revision = git(self.candidate, "rev-parse", "HEAD")
++        self.source_tree = git(self.candidate, "rev-parse", "HEAD^{tree}")
++
++    def package_name(self, format_name):
++        for row in self.contract.rows:
++            if row.format == format_name:
++                return row.asset.replace("{version}", VERSION)
++        raise AssertionError(format_name)
++
++    def build_artifacts(self):
++        self.artifacts = {}
++        self.artifact_archives = {}
++        self.artifact_names = {}
++        self.artifact_ids = {}
++        self.package_contents = {}
++        self.next_artifact_id = 8101
++        for prefix, key, format_name, artifact_name in PACKAGE_LANES:
++            name = self.package_name(format_name)
++            if format_name == "appimage":
++                content = synthetic_appimage()
++            else:
++                content = f"synthetic {format_name} package bytes\n".encode()
++            self.package_contents[format_name] = content
++            if format_name == "tar.gz":
++                handoff = b'{"schemaVersion":1,"fixture":"handoff"}\n'
++                self.tar_handoff = handoff
++                outer = zip_archive({
++                    name: content, "tar-handoff.json": handoff,
++                })
++            else:
++                outer = zip_archive({name: content})
++            self.add_artifact(
++                artifact_name, outer, artifact_ids_key=format_name)
++        self.appimage_name = self.package_name("appimage")
++        appimage = self.package_contents["appimage"]
++        self.zsync_name = self.appimage_name + ".zsync"
++        self.zsync_raw = zsync_bytes(
++            name=self.appimage_name, length=len(appimage),
++            sha1=hashlib.sha1(appimage).hexdigest(), epoch=EPOCH)
++        self.add_artifact(
++            "intcad-linux-appimage-zsync",
++            zip_archive({self.zsync_name: self.zsync_raw}),
++            artifact_ids_key="zsync")
++        self.git_name = "git-2.56.1.tar.xz"
++        self.add_artifact(
++            "intcad-git-source",
++            zip_archive({self.git_name: self.git_archive}),
++            artifact_ids_key="git")
++        self.next_artifact_id = 8201
++        self.rebuild_routes()
++
++    def add_artifact(self, name, archive, *, artifact_id=None,
++                     artifact_ids_key=None):
++        if not hasattr(self, "next_artifact_id"):
++            self.next_artifact_id = 8101
++        if artifact_id is None:
++            artifact_id = self.next_artifact_id
++            self.next_artifact_id += 1
++        record = {
++            "id": artifact_id,
++            "name": name,
++            "expired": False,
++            "expires_at": EXPIRES,
++            "size_in_bytes": len(archive),
++            "digest": sha(archive),
++            "workflow_run": {
++                "id": RUN_ID,
++                "repository_id": REPOSITORY_ID,
++                "head_repository_id": REPOSITORY_ID,
++                "head_branch": "main",
++                "head_sha": self.workflow_sha,
++            },
++        }
++        self.artifacts[artifact_id] = record
++        self.artifact_archives[artifact_id] = archive
++        self.artifact_names[artifact_id] = name
++        if artifact_ids_key is not None:
++            self.artifact_ids[artifact_ids_key] = artifact_id
++        return artifact_id, record
++
++    def replace_artifact(self, artifact_id, archive, *, name=None):
++        record = self.artifacts[artifact_id]
++        record = dict(record)
++        record["size_in_bytes"] = len(archive)
++        record["digest"] = sha(archive)
++        if name is not None:
++            record["name"] = name
++            self.artifact_names[artifact_id] = name
++        self.artifacts[artifact_id] = record
++        self.artifact_archives[artifact_id] = archive
++        self.rebuild_routes()
++        return record
++
++    def rebuild_routes(self):
++        records = [self.artifacts[key] for key in sorted(self.artifacts)]
++        listing_route = (
++            f"repos/{REPOSITORY}/actions/runs/{RUN_ID}/artifacts"
++            "?per_page=100&page=1")
++        routes = {
++            listing_route: encode({
++                "total_count": len(records),
++                "artifacts": deepcopy(records),
++            }),
++        }
++        for artifact_id, record in self.artifacts.items():
++            routes[f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}"] = \
++                encode(record)
++            routes[f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip"] = \
++                self.artifact_archives[artifact_id]
++        self.routes = routes
++
++    def new_reader(self):
++        return FakeReader(self.routes)
++
++    def make_pins(self):
++        linux_format = {
++            "approvalMember": "approval-flatpak.zip",
++            "approvalArchiveSha256": sha(b"approval zip"),
++            "approvalSha256": sha(b"approval json"),
++            "approvalArtifact": "intcad-flatpak-approval",
++            "evidence": {
++                "runtimeAbi": {
++                    "member": "evidence-flatpak-runtimeAbi.json",
++                    "sha256": sha(b"runtime abi"),
++                },
++                "toolchain": {
++                    "member": "evidence-flatpak-toolchain.json",
++                    "sha256": sha(b"toolchain"),
++                },
++            },
++        }
++        members = {
++            "approval-flatpak.zip": linux_format["approvalArchiveSha256"],
++            "evidence-flatpak-runtimeAbi.json": sha(b"runtime abi"),
++            "evidence-flatpak-toolchain.json": sha(b"toolchain"),
++        }
++        platform, target = package_assemble.LANE_PLATFORMS["linux"]
++        git_record = self.artifacts[self.artifact_ids["git"]]
++        return {
++            "schemaVersion": 1,
++            "kind": inputs_flow.PINS_KIND,
++            "lane": "flatpak",
++            "run": {
++                "id": RUN_ID, "attempt": 1,
++                "workflowSha": self.workflow_sha,
++            },
++            "version": VERSION,
++            "bindingSha256": self.binding,
++            "source": {
++                "revision": self.source_revision,
++                "tree": self.source_tree,
++                "lockSha256": self.lock_sha,
++            },
++            "sourceDateEpoch": str(EPOCH),
++            "toolLockSha256": self.tools_lock.sha256,
++            "artifacts": {
++                "admission": {
++                    "name": "intcad-release-admission",
++                    "artifactId": 8100, "digest": sha(b"admission"),
++                    "size": 42,
++                },
++                "payload": {
++                    "name": "intcad-desktop-build-jammy-x86_64",
++                    "artifactId": 8101, "digest": sha(b"payload"),
++                    "size": 43,
++                },
++                "receipt": {
++                    "name": "intcad-desktop-build-jammy-x86_64-upload-receipt",
++                    "artifactId": 8102, "digest": sha(b"receipt"),
++                    "size": 44,
++                },
++                "agentTree": {
++                    "name": "intcad-agent-tree-linux-x64",
++                    "artifactId": 8103, "digest": sha(b"agent"),
++                    "size": 45,
++                },
++            },
++            "agent": {
++                "lane": "linux", "platform": platform, "target": target,
++                "treeSha256": sha(b"tree"), "recordSha256": sha(b"record"),
++            },
++            "members": members,
++            "formats": {"flatpak": linux_format},
++            "upload": {
++                "artifactName": "intcad-package-inputs-flatpak",
++                "artifactId": 9101,
++                "digest": sha(b"flatpak outer upload"),
++            },
++            "linux": {
++                "pinsSha256": sha(b"linux pins"),
++                "upload": {
++                    "artifactName": "intcad-package-inputs-linux",
++                    "artifactId": 9100,
++                    "digest": sha(b"linux outer upload"),
++                },
++                "stage": {
++                    "identity": sha(b"stage identity"),
++                    "auxiliaryMember": "auxiliary.zip",
++                    "auxiliarySha256": sha(b"auxiliary"),
++                    "predictedTarball": {
++                        "name": f"intcad-{VERSION}-linux-x86_64.tar.gz",
++                        "sha256": sha(self.package_contents["tar.gz"]),
++                        "bytes": len(self.package_contents["tar.gz"]),
++                    },
++                },
++            },
++            "runtimeCheck": {
++                "artifactName": "intcad-flatpak-runtime-check",
++                "artifactId": 9102,
++                "digest": sha(b"runtime outer"),
++                "members": {
++                    "runtime.json": sha(b"runtime json"),
++                    "extra.tar": sha(b"extra tar"),
++                },
++            },
++            "gitSource": {
++                "tool": flatpak_git.SOURCE_TOOL,
++                "version": flatpak_git.GIT_VERSION,
++                "member": self.git_name,
++                "memberSha256": self.source_tool.sha256,
++                "bytes": self.source_tool.bytes,
++                "upload": {
++                    "artifactName": "intcad-git-source",
++                    "artifactId": git_record["id"],
++                    "digest": git_record["digest"],
++                },
++            },
++        }
++
++    def refresh_pins_and_env(self):
++        self.pins = self.make_pins()
++        self.pins_text = json.dumps(
++            self.pins, sort_keys=True, separators=(",", ":"))
++        self.env = {
++            "INTCAD_RELEASE_STAGE_POLICY_ENABLED": "true",
++            "INTCAD_RELEASE_STAGE_CONTROL": str(self.control),
++            "INTCAD_RELEASE_STAGE_REPOSITORY": str(self.candidate),
++            "GITHUB_RUN_ID": str(RUN_ID),
++            "GITHUB_RUN_ATTEMPT": "1",
++            "GITHUB_WORKFLOW_SHA": self.workflow_sha,
++            "GITHUB_WORKFLOW_REF": CALLER_REF,
++            "GITHUB_REPOSITORY": REPOSITORY,
++            "GITHUB_REPOSITORY_ID": str(REPOSITORY_ID),
++            "GITHUB_REF": "refs/heads/main",
++            "GITHUB_REF_PROTECTED": "true",
++            "GITHUB_ACTOR_ID": ACTOR_ID,
++            "GITHUB_EVENT_NAME": "workflow_dispatch",
++            "INTCAD_RELEASE_STAGE_TOKEN": TOKEN,
++            "ADMIT_SOURCE_COMMIT": self.source_revision,
++            "ADMISSION_APPROVED": "true",
++            "ADMISSION_BINDING_SHA256": self.binding,
++            "ADMISSION_QUALIFICATION_SHA256": self.qualification,
++            "ADMISSION_SOURCE_REVISION": self.source_revision,
++            "ADMISSION_SOURCE_TREE": self.source_tree,
++            "ADMISSION_LOCK_SHA256": self.lock_sha,
++            "ADMISSION_VERSION": VERSION,
++            "ADMISSION_SOURCE_DATE_EPOCH": str(EPOCH),
++            "ADMISSION_WORKFLOW_SHA": self.workflow_sha,
++            "ADMISSION_RUN_ID": str(RUN_ID),
++            "ADMISSION_RUN_ATTEMPT": "1",
++            "LINUX_TAR_SMOKE_VERIFIED": "true",
++            "INPUTS_FLATPAK_PINS": self.pins_text,
++        }
++        for prefix, key, format_name, artifact_name in PACKAGE_LANES:
++            artifact_id = self.artifact_ids[format_name]
++            record = self.artifacts[artifact_id]
++            content = self.package_contents[format_name]
++            self.env[f"{prefix}_VERIFIED"] = "true"
++            self.env[f"{prefix}_ARTIFACT_ID"] = str(artifact_id)
++            self.env[f"{prefix}_ARCHIVE_SHA256"] = record["digest"]
++            self.env[f"{prefix}_BINDING_SHA256"] = self.binding
++            if format_name == "tar.gz":
++                self.env[f"{prefix}_TARBALL_NAME"] = self.package_name(format_name)
++                self.env[f"{prefix}_TARBALL_SHA256"] = sha(content)
++                self.env[f"{prefix}_TARBALL_BYTES"] = str(len(content))
++                self.env[f"{prefix}_HANDOFF_SHA256"] = sha(self.tar_handoff)
++                self.env[f"{prefix}_HANDOFF_BYTES"] = str(len(self.tar_handoff))
++            else:
++                self.env[f"{prefix}_PACKAGE_SHA256"] = sha(content)
++                self.env[f"{prefix}_PACKAGE_BYTES"] = str(len(content))
++        appimage_record = self.artifacts[self.artifact_ids["appimage"]]
++        self.env["LINUX_APPIMAGE_PACKAGE_SHA256"] = sha(
++            self.package_contents["appimage"])
++        self.env["LINUX_APPIMAGE_PACKAGE_BYTES"] = str(
++            len(self.package_contents["appimage"]))
++        zsync_record = self.artifacts[self.artifact_ids["zsync"]]
++        self.env["LINUX_APPIMAGE_ZSYNC_ARTIFACT_ID"] = str(zsync_record["id"])
++        self.env["LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256"] = zsync_record["digest"]
++        self.env["LINUX_APPIMAGE_ZSYNC_SHA256"] = sha(self.zsync_raw)
++
++    def fresh_environment(self, **changes):
++        self.runner_serial += 1
++        runner = self.directory / f"runner-{self.runner_serial}"
++        runner.mkdir(parents=True)
++        output = runner / "output.txt"
++        output.touch()
++        env = dict(self.env)
++        env.update({
++            "RUNNER_TEMP": str(runner),
++            "GITHUB_OUTPUT": str(output),
++        })
++        env.update(changes)
++        return env, runner, output
++
++    def stage(self, *, reader=None, now=NOW, **changes):
++        env, runner, output = self.fresh_environment(**changes)
++        reader = self.new_reader() if reader is None else reader
++        values = release_stage.stage_from_environment(
++            env, reader=reader, now=now)
++        return env, runner, output, values, reader
++
++    def stage_refused(self, *, reader=None, now=NOW, changes=None):
++        env, runner, output = self.fresh_environment(**(changes or {}))
++        reader = self.new_reader() if reader is None else reader
++        with self.assertRaises(release_stage.Refused):
++            release_stage.stage_from_environment(env, reader=reader, now=now)
++        return env, runner, output, reader
++
++    def read_outputs(self, path):
++        values = {}
++        for line in Path(path).read_text(encoding="utf-8").splitlines():
++            key, _, value = line.partition("=")
++            values[key] = value
++        return values
++
++    def expected_published_names(self):
++        names = {
++            self.package_name(format_name)
++            for _, _, format_name, _ in PACKAGE_LANES
++        }
++        names |= set(ALIASES.values())
++        names |= {self.zsync_name, self.git_name}
++        return names
++
++
++class PositiveStageTests(ReleaseStageFixture):
++    def test_positive_stage_writes_exact_files_manifest_checksums_and_notes(self):
++        env, runner, output, values, reader = self.stage()
++        publish = Path(values["publish"])
++        outputs = self.read_outputs(output)
++        self.assertEqual(outputs, {
++            "publish": str(publish),
++            "manifest": str(publish / "manifest.json"),
++            "manifest_sha256": values["manifest_sha256"],
++            "sums": str(publish / "SHA256SUMS"),
++            "sums_txt": str(publish / "SHA256SUMS.txt"),
++            "notes": str(publish / f"release-notes-{VERSION}.md"),
++        })
++        expected = self.expected_published_names()
++        self.assertEqual(len(expected), 15)
++        all_members = {path.name for path in publish.iterdir()}
++        self.assertEqual(all_members, expected | {
++            "SHA256SUMS", "SHA256SUMS.txt", "manifest.json",
++            f"release-notes-{VERSION}.md",
++        })
++        # No DMG alias or legacy renamed alias exists.
++        self.assertNotIn("intcad-macos-aarch64.dmg", all_members)
++        for name in all_members:
++            self.assertFalse(name.startswith(("solidcraft-", "solvecraft-")))
++        # Byte-identical aliases and no extra DMG alias.
++        for format_name, alias in ALIASES.items():
++            self.assertEqual(
++                (publish / alias).read_bytes(),
++                self.package_contents[format_name])
++        # The zsync bytes are the verified fixture bytes.
++        self.assertEqual((publish / self.zsync_name).read_bytes(), self.zsync_raw)
++        # The Git source archive is staged under its upstream name.
++        self.assertEqual((publish / self.git_name).read_bytes(), self.git_archive)
++        # Notes come from the admitted Git blob.
++        notes_path = publish / f"release-notes-{VERSION}.md"
++        self.assertEqual(notes_path.read_bytes(), SAFE_NOTES)
++        # Both checksum lists are identical, LF only, sorted and exact.
++        sums = (publish / "SHA256SUMS").read_bytes()
++        sums_txt = (publish / "SHA256SUMS.txt").read_bytes()
++        self.assertEqual(sums, sums_txt)
++        self.assertNotIn(b"\r", sums)
++        self.assertTrue(sums.endswith(b"\n"))
++        lines = sums.decode("ascii").splitlines()
++        self.assertEqual(len(lines), 15)
++        self.assertEqual(sums.decode("ascii").count("\n"), 15)
++        parsed = []
++        for line in lines:
++            digest, name = line.split("  ")
++            self.assertRegex(digest, r"^[0-9a-f]{64}$")
++            if parsed:
++                self.assertLess(parsed[-1][0], name)
++            parsed.append((name, digest))
++        self.assertEqual({name for name, _ in parsed}, expected)
++        self.assertEqual([name for name, _ in parsed], sorted(expected))
++        for name, digest in parsed:
++            self.assertEqual(digest, bare_digest((publish / name).read_bytes()))
++            self.assertEqual(
++                release_stage.updater_expected_sha256(
++                    sums.decode("ascii"), name),
++                digest)
++        # Manifest is canonical JSON with the exact schema and provenance.
++        manifest_raw = (publish / "manifest.json").read_bytes()
++        manifest = json.loads(manifest_raw)
++        canonical = (json.dumps(
++            manifest, sort_keys=True, separators=(",", ":")) + "\n"
++        ).encode("utf-8")
++        self.assertEqual(manifest_raw, canonical)
++        self.assertEqual(release_stage.sha256_bytes(manifest_raw),
++                         values["manifest_sha256"])
++        self.assertEqual(values["manifest_sha256"],
++                         outputs["manifest_sha256"])
++        self.assertEqual(set(manifest), {
++            "schemaVersion", "kind", "run", "bindingSha256", "version",
++            "source", "sourceDateEpoch", "files",
++        })
++        self.assertEqual(manifest["schemaVersion"], 1)
++        self.assertEqual(manifest["kind"], release_stage.MANIFEST_KIND)
++        self.assertEqual(manifest["run"], {
++            "id": RUN_ID, "attempt": 1, "workflowSha": self.workflow_sha})
++        self.assertEqual(manifest["bindingSha256"], self.binding)
++        self.assertEqual(manifest["version"], VERSION)
++        self.assertEqual(manifest["source"], {
++            "revision": self.source_revision,
++            "tree": self.source_tree,
++            "lockSha256": self.lock_sha,
++        })
++        self.assertEqual(manifest["sourceDateEpoch"], EPOCH)
++        self.assertIs(type(manifest["sourceDateEpoch"]), int)
++        files = manifest["files"]
++        self.assertEqual([row["name"] for row in files], sorted(expected))
++        roles = {}
++        for row in files:
++            self.assertEqual(set(row), {
++                "name", "bytes", "sha256", "role", "sourceArtifact"})
++            roles[row["role"]] = roles.get(row["role"], 0) + 1
++            source = row["sourceArtifact"]
++            self.assertEqual(set(source), {
++                "name", "artifactId", "outerDigest", "member"})
++            path = publish / row["name"]
++            self.assertEqual(row["bytes"], path.stat().st_size)
++            self.assertEqual(row["sha256"], sha(path.read_bytes()))
++        self.assertEqual(roles, {
++            "package": 8, "alias": 5, "zsync": 1, "source": 1})
++        by_name = {row["name"]: row for row in files}
++        deb_row = by_name[self.package_name("deb")]
++        self.assertEqual(deb_row["sourceArtifact"], {
++            "name": "intcad-client-linux-deb-x86_64",
++            "artifactId": self.artifact_ids["deb"],
++            "outerDigest": self.artifacts[self.artifact_ids["deb"]]["digest"],
++            "member": self.package_name("deb"),
++        })
++        alias_row = by_name["intcad-linux-x86_64.deb"]
++        self.assertEqual(alias_row["sourceArtifact"], deb_row["sourceArtifact"])
++        self.assertEqual(by_name[self.zsync_name]["sourceArtifact"], {
++            "name": "intcad-linux-appimage-zsync",
++            "artifactId": self.artifact_ids["zsync"],
++            "outerDigest": self.artifacts[self.artifact_ids["zsync"]]["digest"],
++            "member": self.zsync_name,
++        })
++        self.assertEqual(by_name[self.git_name]["sourceArtifact"], {
++            "name": "intcad-git-source",
++            "artifactId": self.artifact_ids["git"],
++            "outerDigest": self.artifacts[self.artifact_ids["git"]]["digest"],
++            "member": self.git_name,
++        })
++        # Only by-ID artifact routes were read; the token never appears in output.
++        self.assertIn(
++            f"repos/{REPOSITORY}/actions/runs/{RUN_ID}/artifacts"
++            "?per_page=100&page=1", reader.requests)
++        for value in values.values():
++            self.assertNotIn(TOKEN, str(value))
++
++    def test_stage_refuses_missing_lane_output_before_any_reader_request(self):
++        env, runner, output = self.fresh_environment()
++        env.pop("LINUX_DEB_PACKAGE_BYTES")
++        reader = self.new_reader()
++        with self.assertRaisesRegex(
++                release_stage.Refused, "LINUX_DEB_PACKAGE_BYTES"):
++            release_stage.stage_from_environment(env, reader=reader, now=NOW)
++        self.assertEqual(reader.requests, [])
++        self.assertEqual(output.read_text(encoding="utf-8"), "")
++
++    def test_stage_refuses_package_member_name_digest_and_size_mismatches(self):
++        cases = []
++        # Digest mismatch inside the outer ZIP while the outer upload matches.
++        changed_content = self.package_contents["deb"][:-1] + b"X"
++        replacement = zip_archive({
++            self.package_name("deb"): changed_content})
++        cases.append(("digest", {
++            "LINUX_DEB_ARCHIVE_SHA256": sha(replacement),
++        }, replacement))
++        # Size output larger than the streamed member.
++        cases.append(("larger size", {
++            "LINUX_RPM_PACKAGE_BYTES": str(
++                len(self.package_contents["rpm"]) + 1),
++        }, None))
++        # Size output smaller than the streamed member.
++        cases.append(("smaller size", {
++            "LINUX_ARCH_PACKAGE_BYTES": str(
++                len(self.package_contents["arch"]) - 1),
++        }, None))
++        for label, env_change, replacement in cases:
++            with self.subTest(label=label):
++                if replacement is not None:
++                    key = {"digest": "deb"}[label]
++                    artifact_id = self.artifact_ids[key]
++                    self.replace_artifact(artifact_id, replacement)
++                    self.refresh_pins_and_env()
++                    # The replacement is already reflected in rebuild routes;
++                    # keep the fixture's original archive for later subtests.
++                env, runner, output = (
++                    self.fresh_environment(**env_change))
++                with self.assertRaisesRegex(
++                        release_stage.Refused, "size|digest"):
++                    release_stage.stage_from_environment(
++                        env, reader=self.new_reader(), now=NOW)
++        # Restore fixture artefacts for later tests in the same class.
++        self.build_artifacts()
++        self.refresh_pins_and_env()
++
++    def test_stage_refuses_wrong_member_name_and_extra_members(self):
++        # Replace the DEB package member with a universal/unlisted file name.
++        replacement = zip_archive({
++            "intcad-0.1.4-macos-universal.dmg": self.package_contents["deb"],
++        })
++        artifact_id = self.artifact_ids["deb"]
++        record = self.replace_artifact(artifact_id, replacement)
++        self.refresh_pins_and_env()
++        env, runner, output = self.fresh_environment(
++            LINUX_DEB_ARCHIVE_SHA256=record["digest"])
++        with self.assertRaisesRegex(release_stage.Refused, "member set|name"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++        self.build_artifacts()
++        self.refresh_pins_and_env()
++        # Extra member in the RPM outer upload.
++        rpm_name = self.package_name("rpm")
++        replacement = zip_archive({
++            rpm_name: self.package_contents["rpm"], "extra.txt": b"extra"})
++        artifact_id = self.artifact_ids["rpm"]
++        record = self.replace_artifact(artifact_id, replacement)
++        self.refresh_pins_and_env()
++        env, runner, output = self.fresh_environment(
++            LINUX_RPM_ARCHIVE_SHA256=record["digest"])
++        with self.assertRaisesRegex(release_stage.Refused, "member set"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++
++    def test_stage_refuses_missing_duplicate_and_mismatched_artifacts(self):
++        # Missing artifact record for one package lane.
++        artifact_id = self.artifact_ids["rpm"]
++        saved = self.artifacts.pop(artifact_id)
++        saved_archive = self.artifact_archives.pop(artifact_id)
++        self.rebuild_routes()
++        env, runner, output = self.fresh_environment()
++        with self.assertRaisesRegex(release_stage.Refused, "missing or duplicated"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++        self.artifacts[artifact_id] = saved
++        self.artifact_archives[artifact_id] = saved_archive
++        self.rebuild_routes()
++        # Duplicate artifact name in the run listing.
++        duplicate = dict(self.artifacts[artifact_id])
++        duplicate["id"] = 9999
++        self.artifacts[9999] = duplicate
++        self.artifact_archives[9999] = self.artifact_archives[artifact_id]
++        self.rebuild_routes()
++        env, runner, output = self.fresh_environment()
++        with self.assertRaisesRegex(release_stage.Refused, "duplicated"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++        self.artifacts.pop(9999)
++        self.artifact_archives.pop(9999)
++        self.rebuild_routes()
++        # An extra unlisted/universal package artifact in the run is refused.
++        extra_id, _ = self.add_artifact(
++            "intcad-private-macos-universal",
++            zip_archive({f"intcad-{VERSION}-macos-universal.dmg": b"universal"}))
++        self.rebuild_routes()
++        env, runner, output = self.fresh_environment()
++        with self.assertRaisesRegex(
++                release_stage.Refused, "unexpected release package artifact"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++        self.artifacts.pop(extra_id)
++        self.artifact_archives.pop(extra_id)
++        self.artifact_names.pop(extra_id)
++        self.rebuild_routes()
++        # Wrong outer upload digest in the upstream output.
++        env, runner, output = self.fresh_environment(
++            LINUX_DEB_ARCHIVE_SHA256=sha(b"not the outer archive"))
++        with self.assertRaisesRegex(release_stage.Refused, "digest"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++
++    def test_stage_refuses_wrong_tar_handoff(self):
++        tar_name = self.package_name("tar.gz")
++        changed_handoff = self.tar_handoff[:-2] + b"XX"
++        replacement = zip_archive({
++            tar_name: self.package_contents["tar.gz"],
++            "tar-handoff.json": changed_handoff,
++        })
++        artifact_id = self.artifact_ids["tar.gz"]
++        record = self.replace_artifact(artifact_id, replacement)
++        self.refresh_pins_and_env()
++        env, runner, output = self.fresh_environment(
++            LINUX_TAR_INPUT_ARCHIVE_SHA256=record["digest"])
++        with self.assertRaisesRegex(release_stage.Refused, "digest"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++
++    def test_stage_refuses_zsync_bound_to_another_appimage(self):
++        other = b"a different staged AppImage fixture\n"
++        wrong_zsync = zsync_bytes(
++            name=self.appimage_name, length=len(other),
++            sha1=hashlib.sha1(other).hexdigest(), epoch=EPOCH)
++        artifact_id = self.artifact_ids["zsync"]
++        record = self.replace_artifact(
++            artifact_id, zip_archive({self.zsync_name: wrong_zsync}))
++        env, runner, output = self.fresh_environment(
++            LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256=record["digest"],
++            LINUX_APPIMAGE_ZSYNC_SHA256=sha(wrong_zsync))
++        with self.assertRaisesRegex(
++                release_stage.Refused, "AppImage zsync"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++
++    def test_stage_refuses_staged_appimage_without_valid_update_info(self):
++        invalid = b"not an ELF AppImage fixture\n"
++        zsync_raw = zsync_bytes(
++            name=self.appimage_name, length=len(invalid),
++            sha1=hashlib.sha1(invalid).hexdigest(), epoch=EPOCH)
++        record = self.replace_artifact(
++            self.artifact_ids["appimage"],
++            zip_archive({self.appimage_name: invalid}))
++        zrecord = self.replace_artifact(
++            self.artifact_ids["zsync"], zip_archive({self.zsync_name: zsync_raw}))
++        self.refresh_pins_and_env()
++        env, runner, output = self.fresh_environment(
++            LINUX_APPIMAGE_ARCHIVE_SHA256=record["digest"],
++            LINUX_APPIMAGE_PACKAGE_SHA256=sha(invalid),
++            LINUX_APPIMAGE_PACKAGE_BYTES=str(len(invalid)),
++            LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256=zrecord["digest"],
++            LINUX_APPIMAGE_ZSYNC_SHA256=sha(zsync_raw))
++        with self.assertRaisesRegex(release_stage.Refused, "AppImage"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++
++    def test_stage_refuses_wrong_git_archive_and_lock_mismatch(self):
++        wrong = b"wrong Git source archive fixture bytes\n"
++        artifact_id = self.artifact_ids["git"]
++        record = self.replace_artifact(
++            artifact_id, zip_archive({self.git_name: wrong}))
++        self.refresh_pins_and_env()
++        # Outer digest in pins must be updated to the replaced artifact while
++        # the pinned member digest/size still comes from the tool lock.
++        self.pins["gitSource"]["upload"]["digest"] = record["digest"]
++        self.refresh_pins_and_env()
++        env, runner, output = self.fresh_environment()
++        with self.assertRaisesRegex(release_stage.Refused, "digest|size"):
++            release_stage.stage_from_environment(
++                env, reader=self.new_reader(), now=NOW)
++        # A pins Git source pin that disagrees with the tool lock is refused
++        # before any artifact read.
++        self.build_artifacts()
++        self.refresh_pins_and_env()
++        pins = deepcopy(self.pins)
++        pins["gitSource"]["memberSha256"] = sha(b"other lock digest")
++        env, runner, output = self.fresh_environment(
++            INPUTS_FLATPAK_PINS=json.dumps(
++                pins, sort_keys=True, separators=(",", ":")))
++        reader = self.new_reader()
++        with self.assertRaisesRegex(
++                release_stage.Refused, "Git source|tool lock"):
++            release_stage.stage_from_environment(env, reader=reader, now=NOW)
++        self.assertEqual(reader.requests, [])
++
++    def test_stage_refuses_duplicate_alias(self):
++        duplicated = tuple(release_stage.ALIASES) + (
++            ("intcad-linux-x86_64.deb", "deb"),)
++        with patch.object(release_stage, "ALIASES", duplicated):
++            env, runner, output = self.fresh_environment()
++            with self.assertRaisesRegex(
++                    release_stage.Refused, "duplicate alias"):
++                release_stage.stage_from_environment(
++                    env, reader=self.new_reader(), now=NOW)
++
++    def test_contract_verification_refuses_missing_extra_duplicate_and_unlisted(self):
++        expected_assets = []
++        rows = []
++        for row in self.contract.rows:
++            name = row.asset.replace("{version}", VERSION)
++            digest = sha(("contract:" + row.format).encode())
++            asset = contract_module.ExpectedAsset(
++                target=row.target, format=row.format, name=name,
++                sha256=digest,
++                archive_name=f"fixture-{row.format}",
++                archive_sha256=digest,
++                source_binary_sha256=digest,
++            )
++            expected_assets.append(asset)
++            rows.append({
++                "target": row.target, "format": row.format,
++                "sourceBinarySha256": digest,
++                "transportArchive": {
++                    "name": asset.archive_name,
++                    "sha256": asset.archive_sha256,
++                },
++                "asset": {"name": name, "sha256": digest},
++                "evidence": [
++                    {"kind": kind, "assetSha256": digest}
++                    for kind in ("install", "launch", "upgrade")
++                ],
++            })
++        expected = contract_module.ExpectedRelease(
++            version=VERSION, source_sha=self.source_revision, run_id=RUN_ID,
++            run_attempt=1, contract_sha256=self.contract.sha256,
++            qualification_sha256=self.qualification,
++            assets=tuple(expected_assets))
++        release_stage._verify_contract_inventory(
++            self.contract, expected, rows)
++        for label, mutate in (
++            ("missing", lambda copy: copy.pop()),
++            ("duplicate", lambda copy: copy.append(deepcopy(copy[0]))),
++            ("extra", lambda copy: copy.append({
++                **deepcopy(copy[0]),
++                "asset": {"name": copy[0]["asset"]["name"], "sha256": copy[0]["asset"]["sha256"]},
++            })),
++            ("unlisted universal", lambda copy: copy[0].update({
++                "target": "aarch64-apple-darwin", "format": "dmg",
++                "asset": {"name": f"intcad-{VERSION}-macos-universal.dmg",
++                          "sha256": copy[0]["asset"]["sha256"]},
++            })),
++        ):
++            with self.subTest(label=label):
++                copy = deepcopy(rows)
++                if label == "missing":
++                    copy.pop()
++                elif label == "duplicate":
++                    copy.append(deepcopy(copy[0]))
++                elif label == "extra":
++                    extra = deepcopy(copy[0])
++                    copy.append(extra)
++                else:
++                    copy[0] = {
++                        **deepcopy(copy[0]),
++                        "target": "aarch64-apple-darwin", "format": "dmg",
++                        "asset": {
++                            "name": f"intcad-{VERSION}-macos-universal.dmg",
++                            "sha256": copy[0]["asset"]["sha256"],
++                        },
++                    }
++                with self.assertRaises(release_stage.Refused):
++                    release_stage._verify_contract_inventory(
++                        self.contract, expected, copy)
++
++
++class ChecksumListTests(unittest.TestCase):
++    def expected(self):
++        names = [
++            "intcad-linux-x86_64.AppImage",
++            "intcad-linux-x86_64.deb",
++            "intcad-linux-x86_64.flatpak",
++            "intcad-linux-x86_64.rpm",
++            "intcad-windows-x64.msi",
++            "intcad-0.1.4-linux-x86_64.AppImage",
++            "intcad-0.1.4-linux-x86_64.AppImage.zsync",
++            "intcad-0.1.4-linux-x86_64.deb",
++            "intcad-0.1.4-linux-x86_64.flatpak",
++            "intcad-0.1.4-linux-x86_64.pkg.tar.zst",
++            "intcad-0.1.4-linux-x86_64.rpm",
++            "intcad-0.1.4-linux-x86_64.tar.gz",
++            "intcad-0.1.4-macos-aarch64.dmg",
++            "intcad-0.1.4-windows-x64.msi",
++            "git-2.56.1.tar.xz",
++        ]
++        names.sort()
++        return {
++            name: sha(("file:" + name).encode()) for name in names
++        }
++
++    def text(self, expected, *, upper=False, crlf=False, stars=False):
++        lines = []
++        for name, digest in expected.items():
++            hex_value = digest.removeprefix("sha256:")
++            if upper:
++                hex_value = hex_value.upper()
++            lines.append(f"{hex_value}  {name}")
++        if stars:
++            lines = [f"{line.split('  ')[0]}  *{line.split('  ', 1)[1]}"
++                     for line in lines]
++        raw = "\n".join(lines) + "\n"
++        if crlf:
++            raw = raw.replace("\n", "\r\n")
++        return raw.encode("ascii")
++
++    def test_checksum_list_is_strict_and_updater_parseback_matches(self):
++        expected = self.expected()
++        raw = self.text(expected)
++        release_stage._validate_checksum_lists(raw, expected)
++        text = raw.decode("ascii")
++        for name, digest in expected.items():
++            self.assertEqual(
++                release_stage.updater_expected_sha256(text, name),
++                digest.removeprefix("sha256:"))
++        # Same rules as install.rs: uppercase hex and '*' marker accepted,
++        # matching is by first matching line and lowercased.
++        uppercase = self.text(expected, upper=True, stars=True).decode("ascii")
++        self.assertEqual(
++            release_stage.updater_expected_sha256(
++                uppercase, "intcad-0.1.4-linux-x86_64.deb"),
++            expected["intcad-0.1.4-linux-x86_64.deb"].removeprefix("sha256:"))
++        self.assertIsNone(
++            release_stage.updater_expected_sha256(
++                "prefix " + text, "not-a-file"))
++        # A line that is not a digest or has no separator is ignored.
++        self.assertIsNone(release_stage.updater_expected_sha256(
++            "bad line\nnohex  intcad\n", "intcad"))
++
++    def test_checksum_list_refuses_mismatches_and_noncanonical_forms(self):
++        expected = self.expected()
++        valid = self.text(expected)
++        lines = valid.decode("ascii").splitlines()
++        changed = dict(expected)
++        first = lines[0].split("  ")[1]
++        changed[first] = sha(b"other")
++        bad_upper = valid.decode("ascii").replace(
++            expected[first].removeprefix("sha256:"),
++            expected[first].removeprefix("sha256:").upper(), 1).encode()
++        cases = {
++            "wrong digest": self.text(changed),
++            "missing line": ("\n".join(lines[1:]) + "\n").encode(),
++            "extra line": (valid.decode("ascii")
++                           + f"{bare_digest(b'extra')}  extra.txt\n").encode(),
++            "duplicate line": (valid.decode("ascii") + lines[0] + "\n").encode(),
++            "unsorted": ("\n".join(reversed(lines)) + "\n").encode(),
++            "crlf": self.text(expected, crlf=True),
++            "uppercase": bad_upper,
++            "single space": valid.replace(b"  ", b" ", 1),
++            "missing final lf": valid.rstrip(b"\n"),
++            "blank line": valid + b"\n",
++        }
++        for label, raw in cases.items():
++            with self.subTest(label=label):
++                with self.assertRaises(release_stage.Refused):
++                    release_stage._validate_checksum_lists(raw, expected)
++
++
++class ReleaseNotesTests(ReleaseStageFixture):
++    def note(self, content, *, tracked=True):
++        self.build_candidate(notes=content, tracked=tracked)
++        return self.source_revision
++
++    def test_notes_blob_reader_accepts_safe_notes_and_64_kib_boundary(self):
++        boundary = b"a" * (64 * 1024)
++        for content in (SAFE_NOTES, boundary):
++            with self.subTest(size=len(content)):
++                revision = self.note(content)
++                self.assertEqual(
++                    release_stage.read_release_notes(
++                        self.candidate, revision, VERSION),
++                    content)
++        # A one-byte-over-limit note, empty note and missing note are refused.
++        revision = self.note(b"a" * (64 * 1024 + 1))
++        with self.assertRaisesRegex(release_stage.Refused, "64 KiB"):
++            release_stage.read_release_notes(
++                self.candidate, revision, VERSION)
++        revision = self.note(b"")
++        with self.assertRaisesRegex(release_stage.Refused, "empty"):
++            release_stage.read_release_notes(
++                self.candidate, revision, VERSION)
++        revision = self.note(None)
++        with self.assertRaisesRegex(release_stage.Refused, "missing"):
++            release_stage.read_release_notes(
++                self.candidate, revision, VERSION)
++
++    def test_notes_blob_reader_refuses_untracked_and_uses_blob_not_worktree(self):
++        # Untracked notes in the working tree do not satisfy the Git blob read.
++        revision = self.note(SAFE_NOTES, tracked=False)
++        with self.assertRaisesRegex(release_stage.Refused, "missing"):
++            release_stage.read_release_notes(
++                self.candidate, revision, VERSION)
++        # A modified working-tree file does not change the committed blob.
++        revision = self.note(SAFE_NOTES)
++        note_path = self.candidate / f"docs/release-notes-{VERSION}.md"
++        note_path.write_bytes(b"modified worktree with @mention\n")
++        self.assertEqual(
++            release_stage.read_release_notes(self.candidate, revision, VERSION),
++            SAFE_NOTES)
++        # A symlink note is refused as not a regular blob.
++        self.build_candidate(notes=None)
++        note_path = self.candidate / f"docs/release-notes-{VERSION}.md"
++        note_path.parent.mkdir(parents=True, exist_ok=True)
++        note_path.symlink_to("../desktop/Cargo.lock")
++        git(self.candidate, "add", "-A")
++        git(self.candidate, "commit", "--allow-empty", "-qm", "symlink note")
++        revision = git(self.candidate, "rev-parse", "HEAD")
++        with self.assertRaisesRegex(release_stage.Refused, "regular"):
++            release_stage.read_release_notes(
++                self.candidate, revision, VERSION)
++
++    def test_notes_reader_refuses_repository_name_and_mentions(self):
++        for label, content in (
++            ("repository name", b"Built from intgral-ai/intcad-client\n"),
++            ("repository name upper case",
++             b"Built from INTGRAL-AI/INTCAD-CLIENT\n"),
++            ("mention at start", b"@hyjing please test\n"),
++            ("mention after space", b"Thanks @reviewer-1!\n"),
++            ("mention after punctuation", b"see (@foo.bar)\n"),
++            ("mention after newline", b"first\n@someone\n"),
++            ("mention dash start", b"@-dash\n"),
++        ):
++            with self.subTest(label=label):
++                revision = self.note(content)
++                with self.assertRaises(release_stage.Refused):
++                    release_stage.read_release_notes(
++                        self.candidate, revision, VERSION)
++        for label, content in (
++            ("plain", b"No mentions here.\n"),
++            ("email", b"contact user@example.com for support\n"),
++            ("at sign alone", b"an @ by itself\n"),
++            ("at after word", b"prefix@foo\n"),
++            ("at underscore", b"foo_@bar\n"),
++        ):
++            with self.subTest(accepted=label):
++                revision = self.note(content)
++                self.assertEqual(
++                    release_stage.read_release_notes(
++                        self.candidate, revision, VERSION),
++                    content)
++
++    def test_stage_refuses_bad_notes_without_writing_manifest_outputs(self):
++        self.build_candidate(notes=b"Thanks @reviewer\n")
++        self.refresh_pins_and_env()
++        env, runner, output, reader = self.stage_refused()
++        self.assertEqual(output.read_text(encoding="utf-8"), "")
++        publish = runner / release_stage.WORK_NAME / release_stage.PUBLISH_NAME
++        if publish.exists():
++            self.assertNotIn(
++                "manifest.json", {p.name for p in publish.iterdir()})
++
++
++class TokenAndCliTests(ReleaseStageFixture):
++    def test_token_is_only_handed_to_reader_and_removed_before_git_subprocess(self):
++        token_env = {key: value for key, value in self.env.items()
++                     if key != "INTCAD_RELEASE_STAGE_TOKEN"}
++        captured = {}
++        fake = self.new_reader()
++
++        def factory(token):
++            captured["token"] = token
++            return fake
++
++        calls = []
++        real_run = subprocess.run
++
++        def recording_run(*args, **kwargs):
++            calls.append((dict(os.environ), dict(kwargs.get("env") or {})))
++            return real_run(*args, **kwargs)
++
++        with patch.dict(os.environ, dict(token_env), clear=True), \
++                patch.dict(os.environ, {
++                    release_stage.TOKEN_ENV: TOKEN,
++                }), \
++                patch.object(release_stage.package_inputs, "GitHubReader",
++                             side_effect=factory), \
++                patch.object(subprocess, "run", side_effect=recording_run):
++            env, runner, output = self.fresh_environment()
++            # fresh_environment copies self.env which contains the token.
++            release_stage.stage_from_environment(env, now=NOW)
++        self.assertEqual(captured["token"], TOKEN)
++        self.assertTrue(calls, "Git subprocesses for notes must have run")
++        for process_env, child_env in calls:
++            self.assertNotIn(release_stage.TOKEN_ENV, process_env)
++            self.assertNotIn(release_stage.TOKEN_ENV, child_env)
++            self.assertNotIn(TOKEN, json.dumps(child_env))
++        self.assertNotIn(release_stage.TOKEN_ENV, os.environ)
++        self.assertNotIn(release_stage.TOKEN_ENV, env)
++
++    def test_reader_absence_without_token_is_refused(self):
++        env, runner, output = self.fresh_environment()
++        env.pop(release_stage.TOKEN_ENV)
++        with self.assertRaisesRegex(release_stage.Refused, "token"):
++            release_stage.stage_from_environment(env, now=NOW)
++
++    def test_cli_refusals_use_fixed_category_and_never_echo_token(self):
++        token = "SENTINEL-release-stage-token"
++        for label, argv, env in (
++            ("bad argument", ["bad"], {
++                release_stage.TOKEN_ENV: token}),
++            ("missing context", ["stage"], {
++                release_stage.TOKEN_ENV: token,
++                "GITHUB_RUN_ID": "not-a-number",
++            }),
++        ):
++            with self.subTest(label=label):
++                stdout, stderr = io.StringIO(), io.StringIO()
++                passed = dict(env)
++                with patch.dict(os.environ, passed, clear=True), \
++                        patch.dict(os.environ, {
++                            release_stage.TOKEN_ENV: token}), \
++                        redirect_stdout(stdout), redirect_stderr(stderr):
++                    status = release_stage.main(argv, environ=passed)
++                self.assertEqual(status, 1)
++                self.assertEqual(stdout.getvalue(), "")
++                self.assertEqual(
++                    stderr.getvalue(), release_stage.REFUSED_MESSAGE + "\n")
++                for text in (stdout.getvalue(), stderr.getvalue()):
++                    self.assertNotIn(token, text)
++                self.assertNotIn(release_stage.TOKEN_ENV, os.environ)
++                self.assertNotIn(release_stage.TOKEN_ENV, passed)
++
++    def test_cli_stage_succeeds_with_injected_reader_and_fixed_passes(self):
++        env, runner, output = self.fresh_environment()
++        stdout, stderr = io.StringIO(), io.StringIO()
++        reader = self.new_reader()
++
++        def factory(token):
++            self.assertEqual(token, TOKEN)
++            return reader
++
++        with patch.object(release_stage.package_inputs, "GitHubReader",
++                          side_effect=factory), \
++                redirect_stdout(stdout), redirect_stderr(stderr):
++            status = release_stage.main(["stage"], environ=env)
++        self.assertEqual(status, 0, stderr.getvalue())
++        self.assertEqual(stderr.getvalue(), "")
++        self.assertIn("PASS", stdout.getvalue())
++        self.assertNotIn(TOKEN, stdout.getvalue())
++        self.assertNotIn(TOKEN, stderr.getvalue())
++        self.assertTrue((runner / release_stage.WORK_NAME / "publish" /
++                         "manifest.json").is_file())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/scripts/test_desktop_build_native.py b/.github/scripts/test_desktop_build_native.py
+index 7383b277..159fde8c 100644
+--- a/.github/scripts/test_desktop_build_native.py
++++ b/.github/scripts/test_desktop_build_native.py
+@@ -102,7 +102,8 @@ class DesktopBuildWorkflowTest(unittest.TestCase):
+                           for phase in ("restore", "save")} |
+                          {"linux_build_payload", "linux_tar_policy", "linux_tar_input",
+                           "linux_tar", "linux_arch", "linux_flatpak", "linux_deb", "linux_rpm",
+-                          "linux_appimage", "windows_msi", "macos_dmg"} |
++                          "linux_appimage", "windows_msi", "macos_dmg",
++                          "release_stage"} |
+                          {"agent_linux", "agent_windows", "agent_macos",
+                           "agent_windows_smoke", "agent_macos_smoke",
+                           "inputs_linux", "inputs_windows", "inputs_macos",
+diff --git a/.github/scripts/test_release_stage_jobs.py b/.github/scripts/test_release_stage_jobs.py
+new file mode 100644
+index 00000000..5fb70337
+--- /dev/null
++++ b/.github/scripts/test_release_stage_jobs.py
+@@ -0,0 +1,450 @@
++"""Static contract for the control-only release_stage job.
++
++These checks read the workflow text through the strict workflow reader and
++evaluate the job gate with the existing expression helper. They do not run
++GitHub Actions, read a secret, download an artifact, upload a release or
++authorize publication.
++"""
++
++from pathlib import Path
++import re
++import sys
++import unittest
++from types import SimpleNamespace
++
++HERE = Path(__file__).resolve().parent
++DRAFTS = HERE.parent / "release-drafts"
++if str(DRAFTS) not in sys.path:
++    sys.path.insert(0, str(DRAFTS))
++
++import release_workflow_rules as rules  # noqa: E402
++from test_desktop_release_caller import (  # noqa: E402
++    ACTOR_ID, BUILD_REF, CALLER_REF, REPOSITORY, REPOSITORY_ID, RUN_ID, SOURCE,
++    WORKFLOW_SHA, evaluate, github_context, split_workflow,
++)
++
++NAME = "workflows/desktop-build.yml"
++WORKFLOW = HERE.parent / "workflows/desktop-build.yml"
++CHECKOUT = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
++UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
++PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
++SCRIPT = "control/.github/release-drafts/release_stage.py"
++TOKEN = "${{ github.token }}"
++
++NEEDS = [
++    "admit",
++    "release_admission",
++    "linux_tar_policy",
++    "linux_tar_input",
++    "linux_tar",
++    "linux_deb",
++    "linux_rpm",
++    "linux_appimage",
++    "linux_arch",
++    "linux_flatpak",
++    "windows_msi",
++    "macos_dmg",
++    "inputs_flatpak",
++]
++
++LANES = (
++    ("LINUX_TAR_INPUT", "linux_tar_input", "tar"),
++    ("LINUX_DEB", "linux_deb", "package"),
++    ("LINUX_RPM", "linux_rpm", "package"),
++    ("LINUX_APPIMAGE", "linux_appimage", "package"),
++    ("LINUX_ARCH", "linux_arch", "package"),
++    ("LINUX_FLATPAK", "linux_flatpak", "package"),
++    ("WINDOWS_MSI", "windows_msi", "package"),
++    ("MACOS_DMG", "macos_dmg", "package"),
++)
++
++
++def expected_environment():
++    env = {
++        "INTCAD_RELEASE_STAGE_POLICY_ENABLED":
++            "${{ needs.linux_tar_policy.outputs.enabled }}",
++        "INTCAD_RELEASE_STAGE_CONTROL":
++            "${{ github.workspace }}/control",
++        "INTCAD_RELEASE_STAGE_REPOSITORY":
++            "${{ github.workspace }}/candidate",
++        "ADMIT_SOURCE_COMMIT": "${{ needs.admit.outputs.source_commit }}",
++        "ADMISSION_APPROVED":
++            "${{ needs.release_admission.outputs.approved }}",
++        "ADMISSION_BINDING_SHA256":
++            "${{ needs.release_admission.outputs.binding_sha256 }}",
++        "ADMISSION_QUALIFICATION_SHA256":
++            "${{ needs.release_admission.outputs.qualification_sha256 }}",
++        "ADMISSION_SOURCE_REVISION":
++            "${{ needs.release_admission.outputs.source_revision }}",
++        "ADMISSION_SOURCE_TREE":
++            "${{ needs.release_admission.outputs.source_tree }}",
++        "ADMISSION_LOCK_SHA256":
++            "${{ needs.release_admission.outputs.lock_sha256 }}",
++        "ADMISSION_VERSION":
++            "${{ needs.release_admission.outputs.version }}",
++        "ADMISSION_SOURCE_DATE_EPOCH":
++            "${{ needs.release_admission.outputs.source_date_epoch }}",
++        "ADMISSION_WORKFLOW_SHA":
++            "${{ needs.release_admission.outputs.workflow_sha }}",
++        "ADMISSION_RUN_ID":
++            "${{ needs.release_admission.outputs.run_id }}",
++        "ADMISSION_RUN_ATTEMPT":
++            "${{ needs.release_admission.outputs.run_attempt }}",
++        "LINUX_TAR_SMOKE_VERIFIED":
++            "${{ needs.linux_tar.outputs.smoke_verified }}",
++        "INPUTS_FLATPAK_PINS":
++            "${{ needs.inputs_flatpak.outputs.pins }}",
++    }
++    for prefix, job, kind in LANES:
++        env[f"{prefix}_VERIFIED"] = f"${{{{ needs.{job}.outputs.verified }}}}"
++        env[f"{prefix}_ARTIFACT_ID"] = (
++            f"${{{{ needs.{job}.outputs.artifact_id }}}}")
++        env[f"{prefix}_ARCHIVE_SHA256"] = (
++            f"${{{{ needs.{job}.outputs.archive_sha256 }}}}")
++        env[f"{prefix}_BINDING_SHA256"] = (
++            f"${{{{ needs.{job}.outputs.binding_sha256 }}}}")
++        if kind == "tar":
++            env[f"{prefix}_TARBALL_NAME"] = (
++                f"${{{{ needs.{job}.outputs.tarball_name }}}}")
++            env[f"{prefix}_TARBALL_SHA256"] = (
++                f"${{{{ needs.{job}.outputs.tarball_sha256 }}}}")
++            env[f"{prefix}_TARBALL_BYTES"] = (
++                f"${{{{ needs.{job}.outputs.tarball_bytes }}}}")
++            env[f"{prefix}_HANDOFF_SHA256"] = (
++                f"${{{{ needs.{job}.outputs.handoff_sha256 }}}}")
++            env[f"{prefix}_HANDOFF_BYTES"] = (
++                f"${{{{ needs.{job}.outputs.handoff_bytes }}}}")
++        else:
++            env[f"{prefix}_PACKAGE_SHA256"] = (
++                f"${{{{ needs.{job}.outputs.package_sha256 }}}}")
++            env[f"{prefix}_PACKAGE_BYTES"] = (
++                f"${{{{ needs.{job}.outputs.package_bytes }}}}")
++    env["LINUX_APPIMAGE_ZSYNC_ARTIFACT_ID"] = (
++        "${{ needs.linux_appimage.outputs.zsync_artifact_id }}")
++    env["LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256"] = (
++        "${{ needs.linux_appimage.outputs.zsync_archive_sha256 }}")
++    env["LINUX_APPIMAGE_ZSYNC_SHA256"] = (
++        "${{ needs.linux_appimage.outputs.zsync_sha256 }}")
++    return env
++
++
++class Outputs:
++    def __init__(self, **values):
++        self.__dict__.update(values)
++
++    def __getattr__(self, _name):
++        return ""
++
++
++def success_contexts():
++    binding = "sha256:" + "a" * 64
++    admission = SimpleNamespace(
++        result="success",
++        outputs=Outputs(
++            approved="true", artifact_id="11",
++            artifact_digest="b" * 64, binding_sha256=binding,
++            qualification_sha256="sha256:" + "c" * 64,
++            source_revision=SOURCE, source_tree="d" * 40,
++            lock_sha256="sha256:" + "e" * 64, version="0.1.4",
++            source_date_epoch="1797316305", workflow_sha=WORKFLOW_SHA,
++            run_id=RUN_ID, run_attempt="1",
++        ),
++    )
++    contexts = {
++        "admit": SimpleNamespace(
++            result="success", outputs=Outputs(source_commit=SOURCE)),
++        "release_admission": admission,
++        "linux_tar_policy": SimpleNamespace(
++            result="success", outputs=Outputs(enabled="true")),
++    }
++    for prefix, job, kind in LANES:
++        values = {
++            "verified": "true",
++            "artifact_id": "101",
++            "archive_sha256": "sha256:" + "f" * 64,
++            "binding_sha256": binding,
++        }
++        if kind == "tar":
++            values.update({
++                "tarball_name": "intcad-0.1.4-linux-x86_64.tar.gz",
++                "tarball_sha256": "sha256:" + "1" * 64,
++                "tarball_bytes": "1024",
++                "handoff_sha256": "sha256:" + "2" * 64,
++                "handoff_bytes": "64",
++            })
++        else:
++            values.update({
++                "package_sha256": "sha256:" + "3" * 64,
++                "package_bytes": "2048",
++            })
++        if job == "linux_appimage":
++            values.update({
++                "zsync_artifact_id": "202",
++                "zsync_archive_sha256": "sha256:" + "4" * 64,
++                "zsync_sha256": "sha256:" + "5" * 64,
++            })
++        contexts[job] = SimpleNamespace(
++            result="success", outputs=Outputs(**values))
++    contexts["linux_tar"] = SimpleNamespace(
++        result="success", outputs=Outputs(
++            smoke_verified="true", smoke_evidence_id="303"))
++    contexts["inputs_flatpak"] = SimpleNamespace(
++        result="success", outputs=Outputs(pins='{"fixture":"flatpak-pins"}'))
++    return contexts
++
++
++class ReleaseStageJobTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.text, cls.top, cls.blocks = split_workflow(WORKFLOW)
++        cls.doc = rules.load({NAME: cls.text})[NAME]
++
++    def scalar(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        return node.text
++
++    def sequence(self, *path):
++        node = self.doc.get(("jobs", *path))
++        self.assertIsNotNone(node, path)
++        if node.kind == "scalar":
++            return [node.text]
++        return [self.doc.get(("jobs", *path, index)).text
++                for index in self.doc.children(("jobs", *path))]
++
++    def mapping(self, job, key):
++        path = ("jobs", job, key)
++        return {child: self.doc.get(path + (child,)).text
++                for child in self.doc.children(path)}
++
++    def steps(self, job):
++        result = []
++        for path in rules.steps(self.doc, job):
++            result.append({
++                key: self.doc.get(path + (key,))
++                for key in self.doc.children(path)
++            })
++        return result
++
++    def step_env(self, step):
++        return {key: self.doc.get(step["env"].path + (key,)).text
++                for key in self.doc.children(step["env"].path)}
++
++    def gate(self, job):
++        return " ".join(self.scalar(job, "if").split())
++
++    def test_release_stage_is_isolated_jammy_with_exact_needs_and_outputs(self):
++        self.assertIn("release_stage", set(rules.job_names(self.doc)))
++        job = "release_stage"
++        self.assertEqual(self.scalar(job, "runs-on"), "ubuntu-22.04")
++        self.assertEqual(self.sequence(job, "needs"), NEEDS)
++        self.assertEqual(set(self.mapping(job, "permissions")),
++                         {"actions", "contents"})
++        for scope in ("actions", "contents"):
++            self.assertEqual(self.scalar(job, "permissions", scope), "read")
++        self.assertEqual(self.mapping(job, "outputs"), {
++            "artifact_id": "${{ steps.upload.outputs.artifact-id }}",
++            "archive_sha256":
++                "${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}",
++            "manifest_sha256": "${{ steps.stage.outputs.manifest_sha256 }}",
++        })
++        for key in ("environment", "secrets", "uses", "container", "services",
++                    "strategy", "continue-on-error", "concurrency"):
++            self.assertIsNone(self.doc.get(("jobs", job, key)), key)
++        timeout = int(self.scalar(job, "timeout-minutes"))
++        self.assertTrue(10 <= timeout <= 60, timeout)
++        self.assertEqual(
++            {name for _, name in rules.cache_jobs({NAME: self.doc})}
++            & {job}, set())
++        self.assertEqual(rules.environment_jobs({NAME: self.doc}), set())
++        secret_reads = rules.secret_reads({NAME: self.doc})
++        self.assertNotIn((NAME, job), secret_reads)
++        self.assertNotIn("secrets.", self.blocks[job])
++        self.assertNotIn("toJSON(needs)", self.text)
++        self.assertNotIn("secrets[", self.blocks[job])
++
++    def test_job_env_passes_only_explicit_needs_outputs_and_workflow_paths(self):
++        env = self.mapping("release_stage", "env")
++        self.assertEqual(env, expected_environment())
++        for key, value in env.items():
++            self.assertNotIn("github.token", value)
++            self.assertNotIn("secrets.", value)
++            self.assertNotIn("vars.", value)
++            if not key.startswith("INTCAD_RELEASE_STAGE_"):
++                self.assertTrue(value.startswith("${{ needs."), (key, value))
++            else:
++                self.assertTrue(
++                    value.startswith("${{ needs.") or
++                    value.startswith("${{ github.workspace }}/"), (key, value))
++        for value in env.values():
++            self.assertNotIn("toJSON(", value)
++
++    def test_steps_pin_actions_scope_token_and_upload_only_manifest_members(self):
++        steps = self.steps("release_stage")
++        checkouts = [step for step in steps
++                     if "uses" in step and step["uses"].text == CHECKOUT]
++        self.assertEqual(len(checkouts), 2)
++        for step in checkouts:
++            self.assertEqual(
++                self.doc.get(step["with"].path + ("persist-credentials",)).text,
++                "false")
++        control, candidate = (
++            {key: self.doc.get(step["with"].path + (key,)).text
++             for key in ("ref", "path")} for step in checkouts)
++        self.assertEqual(control, {
++            "ref": "${{ github.workflow_sha }}", "path": "control"})
++        self.assertEqual(candidate, {
++            "ref": "${{ needs.admit.outputs.source_commit }}",
++            "path": "candidate"})
++        uses = [step["uses"].text for step in steps if "uses" in step]
++        self.assertTrue(all(PINNED.fullmatch(item) for item in uses))
++        self.assertEqual(set(uses), {CHECKOUT, UPLOAD})
++        runs = [step for step in steps if "run" in step]
++        self.assertEqual(len(runs), 1)
++        self.assertEqual(runs[0]["run"].text,
++                         f"python3 -B {SCRIPT} stage")
++        self.assertEqual(runs[0]["id"].text, "stage")
++        self.assertNotIn("${{", runs[0]["run"].text)
++        self.assertNotIn("candidate", runs[0]["run"].text)
++        self.assertEqual(self.step_env(runs[0]),
++                         {"INTCAD_RELEASE_STAGE_TOKEN": TOKEN})
++        uploads = [step for step in steps
++                   if "uses" in step and step["uses"].text == UPLOAD]
++        self.assertEqual(len(uploads), 1)
++        self.assertEqual(uploads[0]["id"].text, "upload")
++        options = {key: self.doc.get(uploads[0]["with"].path + (key,)).text
++                   for key in self.doc.children(uploads[0]["with"].path)}
++        expected_paths = [
++            "${{ steps.stage.outputs.manifest }}",
++            "${{ steps.stage.outputs.sums }}",
++            "${{ steps.stage.outputs.sums_txt }}",
++            "${{ steps.stage.outputs.notes }}",
++        ]
++        actual_paths = [line.strip()
++                        for line in options["path"].splitlines()
++                        if line.strip()]
++        self.assertEqual(actual_paths, expected_paths)
++        self.assertEqual(
++            set(options) - {"path"},
++            {"name", "retention-days", "compression-level",
++             "if-no-files-found"})
++        self.assertEqual(options["name"], "intcad-release-manifest")
++        self.assertEqual(options["retention-days"], "90")
++        self.assertEqual(options["compression-level"], "0")
++        self.assertEqual(options["if-no-files-found"], "error")
++        self.assertNotIn("intcad-client-linux", self.blocks["release_stage"])
++        self.assertNotIn("intcad-private-", self.blocks["release_stage"])
++        self.assertNotIn("intcad-0.1.4", self.blocks["release_stage"])
++        for step in steps:
++            if "env" not in step:
++                continue
++            values = [self.doc.get(step["env"].path + (key,)).text
++                      for key in self.doc.children(step["env"].path)]
++            if step is runs[0]:
++                self.assertEqual(values.count(TOKEN), 1)
++            else:
++                self.assertNotIn(TOKEN, values)
++        self.assertEqual(self.blocks["release_stage"].count("github.token"), 1)
++        stage_index = steps.index(runs[0])
++        upload_index = steps.index(uploads[0])
++        self.assertLess(stage_index, upload_index)
++
++    def test_gate_requires_protected_caller_first_attempt_policy_and_all_lanes(self):
++        github = github_context(event_name="workflow_dispatch")
++        gate = self.gate("release_stage")
++        self.assertIn("!cancelled()", gate)
++        self.assertIn(CALLER_REF, gate)
++        self.assertIn("needs.linux_tar_policy.outputs.enabled == 'true'", gate)
++        self.assertNotIn("always()", gate)
++        self.assertIn("github.run_attempt == '1'", gate)
++        self.assertIn(f"github.actor_id == '{ACTOR_ID}'", gate)
++        self.assertTrue(evaluate(gate, github, success_contexts()))
++        base = success_contexts()
++
++        def context(**changes):
++            result = dict(base)
++            for name, value in changes.items():
++                current = result[name]
++                values = dict(vars(current.outputs))
++                if value is None:
++                    result[name] = SimpleNamespace(
++                        result="failure", outputs=Outputs(**values))
++                else:
++                    values.update(value)
++                    result[name] = SimpleNamespace(
++                        result="success", outputs=Outputs(**values))
++            return result
++
++        refusals = {
++            "direct dispatch": ({"workflow_ref": BUILD_REF}, {}, False),
++            "cancelled": ({}, {}, True),
++            "event push": ({"event_name": "push"}, {}, False),
++            "second attempt": ({"run_attempt": "2"}, {}, False),
++            "other actor": ({"actor_id": "99"}, {}, False),
++            "unprotected": ({"ref_protected": False}, {}, False),
++            "other branch": ({"ref": "refs/heads/other"}, {}, False),
++            "fork": ({"repository": "fork/intcad-client"}, {}, False),
++            "other repo id": ({"repository_id": "42"}, {}, False),
++            "policy disabled": (
++                {}, {"linux_tar_policy": {"enabled": "false"}}, False),
++            "policy failed": ({}, {"linux_tar_policy": None}, False),
++            "admission failed": ({}, {"release_admission": None}, False),
++            "admission unapproved": (
++                {}, {"release_admission": {"approved": "false"}}, False),
++            "admission other run": (
++                {}, {"release_admission": {"run_id": "18"}}, False),
++            "admission other attempt": (
++                {}, {"release_admission": {"run_attempt": "2"}}, False),
++            "admission other workflow": (
++                {}, {"release_admission": {"workflow_sha": "b" * 40}}, False),
++            "admission other source": (
++                {}, {"release_admission": {"source_revision": "d" * 40}}, False),
++            "smoke failed": ({}, {"linux_tar": None}, False),
++            "smoke unverified": (
++                {}, {"linux_tar": {"smoke_verified": "false"}}, False),
++            "flatpak pins missing": (
++                {}, {"inputs_flatpak": {"pins": ""}}, False),
++            "flatpak failed": ({}, {"inputs_flatpak": None}, False),
++        }
++        # Every lane result failure/skip and every required lane output empty.
++        for prefix, job, kind in LANES:
++            refusals[f"{job} failed"] = ({}, {job: None}, False)
++            refusals[f"{job} skipped"] = (
++                {}, {job: {"verified": "false"}}, False)
++            refusals[f"{job} empty artifact"] = (
++                {}, {job: {"artifact_id": ""}}, False)
++            refusals[f"{job} empty archive"] = (
++                {}, {job: {"archive_sha256": ""}}, False)
++            refusals[f"{job} wrong binding"] = (
++                {}, {job: {"binding_sha256": "sha256:" + "9" * 64}}, False)
++            if kind == "tar":
++                for key in ("tarball_name", "tarball_sha256",
++                            "tarball_bytes", "handoff_sha256",
++                            "handoff_bytes"):
++                    refusals[f"{job} empty {key}"] = (
++                        {}, {job: {key: ""}}, False)
++            else:
++                for key in ("package_sha256", "package_bytes"):
++                    refusals[f"{job} empty {key}"] = (
++                        {}, {job: {key: ""}}, False)
++        for key in ("zsync_artifact_id", "zsync_archive_sha256",
++                    "zsync_sha256"):
++            refusals[f"appimage empty {key}"] = (
++                {}, {"linux_appimage": {key: ""}}, False)
++        for key in ("binding_sha256", "qualification_sha256",
++                    "source_revision", "source_tree", "lock_sha256",
++                    "version", "source_date_epoch", "workflow_sha",
++                    "run_id", "run_attempt", "approved"):
++            refusals[f"admission empty {key}"] = (
++                {}, {"release_admission": {key: ""}}, False)
++        refusals["admit empty source"] = (
++            {}, {"admit": {"source_commit": ""}}, False)
++        for label, (gh, changes, cancelled) in refusals.items():
++            contexts = context(**changes)
++            with self.subTest(refusal=label):
++                self.assertFalse(evaluate(
++                    gate, github | gh, contexts, cancelled=cancelled))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index bfb8cc1b..0f5f29be 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -3346,3 +3346,206 @@ jobs:
+           PACKAGE_SHA256: ${{ steps.stage.outputs.sha256 }}
+           PACKAGE_BYTES: ${{ steps.stage.outputs.bytes }}
+         run: INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" python3 -B control/.github/release-drafts/native_package_workflow.py dmg readback
++
++  release_stage:
++    name: Stage and verify the exact release files
++    needs: [admit, release_admission, linux_tar_policy, linux_tar_input, linux_tar, linux_deb, linux_rpm, linux_appimage, linux_arch, linux_flatpak, windows_msi, macos_dmg, inputs_flatpak]
++    if: >-
++      !cancelled() &&
++      (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
++      github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
++      github.repository == 'intgral-ai/intcad-client' &&
++      github.repository_id == '1472230509' &&
++      github.ref == 'refs/heads/main' && github.ref_protected &&
++      github.actor_id == '61653609' && github.run_attempt == '1' &&
++      needs.admit.result == 'success' &&
++      needs.admit.outputs.source_commit != '' &&
++      needs.release_admission.result == 'success' &&
++      needs.release_admission.outputs.approved == 'true' &&
++      needs.release_admission.outputs.run_id == github.run_id &&
++      needs.release_admission.outputs.run_attempt == github.run_attempt &&
++      needs.release_admission.outputs.workflow_sha == github.workflow_sha &&
++      needs.release_admission.outputs.source_revision == needs.admit.outputs.source_commit &&
++      needs.release_admission.outputs.source_tree != '' &&
++      needs.release_admission.outputs.lock_sha256 != '' &&
++      needs.release_admission.outputs.binding_sha256 != '' &&
++      needs.release_admission.outputs.qualification_sha256 != '' &&
++      needs.release_admission.outputs.version != '' &&
++      needs.release_admission.outputs.source_date_epoch != '' &&
++      needs.linux_tar_policy.result == 'success' &&
++      needs.linux_tar_policy.outputs.enabled == 'true' &&
++      needs.linux_tar_input.result == 'success' &&
++      needs.linux_tar_input.outputs.verified == 'true' &&
++      needs.linux_tar_input.outputs.artifact_id != '' &&
++      needs.linux_tar_input.outputs.archive_sha256 != '' &&
++      needs.linux_tar_input.outputs.tarball_name != '' &&
++      needs.linux_tar_input.outputs.tarball_sha256 != '' &&
++      needs.linux_tar_input.outputs.tarball_bytes != '' &&
++      needs.linux_tar_input.outputs.handoff_sha256 != '' &&
++      needs.linux_tar_input.outputs.handoff_bytes != '' &&
++      needs.linux_tar_input.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_tar.result == 'success' &&
++      needs.linux_tar.outputs.smoke_verified == 'true' &&
++      needs.linux_deb.result == 'success' &&
++      needs.linux_deb.outputs.verified == 'true' &&
++      needs.linux_deb.outputs.artifact_id != '' &&
++      needs.linux_deb.outputs.archive_sha256 != '' &&
++      needs.linux_deb.outputs.package_sha256 != '' &&
++      needs.linux_deb.outputs.package_bytes != '' &&
++      needs.linux_deb.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_rpm.result == 'success' &&
++      needs.linux_rpm.outputs.verified == 'true' &&
++      needs.linux_rpm.outputs.artifact_id != '' &&
++      needs.linux_rpm.outputs.archive_sha256 != '' &&
++      needs.linux_rpm.outputs.package_sha256 != '' &&
++      needs.linux_rpm.outputs.package_bytes != '' &&
++      needs.linux_rpm.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_appimage.result == 'success' &&
++      needs.linux_appimage.outputs.verified == 'true' &&
++      needs.linux_appimage.outputs.artifact_id != '' &&
++      needs.linux_appimage.outputs.archive_sha256 != '' &&
++      needs.linux_appimage.outputs.package_sha256 != '' &&
++      needs.linux_appimage.outputs.package_bytes != '' &&
++      needs.linux_appimage.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_appimage.outputs.zsync_artifact_id != '' &&
++      needs.linux_appimage.outputs.zsync_archive_sha256 != '' &&
++      needs.linux_appimage.outputs.zsync_sha256 != '' &&
++      needs.linux_arch.result == 'success' &&
++      needs.linux_arch.outputs.verified == 'true' &&
++      needs.linux_arch.outputs.artifact_id != '' &&
++      needs.linux_arch.outputs.archive_sha256 != '' &&
++      needs.linux_arch.outputs.package_sha256 != '' &&
++      needs.linux_arch.outputs.package_bytes != '' &&
++      needs.linux_arch.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.linux_flatpak.result == 'success' &&
++      needs.linux_flatpak.outputs.verified == 'true' &&
++      needs.linux_flatpak.outputs.artifact_id != '' &&
++      needs.linux_flatpak.outputs.archive_sha256 != '' &&
++      needs.linux_flatpak.outputs.package_sha256 != '' &&
++      needs.linux_flatpak.outputs.package_bytes != '' &&
++      needs.linux_flatpak.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.windows_msi.result == 'success' &&
++      needs.windows_msi.outputs.verified == 'true' &&
++      needs.windows_msi.outputs.artifact_id != '' &&
++      needs.windows_msi.outputs.archive_sha256 != '' &&
++      needs.windows_msi.outputs.package_sha256 != '' &&
++      needs.windows_msi.outputs.package_bytes != '' &&
++      needs.windows_msi.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.macos_dmg.result == 'success' &&
++      needs.macos_dmg.outputs.verified == 'true' &&
++      needs.macos_dmg.outputs.artifact_id != '' &&
++      needs.macos_dmg.outputs.archive_sha256 != '' &&
++      needs.macos_dmg.outputs.package_sha256 != '' &&
++      needs.macos_dmg.outputs.package_bytes != '' &&
++      needs.macos_dmg.outputs.binding_sha256 == needs.release_admission.outputs.binding_sha256 &&
++      needs.inputs_flatpak.result == 'success' &&
++      needs.inputs_flatpak.outputs.pins != ''
++    runs-on: ubuntu-22.04
++    timeout-minutes: 45
++    # Control code only. The token reaches only the staging step and is
++    # removed before any Git subprocess. No package bytes are re-uploaded.
++    permissions:
++      actions: read
++      contents: read
++    outputs:
++      artifact_id: ${{ steps.upload.outputs.artifact-id }}
++      archive_sha256: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++      manifest_sha256: ${{ steps.stage.outputs.manifest_sha256 }}
++    env:
++      INTCAD_RELEASE_STAGE_POLICY_ENABLED: ${{ needs.linux_tar_policy.outputs.enabled }}
++      INTCAD_RELEASE_STAGE_CONTROL: ${{ github.workspace }}/control
++      INTCAD_RELEASE_STAGE_REPOSITORY: ${{ github.workspace }}/candidate
++      ADMIT_SOURCE_COMMIT: ${{ needs.admit.outputs.source_commit }}
++      ADMISSION_APPROVED: ${{ needs.release_admission.outputs.approved }}
++      ADMISSION_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      ADMISSION_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
++      ADMISSION_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
++      ADMISSION_SOURCE_TREE: ${{ needs.release_admission.outputs.source_tree }}
++      ADMISSION_LOCK_SHA256: ${{ needs.release_admission.outputs.lock_sha256 }}
++      ADMISSION_VERSION: ${{ needs.release_admission.outputs.version }}
++      ADMISSION_SOURCE_DATE_EPOCH: ${{ needs.release_admission.outputs.source_date_epoch }}
++      ADMISSION_WORKFLOW_SHA: ${{ needs.release_admission.outputs.workflow_sha }}
++      ADMISSION_RUN_ID: ${{ needs.release_admission.outputs.run_id }}
++      ADMISSION_RUN_ATTEMPT: ${{ needs.release_admission.outputs.run_attempt }}
++      LINUX_TAR_SMOKE_VERIFIED: ${{ needs.linux_tar.outputs.smoke_verified }}
++      INPUTS_FLATPAK_PINS: ${{ needs.inputs_flatpak.outputs.pins }}
++      LINUX_TAR_INPUT_VERIFIED: ${{ needs.linux_tar_input.outputs.verified }}
++      LINUX_TAR_INPUT_ARTIFACT_ID: ${{ needs.linux_tar_input.outputs.artifact_id }}
++      LINUX_TAR_INPUT_ARCHIVE_SHA256: ${{ needs.linux_tar_input.outputs.archive_sha256 }}
++      LINUX_TAR_INPUT_BINDING_SHA256: ${{ needs.linux_tar_input.outputs.binding_sha256 }}
++      LINUX_TAR_INPUT_TARBALL_NAME: ${{ needs.linux_tar_input.outputs.tarball_name }}
++      LINUX_TAR_INPUT_TARBALL_SHA256: ${{ needs.linux_tar_input.outputs.tarball_sha256 }}
++      LINUX_TAR_INPUT_TARBALL_BYTES: ${{ needs.linux_tar_input.outputs.tarball_bytes }}
++      LINUX_TAR_INPUT_HANDOFF_SHA256: ${{ needs.linux_tar_input.outputs.handoff_sha256 }}
++      LINUX_TAR_INPUT_HANDOFF_BYTES: ${{ needs.linux_tar_input.outputs.handoff_bytes }}
++      LINUX_DEB_VERIFIED: ${{ needs.linux_deb.outputs.verified }}
++      LINUX_DEB_ARTIFACT_ID: ${{ needs.linux_deb.outputs.artifact_id }}
++      LINUX_DEB_ARCHIVE_SHA256: ${{ needs.linux_deb.outputs.archive_sha256 }}
++      LINUX_DEB_BINDING_SHA256: ${{ needs.linux_deb.outputs.binding_sha256 }}
++      LINUX_DEB_PACKAGE_SHA256: ${{ needs.linux_deb.outputs.package_sha256 }}
++      LINUX_DEB_PACKAGE_BYTES: ${{ needs.linux_deb.outputs.package_bytes }}
++      LINUX_RPM_VERIFIED: ${{ needs.linux_rpm.outputs.verified }}
++      LINUX_RPM_ARTIFACT_ID: ${{ needs.linux_rpm.outputs.artifact_id }}
++      LINUX_RPM_ARCHIVE_SHA256: ${{ needs.linux_rpm.outputs.archive_sha256 }}
++      LINUX_RPM_BINDING_SHA256: ${{ needs.linux_rpm.outputs.binding_sha256 }}
++      LINUX_RPM_PACKAGE_SHA256: ${{ needs.linux_rpm.outputs.package_sha256 }}
++      LINUX_RPM_PACKAGE_BYTES: ${{ needs.linux_rpm.outputs.package_bytes }}
++      LINUX_APPIMAGE_VERIFIED: ${{ needs.linux_appimage.outputs.verified }}
++      LINUX_APPIMAGE_ARTIFACT_ID: ${{ needs.linux_appimage.outputs.artifact_id }}
++      LINUX_APPIMAGE_ARCHIVE_SHA256: ${{ needs.linux_appimage.outputs.archive_sha256 }}
++      LINUX_APPIMAGE_BINDING_SHA256: ${{ needs.linux_appimage.outputs.binding_sha256 }}
++      LINUX_APPIMAGE_PACKAGE_SHA256: ${{ needs.linux_appimage.outputs.package_sha256 }}
++      LINUX_APPIMAGE_PACKAGE_BYTES: ${{ needs.linux_appimage.outputs.package_bytes }}
++      LINUX_APPIMAGE_ZSYNC_ARTIFACT_ID: ${{ needs.linux_appimage.outputs.zsync_artifact_id }}
++      LINUX_APPIMAGE_ZSYNC_ARCHIVE_SHA256: ${{ needs.linux_appimage.outputs.zsync_archive_sha256 }}
++      LINUX_APPIMAGE_ZSYNC_SHA256: ${{ needs.linux_appimage.outputs.zsync_sha256 }}
++      LINUX_ARCH_VERIFIED: ${{ needs.linux_arch.outputs.verified }}
++      LINUX_ARCH_ARTIFACT_ID: ${{ needs.linux_arch.outputs.artifact_id }}
++      LINUX_ARCH_ARCHIVE_SHA256: ${{ needs.linux_arch.outputs.archive_sha256 }}
++      LINUX_ARCH_BINDING_SHA256: ${{ needs.linux_arch.outputs.binding_sha256 }}
++      LINUX_ARCH_PACKAGE_SHA256: ${{ needs.linux_arch.outputs.package_sha256 }}
++      LINUX_ARCH_PACKAGE_BYTES: ${{ needs.linux_arch.outputs.package_bytes }}
++      LINUX_FLATPAK_VERIFIED: ${{ needs.linux_flatpak.outputs.verified }}
++      LINUX_FLATPAK_ARTIFACT_ID: ${{ needs.linux_flatpak.outputs.artifact_id }}
++      LINUX_FLATPAK_ARCHIVE_SHA256: ${{ needs.linux_flatpak.outputs.archive_sha256 }}
++      LINUX_FLATPAK_BINDING_SHA256: ${{ needs.linux_flatpak.outputs.binding_sha256 }}
++      LINUX_FLATPAK_PACKAGE_SHA256: ${{ needs.linux_flatpak.outputs.package_sha256 }}
++      LINUX_FLATPAK_PACKAGE_BYTES: ${{ needs.linux_flatpak.outputs.package_bytes }}
++      WINDOWS_MSI_VERIFIED: ${{ needs.windows_msi.outputs.verified }}
++      WINDOWS_MSI_ARTIFACT_ID: ${{ needs.windows_msi.outputs.artifact_id }}
++      WINDOWS_MSI_ARCHIVE_SHA256: ${{ needs.windows_msi.outputs.archive_sha256 }}
++      WINDOWS_MSI_BINDING_SHA256: ${{ needs.windows_msi.outputs.binding_sha256 }}
++      WINDOWS_MSI_PACKAGE_SHA256: ${{ needs.windows_msi.outputs.package_sha256 }}
++      WINDOWS_MSI_PACKAGE_BYTES: ${{ needs.windows_msi.outputs.package_bytes }}
++      MACOS_DMG_VERIFIED: ${{ needs.macos_dmg.outputs.verified }}
++      MACOS_DMG_ARTIFACT_ID: ${{ needs.macos_dmg.outputs.artifact_id }}
++      MACOS_DMG_ARCHIVE_SHA256: ${{ needs.macos_dmg.outputs.archive_sha256 }}
++      MACOS_DMG_BINDING_SHA256: ${{ needs.macos_dmg.outputs.binding_sha256 }}
++      MACOS_DMG_PACKAGE_SHA256: ${{ needs.macos_dmg.outputs.package_sha256 }}
++      MACOS_DMG_PACKAGE_BYTES: ${{ needs.macos_dmg.outputs.package_bytes }}
++    steps:
++      - *control
++      - name: Check out the admitted candidate commit as data
++        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: ${{ needs.admit.outputs.source_commit }}
++          path: candidate
++          persist-credentials: false
++      - name: Download, verify and stage the exact release files
++        id: stage
++        env:
++          INTCAD_RELEASE_STAGE_TOKEN: ${{ github.token }}
++        run: python3 -B control/.github/release-drafts/release_stage.py stage
++      - name: Upload only the release manifest, checksum lists and notes
++        id: upload
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: intcad-release-manifest
++          path: |
++            ${{ steps.stage.outputs.manifest }}
++            ${{ steps.stage.outputs.sums }}
++            ${{ steps.stage.outputs.sums_txt }}
++            ${{ steps.stage.outputs.notes }}
++          retention-days: 90
++          compression-level: 0
++          if-no-files-found: error

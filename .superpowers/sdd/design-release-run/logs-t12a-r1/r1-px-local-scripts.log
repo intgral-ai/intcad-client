@@ -1,0 +1,124 @@
+.....................................[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}].FAIL: protected caller guard tests did not pass
+.FAIL: actionlint unavailable: actionlint
+.FAIL: ShellCheck is required but was not found; set SHELLCHECK to a working binary
+.FAIL: missing workflow .github/workflows/desktop-release.yml
+FAIL: missing workflow .github/workflows/desktop-rehearsal.yml
+.unknown failureFAIL: actionlint failed without a diagnosable result
+parse errorFAIL: actionlint wrote unexpected stderr
+.FAIL: ShellCheck is not working: /tmp/tmplh6qz735/shellcheck
+FAIL: ShellCheck is not working: /tmp/tmplh6qz735/shellcheck
+FAIL: ShellCheck cannot run: shellcheck
+FAIL: ShellCheck path is not usable: /tmp/tmplh6qz735/missing-shellcheck
+.FAIL: expected the exact serialized, non-replacing concurrency settings
+FAIL: expected the exact serialized, non-replacing concurrency settings
+FAIL: expected the exact serialized, non-replacing concurrency settings
+FAIL: invalid concurrency block
+.[{"filepath": ".github/workflows/desktop-build.yml", "line": 5, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-release.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "expression", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 1, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "something else"}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}, {"line": 9}]FAIL: actionlint diagnostic is not the known queue syntax error
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: expected actionlint 1.7.12, got '1.7.11'
+[{"filepath": ".github/workflows/desktop-build.yml", "line": 4, "column": 3, "kind": "syntax-check", "message": "unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\""}]FAIL: expected actionlint 1.7.12, got ''
+FAIL: actionlint diagnostic is not the known queue syntax error
+.unexpected warningFAIL: actionlint wrote unexpected stderr
+..............................................s.s...ss................................................................PASS: actionlint accepts both workflows without an exception.
+PASS: actionlint accepts both workflows without an exception.
+PASS: protected caller workflows checked; only the known actionlint 1.7.12 queue diagnostic was accepted.
+::warning::INTCAD_SCCACHE_FALLBACK sccache 0.18.0 cache unavailable; building without compiler cache
+.............../nix/store/lb41b0anx1f98y9y5s9mdv97gjgsq740-python3-3.14.7/lib/python3.14/zipfile/__init__.py:1730: UserWarning: Duplicate name: 'sccache-v0.18.0-x86_64-pc-windows-msvc/sccache.exe'
+  return self._open_to_write(zinfo, force_zip64=force_zip64)
+...............INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "staged-publish", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_SCCACHE_BUILD_STATS {"status": "unavailable"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "staged-publish", "status": "passed"}
+.INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_SCCACHE_BUILD_STATS {"status": "unavailable"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "staged-publish", "status": "passed"}
+..........................................s.................ss........................................................................INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+.INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+..INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+.INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "native-dependencies", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "toolchain", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "platform-verification", "status": "passed"}
+...........................s....ssINTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+.INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 7, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 6, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "failed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "dependency-fetch", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-metadata", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cargo-release-build", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "binary-evidence", "status": "passed"}
+INTCAD_BUILD_TIMING {"elapsed_ms": 0, "phase": "cli-smoke", "status": "passed"}
+...........................................................s..........................................Client cache transfer did not verify; do not retry any write.
+............................................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 658 tests in 70.917s
+
+OK (skipped=11)
+Desktop qualification and novel private readback verified.
+Shared bytes independently verified and private copy read back.

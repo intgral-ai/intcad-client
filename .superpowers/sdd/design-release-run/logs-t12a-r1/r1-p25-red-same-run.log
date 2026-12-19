@@ -1,0 +1,14 @@
+F
+======================================================================
+FAIL: test_rehearsal_native_stage_writes_its_record_without_fchmod (test_package_assemble_same_run.RehearsalSameRunAssemblyTests.test_rehearsal_native_stage_writes_its_record_without_fchmod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_same_run.py", line 1014, in test_rehearsal_native_stage_writes_its_record_without_fchmod
+    self.assertNotIn("staticCrt", document)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'staticCrt' unexpectedly found in {'buildInfo': 'PASS', 'kind': 'intcad-client-rehearsal-msi-record', 'purpose': 'rehearsal', 'readback': {'cabinet': 'PASS', 'packageBytes': 24, 'packageSha256': 'sha256:a06bd7f88294d86a789a713208aa537d4b70ca74f5397594de10551452e9772c', 'tables': 'PASS'}, 'schemaVersion': 1, 'staticCrt': 'PASS', 'version': '0.1.4', 'wix': {'decompileBytes': 4428, 'decompileCapBytes': 16777216, 'fileCount': 25, 'fileIdCount': 25}}
+
+----------------------------------------------------------------------
+Ran 1 test in 0.295s
+
+FAILED (failures=1)

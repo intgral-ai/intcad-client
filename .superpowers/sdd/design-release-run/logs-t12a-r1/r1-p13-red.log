@@ -1,0 +1,91 @@
+EEEE
+======================================================================
+ERROR: test_native_record_writer_needs_no_fchmod (test_package_assemble_native.NativeRecordPortabilityTests.test_native_record_writer_needs_no_fchmod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 976, in test_native_record_writer_needs_no_fchmod
+    path = workflow._write_record(self.root / "msi-readback.json",
+                                  {"schemaVersion": 1})
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 601, in _write_record
+    intake._write_private(path, raw)
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 355, in _write_private
+    os.fchmod(descriptor, 0o600)
+    ^^^^^^^^^
+AttributeError: module 'os' has no attribute 'fchmod'. Did you mean: 'chmod'?
+
+======================================================================
+ERROR: test_private_write_is_exclusive_and_needs_no_fchmod (test_package_assemble_native.NativeRecordPortabilityTests.test_private_write_is_exclusive_and_needs_no_fchmod)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 956, in test_private_write_is_exclusive_and_needs_no_fchmod
+    intake._write_private(path, b'{"record":1}\n')
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 355, in _write_private
+    os.fchmod(descriptor, 0o600)
+    ^^^^^^^^^
+AttributeError: module 'os' has no attribute 'fchmod'. Did you mean: 'chmod'?
+
+======================================================================
+ERROR: test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod (test_package_assemble_native.NativeRecordPortabilityTests.test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod) (kind='msi')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 985, in test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod
+    work, outputs = self.lane_stage(
+                    ~~~~~~~~~~~~~~~^
+        artifacts, run_dmg=simulated_dmg_tools())
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 468, in lane_stage
+    workflow.stage(kind, env, work, CONTEXT)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 646, in stage
+    readback_record = _write_record(work / "msi-readback.json", {
+        "schemaVersion": 1,
+    ...<16 lines>...
+        },
+    })
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 601, in _write_record
+    intake._write_private(path, raw)
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 355, in _write_private
+    os.fchmod(descriptor, 0o600)
+    ^^^^^^^^^
+AttributeError: module 'os' has no attribute 'fchmod'. Did you mean: 'chmod'?
+
+======================================================================
+ERROR: test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod (test_package_assemble_native.NativeRecordPortabilityTests.test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod) (kind='dmg')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 985, in test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod
+    work, outputs = self.lane_stage(
+                    ~~~~~~~~~~~~~~~^
+        artifacts, run_dmg=simulated_dmg_tools())
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 472, in lane_stage
+    workflow.stage(kind, env, work, CONTEXT)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 609, in stage
+    return _stage_prepared_dmg(env, work, context)
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 592, in _stage_prepared_dmg
+    _finish_dmg_stage(env, work, binding, approval, root, kit,
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                      env["NATIVE_APPROVAL_SHA256"])
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 501, in _finish_dmg_stage
+    readback_record = _write_record(work / "dmg-readback.json", {
+        "schemaVersion": 1,
+    ...<18 lines>...
+        },
+    })
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/native_package_workflow.py", line 601, in _write_record
+    intake._write_private(path, raw)
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/linux_tarball_workflow.py", line 355, in _write_private
+    os.fchmod(descriptor, 0o600)
+    ^^^^^^^^^
+AttributeError: module 'os' has no attribute 'fchmod'. Did you mean: 'chmod'?
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.514s
+
+FAILED (errors=4)

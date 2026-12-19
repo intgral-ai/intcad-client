@@ -1,0 +1,59 @@
+EEEEEE
+======================================================================
+ERROR: test_native_phases_refuse_another_rehearsal_lane (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_phases_refuse_another_rehearsal_lane) (kind='msi', lane='dmg')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2437, in test_native_phases_refuse_another_rehearsal_lane
+    self.assertEqual(intake._current_context(env)["lane"], other)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+======================================================================
+ERROR: test_native_phases_refuse_another_rehearsal_lane (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_phases_refuse_another_rehearsal_lane) (kind='dmg', lane='msi')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2437, in test_native_phases_refuse_another_rehearsal_lane
+    self.assertEqual(intake._current_context(env)["lane"], other)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+======================================================================
+ERROR: test_native_phases_refuse_another_rehearsal_lane (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_phases_refuse_another_rehearsal_lane) (kind='msi', lane='linux')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2437, in test_native_phases_refuse_another_rehearsal_lane
+    self.assertEqual(intake._current_context(env)["lane"], other)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+======================================================================
+ERROR: test_native_phases_refuse_another_rehearsal_lane (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_phases_refuse_another_rehearsal_lane) (kind='dmg', lane='linux')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2437, in test_native_phases_refuse_another_rehearsal_lane
+    self.assertEqual(intake._current_context(env)["lane"], other)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+======================================================================
+ERROR: test_native_prepare_runs_from_the_real_rehearsal_context (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_prepare_runs_from_the_real_rehearsal_context) (kind='msi')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2421, in test_native_prepare_runs_from_the_real_rehearsal_context
+    self.assertEqual((context["purpose"], context["lane"]),
+                                          ~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+======================================================================
+ERROR: test_native_prepare_runs_from_the_real_rehearsal_context (test_package_inputs_workflow.RehearsalNativePrepareTests.test_native_prepare_runs_from_the_real_rehearsal_context) (kind='dmg')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_inputs_workflow.py", line 2421, in test_native_prepare_runs_from_the_real_rehearsal_context
+    self.assertEqual((context["purpose"], context["lane"]),
+                                          ~~~~~~~^^^^^^^^
+KeyError: 'lane'
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.813s
+
+FAILED (errors=6)

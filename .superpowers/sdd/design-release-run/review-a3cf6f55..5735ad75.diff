@@ -1,0 +1,2889 @@
+diff --git a/.github/release-drafts/linux_tarball_workflow.py b/.github/release-drafts/linux_tarball_workflow.py
+index 1ed7d44d..2febf1c2 100644
+--- a/.github/release-drafts/linux_tarball_workflow.py
++++ b/.github/release-drafts/linux_tarball_workflow.py
+@@ -351,9 +351,25 @@ def _json(raw, label):
+ 
+ 
+ def _write_private(path, raw):
+-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+-    os.fchmod(descriptor, 0o600)
+-    with os.fdopen(descriptor, "wb") as output:
++    """Create ``path`` exclusively and write ``raw`` to it, owner-only on POSIX.
++
++    ``O_CREAT | O_EXCL`` refuses an existing file or link at ``path`` on every
++    platform. POSIX runners set the owner-only mode again with ``fchmod``
++    against the umask. The MSI lane runs on Windows, where ``os.fchmod`` may
++    not exist and POSIX mode bits do not apply, so it is not called there;
++    ``O_BINARY`` keeps Windows from translating the bytes written.
++    """
++    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
++    descriptor = os.open(path, flags, 0o600)
++    try:
++        fchmod = getattr(os, "fchmod", None)
++        if os.name == "posix" and fchmod is not None:
++            fchmod(descriptor, 0o600)
++        output = os.fdopen(descriptor, "wb")
++    except BaseException:
++        os.close(descriptor)
++        raise
++    with output:
+         output.write(raw)
+         output.flush()
+         os.fsync(output.fileno())
+@@ -465,9 +481,11 @@ def _current_context(environ):
+         caller = rehearsal.purpose_from_environ(environ)
+     except ValueError as error:
+         raise Refused(str(error)) from None
++    # ``lane`` is the strictly validated rehearsal dispatch input (None for a
++    # release); the lanes compare it with the package they produce.
+     context = {"run_id": run_id, "attempt": attempt,
+                "workflow_sha": workflow_sha,
+-               "purpose": caller["purpose"]}
++               "purpose": caller["purpose"], "lane": caller["lane"]}
+     reuse = reuse_download_context(environ)
+     if reuse is not None:
+         _require(caller["purpose"] == "release",
+@@ -491,14 +509,39 @@ def _load_policy(environ, *, require_enabled):
+              and document["kind"] == POLICY_KIND,
+              "invalid tarball policy header")
+     _require(type(document["enabled"]) is bool, "invalid tarball policy switch")
++    caller_purpose, admitted = _caller_and_admitted_purpose(environ)
++    if require_enabled:
++        if caller_purpose == "rehearsal":
++            # The rehearsal enables packaging for itself, never the switch.
++            _require(admitted == "rehearsal",
++                     "rehearsal packaging requires the admitted rehearsal purpose")
++        elif not document["enabled"]:
++            raise Held(POLICY_HELD)
++    return raw, document
++
++
++ADMITTED_PURPOSE_ENV = "RELEASE_PURPOSE"
++
++
++def _caller_and_admitted_purpose(environ):
++    """Return the caller's purpose and the protected admission's, if given.
++
++    The caller purpose comes from the protected workflow ref and dispatch
++    input. ``RELEASE_PURPOSE`` is ``needs.release_admission.outputs.purpose``,
++    derived from the admitted binding. When present it must equal the
++    caller's; a rehearsal enables packaging for itself only when it is
++    present and says ``rehearsal``.
++    """
+     try:
+         caller = rehearsal.purpose_from_environ(environ)
+     except ValueError as error:
+         raise Refused(str(error)) from None
+-    if (require_enabled and not document["enabled"]
+-            and caller["purpose"] != "rehearsal"):
+-        raise Held(POLICY_HELD)
+-    return raw, document
++    admitted = environ.get(ADMITTED_PURPOSE_ENV)
++    if admitted is not None:
++        _require(type(admitted) is str and admitted in rehearsal.PURPOSES
++                 and admitted == caller["purpose"],
++                 "release admission purpose differs from the caller")
++    return caller["purpose"], admitted
+ 
+ 
+ def _format_kind(format_name):
+@@ -1246,8 +1289,12 @@ def policy_from_environment(environ=None):
+     environ = os.environ if environ is None else environ
+     try:
+         _, document = _load_policy(environ, require_enabled=False)
+-        caller = rehearsal.purpose_from_environ(environ)
+-        effective = document["enabled"] or caller["purpose"] == "rehearsal"
++        caller_purpose, admitted = _caller_and_admitted_purpose(environ)
++        local = caller_purpose == "rehearsal"
++        if local:
++            _require(admitted == "rehearsal",
++                     "rehearsal packaging requires the admitted rehearsal purpose")
++        effective = document["enabled"] or local
+         _write_output(environ, {"enabled": "true" if effective else "false"})
+         return effective
+     except (Held, Refused):
+diff --git a/.github/release-drafts/native_package_workflow.py b/.github/release-drafts/native_package_workflow.py
+index 3696367a..9bb227b8 100644
+--- a/.github/release-drafts/native_package_workflow.py
++++ b/.github/release-drafts/native_package_workflow.py
+@@ -30,6 +30,9 @@ EMPTY_SHA256 = intake._sha(b"")
+ # approved bundle ad hoc before it (native_package_readback.seal_app_bundle).
+ DMG_KIT = {"hdiutil", "codesign"}
+ INPUT_PINS_ENV = "NATIVE_INPUT_PINS"
++# Where package_tools._vc_place puts the candidate's runtime receipt in the
++# agent folder.
++VC_RUNTIME_RECEIPT = "vc-runtime-receipt.json"
+ TOKEN_ENV = "NATIVE_ARTIFACT_TOKEN"
+ # package_inputs MAX_RUN_BYTES/MAX_JOBS_BYTES/MAX_ARTIFACT_PAGE_BYTES.
+ _RUN_BYTES = 1024 * 1024
+@@ -204,12 +207,40 @@ def _artifact(kind_name, context):
+     return rehearsal.artifact_name(kind_name, context.get("purpose", "release"))
+ 
+ 
++def _require_lane(kind, context):
++    """Refuse a rehearsal of another lane before any read or write.
++
++    The caller context carries the strictly validated rehearsal ``lane``; a
++    release context carries none. MSI and DMG are checked the same way in
++    every phase.
++    """
++    intake._require(kind in LANES, "unknown native package lane")
++    purpose = context.get("purpose", "release")
++    if purpose == rehearsal.PURPOSE_REHEARSAL:
++        intake._require(context.get("lane") == kind,
++                        f"{kind.upper()} rehearsal requires the {kind} lane")
++    else:
++        intake._require(purpose == rehearsal.PURPOSE_RELEASE
++                        and context.get("lane") is None,
++                        "a release run has no rehearsal lane")
++
++
++def _require_binding_purpose(binding, context):
++    try:
++        intake._require(rehearsal.binding_purpose(binding)
++                        == context.get("purpose", "release"),
++                        "native binding purpose differs from the caller")
++    except ValueError as error:
++        raise Refused(str(error)) from None
++
++
+ def _prepare_msi(env, work, context, *, now=None, token=None):
+     import package_inputs
+     import package_inputs_workflow as inputs_workflow
+     import package_tools
+ 
+     token = _take_token(env, token)
++    _require_lane("msi", context)
+ 
+     policy_path = Path(intake._environment_text(
+         env, "INTCAD_LINUX_TAR_POLICY")).resolve()
+@@ -339,6 +370,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
+     import package_tools
+ 
+     token = _take_token(env, token)
++    _require_lane("dmg", context)
+     control = _control_directory(env)
+     relative = ".github/release-drafts/package_tools.lock.json"
+     tools_lock = package_tools.load_tool_lock(
+@@ -434,8 +466,6 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
+         "DMG stage manifest digest or size mismatch")
+     locators = {"admission": admission, "dmg": native_outputs}
+     agent_locators = {"agent": agent_outputs, "smoke": smoke_outputs}
+-    if context.get("purpose") == "rehearsal" and context.get("lane") != "dmg":
+-        raise Refused("DMG rehearsal requires the dmg lane")
+     lane_input = package_inputs.load_inputs(
+         context["run_id"], reader, work / "lane-inputs",
+         control=control, trusted_control_sha=context["workflow_sha"],
+@@ -471,6 +501,7 @@ def _prepare_dmg(env, work, context, *, now=None, image=None, token=None):
+ 
+ def prepare(kind, env, work, context, *, now=None, image=None, token=None):
+     token = _take_token(env, token)
++    _require_lane(kind, context)
+     if kind == "msi":
+         return _prepare_msi(env, work, context, now=now, token=token)
+     return _prepare_dmg(env, work, context, now=now, image=image,
+@@ -498,33 +529,35 @@ def _finish_dmg_stage(env, work, binding, approval, root, kit, approval_sha):
+                        approval["kit"]["hdiutil"]["sha256"], package)
+     with _regular(package) as disk:
+         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
+-    readback_record = _write_record(work / "dmg-readback.json", {
+-        "schemaVersion": 1,
+-        "kind": "intcad-client-rehearsal-dmg-record",
+-        "purpose": binding.get("purpose", "release"),
+-        "version": binding["version"],
+-        "buildInfo": "PASS",
+-        "tools": {
+-            "hdiutil": dict(approval["kit"]["hdiutil"]),
+-            "codesign": dict(approval["kit"]["codesign"]),
+-        },
+-        "sealing": {
+-            "signed": signed["signed"],
+-            "added": sorted(signed["added"]),
+-        },
+-        "readback": {
+-            "sealedFiles": len(sealed),
+-            "sealedInventorySha256": intake._sha(record.read_bytes()),
+-            "packageSha256": digest,
+-            "packageBytes": size,
+-            "mountedReadback": "PASS",
+-        },
+-    })
+-    intake._write_output(env, {
++    outputs = {
+         "package": str(package), "name": name, "bytes": size,
+         "sha256": digest, "sealed_inventory": str(record),
+-        "sealed_inventory_sha256": intake._sha(record.read_bytes()),
+-        "readback_record": str(readback_record)})
++        "sealed_inventory_sha256": intake._sha(record.read_bytes())}
++    if _rehearsal_binding(binding):
++        outputs["readback_record"] = str(_write_record(
++            work / "dmg-readback.json", {
++                "schemaVersion": 1,
++                "kind": "intcad-client-rehearsal-dmg-record",
++                "purpose": "rehearsal",
++                "version": binding["version"],
++                "buildInfo": "PASS",
++                "tools": {
++                    "hdiutil": dict(approval["kit"]["hdiutil"]),
++                    "codesign": dict(approval["kit"]["codesign"]),
++                },
++                "sealing": {
++                    "signed": signed["signed"],
++                    "added": sorted(signed["added"]),
++                },
++                "readback": {
++                    "sealedFiles": len(sealed),
++                    "sealedInventorySha256": intake._sha(record.read_bytes()),
++                    "packageSha256": digest,
++                    "packageBytes": size,
++                    "mountedReadback": "PASS",
++                },
++            }))
++    intake._write_output(env, outputs)
+ 
+ 
+ def _stage_prepared_dmg(env, work, context):
+@@ -541,6 +574,7 @@ def _stage_prepared_dmg(env, work, context):
+                     "native binding digest mismatch")
+     binding = intake._json(raw, "release binding")
+     _validate_binding(binding)
++    _require_binding_purpose(binding, context)
+     intake._require(
+         (binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
+         (context["run_id"], context["attempt"], context["workflow_sha"]),
+@@ -593,6 +627,125 @@ def _stage_prepared_dmg(env, work, context):
+                       env["NATIVE_APPROVAL_SHA256"])
+ 
+ 
++def _rehearsal_binding(binding):
++    """Report whether an already validated binding is a rehearsal binding.
++
++    The lane writes its readback record for rehearsal evidence only under a
++    rehearsal binding; a release run writes no extra file.
++    """
++    try:
++        return rehearsal.binding_purpose(binding) == rehearsal.PURPOSE_REHEARSAL
++    except ValueError as error:
++        raise Refused(str(error)) from None
++
++
++def _msi_runtime_evidence(root, approval, tools_lock):
++    """Measure the agent's Visual C++ runtime in the staged MSI tree.
++
++    No Windows job exports the runtime (design W, section 5): ``build_agent``
++    takes ``VCRUNTIME140.dll`` from the Visual Studio package the tool lock
++    pins and places it beside the native modules its receipt names. This
++    reads that approved receipt from the staged tree, resolves every file in
++    the trusted tool lock (version, length, digest and source package) and
++    measures each placement in the tree the MSI is built from. The result
++    names the MSI File ID of each placement; ``produce_msi`` reads the
++    cabinet back against the same approval.
++    """
++    import package_tools
++
++    prefix = AGENT_PREFIXES["msi"]
++    files = approval["files"]
++    receipt_name = prefix + VC_RUNTIME_RECEIPT
++    pinned = files.get(receipt_name)
++    intake._require(type(pinned) is dict,
++                    "the staged agent carries no Visual C++ runtime receipt")
++    raw = intake._read_regular(
++        root.joinpath(*receipt_name.split("/")), 1024 * 1024,
++        "staged Visual C++ runtime receipt")
++    intake._require(intake._sha(raw) == pinned["sha256"]
++                    and len(raw) == pinned["size"],
++                    "staged Visual C++ runtime receipt differs from its approval")
++    receipt = intake._json(raw, "staged Visual C++ runtime receipt")
++    intake._require(type(receipt) is dict and type(receipt.get("files")) is list
++                    and bool(receipt["files"]),
++                    "invalid staged Visual C++ runtime receipt")
++    file_ids = {path: identity for identity, path in approval["fileIds"].items()}
++    rows = []
++    for file in receipt["files"]:
++        intake._require(
++            type(file) is dict
++            and all(type(file.get(key)) is str and bool(file[key])
++                    for key in ("name", "version", "productVersion", "sha256"))
++            and type(file.get("targets")) is list and bool(file["targets"]),
++            "invalid staged Visual C++ runtime receipt")
++        tool = tools_lock.tool(file["name"].lower())
++        digest, size = package_tools._runtime_pin(tool)
++        intake._require(
++            digest == "sha256:" + file["sha256"] and tool.version == file["version"]
++            and type(size) is int and size > 0,
++            "the trusted tool lock and the staged runtime receipt name "
++            "different runtime bytes or versions")
++        url = tool.url
++        intake._require(
++            type(url) is str and urlsplit(url).scheme == "https"
++            and PurePosixPath(urlsplit(url).path).suffix == ".vsix"
++            and type(tool.executable_path) is str
++            and intake._matches(intake.SHA, tool.sha256)
++            and type(tool.bytes) is int and tool.bytes > 0,
++            "the trusted tool lock names no Visual Studio package for the runtime")
++        deployments = []
++        for target in file["targets"]:
++            intake._require(
++                type(target) is str and target.startswith(prefix)
++                and target in files and target in file_ids,
++                "a runtime placement is not an approved MSI member")
++            intake._require(
++                files[target]["sha256"] == digest and files[target]["size"] == size,
++                "an approved runtime placement differs from the tool lock")
++            try:
++                measured_size, measured = package_tools._file_digest(
++                    root.joinpath(*target.split("/")), package_tools.MAX_TOOL_BYTES)
++            except (OSError, intake.Refused):
++                raise Refused("a staged runtime placement cannot be measured") from None
++            intake._require((measured, measured_size) == (digest, size),
++                            "a staged runtime placement differs from the tool lock")
++            directory = target.rsplit("/", 1)[0] + "/"
++            modules = sorted(
++                name for name in files
++                if name.startswith(directory) and name.endswith(".node")
++                and "/" not in name[len(directory):])
++            intake._require(bool(modules),
++                            "a runtime placement is not beside a native module")
++            deployments.append({
++                "path": target, "fileId": file_ids[target],
++                "besideNativeModules": modules,
++                "measured": {"sha256": measured, "bytes": measured_size},
++                "result": "MATCH",
++            })
++        rows.append({
++            "name": file["name"], "version": tool.version,
++            "productVersion": file["productVersion"],
++            "sha256": digest, "bytes": size,
++            "source": {
++                "package": PurePosixPath(urlsplit(url).path).name, "url": url,
++                "packageSha256": tool.sha256, "packageBytes": tool.bytes,
++                "member": tool.executable_path,
++            },
++            "deployments": sorted(deployments, key=lambda row: row["path"]),
++        })
++    return {"receiptSha256": intake._sha(raw), "files": rows}
++
++
++def _trusted_tool_lock(env, context):
++    import package_tools
++
++    control = _control_directory(env)
++    relative = ".github/release-drafts/package_tools.lock.json"
++    return package_tools.load_tool_lock(
++        control / relative, control=control,
++        workflow_sha=context["workflow_sha"], relative=relative)
++
++
+ def _write_record(path, document):
+     raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
+            + "\n").encode("utf-8")
+@@ -605,6 +758,7 @@ def _write_record(path, document):
+ 
+ 
+ def stage(kind, env, work, context):
++    _require_lane(kind, context)
+     if kind == "dmg":
+         return _stage_prepared_dmg(env, work, context)
+     archive = work / "admission.zip"
+@@ -616,12 +770,7 @@ def stage(kind, env, work, context):
+     intake._require(intake._sha(raw) == env["RELEASE_BINDING_SHA256"], "native binding digest mismatch")
+     binding = intake._json(raw, "release binding")
+     _validate_binding(binding)
+-    try:
+-        intake._require(rehearsal.binding_purpose(binding)
+-                        == context.get("purpose", "release"),
+-                        "native binding purpose differs from the caller")
+-    except ValueError as error:
+-        raise Refused(str(error)) from None
++    _require_binding_purpose(binding, context)
+     intake._require((binding["runId"], binding["runAttempt"], binding["workflowSha"]) ==
+                     (context["run_id"], context["attempt"], context["workflow_sha"]),
+                     "native binding is not for this attempt")
+@@ -635,6 +784,10 @@ def stage(kind, env, work, context):
+     # The staged desktop program must carry this release's build-info record.
+     native.check_build_info(kind, root, native.release_build_info(
+         binding, env.get("RELEASE_SOURCE_DATE_EPOCH")))
++    runtime = None
++    if _rehearsal_binding(binding):
++        runtime = _msi_runtime_evidence(
++            root, approval, _trusted_tool_lock(env, context))
+     name = f"intcad-{binding['version']}-{LANES[kind][1]}.{kind}"
+     package = work / name
+     stats = {}
+@@ -643,33 +796,42 @@ def stage(kind, env, work, context):
+                        stats=stats)
+     with _regular(package) as disk:
+         size, digest = _measure(disk, byte_limit=ZIP_LIMIT)
+-    readback_record = _write_record(work / "msi-readback.json", {
+-        "schemaVersion": 1,
+-        "kind": "intcad-client-rehearsal-msi-record",
+-        "purpose": binding.get("purpose", "release"),
+-        "version": binding["version"],
+-        "buildInfo": "PASS",
+-        "staticCrt": "PASS",
+-        "wix": {
+-            "fileCount": len(approval["files"]),
+-            "fileIdCount": len(approval["fileIds"]),
+-            "decompileBytes": stats.get("decompileBytes"),
+-            "decompileCapBytes": 16 * 1024 * 1024,
+-        },
+-        "readback": {
+-            "tables": "PASS",
+-            "cabinet": "PASS",
+-            "packageSha256": digest,
+-            "packageBytes": size,
+-        },
+-    })
+-    intake._write_output(env, {"package": str(package), "name": name, "bytes": size,
+-                               "sha256": digest,
+-                               "readback_record": str(readback_record)})
++    outputs = {"package": str(package), "name": name, "bytes": size,
++               "sha256": digest}
++    if runtime is not None:
++        outputs["readback_record"] = str(_write_record(
++            work / "msi-readback.json", {
++                "schemaVersion": 1,
++                "kind": "intcad-client-rehearsal-msi-record",
++                "purpose": "rehearsal",
++                "version": binding["version"],
++                "buildInfo": "PASS",
++                # stage_native_payload refused any desktop executable that
++                # imports or delay-loads a Visual C++ runtime DLL.
++                "desktopStaticCrt": {
++                    "status": "PASS",
++                    "executables": sorted(native.BINARY_LAYOUTS["msi"].values()),
++                },
++                "vcRuntime": runtime,
++                "wix": {
++                    "fileCount": len(approval["files"]),
++                    "fileIdCount": len(approval["fileIds"]),
++                    "decompileBytes": stats.get("decompileBytes"),
++                    "decompileCapBytes": 16 * 1024 * 1024,
++                },
++                "readback": {
++                    "tables": "PASS",
++                    "cabinet": "PASS",
++                    "packageSha256": digest,
++                    "packageBytes": size,
++                },
++            }))
++    intake._write_output(env, outputs)
+ 
+ 
+ def readback(kind, env, work, context, *, token=None):
+     token = _take_token(env, token)
++    _require_lane(kind, context)
+     path = work / "readback.zip"
+     download(Reader(token), int(env["PACKAGE_ID"]),
+              f"intcad-private-{kind}", env["PACKAGE_ARCHIVE_SHA256"], path, same_run=context)
+diff --git a/.github/release-drafts/package_assemble.py b/.github/release-drafts/package_assemble.py
+index f2c42280..48ebf8ab 100644
+--- a/.github/release-drafts/package_assemble.py
++++ b/.github/release-drafts/package_assemble.py
+@@ -535,6 +535,12 @@ def _context(release):
+         "release binding names another run")
+     intake._require(shared.version == binding["version"],
+                     "release lane version differs from binding")
++    try:
++        purpose = rehearsal.binding_purpose(binding)
++    except ValueError as error:
++        raise Refused(str(error)) from None
++    intake._require(purpose == shared.purpose,
++                    "release lane purpose differs from its binding")
+     epoch = shared.source_date_epoch
+     intake._require(
+         type(epoch) is str and re.fullmatch(r"[1-9][0-9]{0,11}", epoch)
+@@ -576,6 +582,29 @@ def _context(release):
+         source_date_epoch=epoch, shared=shared, lane=release)
+ 
+ 
++def _purpose(context):
++    """Return the validated binding's purpose, which the lane must share.
++
++    The binding's ``purpose`` field (absent for a release) is part of its
++    digest; the lane loader records the purpose it admitted the run under.
++    """
++    try:
++        purpose = rehearsal.binding_purpose(context.binding)
++    except ValueError as error:
++        raise Refused(str(error)) from None
++    intake._require(purpose == context.shared.purpose,
++                    "release lane purpose differs from its binding")
++    return purpose
++
++
++def _uploaded_name(logical, purpose):
++    """The exact name the workflow uploads ``logical`` under for ``purpose``."""
++    try:
++        return rehearsal.artifact_name(logical, purpose)
++    except ValueError as error:
++        raise Refused(str(error)) from None
++
++
+ def _require_selected_lane(context, kind):
+     """Require exactly the lane selected by the package ``kind``."""
+     if kind == "linux":
+@@ -613,12 +642,8 @@ def _linux_facts(release, context=None):
+         and facts.get("runAttempt") == context.run_attempt
+         and facts.get("workflowSha") == context.workflow_sha,
+         "verified payload run mismatch")
+-    try:
+-        expected_name = rehearsal.artifact_name(
+-            intake.payload.ARTIFACT_NAME,
+-            rehearsal.binding_purpose(context.binding))
+-    except ValueError as error:
+-        raise Refused(str(error)) from None
++    expected_name = _uploaded_name(intake.payload.ARTIFACT_NAME,
++                                   _purpose(context))
+     intake._require(
+         facts.get("artifactId") == lane.payload_artifact.artifact_id
+         and facts.get("artifactName") == intake.payload.ARTIFACT_NAME
+@@ -679,9 +704,12 @@ def _prepare_agent(agent, context, *, lane, local_reference):
+     intake._require(type(agent.agent) is package_tools.AgentBuild
+                     and agent.agent.target == target,
+                     "agent inputs carry an invalid agent build")
++    purpose = _purpose(context)
+     _validate_pin(agent.tree_artifact, "agent tree artifact pin")
+-    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
+-                    "agent tree artifact pin names another lane")
++    intake._require(
++        agent.tree_artifact.name == _uploaded_name(
++            AGENT_TREE_PREFIX + platform, purpose),
++        "agent tree artifact pin names another lane or purpose")
+     intake._require(intake._matches(intake.SHA, agent.tree_sha256)
+                     and intake._matches(intake.SHA, agent.record_sha256),
+                     "invalid agent tree digests")
+@@ -691,8 +719,10 @@ def _prepare_agent(agent, context, *, lane, local_reference):
+                         "the Linux agent lane has no separate smoke artifact")
+     else:
+         _validate_pin(agent.smoke_artifact, "agent smoke artifact pin")
+-        intake._require(agent.smoke_artifact.name == AGENT_SMOKE_PREFIX + platform,
+-                        "agent smoke artifact pin names another lane")
++        intake._require(
++            agent.smoke_artifact.name == _uploaded_name(
++                AGENT_SMOKE_PREFIX + platform, purpose),
++            "agent smoke artifact pin names another lane or purpose")
+         intake._require(intake._matches(intake.SHA, agent.smoke_sha256),
+                         "invalid agent smoke digest")
+     pins = [context.shared.admission_artifact,
+diff --git a/.github/release-drafts/rehearsal_evidence.py b/.github/release-drafts/rehearsal_evidence.py
+index b703d6ba..c1db38f4 100644
+--- a/.github/release-drafts/rehearsal_evidence.py
++++ b/.github/release-drafts/rehearsal_evidence.py
+@@ -23,8 +23,11 @@ import tempfile
+ from zipfile import BadZipFile, ZipFile
+ 
+ import agent_tree
++import flatpak_inputs_workflow as flatpak_flow
+ import linux_appimage_zsync as appimage_zsync
+ import linux_tarball_workflow as intake
++import native_package_readback as native_readback
++import native_package_workflow as native_flow
+ import package_inputs
+ import package_inputs_workflow as inputs_flow
+ import release_rehearsal as rehearsal
+@@ -62,9 +65,48 @@ PASS_MESSAGE = (
+     "no signing or publication.")
+ MAX_RECORD_BYTES = 1024 * 1024
+ MAX_EVIDENCE_BYTES = 64 * 1024 * 1024
+-MAX_RUNTIME_ARCHIVE_BYTES = 128 * 1024 * 1024
+ MAX_ZSYNC_ARCHIVE_BYTES = appimage_zsync.MAX_ZSYNC_BYTES + 64 * 1024
+ MAX_SMOKE_ARCHIVE_BYTES = agent_tree.MAX_SMOKE_RECORD_BYTES + 64 * 1024
++# Display names of the jobs in .github/workflows/desktop-build.yml that each
++# rehearsal lane runs (the design's section 8 table), as the jobs API reports
++# them under the caller prefix. scripts/test_rehearsal_jobs.py checks them
++# against the workflow.
++CONTROL_JOBS = ("admit", "Admit approved Platform evidence for a release",
++                "Check the versioned packaging switch")
++LANE_JOBS = {
++    "linux": (
++        "build",
++        "Verify the one Linux build payload",
++        "Build, check and smoke the Linux agent",
++        "Assemble the same-run Linux package inputs",
++        "Check the staged Linux tree in the pinned Flatpak runtime",
++        "Assemble the same-run Flatpak inputs and Git source",
++        "Produce and verify the private Linux tarball",
++        "Package and verify DEB independently",
++        "Package and verify RPM independently",
++        "Package and verify AppImage independently",
++        "Verify the installed tarball independently",
++        "Produce and verify private Arch",
++        "Produce and verify private Flatpak",
++        "Stage and verify the exact release files",
++    ),
++    "msi": (
++        "windows",
++        "Cross-build the Windows agent",
++        "Smoke the Windows agent and probe its Visual C++ runtime",
++        "Assemble the same-run MSI package inputs",
++        "Produce and verify private MSI",
++    ),
++    "dmg": (
++        "macos",
++        "Cross-build the macOS agent",
++        "Smoke the macOS agent",
++        "Assemble the same-run DMG package inputs",
++        "Produce and verify private DMG",
++    ),
++}
++# This collector's own job: still running while it reads the jobs record.
++SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
+ _TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+ _DECIMAL = re.compile(r"[1-9][0-9]{0,19}")
+ _COMMIT = re.compile(r"[0-9a-f]{40}")
+@@ -139,12 +181,35 @@ def _document(reader, path, limit, label):
+     return document
+ 
+ 
+-def _timings(document, *, run_id):
++def required_jobs(lane):
++    """Display names of the jobs one rehearsal lane must run, in order."""
++    _require(rehearsal.valid_lane(lane), "invalid rehearsal evidence lane")
++    return tuple(package_inputs.CALLER_PREFIX + name
++                 for name in (*CONTROL_JOBS, *LANE_JOBS[lane]))
++
++
++def _timings(document, *, run_id, lane):
++    """Cold timings of the lane's jobs, measured from the jobs API.
++
++    Every job the lane needs must appear exactly once in this run's first
++    attempt, completed with success and with both start and completion
++    times. Only a skipped job and this summary job, which is still running,
++    may have no duration; any other job of the attempt must have been
++    skipped, so another lane cannot pass for this one.
++    """
+     _require(type(document) is dict and type(document.get("jobs")) is list
+              and type(document.get("total_count")) is int
+              and document["total_count"] == len(document["jobs"])
+              and len(document["jobs"]) <= package_inputs.MAX_JOBS,
+              "release jobs record is invalid")
++    required = required_jobs(lane)
++    summary = package_inputs.CALLER_PREFIX + SUMMARY_JOB
++    names = [row.get("name") if type(row) is dict else None
++             for row in document["jobs"]]
++    _require(len(names) == len(set(names)),
++             "release jobs record repeats a job display name")
++    missing = [name for name in required if name not in names]
++    _require(not missing, "a required rehearsal job is missing from the jobs record")
+     rows = []
+     for row in document["jobs"]:
+         _require(type(row) is dict, "release job record is invalid")
+@@ -157,7 +222,20 @@ def _timings(document, *, run_id):
+                  and type(status) is str and bool(status)
+                  and (conclusion is None or type(conclusion) is str),
+                  "release job record is invalid")
++        _require(type(row.get("run_id")) is int and row["run_id"] == run_id
++                 and type(row.get("run_attempt")) is int
++                 and row["run_attempt"] == 1,
++                 "release job record names another run or attempt")
+         started, completed = row.get("started_at"), row.get("completed_at")
++        is_required = name in required
++        if is_required:
++            _require(status == "completed" and conclusion == "success"
++                     and started is not None and completed is not None,
++                     "a required rehearsal job did not complete with success "
++                     "and both times")
++        else:
++            _require(conclusion == "skipped" or name == summary,
++                     "a job outside the rehearsal lane ran")
+         for value in (started, completed):
+             _require(value is None or (type(value) is str
+                       and _TIMESTAMP.fullmatch(value) is not None),
+@@ -177,9 +255,9 @@ def _timings(document, *, run_id):
+             "jobId": job_id, "name": name, "status": status,
+             "conclusion": conclusion, "startedAt": started,
+             "completedAt": completed, "durationSeconds": duration,
+-            "source": "jobs_api",
++            "required": is_required, "source": "jobs_api",
+         })
+-    return rows
++    return rows, list(required)
+ 
+ 
+ def _artifacts(reader, run_id, *, workflow_sha):
+@@ -298,7 +376,8 @@ def _collect_admission(reader, records, work, *, run_id, workflow_sha):
+     }
+ 
+ 
+-def _collect_linux(reader, records, work, *, run_id, workflow_sha):
++def _collect_linux(reader, records, work, *, run_id, workflow_sha,
++                   binding_sha256):
+     inputs_record = _locate(records, "intcad-package-inputs-linux",
+                             run_id=run_id, workflow_sha=workflow_sha)
+     inputs_archive = _download(
+@@ -373,23 +452,9 @@ def _collect_linux(reader, records, work, *, run_id, workflow_sha):
+     _require(len(zsync_raw) == entries[0].file_size,
+              "zsync artifact member size differs")
+ 
+-    runtime_record = _locate(records, "intcad-flatpak-runtime-check",
+-                             run_id=run_id, workflow_sha=workflow_sha)
+-    runtime_archive = _download(
+-        reader, runtime_record, work, MAX_RUNTIME_ARCHIVE_BYTES)
+-    runtime_doc = _json_member(
+-        _read_members(runtime_archive, {
+-            "runtime.json": MAX_RECORD_BYTES,
+-        })["runtime.json"], "Flatpak runtime record")
+-    runtime_checks = runtime_doc.get("checks")
+-    git = runtime_doc.get("git")
+-    _require(type(runtime_checks) is dict
+-             and runtime_checks.get("gitRunsInRuntime") == "PASS"
+-             and type(git) is dict
+-             and type(git.get("version")) is str
+-             and type(git.get("archiveSha256")) is str
+-             and type(git.get("bytes")) is int,
+-             "Flatpak runtime Git record did not pass")
++    runtime_record, runtime_doc, git, archive_evidence = _collect_flatpak_git(
++        reader, records, work, run_id=run_id, workflow_sha=workflow_sha,
++        binding_sha256=binding_sha256)
+     return {
+         "buildInfo": {
+             "status": "PASS", "selfAttested": False,
+@@ -416,19 +481,147 @@ def _collect_linux(reader, records, work, *, run_id, workflow_sha):
+             "source": "control-artifact (uploaded .zsync)",
+             "artifact": _ref(zsync_record),
+         },
++        # The candidate runtime-check job reports that Git ran in the
++        # runtime; that conclusion is the job's own statement.
+         "flatpakGit": {
+-            "gitRunsInRuntime": runtime_checks["gitRunsInRuntime"],
++            "gitRunsInRuntime": "PASS",
+             "git": {"version": git["version"],
+                     "archiveSha256": git["archiveSha256"],
+                     "bytes": git["bytes"]},
+             "runtime": runtime_doc.get("runtime"),
+-            "selfAttested": False,
+-            "source": "control-artifact (Flatpak runtime record)",
++            "selfAttested": True,
++            "source": "self-attested Flatpak runtime record",
+             "artifact": _ref(runtime_record),
+         },
++        "flatpakGitArchive": archive_evidence,
++    }
++
++
++def _collect_flatpak_git(reader, records, work, *, run_id, workflow_sha,
++                         binding_sha256):
++    """Read the self-attested Git runtime record and measure its archive.
++
++    ``runtime.json`` is written by the candidate runtime-check job after
++    candidate content ran, so its conclusion stays self-attested. The Git
++    archive digest is control evidence twice over: this control job hashes
++    the uploaded ``extra.tar`` bytes itself, and the control job
++    ``inputs_flatpak`` re-measured the same archive with
++    ``flatpak_git.read_git_archive`` before it wrote its runtime evidence.
++    """
++    runtime_record = _locate(records, flatpak_flow.RUNTIME_ARTIFACT_NAME,
++                             run_id=run_id, workflow_sha=workflow_sha)
++    runtime_archive = _download(
++        reader, runtime_record, work, flatpak_flow.MAX_RUNTIME_UPLOAD_BYTES)
++    members = _read_members(runtime_archive, {
++        flatpak_flow.RUNTIME_RECORD_MEMBER: flatpak_flow.MAX_RUNTIME_RECORD_BYTES,
++        flatpak_flow.RUNTIME_ARCHIVE_MEMBER: flatpak_flow.MAX_RUNTIME_ARCHIVE_BYTES,
++    })
++    runtime_doc = _json_member(
++        members[flatpak_flow.RUNTIME_RECORD_MEMBER], "Flatpak runtime record")
++    runtime_checks = runtime_doc.get("checks")
++    git = runtime_doc.get("git")
++    _require(type(runtime_checks) is dict
++             and runtime_checks.get("gitRunsInRuntime") == "PASS"
++             and type(git) is dict
++             and type(git.get("version")) is str
++             and intake._matches(intake.SHA, git.get("archiveSha256"))
++             and type(git.get("bytes")) is int and git["bytes"] > 0,
++             "Flatpak runtime Git record did not pass")
++    archive_raw = members[flatpak_flow.RUNTIME_ARCHIVE_MEMBER]
++    measured_sha256, measured_bytes = intake._sha(archive_raw), len(archive_raw)
++    _require(git["archiveSha256"] == measured_sha256
++             and git["bytes"] == measured_bytes,
++             "Flatpak Git archive differs from the self-attested runtime record")
++
++    inputs_record = _locate(records, inputs_flow.ARTIFACT_NAMES["flatpak"],
++                            run_id=run_id, workflow_sha=workflow_sha)
++    inputs_archive = _download(
++        reader, inputs_record, work, inputs_flow.upload_limit("flatpak"))
++    member = inputs_flow.evidence_member("flatpak", "runtimeAbi")
++    runtime_abi = _json_member(
++        _read_members(inputs_archive, {member: inputs_flow.EVIDENCE_LIMIT})[member],
++        "Flatpak runtime ABI control evidence")
++    abi_checks = runtime_abi.get("checks")
++    abi_measured = runtime_abi.get("measured")
++    _require(runtime_abi.get("bindingSha256") == binding_sha256
++             and type(abi_checks) is dict
++             and abi_checks.get("gitRunsInRuntime") == "PASS"
++             and type(abi_measured) is dict
++             and abi_measured.get("gitVersion") == git["version"]
++             and abi_measured.get("gitArchiveSha256") == measured_sha256,
++             "Flatpak Git archive differs from the inputs_flatpak control evidence")
++    return runtime_record, runtime_doc, git, {
++        "member": flatpak_flow.RUNTIME_ARCHIVE_MEMBER,
++        "sha256": measured_sha256,
++        "bytes": measured_bytes,
++        "runtimeRecord": "MATCH",
++        "inputsFlatpak": {
++            "gitArchiveSha256": abi_measured["gitArchiveSha256"],
++            "evidenceMember": member,
++            "artifact": _ref(inputs_record),
++        },
++        "selfAttested": False,
++        "source": ("control re-measurement of the uploaded Git archive by the "
++                   "rehearsal evidence job, matching the inputs_flatpak "
++                   "control evidence"),
++        "artifact": _ref(runtime_record),
+     }
+ 
+ 
++def _msi_runtime(value):
++    """Validate the MSI stage's record of the agent's Visual C++ runtime."""
++    problem = "MSI Visual C++ runtime control record is invalid"
++    _require(type(value) is dict and set(value) == {"receiptSha256", "files"}
++             and intake._matches(intake.SHA, value["receiptSha256"])
++             and type(value["files"]) is list and bool(value["files"]),
++             problem)
++    prefix = native_flow.AGENT_PREFIXES["msi"]
++    for row in value["files"]:
++        _require(type(row) is dict and set(row) == {
++                     "name", "version", "productVersion", "sha256", "bytes",
++                     "source", "deployments"}
++                 and all(type(row[key]) is str and bool(row[key])
++                         for key in ("name", "version", "productVersion"))
++                 and intake._matches(intake.SHA, row["sha256"])
++                 and type(row["bytes"]) is int and row["bytes"] > 0,
++                 problem)
++        source = row["source"]
++        _require(type(source) is dict and set(source) == {
++                     "package", "url", "packageSha256", "packageBytes", "member"}
++                 and type(source["package"]) is str
++                 and source["package"].endswith(".vsix")
++                 and type(source["url"]) is str
++                 and source["url"].startswith("https://")
++                 and source["url"].endswith("/" + source["package"])
++                 and intake._matches(intake.SHA, source["packageSha256"])
++                 and type(source["packageBytes"]) is int
++                 and source["packageBytes"] > 0
++                 and type(source["member"]) is str and bool(source["member"]),
++                 problem)
++        deployments = row["deployments"]
++        _require(type(deployments) is list and bool(deployments), problem)
++        for deployment in deployments:
++            _require(
++                type(deployment) is dict and set(deployment) == {
++                    "path", "fileId", "besideNativeModules", "measured", "result"}
++                and type(deployment["path"]) is str
++                and deployment["path"].startswith(prefix)
++                and deployment["path"].rsplit("/", 1)[-1].casefold()
++                == row["name"].casefold()
++                and type(deployment["fileId"]) is str and bool(deployment["fileId"])
++                and deployment["measured"] == {"sha256": row["sha256"],
++                                               "bytes": row["bytes"]}
++                and deployment["result"] == "MATCH"
++                and type(deployment["besideNativeModules"]) is list
++                and bool(deployment["besideNativeModules"])
++                and all(type(module) is str and module.endswith(".node")
++                        and module.rsplit("/", 1)[0]
++                        == deployment["path"].rsplit("/", 1)[0]
++                        for module in deployment["besideNativeModules"]),
++                problem)
++    return value
++
++
+ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
+     record = _locate(records, "intcad-wix-readback", run_id=run_id,
+                      workflow_sha=workflow_sha)
+@@ -440,8 +633,13 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
+              and document.get("kind") == "intcad-client-rehearsal-msi-record"
+              and document.get("purpose") == "rehearsal"
+              and document.get("buildInfo") == "PASS"
+-             and document.get("staticCrt") == "PASS",
++             and "staticCrt" not in document
++             and document.get("desktopStaticCrt") == {
++                 "status": "PASS",
++                 "executables": sorted(
++                     native_readback.BINARY_LAYOUTS["msi"].values())},
+              "MSI readback control record is invalid")
++    runtime_record = _msi_runtime(document.get("vcRuntime"))
+     wix = document.get("wix")
+     readback = document.get("readback")
+     _require(type(wix) is dict
+@@ -472,6 +670,14 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
+                      for item in runtime["loaded"])
+              and type(runtime.get("sha256")) is str,
+              "Windows agent smoke runtime load record is invalid")
++    # The smoke's report stays self-attested; it must still name only the
++    # placements and bytes the control MSI stage measured.
++    placements = {row["path"]: entry["sha256"]
++                  for entry in runtime_record["files"]
++                  for row in entry["deployments"]}
++    _require(all(placements.get(native_flow.AGENT_PREFIXES["msi"] + path)
++                 == runtime["sha256"] for path in runtime["loaded"]),
++             "Windows agent smoke loaded a runtime the MSI stage did not place")
+     return {
+         "buildInfo": {
+             "status": "PASS", "selfAttested": False,
+@@ -488,9 +694,19 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
+             "artifact": _ref(record),
+         },
+         "dll": {
+-            "imports": {
+-                "status": "PASS", "selfAttested": False,
+-                "source": "control-job record (MSI stage static import check)",
++            # The desktop executables import no Visual C++ runtime DLL.
++            "desktopStaticCrt": {
++                **document["desktopStaticCrt"], "selfAttested": False,
++                "source": ("control-job record (MSI stage import check of the "
++                           "desktop executables)"),
++                "artifact": _ref(record),
++            },
++            # The agent's runtime: identity and source package from the
++            # trusted tool lock, placement measured in the staged MSI tree.
++            "runtime": {
++                **runtime_record, "selfAttested": False,
++                "source": ("control-job record (MSI stage: trusted tool lock "
++                           "and staged tree)"),
+                 "artifact": _ref(record),
+             },
+             "loaded": {
+@@ -498,6 +714,7 @@ def _collect_msi(reader, records, work, *, run_id, workflow_sha):
+                 "libraries": sorted(set(runtime["loaded"])),
+                 "sha256": runtime["sha256"],
+                 "logSha256": runtime.get("logSha256"),
++                "matchesControlDeployments": "MATCH",
+                 "selfAttested": True,
+                 "source": "self-attested smoke record",
+                 "artifact": _ref(smoke_record),
+@@ -581,11 +798,9 @@ def _measure_release_listing(api):
+             _require(type(raw) is bytes, "release listing response is invalid")
+             document = json.loads(raw.decode("utf-8"))
+             status, size = 200, len(raw)
+-    except Refused as error:
+-        if "byte limit" in str(error):
+-            raise Refused(
+-                "release listing exceeds its response byte cap; refusing to "
+-                "truncate") from None
++    except release_publish.ResponseTooLarge:
++        raise release_publish.ReleaseListingOverCap() from None
++    except Refused:
+         raise Refused("release listing measurement is unavailable") from None
+     except Exception:
+         raise Refused("release listing measurement is unavailable") from None
+@@ -663,10 +878,11 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
+                 "truncated": False,
+                 "selfAttested": False,
+             }
+-        jobs = _timings(_document(
++        jobs, required = _timings(_document(
+             reader_object,
+             package_inputs.JOBS_ROUTE.format(run_id=run_id),
+-            package_inputs.MAX_JOBS_BYTES, "release jobs record"), run_id=run_id)
++            package_inputs.MAX_JOBS_BYTES, "release jobs record"),
++            run_id=run_id, lane=lane)
+         records = _artifacts(reader_object, run_id, workflow_sha=workflow_sha)
+         root = Path(runner_temp) / WORK_NAME
+         _require(not root.is_symlink(), "evidence work directory is a link")
+@@ -685,7 +901,8 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
+             if lane == "linux":
+                 lane_evidence = _collect_linux(
+                     reader_object, records, work, run_id=run_id,
+-                    workflow_sha=workflow_sha)
++                    workflow_sha=workflow_sha,
++                    binding_sha256=binding["sha256"])
+             elif lane == "msi":
+                 lane_evidence = _collect_msi(
+                     reader_object, records, work, run_id=run_id,
+@@ -711,6 +928,7 @@ def collect_from_environment(environ=None, *, reader=None, now=None,
+             ],
+             "timingSource":
+                 "GitHub jobs API (control job, not self-reported)",
++            "requiredJobs": required,
+             "timings": jobs,
+             "releaseListing": release_listing,
+             lane: lane_evidence,
+@@ -739,6 +957,9 @@ def main(argv=None, environ=None):
+         if arguments.phase != "collect":
+             raise Refused("invalid rehearsal evidence phase")
+         collect_from_environment(environ)
++    except release_publish.ReleaseListingOverCap:
++        print(release_publish.RELEASE_LISTING_REFUSED, file=sys.stderr)
++        return 1
+     except (Refused, SystemExit):
+         print(REFUSED_MESSAGE, file=sys.stderr)
+         return 1
+diff --git a/.github/release-drafts/release_publish.py b/.github/release-drafts/release_publish.py
+index 4ba5f472..22496b94 100644
+--- a/.github/release-drafts/release_publish.py
++++ b/.github/release-drafts/release_publish.py
+@@ -207,6 +207,24 @@ _POST_UPLOAD_ROUTES = (
+ )
+ 
+ 
++class ResponseTooLarge(Refused):
++    """A GitHub response exceeded the byte limit its caller set."""
++
++
++# The fixed category of an over-cap intcad-releases release listing. It names
++# no route, token or response content, and both CLIs print it as it is.
++RELEASE_LISTING_REFUSED = (
++    "Release listing refused: the intcad-releases release listing exceeds "
++    "its fixed response, page or entry cap; refusing to truncate.")
++
++
++class ReleaseListingOverCap(Refused):
++    """The release listing exceeded RELEASES_RESPONSE_LIMIT or its page cap."""
++
++    def __init__(self):
++        super().__init__(RELEASE_LISTING_REFUSED)
++
++
+ class StaleDraftRefused(Refused):
+     """A stale draft blocks publication and its identity is safe to report."""
+ 
+@@ -715,14 +733,14 @@ class UrllibTransport:
+                         if limit is not None:
+                             read_limit = min(read_limit, limit - total + 1)
+                         if read_limit <= 0:
+-                            raise Refused(
++                            raise ResponseTooLarge(
+                                 "GitHub response exceeds its byte limit")
+                         chunk = response.read(read_limit)
+                         if not chunk:
+                             break
+                         total += len(chunk)
+                         if limit is not None and total > limit:
+-                            raise Refused(
++                            raise ResponseTooLarge(
+                                 "GitHub response exceeds its byte limit")
+                         chunks.append(chunk)
+                     return TransportResponse(response.status, b"".join(chunks))
+@@ -733,7 +751,7 @@ class UrllibTransport:
+                         break
+                     total += len(chunk)
+                     if limit is not None and total > limit:
+-                        raise Refused(
++                        raise ResponseTooLarge(
+                             "GitHub response exceeds its byte limit")
+                     sink.write(chunk)
+                 return TransportResponse(response.status, b"")
+@@ -755,8 +773,8 @@ class _LimitedSink:
+         _require(type(chunk) in (bytes, bytearray),
+                  "invalid GitHub response chunk")
+         self.count += len(chunk)
+-        _require(self.count <= self.limit,
+-                 "GitHub response exceeds its byte limit")
++        if self.count > self.limit:
++            raise ResponseTooLarge("GitHub response exceeds its byte limit")
+         return self.sink.write(chunk)
+ 
+ 
+@@ -873,8 +891,9 @@ class ApiClient:
+             raw = getattr(response, "body", b"")
+             _require(type(raw) is bytes,
+                      "invalid GitHub API response body")
+-            _require(len(raw) <= limit,
+-                     "GitHub API response exceeds its byte limit")
++            if len(raw) > limit:
++                raise ResponseTooLarge(
++                    "GitHub API response exceeds its byte limit")
+             return status, raw
+         raise Refused("GitHub API request failed")
+ 
+@@ -1506,12 +1525,8 @@ def _list_releases(api, *, measured=None):
+                     "GET", route, allowed=(200,),
+                     limit=RELEASES_RESPONSE_LIMIT)
+                 response_bytes = None
+-        except Refused as error:
+-            if "byte limit" in str(error):
+-                raise Refused(
+-                    "distribution release listing exceeds its response byte "
+-                    "cap; refusing to truncate") from None
+-            raise
++        except ResponseTooLarge:
++            raise ReleaseListingOverCap() from None
+         if measured is not None and type(response_bytes) is int:
+             measured.append({"page": page, "bytes": response_bytes})
+         _require(type(document) is list, "distribution release listing is invalid")
+@@ -1528,15 +1543,13 @@ def _list_releases(api, *, measured=None):
+                      and type(row.get("prerelease")) is bool,
+                      "distribution release entry is invalid")
+             releases.append(row)
+-            _require(len(releases) <= MAX_RELEASES,
+-                     "distribution release listing is too large")
++            if len(releases) > MAX_RELEASES:
++                raise ReleaseListingOverCap()
+         if len(document) < RELEASES_PAGE_SIZE:
+             complete = True
+             break
+         if page == MAX_PAGES:
+-            raise Refused(
+-                "distribution release listing exceeds its page limit; "
+-                "refusing to truncate")
++            raise ReleaseListingOverCap()
+     _require(complete, "distribution release listing is incomplete")
+     return releases
+ 
+@@ -2608,6 +2621,9 @@ def _cli_main(argv, environ, *, transport=None, minisign_path=None):
+     except (StaleDraftRefused, DraftCreateRefused) as error:
+         print(str(error), file=sys.stderr)
+         return 1
++    except ReleaseListingOverCap:
++        print(RELEASE_LISTING_REFUSED, file=sys.stderr)
++        return 1
+     except (Refused, SystemExit):
+         messages = {
+             "preflight": PREFLIGHT_REFUSED, "prepare": PREPARE_REFUSED,
+diff --git a/.github/release-drafts/release_rehearsal.py b/.github/release-drafts/release_rehearsal.py
+index e5f5acfa..f37d5d08 100644
+--- a/.github/release-drafts/release_rehearsal.py
++++ b/.github/release-drafts/release_rehearsal.py
+@@ -135,7 +135,10 @@ def rehearsal_lane_from_environ(environ):
+     path = environ.get("GITHUB_EVENT_PATH")
+     _require(type(path) is str and os.path.isabs(path), "missing event path")
+     try:
+-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
++        # O_BINARY: the MSI lane reads this on Windows, whose C runtime would
++        # otherwise translate the bytes read.
++        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
++                             | getattr(os, "O_BINARY", 0))
+         with os.fdopen(descriptor, "rb") as stream:
+             raw = stream.read(MAX_EVENT_BYTES + 1)
+     except OSError:
+diff --git a/.github/release-drafts/test_agent_tree.py b/.github/release-drafts/test_agent_tree.py
+index 100b4839..30d73ace 100644
+--- a/.github/release-drafts/test_agent_tree.py
++++ b/.github/release-drafts/test_agent_tree.py
+@@ -51,6 +51,9 @@ def tree_files(target):
+     runtime = {} if target != WINDOWS else {
+         **{path: (DLL, 0o644) for path in RUNTIMES},
+         "node_modules/@libsql/win32-x64-msvc/index.node": (b"MZ libsql", 0o644),
++        # The runtime goes beside both native modules that import it.
++        "node_modules/@ast-grep/napi-win32-x64-msvc/"
++        "ast-grep-napi.win32-x64-msvc.node": (b"MZ ast-grep", 0o644),
+         "vc-runtime-receipt.json": (RECEIPT_BYTES, 0o644),
+         "VC-RUNTIME-TERMS.txt": (b"terms", 0o644),
+         "licenses/VC-RUNTIME-NOTICE.txt": (b"notice", 0o644),
+diff --git a/.github/release-drafts/test_package_assemble_native.py b/.github/release-drafts/test_package_assemble_native.py
+index b8eb58c0..9eda1a53 100644
+--- a/.github/release-drafts/test_package_assemble_native.py
++++ b/.github/release-drafts/test_package_assemble_native.py
+@@ -10,6 +10,7 @@ table, cabinet, identity and member readback) and the DMG sealing and
+ ``wix.exe``, ``hdiutil`` and ``codesign``. No MSI or DMG is built here.
+ """
+ 
++import contextlib
+ import dataclasses
+ import difflib
+ import hashlib
+@@ -29,6 +30,7 @@ from xml.sax.saxutils import quoteattr
+ from zipfile import ZipFile
+ 
+ import agent_inputs
++import linux_tarball_workflow as intake
+ import native_package_readback as native
+ import native_package_workflow as workflow
+ import package_assemble as assemble_module
+@@ -402,7 +404,7 @@ class NativeCase(Case):
+         native.verify_installer_tree(kit, approval["kit"])
+         return approval, stage, kit
+ 
+-    def lane_stage(self, artifacts, run_dmg=None):
++    def lane_stage(self, artifacts, run_dmg=None, context=CONTEXT):
+         """Run the lane's own ``stage`` phase on the assembled approval."""
+         kind = artifacts.kind
+         work = self.root / f"lane-{kind}-{self.counter}"
+@@ -463,11 +465,11 @@ class NativeCase(Case):
+                                  return_value=native.SUMMARY_COMPRESSED), \
+                     patch.object(native, "embedded_cabinet_directories",
+                                  return_value=directories):
+-                workflow.stage(kind, env, work, CONTEXT)
++                workflow.stage(kind, env, work, context)
+             self.wix_build = builds[0]
+         else:
+             with patch.object(native, "_run_dmg_tool", side_effect=run_dmg):
+-                workflow.stage(kind, env, work, CONTEXT)
++                workflow.stage(kind, env, work, context)
+         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+         return work, outputs
+ 
+@@ -915,6 +917,154 @@ class DmgTests(NativeCase):
+         path.chmod(mode)
+ 
+ 
++@contextlib.contextmanager
++def without_fchmod():
++    """Model a Windows interpreter, where ``os.fchmod`` does not exist."""
++    saved = os.fchmod
++    del os.fchmod
++    try:
++        yield
++    finally:
++        os.fchmod = saved
++
++
++def simulated_dmg_tools():
++    """Stand-ins for ``codesign`` and ``hdiutil``; no Apple program runs."""
++    codesign, created = CodesignStandIn(), {}
++
++    def run(argv, *, work):
++        argv = [str(part) for part in argv]
++        if Path(argv[0]).name == "codesign":
++            return codesign(argv, work=work)
++        if argv[1] == "create":
++            created["source"] = Path(argv[argv.index("-srcfolder") + 1])
++            Path(argv[-1]).write_bytes(b"fixture image")
++        elif argv[1] == "attach":
++            shutil.copytree(created["source"], argv[argv.index("-mountpoint") + 1],
++                            dirs_exist_ok=True)
++
++    return run
++
++
++class NativeRecordPortabilityTests(NativeCase):
++    """The MSI lane runs on windows-2025: no POSIX-only call on its path."""
++
++    def test_private_write_is_exclusive_and_needs_no_fchmod(self):
++        path = self.root / "private-record.json"
++        with without_fchmod():
++            self.assertFalse(hasattr(os, "fchmod"))
++            intake._write_private(path, b'{"record":1}\n')
++            with self.assertRaises(FileExistsError):
++                intake._write_private(path, b"replaced\n")
++            link = self.root / "private-link.json"
++            link.symlink_to(self.root / "elsewhere.json")
++            with self.assertRaises(FileExistsError):
++                intake._write_private(link, b"through a link\n")
++            self.assertFalse((self.root / "elsewhere.json").exists())
++        self.assertEqual(path.read_bytes(), b'{"record":1}\n')
++        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
++        # On POSIX the owner-only mode is still enforced with fchmod.
++        calls = []
++        real = os.fchmod
++        with patch.object(os, "fchmod", side_effect=lambda fd, mode: (
++                calls.append(mode), real(fd, mode))):
++            intake._write_private(self.root / "posix-record.json", b"x\n")
++        self.assertEqual(calls, [0o600])
++
++    def test_native_record_writer_needs_no_fchmod(self):
++        with without_fchmod():
++            path = workflow._write_record(self.root / "msi-readback.json",
++                                          {"schemaVersion": 1})
++        self.assertEqual(path.read_bytes(), b'{"schemaVersion":1}\n')
++
++    def test_release_stage_writes_no_rehearsal_record_and_needs_no_fchmod(self):
++        for kind in ("msi", "dmg"):
++            with self.subTest(kind=kind):
++                artifacts = self.native(kind)
++                with without_fchmod():
++                    work, outputs = self.lane_stage(
++                        artifacts, run_dmg=simulated_dmg_tools())
++                self.assertEqual(outputs["name"],
++                                 f"intcad-99.0.0-{workflow.LANES[kind][1]}.{kind}")
++                self.assertNotIn("readback_record", outputs)
++                self.assertFalse((work / f"{kind}-readback.json").exists())
++                self.assertEqual(sorted(path.name for path in work.glob("*-readback.json")), [])
++
++    def test_stage_refuses_a_caller_purpose_other_than_the_binding(self):
++        # The release binding of this fixture under a rehearsal caller of the
++        # same lane: both native lanes refuse before any tool runs.
++        for kind in ("msi", "dmg"):
++            with self.subTest(kind=kind):
++                artifacts = self.native(kind)
++                self.counter += 1
++                context = CONTEXT | {"purpose": "rehearsal", "lane": kind}
++                with patch.object(native, "_run_wix",
++                                  side_effect=AssertionError("no WiX")), \
++                        patch.object(native, "_run_dmg_tool",
++                                     side_effect=AssertionError("no hdiutil")), \
++                        self.assertRaisesRegex((intake.Refused, workflow.Refused), "purpose"):
++                    self.lane_stage(artifacts, context=context)
++
++
++class MsiRuntimeEvidenceTests(NativeCase):
++    """The MSI rehearsal record of the locked VC++ runtime and its placement."""
++
++    def staged(self):
++        artifacts = self.native("msi")
++        approval, stage, _ = self.extract(artifacts)
++        return approval, stage
++
++    def test_runtime_comes_from_the_lock_and_is_measured_beside_both_modules(self):
++        approval, stage = self.staged()
++        record = workflow._msi_runtime_evidence(stage, approval, self.native_lock)
++        tool = self.native_lock.tool("vcruntime140.dll")
++        self.assertEqual(record["receiptSha256"], sha(RECEIPT_RAW))
++        self.assertEqual(len(record["files"]), 1)
++        row = record["files"][0]
++        self.assertEqual(
++            (row["name"], row["version"], row["sha256"], row["bytes"]),
++            ("VCRUNTIME140.dll", tool.version, tool.executable_sha256,
++             tool.executable_bytes))
++        self.assertEqual(row["source"], {
++            "package": tool.url.rsplit("/", 1)[1], "url": tool.url,
++            "packageSha256": tool.sha256, "packageBytes": tool.bytes,
++            "member": tool.executable_path})
++        ids = {path: identity for identity, path in approval["fileIds"].items()}
++        self.assertEqual(row["deployments"], [
++            {"path": "mastra-agent/" + AST_GREP + "VCRUNTIME140.dll",
++             "fileId": ids["mastra-agent/" + AST_GREP + "VCRUNTIME140.dll"],
++             "besideNativeModules": [
++                 "mastra-agent/" + AST_GREP + "ast-grep-napi.win32-x64-msvc.node"],
++             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
++             "result": "MATCH"},
++            {"path": "mastra-agent/" + LIBSQL + "VCRUNTIME140.dll",
++             "fileId": ids["mastra-agent/" + LIBSQL + "VCRUNTIME140.dll"],
++             "besideNativeModules": ["mastra-agent/" + LIBSQL + "index.node"],
++             "measured": {"sha256": sha(DLL), "bytes": len(DLL)},
++             "result": "MATCH"},
++        ])
++
++    def test_runtime_measurement_refuses_drift_from_the_lock_or_placement(self):
++        approval, stage = self.staged()
++        dll = stage / "mastra-agent" / LIBSQL / "VCRUNTIME140.dll"
++        original = dll.read_bytes()
++        dll.write_bytes(original + b"!")
++        with self.assertRaisesRegex(intake.Refused, "staged"):
++            workflow._msi_runtime_evidence(stage, approval, self.native_lock)
++        dll.write_bytes(original)
++        module = stage / "mastra-agent" / AST_GREP / "ast-grep-napi.win32-x64-msvc.node"
++        moved = {name: row for name, row in approval["files"].items()
++                 if not name.endswith("ast-grep-napi.win32-x64-msvc.node")}
++        with self.assertRaisesRegex(intake.Refused, "native module"):
++            workflow._msi_runtime_evidence(
++                stage, approval | {"files": moved}, self.native_lock)
++        self.assertTrue(module.is_file())
++        other = self.lock_with(**{"vcruntime140.dll": runtime_row(
++            version="9.9.9.9")[0]})
++        with self.assertRaisesRegex(intake.Refused, "lock"):
++            workflow._msi_runtime_evidence(stage, approval, other)
++
++
+ class NativeDeterminismTests(NativeCase):
+     def test_output_is_byte_identical_across_runs(self):
+         for kind in ("msi", "dmg"):
+diff --git a/.github/release-drafts/test_package_assemble_same_run.py b/.github/release-drafts/test_package_assemble_same_run.py
+index 0ed0ce51..78661b31 100644
+--- a/.github/release-drafts/test_package_assemble_same_run.py
++++ b/.github/release-drafts/test_package_assemble_same_run.py
+@@ -319,6 +319,58 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
+ 
+         return patch.object(native_assemble, "_stage", side_effect=wrapped)
+ 
++    def run_dmg_lane_stage(self, artifacts, lane, *, context=None, run=None):
++        """Run the DMG lane's stage phase with explicitly simulated tools."""
++        work = artifacts.root / "lane-dmg"
++        work.mkdir()
++        inputs = work / "lane-inputs"
++        inputs.mkdir()
++        prepared = work / "dmg"
++        prepared.mkdir()
++        binding = json.dumps(self.binding).encode()
++        with ZipFile(inputs / "admission.zip", "w") as archive_file:
++            archive_file.writestr("binding.json", binding)
++            archive_file.writestr("admission.json", b"{}")
++        shutil.copyfile(artifacts.approval, prepared / "approval.json")
++        shutil.copytree(artifacts.stage, prepared / "stage")
++        shutil.copytree(artifacts.kit, prepared / "kit")
++        shutil.copyfile(lane.payload, inputs / "native-payload-dmg.zip")
++        output = artifacts.root / "lane-outputs"
++        output.touch()
++        env = {
++            "ADMISSION_SHA256": sha((inputs / "admission.zip").read_bytes()),
++            "RELEASE_BINDING_SHA256": sha(binding),
++            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
++            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
++            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
++            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
++            "INTCAD_LINUX_TAR_OUTPUT": str(output),
++        }
++        codesign = CodesignStandIn()
++        created = {}
++
++        def simulated(argv, *, work):
++            argv = [str(part) for part in argv]
++            if Path(argv[0]).name == "codesign":
++                return codesign(argv, work=work)
++            if argv[1] == "create":
++                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
++                Path(argv[-1]).write_bytes(b"fixture image")
++            elif argv[1] == "attach":
++                shutil.copytree(
++                    created["source"],
++                    argv[argv.index("-mountpoint") + 1],
++                    dirs_exist_ok=True)
++
++        if context is None:
++            context = {"run_id": RUN_ID, "attempt": 1,
++                       "workflow_sha": self.head_sha}
++        with patch.object(native, "_run_dmg_tool",
++                          side_effect=simulated if run is None else run):
++            workflow.stage("dmg", env, work, context)
++        return dict(line.split("=", 1)
++                    for line in output.read_text().splitlines())
++
+ 
+ class SameRunLinuxTests(SameRunAssemblyFixture):
+     def test_shared_stage_and_four_lanes_consume_the_linux_lane(self):
+@@ -757,56 +809,6 @@ class SameRunNativeTests(SameRunAssemblyFixture):
+         return dataclasses.replace(
+             lane, payload=path, payload_artifact=pin, facts=facts)
+ 
+-    def run_dmg_lane_stage(self, artifacts, lane):
+-        """Run the DMG lane's stage phase with explicitly simulated tools."""
+-        work = artifacts.root / "lane-dmg"
+-        work.mkdir()
+-        inputs = work / "lane-inputs"
+-        inputs.mkdir()
+-        prepared = work / "dmg"
+-        prepared.mkdir()
+-        binding = json.dumps(self.binding).encode()
+-        with ZipFile(inputs / "admission.zip", "w") as archive_file:
+-            archive_file.writestr("binding.json", binding)
+-            archive_file.writestr("admission.json", b"{}")
+-        shutil.copyfile(artifacts.approval, prepared / "approval.json")
+-        shutil.copytree(artifacts.stage, prepared / "stage")
+-        shutil.copytree(artifacts.kit, prepared / "kit")
+-        shutil.copyfile(lane.payload, inputs / "native-payload-dmg.zip")
+-        output = artifacts.root / "lane-outputs"
+-        output.touch()
+-        env = {
+-            "ADMISSION_SHA256": sha((inputs / "admission.zip").read_bytes()),
+-            "RELEASE_BINDING_SHA256": sha(binding),
+-            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
+-            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
+-            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
+-            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
+-            "INTCAD_LINUX_TAR_OUTPUT": str(output),
+-        }
+-        codesign = CodesignStandIn()
+-        created = {}
+-
+-        def run(argv, *, work):
+-            argv = [str(part) for part in argv]
+-            if Path(argv[0]).name == "codesign":
+-                return codesign(argv, work=work)
+-            if argv[1] == "create":
+-                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
+-                Path(argv[-1]).write_bytes(b"fixture image")
+-            elif argv[1] == "attach":
+-                shutil.copytree(
+-                    created["source"],
+-                    argv[argv.index("-mountpoint") + 1],
+-                    dirs_exist_ok=True)
+-
+-        with patch.object(native, "_run_dmg_tool", side_effect=run):
+-            workflow.stage("dmg", env, work, {
+-                "run_id": RUN_ID, "attempt": 1,
+-                "workflow_sha": self.head_sha})
+-        return dict(line.split("=", 1)
+-                    for line in output.read_text().splitlines())
+-
+ 
+ class SameRunRefusalTests(SameRunAssemblyFixture):
+     def test_wrong_lane_binding_candidate_and_mixed_types_are_refused(self):
+@@ -891,6 +893,201 @@ class SameRunRefusalTests(SameRunAssemblyFixture):
+             self.assemble_lane(
+                 "msi", msi, bad_smoke, self.work_dir("bad-smoke-pin"))
+ 
++    def test_rehearsal_agent_names_are_refused_under_a_release_binding(self):
++        for lane_name in ("linux", "msi", "dmg"):
++            lane, agent = self.inputs(lane_name)
++            self.assertEqual(lane.shared.purpose, "release")
++            for field in agent_pin_fields(lane_name):
++                with self.subTest(lane=lane_name, pin=field):
++                    pin = getattr(agent, field)
++                    renamed = dataclasses.replace(
++                        agent, **{field: dataclasses.replace(
++                            pin, name="rehearsal-" + pin.name)})
++                    with self.assertRaisesRegex(
++                            assemble_module.Refused,
++                            "agent (tree|smoke) artifact pin"):
++                        assemble_agent_lane(self, lane_name, lane, renamed)
++
++
++def agent_pin_fields(lane_name):
++    return (("tree_artifact",) if lane_name == "linux"
++            else ("tree_artifact", "smoke_artifact"))
++
++
++def assemble_agent_lane(case, lane_name, lane, agent, label="lane"):
++    """Run the lane's own first assembly step that takes the agent pins."""
++    work = case.work_dir(f"{label}-{lane_name}")
++    if lane_name == "linux":
++        return case.assemble_lane("tar", lane, agent, work)
++    if lane_name == "msi":
++        return case.assemble_lane("msi", lane, agent, work)
++    staged = native_assemble.stage_dmg(
++        lane, agent, case.tools_lock, work, source=case.candidate)
++    return native_assemble.assemble_dmg(
++        staged.manifest, lane, agent, case.tools_lock,
++        case.work_dir(f"{label}-dmg-final"), source=case.candidate,
++        opener=case.opener(), image=SEQUOIA)
++
++
++class RehearsalSameRunAssemblyTests(SameRunAssemblyFixture):
++    """A protected rehearsal run: every upload is named ``rehearsal-*``.
++
++    The lane and the agent come from the real ``load_inputs`` and
++    ``load_agent_inputs`` reading the run's own artifact listing, so the
++    agent pins carry the names the workflow actually uploads.
++    """
++
++    PURPOSE = "rehearsal"
++
++    def test_three_lanes_assemble_from_measured_rehearsal_agent_pins(self):
++        for lane_name in ("linux", "msi", "dmg"):
++            with self.subTest(lane=lane_name):
++                lane, agent = self.inputs(lane_name)
++                platform = assemble_module.LANE_PLATFORMS[lane_name][0]
++                self.assertEqual(lane.shared.purpose, "rehearsal")
++                self.assertEqual(lane.shared.binding["purpose"], "rehearsal")
++                self.assertEqual(agent.tree_artifact.name,
++                                 "rehearsal-intcad-agent-tree-" + platform)
++                if lane_name != "linux":
++                    self.assertEqual(agent.smoke_artifact.name,
++                                     "rehearsal-intcad-agent-smoke-" + platform)
++                artifacts = assemble_agent_lane(
++                    self, lane_name, lane, agent, "rehearsal")
++                pins = json.loads(artifacts.evidence["releasePlatform"]
++                                  .read_bytes())["artifactPins"]
++                self.assertEqual(pins["agentTree"], self.pin(agent.tree_artifact))
++                if lane_name != "linux":
++                    self.assertEqual(pins["agentSmoke"],
++                                     self.pin(agent.smoke_artifact))
++                self.assertTrue(all(pin["name"].startswith("rehearsal-")
++                                    for pin in pins.values()), pins)
++
++    def test_release_agent_names_are_refused_under_a_rehearsal_binding(self):
++        for lane_name in ("linux", "msi", "dmg"):
++            lane, agent = self.inputs(lane_name)
++            for field in agent_pin_fields(lane_name):
++                with self.subTest(lane=lane_name, pin=field):
++                    pin = getattr(agent, field)
++                    renamed = dataclasses.replace(
++                        agent, **{field: dataclasses.replace(
++                            pin, name=pin.name.removeprefix("rehearsal-"))})
++                    with self.assertRaisesRegex(
++                            assemble_module.Refused,
++                            "agent (tree|smoke) artifact pin"):
++                        assemble_agent_lane(self, lane_name, lane, renamed)
++
++    def test_lane_purpose_must_match_its_binding(self):
++        lane, agent = self.inputs("msi")
++        shared = dataclasses.replace(lane.shared, purpose="release")
++        with self.assertRaisesRegex(assemble_module.Refused, "purpose"):
++            assemble_agent_lane(
++                self, "msi", dataclasses.replace(lane, shared=shared),
++                dataclasses.replace(agent, shared=shared))
++
++    def test_rehearsal_native_stage_writes_its_record_without_fchmod(self):
++        from test_package_assemble_native import simulated_dmg_tools, without_fchmod
++
++        lane, agent = self.inputs("dmg")
++        artifacts = assemble_agent_lane(self, "dmg", lane, agent, "record")
++        with without_fchmod():
++            outputs = self.run_dmg_lane_stage(
++                artifacts, lane, context=self.stage_context("dmg"),
++                run=simulated_dmg_tools())
++        record = Path(outputs["readback_record"])
++        self.assertEqual(record.name, "dmg-readback.json")
++        document = json.loads(record.read_bytes())
++        self.assertEqual((document["kind"], document["purpose"]),
++                         ("intcad-client-rehearsal-dmg-record", "rehearsal"))
++        lane, agent = self.inputs("msi")
++        artifacts = assemble_agent_lane(self, "msi", lane, agent, "record")
++        with without_fchmod():
++            outputs = self.run_msi_lane_stage(
++                artifacts, lane, context=self.stage_context("msi"))
++        record = Path(outputs["readback_record"])
++        self.assertEqual(record.name, "msi-readback.json")
++        document = json.loads(record.read_bytes())
++        self.assertEqual((document["kind"], document["purpose"]),
++                         ("intcad-client-rehearsal-msi-record", "rehearsal"))
++        # The executables' static-CRT check is named for what it checks, and
++        # the agent's runtime comes from the trusted tool lock and is
++        # measured where the MSI installs it.
++        self.assertNotIn("staticCrt", document)
++        self.assertEqual(document["desktopStaticCrt"], {
++            "status": "PASS", "executables": ["intcad-cli.exe", "intcad.exe"]})
++        tool = self.tools_lock.tool("vcruntime140.dll")
++        runtime = document["vcRuntime"]["files"]
++        self.assertEqual(len(runtime), 1)
++        self.assertEqual(
++            (runtime[0]["version"], runtime[0]["sha256"], runtime[0]["bytes"],
++             runtime[0]["source"]["url"], runtime[0]["source"]["member"]),
++            (tool.version, tool.executable_sha256, tool.executable_bytes,
++             tool.url, tool.executable_path))
++        deployments = runtime[0]["deployments"]
++        self.assertTrue(deployments)
++        for row in deployments:
++            self.assertTrue(row["path"].startswith("mastra-agent/node_modules/"))
++            self.assertEqual(row["measured"], {"sha256": tool.executable_sha256,
++                                               "bytes": tool.executable_bytes})
++            self.assertEqual(row["result"], "MATCH")
++            self.assertTrue(row["besideNativeModules"])
++
++    def stage_context(self, lane_name):
++        return {"run_id": RUN_ID, "attempt": 1, "workflow_sha": self.head_sha,
++                "purpose": "rehearsal", "lane": lane_name}
++
++    def run_msi_lane_stage(self, artifacts, lane, *, context):
++        """Run the MSI lane's stage phase with a stand-in for wix.exe."""
++        from test_package_assemble_native import decompiled, msi_tables, wxs_layout
++
++        work = artifacts.root / "lane-msi"
++        work.mkdir()
++        binding = json.dumps(self.binding).encode()
++        with ZipFile(work / "admission.zip", "w") as archive_file:
++            archive_file.writestr("binding.json", binding)
++            archive_file.writestr("admission.json", b"{}")
++        shutil.copyfile(artifacts.archive, work / "approval.zip")
++        shutil.copyfile(lane.payload, work / "payload.zip")
++        output = artifacts.root / "lane-outputs"
++        output.touch()
++        env = {
++            "ADMISSION_SHA256": sha((work / "admission.zip").read_bytes()),
++            "RELEASE_BINDING_SHA256": sha(binding),
++            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
++            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
++            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
++            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
++            "INTCAD_LINUX_TAR_OUTPUT": str(output),
++            "INTCAD_NATIVE_CONTROL": str(self.control),
++        }
++        approval = json.loads(artifacts.approval.read_bytes())
++        tables, directories = msi_tables(
++            approval["fileIds"], approval["files"], self.binding["version"])
++
++        def wix(argv, *, work):
++            argv = [str(part) for part in argv]
++            if argv[1] == "build":
++                Path(argv[argv.index("-o") + 1]).write_bytes(
++                    bytes.fromhex("d0cf11e0a1b11ae1") + b"fixture database")
++                return
++            layout = wxs_layout((Path(work) / "wix/package.wxs").read_bytes())
++            extracted = Path(argv[argv.index("-x") + 1]) / "File"
++            extracted.mkdir(parents=True)
++            for identity, path in layout.items():
++                shutil.copyfile(work.parent / "stage" / path, extracted / identity)
++                (extracted / identity).chmod(
++                    int(approval["files"][path]["mode"], 8))
++            Path(argv[argv.index("-o") + 1]).write_bytes(decompiled(layout))
++
++        with patch.object(native, "_run_wix", side_effect=wix), \
++                patch.object(native, "read_tables", return_value=tables), \
++                patch.object(native, "read_summary_word_count",
++                             return_value=native.SUMMARY_COMPRESSED), \
++                patch.object(native, "embedded_cabinet_directories",
++                             return_value=directories):
++            workflow.stage("msi", env, work, context)
++        return dict(line.split("=", 1)
++                    for line in output.read_text().splitlines())
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/release-drafts/test_package_inputs.py b/.github/release-drafts/test_package_inputs.py
+index 48802d6a..edd81a77 100644
+--- a/.github/release-drafts/test_package_inputs.py
++++ b/.github/release-drafts/test_package_inputs.py
+@@ -176,7 +176,14 @@ class FakeReader:
+ 
+ 
+ class ReleaseFixture(unittest.TestCase):
+-    """One protected release run with exact, own, approved artifacts."""
++    """One protected release run with exact, own, approved artifacts.
++
++    A subclass sets ``PURPOSE = "rehearsal"`` for a protected rehearsal run:
++    the binding and admission carry the purpose, the run is the rehearsal
++    caller's, and every uploaded artifact name has the rehearsal prefix.
++    """
++
++    PURPOSE = "release"
+ 
+     def setUp(self):
+         temporary = tempfile.TemporaryDirectory()
+@@ -244,7 +251,7 @@ class ReleaseFixture(unittest.TestCase):
+         self.metadata_overrides = {}
+         self.binding = release_admission.build_release_binding(
+             self.approved, repository_id=REPOSITORY_ID, run_id=RUN_ID,
+-            run_attempt=1, workflow_sha=self.head_sha,
++            run_attempt=1, workflow_sha=self.head_sha, purpose=self.PURPOSE,
+         )
+         self.binding_raw = encode(self.binding)
+         inventory = linux_fixture.base_inventory(
+@@ -280,6 +287,8 @@ class ReleaseFixture(unittest.TestCase):
+                 "archiveSha256": PLATFORM_PINS["archiveSha256"],
+             },
+         }
++        if self.PURPOSE == "rehearsal":
++            self.admission["purpose"] = "rehearsal"
+         self.admission_archive = self.admission_zip()
+ 
+         self.native_archives = {
+@@ -293,7 +302,10 @@ class ReleaseFixture(unittest.TestCase):
+             for kind, raw in self.native_receipts.items()
+         }
+         self.run = {
+-            "id": RUN_ID, "path": ".github/workflows/desktop-release.yml",
++            "id": RUN_ID, "path": (
++                package_inputs.REHEARSAL_WORKFLOW_PATH
++                if self.PURPOSE == "rehearsal"
++                else ".github/workflows/desktop-release.yml"),
+             "event": "workflow_dispatch", "head_branch": "main",
+             "head_sha": self.head_sha, "run_attempt": 1,
+             "status": "in_progress", "conclusion": None,
+@@ -402,10 +414,17 @@ class ReleaseFixture(unittest.TestCase):
+         return archive({"binding.json": self.binding_raw,
+                         "admission.json": encode(self.admission)})
+ 
++    def uploaded_name(self, name):
++        """The name the workflow uploads a logical artifact under."""
++        if self.PURPOSE == "rehearsal" and not name.startswith("rehearsal-"):
++            return "rehearsal-" + name
++        return name
++
+     def record(self, artifact_id, name, content, *, run_id=RUN_ID,
+                head_sha=None, expired=False, expires_at=EXPIRES):
+         return {
+-            "id": artifact_id, "name": name, "expired": expired,
++            "id": artifact_id, "name": self.uploaded_name(name),
++            "expired": expired,
+             "size_in_bytes": len(content), "digest": sha(content),
+             "created_at": "2026-12-14T10:00:00Z",
+             "updated_at": "2026-12-14T10:00:00Z",
+@@ -962,6 +981,7 @@ class SameRunFixture(ReleaseFixture):
+             self._counter += 1
+             work = self.directory / f"inputs-{lane}-{self._counter}"
+         self.reader = FakeReader(self.routes() if routes is None else routes)
++        kwargs.setdefault("purpose", self.PURPOSE)
+         return package_inputs.load_inputs(
+             RUN_ID, self.reader, work, control=self.control,
+             trusted_control_sha=self.head_sha if trusted_control_sha is None
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 38266573..1685463f 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -36,6 +36,7 @@ import package_inputs  # noqa: E402
+ import package_inputs_workflow as module  # noqa: E402
+ import package_tools as tools  # noqa: E402
+ import real_tools  # noqa: E402
++import release_rehearsal as rehearsal  # noqa: E402
+ import test_package_assemble_same_run as same_run  # noqa: E402
+ import test_package_inputs as base  # noqa: E402
+ from test_native_package_readback import CodesignStandIn  # noqa: E402
+@@ -153,6 +154,13 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+                 env[name] = smoke[key]
+         return env
+ 
++    def rehearsal_event(self, lane):
++        """The dispatch event of a protected rehearsal of ``lane``."""
++        path = self.next_serial(f"rehearsal-event-{lane}")
++        path.write_text(json.dumps({"inputs": {"lane": lane}}),
++                        encoding="utf-8")
++        return path
++
+     def make_env(self, lane, *, runner=None, output=None, cache="present",
+                  updates=None, omit=()):
+         runner = self.new_runner() if runner is None else runner
+@@ -177,6 +185,9 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+             "RUNNER_TEMP": str(runner),
+             "GITHUB_OUTPUT": str(output),
+         }
++        if self.PURPOSE == "rehearsal":
++            env["GITHUB_WORKFLOW_REF"] = rehearsal.REHEARSAL_CALLER_REF
++            env["GITHUB_EVENT_PATH"] = str(self.rehearsal_event(lane))
+         self.fill_outputs(env, lane)
+         cache_env = (module.BUILD_ENV["cache_handoff"] if lane == "linux"
+                      else module.NATIVE_ENV["cache_handoff"])
+@@ -2342,6 +2353,122 @@ class DmgNativePrepareTests(PackageInputsWorkflowFixture):
+         self.assertIn("Native package step refused", err.getvalue())
+ 
+ 
++class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):
++    """The native prepare step of a rehearsal, from the real caller context.
++
++    ``native_package_workflow.main`` reads the rehearsal caller ref and the
++    dispatch event through ``linux_tarball_workflow._current_context``. The
++    checked-in packaging switch stays off; the rehearsal enables packaging
++    only for itself.
++    """
++
++    PURPOSE = "rehearsal"
++
++    def setUp(self):
++        super().setUp()
++        self.policy_path = (
++            self.control / ".github/release-drafts/linux_tarball_policy.json")
++        self.policy_path.write_bytes(json.dumps({
++            "schemaVersion": intake.POLICY_SCHEMA_VERSION,
++            "kind": intake.POLICY_KIND,
++            "enabled": False,
++        }, sort_keys=True).encode("utf-8"))
++
++    def native_environment(self, kind, *, event_lane=None,
++                           admitted="rehearsal"):
++        upload = self._msi_upload() if kind == "msi" else self._dmg_upload()
++        pins_text, pins = upload[0], upload[1]
++        env, _, _ = self.make_env(kind)
++        if admitted is not None:
++            # needs.release_admission.outputs.purpose, as the job passes it.
++            env["RELEASE_PURPOSE"] = admitted
++        env.update({
++            NATIVE_INPUT_PINS_ENV: pins_text,
++            "INTCAD_LINUX_TAR_POLICY": str(self.policy_path),
++            "NATIVE_ARTIFACT_TOKEN": "synthetic-native-read-token",
++            "PATH": os.environ.get("PATH", ""),
++            "INTCAD_LINUX_TAR_OUTPUT": str(self.next_serial("native-output")),
++        })
++        if kind == "msi":
++            admission = pins["artifacts"]["admission"]
++            payload_pin = pins["artifacts"]["payload"]
++            env.update({
++                "RELEASE_BINDING_SHA256": pins["bindingSha256"],
++                "ADMISSION_ID": str(admission["artifactId"]),
++                "ADMISSION_SHA256": admission["digest"],
++                "PAYLOAD_ID": str(payload_pin["artifactId"]),
++                "PAYLOAD_SHA256": payload_pin["digest"],
++            })
++        else:
++            env.update({"ImageOS": "macos15", "ImageVersion": "20261201.0001",
++                        "RUNNER_ARCH": "ARM64"})
++        if event_lane is not None:
++            env["GITHUB_EVENT_PATH"] = str(self.rehearsal_event(event_lane))
++        return env, pins
++
++    def run_main(self, kind, env, phase="prepare"):
++        reader = FakeReader(self.routes())
++        with patch.object(sys, "argv",
++                          ["native_package_workflow.py", kind, phase]), \
++                patch.dict(os.environ, env, clear=True), \
++                patch.object(native_workflow, "Reader", return_value=reader), \
++                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
++            code = native_workflow.main()
++        output = Path(env["INTCAD_LINUX_TAR_OUTPUT"])
++        return code, read_outputs(output) if output.exists() else {}
++
++    def test_native_prepare_runs_from_the_real_rehearsal_context(self):
++        for kind in ("msi", "dmg"):
++            with self.subTest(kind=kind):
++                env, pins = self.native_environment(kind)
++                context = intake._current_context(env)
++                self.assertEqual((context["purpose"], context["lane"]),
++                                 ("rehearsal", kind))
++                self.assertTrue(pins["artifacts"]["admission"]["name"]
++                                .startswith("rehearsal-"))
++                code, outputs = self.run_main(kind, env)
++                self.assertEqual(code, 0)
++                self.assertTrue(intake._matches(
++                    intake.SHA, outputs["approval_sha256"]))
++                self.assertIs(json.loads(self.policy_path.read_bytes())[
++                    "enabled"], False)
++
++    def test_native_steps_need_the_admitted_rehearsal_purpose(self):
++        for kind in ("msi", "dmg"):
++            for admitted in (None, "release"):
++                with self.subTest(kind=kind, admitted=admitted):
++                    env, _ = self.native_environment(kind, admitted=admitted)
++                    for phase in ("prepare", "stage", "readback"):
++                        code, outputs = self.run_main(kind, env, phase)
++                        self.assertEqual((code, outputs), (1, {}), phase)
++
++    def test_native_phases_refuse_another_rehearsal_lane(self):
++        for kind, other in (("msi", "dmg"), ("dmg", "msi"),
++                            ("msi", "linux"), ("dmg", "linux")):
++            with self.subTest(kind=kind, lane=other):
++                env, _ = self.native_environment(kind, event_lane=other)
++                self.assertEqual(intake._current_context(env)["lane"], other)
++                for phase in ("prepare", "stage", "readback"):
++                    code, outputs = self.run_main(kind, env, phase)
++                    self.assertEqual((code, outputs), (1, {}), phase)
++                context = {"run_id": RUN_ID, "attempt": 1,
++                           "workflow_sha": self.head_sha,
++                           "purpose": "rehearsal", "lane": other}
++                work = self.next_serial(f"other-lane-{kind}")
++                with patch.object(native_workflow, "Reader",
++                                  side_effect=AssertionError("no reader")):
++                    for call in (
++                            lambda: native_workflow.prepare(
++                                kind, dict(env), work, context, now=NOW),
++                            lambda: native_workflow.stage(
++                                kind, dict(env), work, context),
++                            lambda: native_workflow.readback(
++                                kind, dict(env), work, context)):
++                        with self.assertRaisesRegex(intake.Refused, "lane"):
++                            call()
++                self.assertFalse(work.exists())
++
++
+ class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
+     """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
+ 
+diff --git a/.github/release-drafts/test_rehearsal_evidence.py b/.github/release-drafts/test_rehearsal_evidence.py
+index 59bc1437..84648747 100644
+--- a/.github/release-drafts/test_rehearsal_evidence.py
++++ b/.github/release-drafts/test_rehearsal_evidence.py
+@@ -31,6 +31,37 @@ WORKFLOW_SHA = "a" * 40
+ TOKEN = "synthetic-rehearsal-evidence-token"
+ NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+ CALLER = "Qualify the pinned Client with the protected desktop build / "
++CONTROL_JOBS = ("admit", "Admit approved Platform evidence for a release",
++                "Check the versioned packaging switch")
++LANE_JOBS = {
++    "linux": (
++        "build", "Verify the one Linux build payload",
++        "Build, check and smoke the Linux agent",
++        "Assemble the same-run Linux package inputs",
++        "Check the staged Linux tree in the pinned Flatpak runtime",
++        "Assemble the same-run Flatpak inputs and Git source",
++        "Produce and verify the private Linux tarball",
++        "Package and verify DEB independently",
++        "Package and verify RPM independently",
++        "Package and verify AppImage independently",
++        "Verify the installed tarball independently",
++        "Produce and verify private Arch", "Produce and verify private Flatpak",
++        "Stage and verify the exact release files"),
++    "msi": ("windows", "Cross-build the Windows agent",
++            "Smoke the Windows agent and probe its Visual C++ runtime",
++            "Assemble the same-run MSI package inputs",
++            "Produce and verify private MSI"),
++    "dmg": ("macos", "Cross-build the macOS agent", "Smoke the macOS agent",
++            "Assemble the same-run DMG package inputs",
++            "Produce and verify private DMG"),
++}
++SKIPPED_JOBS = ("Restore the private Linux sccache snapshot",
++                "Reuse verified payloads from a prior release run",
++                "Record the verified release payloads for reuse")
++SUMMARY_JOB = "Collect the single-lane rehearsal evidence"
++RUNTIME_SHA256 = "sha256:" + "6" * 64
++LIBSQL = "node_modules/@libsql/win32-x64-msvc/"
++AST_GREP = "node_modules/@ast-grep/napi-win32-x64-msvc/"
+ 
+ 
+ def digest(raw):
+@@ -126,49 +157,67 @@ class EvidenceFixture(unittest.TestCase):
+             "intcad-linux-appimage-zsync",
+             zip_archive({"intcad-0.1.4-linux-x86_64.AppImage.zsync": b"zsync: 0.6.2\nLength: 1\n"}),
+         )
+-        self.add_artifact(
+-            "intcad-flatpak-runtime-check",
+-            zip_archive({
+-                "runtime.json": encode({
+-                    "checks": {"gitRunsInRuntime": "PASS",
+-                               "nativeAddonsLoadInRuntime": "PASS"},
+-                    "git": {"version": "2.56.1",
+-                            "archiveSha256": "sha256:" + "3" * 64,
+-                            "bytes": 123},
+-                    "runtime": {"ref": "runtime", "commit": "4" * 40},
+-                }),
+-                "extra.tar": b"extra",
+-            }),
+-        )
+-        self.add_artifact(
+-            "intcad-wix-readback",
+-            zip_archive({"msi-readback.json": encode({
+-                "schemaVersion": 1,
+-                "kind": "intcad-client-rehearsal-msi-record",
+-                "purpose": "rehearsal", "version": "0.1.4",
+-                "buildInfo": "PASS", "staticCrt": "PASS",
+-                "wix": {"fileCount": 10741, "fileIdCount": 10749,
+-                        "decompileBytes": 1234567,
+-                        "decompileCapBytes": 16 * 1024 * 1024},
+-                "readback": {"tables": "PASS", "cabinet": "PASS",
+-                             "packageSha256": "sha256:" + "5" * 64,
+-                             "packageBytes": 42},
+-            })}),
+-        )
+-        self.add_artifact(
+-            "intcad-agent-smoke-windows-x64",
+-            zip_archive({"agent-smoke.json": encode({
+-                "smoke": {
+-                    "status": "PASS",
+-                    "vcRuntime": {
+-                        "status": "PASS",
+-                        "loaded": ["mastra-agent/node_modules/x/vcruntime140.dll"],
+-                        "sha256": "sha256:" + "6" * 64,
+-                        "logSha256": "sha256:" + "7" * 64,
++        self.git_archive = b"extra git tree archive"
++        self.runtime_git = {"version": "2.56.1",
++                            "archiveSha256": digest(self.git_archive),
++                            "bytes": len(self.git_archive)}
++        self.add_runtime_artifact()
++        self.runtime_abi = {
++            "bindingSha256": digest(self.binding_raw),
++            "checks": {"gitRunsInRuntime": "PASS"},
++            "measured": {"gitVersion": "2.56.1",
++                         "gitArchiveSha256": digest(self.git_archive)},
++        }
++        self.add_flatpak_inputs_artifact()
++        self.msi_record = {
++            "schemaVersion": 1,
++            "kind": "intcad-client-rehearsal-msi-record",
++            "purpose": "rehearsal", "version": "0.1.4",
++            "buildInfo": "PASS",
++            "desktopStaticCrt": {"status": "PASS",
++                                 "executables": ["intcad-cli.exe", "intcad.exe"]},
++            "vcRuntime": {
++                "receiptSha256": "sha256:" + "c" * 64,
++                "files": [{
++                    "name": "VCRUNTIME140.dll", "version": "14.52.37029.0",
++                    "productVersion": "14.52.37029.0",
++                    "sha256": RUNTIME_SHA256, "bytes": 176488,
++                    "source": {
++                        "package": "Microsoft.VC.14.52.CRT.Redist.X64.base.vsix",
++                        "url": ("https://download.visualstudio.microsoft.com/"
++                                "download/pr/fixture/"
++                                "Microsoft.VC.14.52.CRT.Redist.X64.base.vsix"),
++                        "packageSha256": "sha256:" + "d" * 64,
++                        "packageBytes": 3380682,
++                        "member": ("Contents/VC/Redist/MSVC/14.52.37025/x64/"
++                                   "Microsoft.VC145.CRT/vcruntime140.dll"),
+                     },
+-                },
+-            })}),
+-        )
++                    "deployments": [
++                        {"path": "mastra-agent/" + module + "VCRUNTIME140.dll",
++                         "fileId": file_id,
++                         "besideNativeModules": ["mastra-agent/" + module + node],
++                         "measured": {"sha256": RUNTIME_SHA256, "bytes": 176488},
++                         "result": "MATCH"}
++                        for module, node, file_id in (
++                            (AST_GREP, "ast-grep-napi.win32-x64-msvc.node", "fid2"),
++                            (LIBSQL, "index.node", "fid1"))],
++                }],
++            },
++            "wix": {"fileCount": 10741, "fileIdCount": 10749,
++                    "decompileBytes": 1234567,
++                    "decompileCapBytes": 16 * 1024 * 1024},
++            "readback": {"tables": "PASS", "cabinet": "PASS",
++                         "packageSha256": "sha256:" + "5" * 64,
++                         "packageBytes": 42},
++        }
++        self.add_msi_record()
++        self.vc_runtime_smoke = {
++            "status": "PASS",
++            "loaded": [LIBSQL + "VCRUNTIME140.dll"],
++            "sha256": RUNTIME_SHA256,
++            "logSha256": "sha256:" + "7" * 64,
++        }
++        self.add_windows_smoke()
+         self.add_artifact(
+             "intcad-dmg-readback",
+             zip_archive({"dmg-readback.json": encode({
+@@ -189,38 +238,8 @@ class EvidenceFixture(unittest.TestCase):
+                              "mountedReadback": "PASS"},
+             })}),
+         )
+-        self.jobs = {
+-            "total_count": 4,
+-            "jobs": [
+-                {
+-                    "id": 1001, "name": CALLER + "build",
+-                    "status": "completed", "conclusion": "success",
+-                    "started_at": "2026-12-16T10:00:00Z",
+-                    "completed_at": "2026-12-16T10:30:00Z",
+-                },
+-                {
+-                    "id": 1002, "name": CALLER + "windows",
+-                    "status": "completed", "conclusion": "success",
+-                    "started_at": "2026-12-16T10:00:00Z",
+-                    "completed_at": "2026-12-16T10:20:00Z",
+-                },
+-                {
+-                    "id": 1003, "name": CALLER + "windows_msi",
+-                    "status": "completed", "conclusion": "success",
+-                    "started_at": "2026-12-16T10:20:00Z",
+-                    "completed_at": "2026-12-16T10:24:00Z",
+-                },
+-                {
+-                    "id": 1004, "name": CALLER + "macos_dmg",
+-                    "status": "completed", "conclusion": "success",
+-                    "started_at": "2026-12-16T10:00:00Z",
+-                    "completed_at": "2026-12-16T10:15:00Z",
+-                },
+-            ],
+-        }
+-        self.add_route(
+-            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
+-            encode(self.jobs))
++        self.install_jobs(self.lane_jobs("linux"))
++        self.jobs_lane = "linux"
+         self.rebuild_listing()
+ 
+     def record(self, artifact_id, name, archive):
+@@ -239,9 +258,63 @@ class EvidenceFixture(unittest.TestCase):
+         self.routes = getattr(self, "routes", {})
+         self.routes[path] = raw
+ 
++    def add_runtime_artifact(self):
++        """The candidate job's self-attested Flatpak runtime record."""
++        self.add_artifact(
++            "intcad-flatpak-runtime-check",
++            zip_archive({
++                "runtime.json": encode({
++                    "checks": {"gitRunsInRuntime": "PASS",
++                               "nativeAddonsLoadInRuntime": "PASS"},
++                    "git": self.runtime_git,
++                    "runtime": {"ref": "runtime", "commit": "4" * 40},
++                }),
++                "extra.tar": self.git_archive,
++            }),
++        )
++
++    def add_flatpak_inputs_artifact(self):
++        """The control job inputs_flatpak's upload with its runtime evidence."""
++        self.add_artifact(
++            "intcad-package-inputs-flatpak",
++            zip_archive({
++                "approval-flatpak.zip": b"approval",
++                "evidence-flatpak-runtimeAbi.json": encode(self.runtime_abi),
++                "evidence-flatpak-toolchain.json": encode({"members": []}),
++            }),
++        )
++
++    def fresh_runner(self):
++        """A new runner temporary folder: one collection per runner."""
++        self.next_runner = getattr(self, "next_runner", 0) + 1
++        self.runner_temp = self.root / f"runner-{self.next_runner}"
++        self.runner_temp.mkdir()
++
++    def add_msi_record(self):
++        """The control MSI stage's rehearsal readback record."""
++        self.add_artifact(
++            "intcad-wix-readback",
++            zip_archive({"msi-readback.json": encode(self.msi_record)}))
++
++    def add_windows_smoke(self):
++        """The candidate Windows agent smoke's self-attested runtime probe."""
++        self.add_artifact(
++            "intcad-agent-smoke-windows-x64",
++            zip_archive({"agent-smoke.json": encode({
++                "smoke": {"status": "PASS", "vcRuntime": self.vc_runtime_smoke},
++            })}))
++
++    def replace_artifact(self, logical_name, add):
++        name = rehearsal.artifact_name(logical_name, "rehearsal")
++        self.records = [row for row in self.records if row["name"] != name]
++        add()
++        self.rebuild_listing()
++
+     def add_artifact(self, logical_name, archive, *, rename=None):
+         name = rename or rehearsal.artifact_name(logical_name, "rehearsal")
+-        record_id = 8000 + len(getattr(self, "records", []))
++        # Unique even after a test removes and re-adds an artifact.
++        self.next_id = getattr(self, "next_id", 8000) + 1
++        record_id = self.next_id
+         record = self.record(record_id, name, archive)
+         self.records = getattr(self, "records", [])
+         self.artifacts = getattr(self, "artifacts", {})
+@@ -261,6 +334,39 @@ class EvidenceFixture(unittest.TestCase):
+             encode({"total_count": len(records), "artifacts": records}))
+         self.reader = FakeReader(self.routes)
+ 
++    def lane_jobs(self, lane):
++        """The attempt's jobs as the jobs API lists them for one lane."""
++        rows = []
++
++        def add(name, *, status="completed", conclusion="success",
++                minutes=None):
++            row = {"id": 1000 + len(rows), "name": CALLER + name,
++                   "run_id": RUN_ID, "run_attempt": 1,
++                   "status": status, "conclusion": conclusion,
++                   "started_at": None, "completed_at": None}
++            if minutes is not None:
++                row["started_at"] = "2026-12-16T10:00:00Z"
++                row["completed_at"] = f"2026-12-16T{10 + minutes // 60:02d}:{minutes % 60:02d}:00Z"
++            rows.append(row)
++            return row
++
++        for index, name in enumerate((*CONTROL_JOBS, *LANE_JOBS[lane]), 1):
++            add(name, minutes=index)
++        for other, names in LANE_JOBS.items():
++            if other != lane:
++                for name in names:
++                    add(name, conclusion="skipped")
++        for name in SKIPPED_JOBS:
++            add(name, conclusion="skipped")
++        add(SUMMARY_JOB, status="in_progress", conclusion=None)
++        return {"total_count": len(rows), "jobs": rows}
++
++    def install_jobs(self, jobs):
++        self.jobs = jobs
++        self.add_route(package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
++                       encode(jobs))
++        self.reader = FakeReader(self.routes)
++
+     def release_api(self):
+         class Api:
+             def get_json_measured(api_self, method, route, *, allowed, limit):
+@@ -292,6 +398,9 @@ class EvidenceFixture(unittest.TestCase):
+         return env
+ 
+     def collect(self, lane="linux", **changes):
++        if self.jobs is None or self.jobs_lane != lane:
++            self.install_jobs(self.lane_jobs(lane))
++            self.jobs_lane = lane
+         env = self.environment(lane, **changes)
+         return rehearsal_evidence.collect_from_environment(
+             env, reader=self.reader, now=NOW,
+@@ -317,20 +426,47 @@ class EvidenceCollectionTests(EvidenceFixture):
+                          "self-attested smoke record")
+         self.assertEqual(result["linux"]["zsync"]["artifact"]["name"],
+                          "rehearsal-intcad-linux-appimage-zsync")
+-        self.assertEqual(
+-            result["linux"]["flatpakGit"]["gitRunsInRuntime"], "PASS")
+-        self.assertEqual(result["linux"]["flatpakGit"]["git"]["version"],
+-                         "2.56.1")
+-        self.assertEqual(result["linux"]["flatpakGit"]["selfAttested"], False)
++        # The candidate job says Git ran in the runtime: self-attested.
++        flatpak_git = result["linux"]["flatpakGit"]
++        self.assertEqual(flatpak_git["gitRunsInRuntime"], "PASS")
++        self.assertEqual(flatpak_git["git"]["version"], "2.56.1")
++        self.assertIs(flatpak_git["selfAttested"], True)
++        self.assertEqual(flatpak_git["source"],
++                         "self-attested Flatpak runtime record")
++        self.assertEqual(flatpak_git["artifact"]["name"],
++                         "rehearsal-intcad-flatpak-runtime-check")
++        # Control measures the Git archive bytes itself and the control job
++        # inputs_flatpak re-measured the same archive.
++        archive = result["linux"]["flatpakGitArchive"]
++        self.assertIs(archive["selfAttested"], False)
++        self.assertEqual((archive["member"], archive["sha256"], archive["bytes"]),
++                         ("extra.tar", digest(self.git_archive),
++                          len(self.git_archive)))
++        self.assertEqual(archive["runtimeRecord"], "MATCH")
++        self.assertEqual(archive["inputsFlatpak"]["gitArchiveSha256"],
++                         digest(self.git_archive))
++        self.assertEqual(archive["inputsFlatpak"]["artifact"]["name"],
++                         "rehearsal-intcad-package-inputs-flatpak")
++        self.assertTrue(archive["source"].startswith("control"))
+         self.assertEqual(result["timings"][0]["source"], "jobs_api")
+         self.assertEqual(result["releaseListing"]["pageSize"], 100)
+         self.assertEqual(result["releaseListing"]["responseLimitBytes"],
+                          4 * 1024 * 1024)
+         self.assertEqual(result["releaseListing"]["measuredResponseBytes"], 4321)
+         self.assertEqual(result["releaseListing"]["truncated"], False)
+-        self.assertEqual(
+-            {row["durationSeconds"] for row in result["timings"]},
+-            {1800, 1200, 240, 900})
++        timings = {row["name"]: row for row in result["timings"]}
++        required = [CALLER + name for name in (*CONTROL_JOBS, *LANE_JOBS["linux"])]
++        self.assertEqual(result["requiredJobs"], required)
++        self.assertEqual([timings[name]["durationSeconds"] for name in required],
++                         [60 * index for index in range(1, len(required) + 1)])
++        self.assertTrue(all(timings[name]["required"] for name in required))
++        skipped = [row for row in result["timings"] if row["conclusion"] == "skipped"]
++        self.assertTrue(skipped)
++        self.assertTrue(all(row["durationSeconds"] is None
++                            and row["required"] is False for row in skipped))
++        summary = timings[CALLER + SUMMARY_JOB]
++        self.assertEqual((summary["status"], summary["durationSeconds"],
++                          summary["required"]), ("in_progress", None, False))
+         output = self.github_output.read_text().strip().split("=", 1)[1]
+         self.assertTrue(Path(output).is_file())
+ 
+@@ -342,15 +478,26 @@ class EvidenceCollectionTests(EvidenceFixture):
+         self.assertEqual(result["msi"]["wix"]["decompileBytes"], 1234567)
+         self.assertEqual(result["msi"]["wix"]["decompileCapBytes"],
+                          16 * 1024 * 1024)
+-        self.assertEqual(result["msi"]["dll"]["imports"]["status"], "PASS")
+-        self.assertEqual(result["msi"]["dll"]["imports"]["selfAttested"], False)
+-        loaded = result["msi"]["dll"]["loaded"]
++        dll = result["msi"]["dll"]
++        self.assertNotIn("imports", dll)
++        # The desktop executables' static-CRT import check, named as such.
++        self.assertEqual(dll["desktopStaticCrt"]["status"], "PASS")
++        self.assertEqual(dll["desktopStaticCrt"]["executables"],
++                         ["intcad-cli.exe", "intcad.exe"])
++        self.assertIs(dll["desktopStaticCrt"]["selfAttested"], False)
++        # The runtime's lock identity, source package and measured placement.
++        runtime = dll["runtime"]
++        self.assertIs(runtime["selfAttested"], False)
++        self.assertEqual(runtime["files"], self.msi_record["vcRuntime"]["files"])
++        self.assertEqual(runtime["receiptSha256"], "sha256:" + "c" * 64)
++        self.assertEqual(runtime["artifact"]["name"],
++                         "rehearsal-intcad-wix-readback")
++        loaded = dll["loaded"]
+         self.assertEqual(loaded["status"], "PASS")
+-        self.assertEqual(
+-            loaded["libraries"],
+-            ["mastra-agent/node_modules/x/vcruntime140.dll"])
++        self.assertEqual(loaded["libraries"], [LIBSQL + "VCRUNTIME140.dll"])
+         self.assertTrue(loaded["selfAttested"])
+         self.assertEqual(loaded["source"], "self-attested smoke record")
++        self.assertEqual(loaded["matchesControlDeployments"], "MATCH")
+         self.assertNotIn("linux", result)
+ 
+     def test_dmg_evidence_collects_tool_identities_and_readback(self):
+@@ -366,11 +513,10 @@ class EvidenceCollectionTests(EvidenceFixture):
+         self.assertNotIn("msi", result)
+ 
+     def test_timings_are_measured_from_the_jobs_api_not_self_reported(self):
+-        self.jobs["jobs"][0]["completed_at"] = "2026-12-16T11:00:00Z"
+-        self.add_route(
+-            package_inputs.JOBS_ROUTE.format(run_id=RUN_ID),
+-            encode(self.jobs))
+-        self.rebuild_listing()
++        jobs = self.lane_jobs("linux")
++        build = next(row for row in jobs["jobs"] if row["name"] == CALLER + "build")
++        build["completed_at"] = "2026-12-16T11:00:00Z"
++        self.install_jobs(jobs)
+         result = self.collect("linux")
+         by_name = {row["name"]: row for row in result["timings"]}
+         self.assertEqual(
+@@ -397,11 +543,46 @@ class EvidenceCollectionTests(EvidenceFixture):
+         import release_publish
+         class Overflow:
+             def get_json_measured(self, *args, **kwargs):
+-                raise release_publish.Refused(
++                raise release_publish.ResponseTooLarge(
+                     "GitHub API response exceeds its byte limit")
+-        with self.assertRaises(rehearsal_evidence.Refused) as raised:
++        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
+             rehearsal_evidence._measure_release_listing(Overflow())
++        self.assertEqual(str(raised.exception),
++                         release_publish.RELEASE_LISTING_REFUSED)
+         self.assertIn("refusing to truncate", str(raised.exception))
++        class Unavailable:
++            def get_json_measured(self, *args, **kwargs):
++                raise release_publish.Refused("GitHub API server error")
++        with self.assertRaises(rehearsal_evidence.Refused) as raised:
++            rehearsal_evidence._measure_release_listing(Unavailable())
++        self.assertNotIsInstance(raised.exception,
++                                 release_publish.ReleaseListingOverCap)
++
++    def test_cli_prints_the_fixed_listing_category(self):
++        import contextlib
++        import release_publish
++        class Overflow:
++            def get_json_measured(self, *args, **kwargs):
++                raise release_publish.ResponseTooLarge(
++                    "GitHub API response exceeds its byte limit")
++        env = self.environment("linux")
++        original = rehearsal_evidence.collect_from_environment
++
++        def collect(environ):
++            return original(environ, reader=self.reader, now=NOW,
++                            release_api=Overflow())
++
++        stdout, stderr = io.StringIO(), io.StringIO()
++        with patch.object(rehearsal_evidence, "collect_from_environment",
++                          side_effect=collect), \
++                contextlib.redirect_stdout(stdout), \
++                contextlib.redirect_stderr(stderr):
++            code = rehearsal_evidence.main(["collect"], environ=env)
++        self.assertEqual(code, 1)
++        self.assertEqual(stderr.getvalue(),
++                         release_publish.RELEASE_LISTING_REFUSED + "\n")
++        self.assertEqual(stdout.getvalue(), "")
++        self.assertNotIn(TOKEN, stderr.getvalue())
+ 
+ 
+ class EvidenceRefusalTests(EvidenceFixture):
+@@ -461,6 +642,146 @@ class EvidenceRefusalTests(EvidenceFixture):
+         with self.assertRaises(rehearsal_evidence.Refused):
+             self.collect("linux")
+ 
++    def test_refuses_a_git_archive_the_control_measurement_contradicts(self):
++        cases = {
++            "record digest": lambda: self.runtime_git.update(
++                archiveSha256="sha256:" + "3" * 64),
++            "record size": lambda: self.runtime_git.update(
++                bytes=len(self.git_archive) + 1),
++            "control evidence digest": lambda: self.runtime_abi["measured"].update(
++                gitArchiveSha256="sha256:" + "3" * 64),
++            "control evidence binding": lambda: self.runtime_abi.update(
++                bindingSha256="sha256:" + "4" * 64),
++            "control evidence check": lambda: self.runtime_abi["checks"].update(
++                gitRunsInRuntime="NOT_RUN"),
++        }
++        runtime_git, runtime_abi = (json.loads(json.dumps(self.runtime_git)),
++                                    json.loads(json.dumps(self.runtime_abi)))
++        for label, mutate in cases.items():
++            with self.subTest(label=label):
++                self.runtime_git = json.loads(json.dumps(runtime_git))
++                self.runtime_abi = json.loads(json.dumps(runtime_abi))
++                mutate()
++                self.replace_artifact("intcad-flatpak-runtime-check",
++                                      self.add_runtime_artifact)
++                self.replace_artifact("intcad-package-inputs-flatpak",
++                                      self.add_flatpak_inputs_artifact)
++                self.fresh_runner()
++                with self.assertRaisesRegex(rehearsal_evidence.Refused,
++                                            "Git archive"):
++                    self.collect("linux")
++        # Without the control job's Flatpak inputs upload nothing is claimed.
++        self.runtime_git, self.runtime_abi = runtime_git, runtime_abi
++        self.replace_artifact("intcad-flatpak-runtime-check",
++                              self.add_runtime_artifact)
++        self.records = [row for row in self.records
++                        if row["name"] != "rehearsal-intcad-package-inputs-flatpak"]
++        self.rebuild_listing()
++        self.fresh_runner()
++        with self.assertRaisesRegex(rehearsal_evidence.Refused,
++                                    "package-inputs-flatpak"):
++            self.collect("linux")
++
++    def test_refuses_msi_runtime_evidence_without_lock_identity_or_placement(self):
++        import copy
++        record, smoke = (copy.deepcopy(self.msi_record),
++                         copy.deepcopy(self.vc_runtime_smoke))
++        files = lambda: self.msi_record["vcRuntime"]["files"]
++        cases = {
++            "old static-CRT label": lambda: self.msi_record.update(
++                staticCrt="PASS"),
++            "no runtime record": lambda: self.msi_record.pop("vcRuntime"),
++            "no source package": lambda: files()[0].pop("source"),
++            "not a VSIX": lambda: files()[0]["source"].update(
++                package="vcruntime140.dll"),
++            "no deployment": lambda: files()[0].update(deployments=[]),
++            "measured differs": lambda: files()[0]["deployments"][0].update(
++                measured={"sha256": "sha256:" + "0" * 64, "bytes": 176488}),
++            "outside the agent": lambda: files()[0]["deployments"][0].update(
++                path="VCRUNTIME140.dll"),
++            "no native module": lambda: files()[0]["deployments"][0].update(
++                besideNativeModules=[]),
++            "loaded elsewhere": lambda: self.vc_runtime_smoke.update(
++                loaded=["node_modules/other/VCRUNTIME140.dll"]),
++            "loaded other bytes": lambda: self.vc_runtime_smoke.update(
++                sha256="sha256:" + "0" * 64),
++        }
++        for label, mutate in cases.items():
++            with self.subTest(label=label):
++                self.msi_record = copy.deepcopy(record)
++                self.vc_runtime_smoke = copy.deepcopy(smoke)
++                mutate()
++                self.replace_artifact("intcad-wix-readback", self.add_msi_record)
++                self.replace_artifact("intcad-agent-smoke-windows-x64",
++                                      self.add_windows_smoke)
++                self.fresh_runner()
++                with self.assertRaisesRegex(rehearsal_evidence.Refused,
++                                            "MSI|Windows"):
++                    self.collect("msi")
++
++    def test_refuses_incomplete_or_unclear_cold_timings(self):
++        def job(jobs, name):
++            return next(row for row in jobs["jobs"] if row["name"] == CALLER + name)
++
++        def drop(jobs, name):
++            jobs["jobs"].remove(job(jobs, name))
++
++        def duplicate(jobs, name):
++            jobs["jobs"].append(dict(job(jobs, name), id=99999))
++
++        lane_job = {"linux": "Verify the one Linux build payload",
++                    "msi": "Produce and verify private MSI",
++                    "dmg": "macos"}
++        cases = {
++            "empty job list": lambda jobs, name: jobs.update(jobs=[]),
++            "missing build job": lambda jobs, name: drop(jobs, LANE_JOBS[lane][0]),
++            "missing lane job": drop,
++            "missing control job": lambda jobs, name: drop(jobs, "admit"),
++            "duplicate display name": duplicate,
++            "failed": lambda jobs, name: job(jobs, name).update(conclusion="failure"),
++            "cancelled": lambda jobs, name: job(jobs, name).update(
++                conclusion="cancelled"),
++            "skipped required job": lambda jobs, name: job(jobs, name).update(
++                conclusion="skipped"),
++            "still running": lambda jobs, name: job(jobs, name).update(
++                status="in_progress", conclusion=None, completed_at=None),
++            "no start time": lambda jobs, name: job(jobs, name).update(
++                started_at=None),
++            "no completion time": lambda jobs, name: job(jobs, name).update(
++                completed_at=None),
++            "ends before it starts": lambda jobs, name: job(jobs, name).update(
++                started_at="2026-12-16T12:00:00Z"),
++            "another run": lambda jobs, name: job(jobs, name).update(
++                run_id=RUN_ID + 1),
++            "second attempt": lambda jobs, name: job(jobs, name).update(
++                run_attempt=2),
++            "float attempt": lambda jobs, name: job(jobs, name).update(
++                run_attempt=1.0),
++            "boolean attempt": lambda jobs, name: job(jobs, name).update(
++                run_attempt=True),
++            "string run": lambda jobs, name: job(jobs, name).update(
++                run_id=str(RUN_ID)),
++            "another lane ran": lambda jobs, name: job(
++                jobs, LANE_JOBS["msi" if lane != "msi" else "dmg"][0]).update(
++                    conclusion="success", started_at="2026-12-16T10:00:00Z",
++                    completed_at="2026-12-16T10:05:00Z"),
++            "count differs": lambda jobs, name: jobs.update(
++                total_count=jobs["total_count"] + 1),
++        }
++        for lane in ("linux", "msi", "dmg"):
++            for label, mutate in cases.items():
++                with self.subTest(lane=lane, case=label):
++                    jobs = self.lane_jobs(lane)
++                    mutate(jobs, lane_job[lane])
++                    if label != "count differs":
++                        jobs["total_count"] = len(jobs["jobs"])
++                    self.install_jobs(jobs)
++                    self.jobs_lane = lane
++                    self.fresh_runner()
++                    with self.assertRaisesRegex(rehearsal_evidence.Refused,
++                                                "job"):
++                        self.collect(lane)
++
+     def test_cli_uses_fixed_error_categories_without_echoing_input(self):
+         import contextlib
+         stderr = io.StringIO()
+diff --git a/.github/release-drafts/test_rehearsal_publication.py b/.github/release-drafts/test_rehearsal_publication.py
+index cb9dbeb9..35aedb7a 100644
+--- a/.github/release-drafts/test_rehearsal_publication.py
++++ b/.github/release-drafts/test_rehearsal_publication.py
+@@ -142,10 +142,12 @@ class PublicationRefusalTests(unittest.TestCase):
+         self.assertEqual(measured, [{"page": 1, "bytes": 123}])
+         class Overflow:
+             def get_json_measured(self, method, route, *, allowed, limit):
+-                raise release_publish.Refused(
++                raise release_publish.ResponseTooLarge(
+                     "GitHub API response exceeds its byte limit")
+-        with self.assertRaises(release_publish.Refused) as raised:
++        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
+             release_publish._list_releases(Overflow())
++        self.assertEqual(str(raised.exception),
++                         release_publish.RELEASE_LISTING_REFUSED)
+         self.assertIn("refusing to truncate", str(raised.exception))
+         class FullPages:
+             def get_json_measured(self, method, route, *, allowed, limit):
+@@ -154,11 +156,78 @@ class PublicationRefusalTests(unittest.TestCase):
+                 return 200, [row] * 100, 100
+         # Full pages without a partial page hit the page cap and refuse rather
+         # than silently truncating the listing.
+-        with self.assertRaises(release_publish.Refused) as raised:
++        with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
+             release_publish._list_releases(FullPages())
+         self.assertRegex(
+             str(raised.exception),
+             "release listing .*(too large|refusing to truncate)")
++        # Any other refusal keeps its own category.
++        class Denied:
++            def get_json_measured(self, method, route, *, allowed, limit):
++                raise release_publish.Refused("GitHub API refused the request")
++        with self.assertRaises(release_publish.Refused) as raised:
++            release_publish._list_releases(Denied())
++        self.assertNotIsInstance(raised.exception,
++                                 release_publish.ReleaseListingOverCap)
++
++    def test_an_oversized_response_is_a_typed_refusal_at_the_client(self):
++        import release_publish
++
++        class Transport:
++            def __init__(self, body):
++                self.body = body
++
++            def request(self, method, url, headers, *, body=None,
++                        body_file=None, sink=None, limit=None, timeout=None):
++                return release_publish.TransportResponse(200, self.body)
++
++        limit = release_publish.RELEASES_RESPONSE_LIMIT
++        api = release_publish.ApiClient(Transport(b"[" + b" " * limit + b"]"), None)
++        with self.assertRaises(release_publish.ResponseTooLarge):
++            api.get_json_measured(
++                "GET", "repos/intgral-ai/intcad-releases/releases"
++                "?per_page=100&page=1", allowed=(200,), limit=limit)
++        with self.assertRaises(release_publish.ReleaseListingOverCap):
++            release_publish._list_releases(api)
++
++    def test_cli_prints_the_fixed_listing_category_without_details(self):
++        import contextlib
++        import io
++        import release_publish
++        from unittest.mock import patch
++
++        class Overflow:
++            def get_json_measured(self, method, route, *, allowed, limit):
++                raise release_publish.ResponseTooLarge(
++                    "GitHub API response exceeds its byte limit")
++
++        def listing(*args, **kwargs):
++            release_publish._list_releases(Overflow())
++
++        for phase, entry in (("preflight", "preflight_from_environment"),
++                             ("publish", "publish_from_environment")):
++            with self.subTest(phase=phase):
++                stdout, stderr = io.StringIO(), io.StringIO()
++                with patch.object(release_publish, entry, side_effect=listing), \
++                        contextlib.redirect_stdout(stdout), \
++                        contextlib.redirect_stderr(stderr):
++                    code = release_publish.main(
++                        [phase], environ={"GH_TOKEN": "synthetic-secret-token"})
++                self.assertEqual(code, 1)
++                self.assertEqual(stderr.getvalue(),
++                                 release_publish.RELEASE_LISTING_REFUSED + "\n")
++                self.assertEqual(stdout.getvalue(), "")
++                for detail in ("synthetic-secret-token", "per_page", "https://",
++                               "byte limit"):
++                    self.assertNotIn(detail, stderr.getvalue())
++        # Another refusal keeps the phase's generic message.
++        stderr = io.StringIO()
++        with patch.object(release_publish, "preflight_from_environment",
++                          side_effect=release_publish.Refused("other")), \
++                contextlib.redirect_stderr(stderr):
++            self.assertEqual(release_publish.main(["preflight"], environ={}), 1)
++        self.assertEqual(stderr.getvalue(),
++                         release_publish.PREFLIGHT_REFUSED + "\n")
+ 
+ 
+ class LifetimeThresholdTests(unittest.TestCase):
+diff --git a/.github/release-drafts/test_release_rehearsal.py b/.github/release-drafts/test_release_rehearsal.py
+index 6d8fd803..1f95abac 100644
+--- a/.github/release-drafts/test_release_rehearsal.py
++++ b/.github/release-drafts/test_release_rehearsal.py
+@@ -196,6 +196,7 @@ class CoverageSwitchTests(unittest.TestCase):
+                 "INTCAD_LINUX_TAR_OUTPUT": str(output),
+                 "GITHUB_WORKFLOW_REF": rehearsal.REHEARSAL_CALLER_REF,
+                 "GITHUB_EVENT_PATH": str(event),
++                "RELEASE_PURPOSE": "rehearsal",
+             }
+             self.assertIs(intake.policy_from_environment(base), True)
+             self.assertIn("enabled=true", output.read_text())
+@@ -206,6 +207,7 @@ class CoverageSwitchTests(unittest.TestCase):
+                 "INTCAD_LINUX_TAR_POLICY": str(policy),
+                 "INTCAD_LINUX_TAR_OUTPUT": str(release_output),
+                 "GITHUB_WORKFLOW_REF": rehearsal.RELEASE_CALLER_REF,
++                "RELEASE_PURPOSE": "release",
+             }), False)
+             self.assertIn("enabled=false", release_output.read_text())
+             with self.assertRaises(intake.Held):
+@@ -215,6 +217,74 @@ class CoverageSwitchTests(unittest.TestCase):
+                 }, require_enabled=True)
+             self.assertIs(json.loads(policy.read_text())["enabled"], False)
+ 
++    def test_local_enable_requires_the_admitted_rehearsal_purpose(self):
++        import linux_tarball_workflow as intake
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            policy = root / "linux_tarball_policy.json"
++
++            def write(enabled):
++                policy.write_text(json.dumps({
++                    "schemaVersion": 2,
++                    "kind": "intcad-client-linux-tarball-policy",
++                    "enabled": enabled,
++                }), encoding="utf-8")
++
++            event = root / "event.json"
++            event.write_text(json.dumps({"inputs": {"lane": "msi"}}),
++                             encoding="utf-8")
++            callers = {
++                "rehearsal": {"GITHUB_WORKFLOW_REF": rehearsal.REHEARSAL_CALLER_REF,
++                              "GITHUB_EVENT_PATH": str(event)},
++                "release": {"GITHUB_WORKFLOW_REF": rehearsal.RELEASE_CALLER_REF},
++            }
++
++            def environment(caller, admitted, output=None):
++                env = {"INTCAD_LINUX_TAR_POLICY": str(policy), **callers[caller]}
++                if admitted is not None:
++                    env["RELEASE_PURPOSE"] = admitted
++                if output is not None:
++                    env["INTCAD_LINUX_TAR_OUTPUT"] = str(output)
++                return env
++
++            write(False)
++            # The rehearsal caller alone does not enable packaging: the
++            # admission output must say rehearsal too.
++            for admitted in (None, "release", "", "Rehearsal", " rehearsal",
++                             "rehearsal\n"):
++                with self.subTest(step="policy", admitted=admitted):
++                    output = root / f"out-{len(list(root.iterdir()))}"
++                    output.touch()
++                    with self.assertRaises(intake.Refused):
++                        intake.policy_from_environment(
++                            environment("rehearsal", admitted, output))
++                    self.assertEqual(output.read_text(), "")
++                with self.subTest(step="lane", admitted=admitted):
++                    with self.assertRaises((intake.Refused, intake.Held)):
++                        intake._load_policy(environment("rehearsal", admitted),
++                                            require_enabled=True)
++            intake._load_policy(environment("rehearsal", "rehearsal"),
++                                require_enabled=True)
++            # A release caller with a rehearsal admission is refused whether
++            # or not the switch is on; a matching release is unchanged.
++            for enabled in (False, True):
++                write(enabled)
++                with self.subTest(enabled=enabled):
++                    output = root / f"out-{len(list(root.iterdir()))}"
++                    output.touch()
++                    with self.assertRaises(intake.Refused):
++                        intake.policy_from_environment(
++                            environment("release", "rehearsal", output))
++                    with self.assertRaises(intake.Refused):
++                        intake._load_policy(environment("release", "rehearsal"),
++                                            require_enabled=True)
++                    output = root / f"out-{len(list(root.iterdir()))}"
++                    output.touch()
++                    self.assertIs(intake.policy_from_environment(
++                        environment("release", "release", output)), enabled)
++            write(False)
++            self.assertIs(json.loads(policy.read_text())["enabled"], False)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/scripts/__pycache__/client_cache_pilot_policy.cpython-314.pyc b/.github/scripts/__pycache__/client_cache_pilot_policy.cpython-314.pyc
+new file mode 100644
+index 00000000..159a6063
+Binary files /dev/null and b/.github/scripts/__pycache__/client_cache_pilot_policy.cpython-314.pyc differ
+diff --git a/.github/scripts/__pycache__/release_workflow_rules.cpython-314.pyc b/.github/scripts/__pycache__/release_workflow_rules.cpython-314.pyc
+new file mode 100644
+index 00000000..3bd5edc7
+Binary files /dev/null and b/.github/scripts/__pycache__/release_workflow_rules.cpython-314.pyc differ
+diff --git a/.github/scripts/test_rehearsal_jobs.py b/.github/scripts/test_rehearsal_jobs.py
+index 4f92722f..0e9c2a90 100644
+--- a/.github/scripts/test_rehearsal_jobs.py
++++ b/.github/scripts/test_rehearsal_jobs.py
+@@ -566,5 +566,80 @@ def success_outputs(name, *, reuse=False):
+     return {}
+ 
+ 
++class AdmittedPurposeTests(unittest.TestCase):
++    """Packaging is enabled for a rehearsal only with the admitted purpose."""
++
++    PURPOSE = "${{ needs.release_admission.outputs.purpose }}"
++    PACKAGING_JOBS = ("linux_tar_input", "linux_deb", "linux_rpm",
++                      "linux_appimage", "linux_arch", "linux_flatpak",
++                      "windows_msi", "macos_dmg")
++
++    def test_policy_step_and_packaging_jobs_read_the_admission_purpose(self):
++        doc = Document(WORKFLOW, BUILD_NAME).doc
++        policy = [path for path in rules.steps(doc, "linux_tar_policy")
++                  if doc.get(path + ("id",)) is not None
++                  and doc.get(path + ("id",)).text == "policy"]
++        self.assertEqual(len(policy), 1)
++        node = doc.get(policy[0] + ("env", "RELEASE_PURPOSE"))
++        self.assertIsNotNone(node)
++        self.assertEqual(node.text, self.PURPOSE)
++        for job in self.PACKAGING_JOBS:
++            with self.subTest(job=job):
++                self.assertIn("release_admission", job_needs(
++                    split_jobs(WORKFLOW)[2], job))
++                node = doc.get(("jobs", job, "env", "RELEASE_PURPOSE"))
++                self.assertIsNotNone(node, job)
++                self.assertEqual(node.text, self.PURPOSE)
++        # Every step that may enable packaging locally runs in one of these
++        # jobs, so each sees the admitted purpose.
++        scripts = re.compile(
++            r"(linux_tarball_workflow|linux_deb_workflow|linux_tar_formats|"
++            r"native_package_workflow)\.py (?:[a-z]+ )*(?:authorize|acquire|"
++            r"readback|zsync|prepare|build|stage|msi|dmg|arch|flatpak)")
++        for job in rules.job_names(doc):
++            for path in rules.steps(doc, job):
++                run = doc.get(path + ("run",))
++                if run is None or not scripts.search(run.text):
++                    continue
++                with self.subTest(job=job, step=path[-1]):
++                    self.assertTrue(
++                        job == "linux_tar_policy" or job in self.PACKAGING_JOBS,
++                        job)
++
++
++class RehearsalEvidenceJobNameTests(unittest.TestCase):
++    """The evidence collector's required jobs are this workflow's lane jobs."""
++
++    def test_required_job_names_are_the_lane_jobs_display_names(self):
++        import package_inputs
++        import rehearsal_evidence
++
++        build = Document(WORKFLOW, BUILD_NAME).doc
++
++        def display(job):
++            node = build.get(("jobs", job, "name"))
++            return job if node is None else node.text
++
++        summary = "rehearsal_evidence"
++        self.assertEqual(display(summary), rehearsal_evidence.SUMMARY_JOB)
++        self.assertEqual({display(job) for job in ALWAYS},
++                         set(rehearsal_evidence.CONTROL_JOBS))
++        for lane, jobs in LANE_JOBS.items():
++            with self.subTest(lane=lane):
++                expected = {display(job) for job in jobs - {summary}}
++                self.assertEqual(set(rehearsal_evidence.LANE_JOBS[lane]), expected)
++                self.assertEqual(len(rehearsal_evidence.LANE_JOBS[lane]),
++                                 len(expected))
++                self.assertEqual(
++                    rehearsal_evidence.required_jobs(lane),
++                    tuple(package_inputs.CALLER_PREFIX + name for name in (
++                        *rehearsal_evidence.CONTROL_JOBS,
++                        *rehearsal_evidence.LANE_JOBS[lane])))
++        # The jobs API prefixes the rehearsal caller job's display name.
++        caller = Document(CALLER, CALLER_NAME).doc
++        self.assertEqual(caller.get(("jobs", "qualify", "name")).text + " / ",
++                         package_inputs.CALLER_PREFIX)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 64eee206..a1394ab7 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1042,6 +1042,9 @@ jobs:
+         id: policy
+         env:
+           INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
++          # The admitted binding's purpose: a rehearsal enables packaging for
++          # itself only when the protected admission says rehearsal too.
++          RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+         run: |
+           INTCAD_LINUX_TAR_OUTPUT="$GITHUB_OUTPUT" \
+           python3 -B control/.github/release-drafts/linux_tarball_workflow.py policy
+@@ -2489,6 +2492,8 @@ jobs:
+     permissions:
+       actions: read
+       contents: read
++    env:
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.readback.outputs.artifact_id }}
+@@ -2670,6 +2675,8 @@ jobs:
+     permissions:
+       actions: read
+       contents: read
++    env:
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+@@ -2831,6 +2838,8 @@ jobs:
+     permissions:
+       actions: read
+       contents: read
++    env:
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+@@ -2992,6 +3001,8 @@ jobs:
+     permissions:
+       actions: read
+       contents: read
++    env:
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+     outputs:
+       verified: ${{ steps.readback.outputs.verified }}
+       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+@@ -3196,6 +3207,7 @@ jobs:
+       INTCAD_LINUX_TAR_BINDING_SHA256: ${{ needs.linux_tar_input.outputs.binding_sha256 }}
+       RELEASE_APPROVED: ${{ needs.release_admission.outputs.approved }}
+       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+       RELEASE_QUALIFICATION_SHA256: ${{ needs.release_admission.outputs.qualification_sha256 }}
+       RELEASE_ENGINE_REVISION: ${{ needs.release_admission.outputs.engine_revision }}
+       RELEASE_SOURCE_REVISION: ${{ needs.release_admission.outputs.source_revision }}
+@@ -3523,6 +3535,7 @@ jobs:
+     env:
+       INTCAD_LINUX_TAR_POLICY: control/.github/release-drafts/linux_tarball_policy.json
+       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
+       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+       PAYLOAD_ID: ${{ (needs.windows.outputs.package_payload_id || needs.reuse_payloads.outputs.windows_package_payload_id) }}
+@@ -3616,6 +3629,7 @@ jobs:
+       INTCAD_NATIVE_CONTROL: ${{ github.workspace }}/control
+       INTCAD_NATIVE_REPOSITORY: ${{ github.workspace }}/candidate
+       RELEASE_BINDING_SHA256: ${{ needs.release_admission.outputs.binding_sha256 }}
++      RELEASE_PURPOSE: ${{ needs.release_admission.outputs.purpose }}
+       ADMISSION_ID: ${{ needs.release_admission.outputs.artifact_id }}
+       ADMISSION_SHA256: ${{ format('sha256:{0}', needs.release_admission.outputs.artifact_digest) }}
+       PAYLOAD_ID: ${{ (needs.macos.outputs.package_payload_id || needs.reuse_payloads.outputs.macos_package_payload_id) }}

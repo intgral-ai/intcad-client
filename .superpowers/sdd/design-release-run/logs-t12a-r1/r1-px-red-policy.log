@@ -1,0 +1,131 @@
+...FFFFFFFFFFFFFF.........
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted=None)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted=None)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted='release')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted='release')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted='')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted='Rehearsal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted='Rehearsal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted=' rehearsal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted=' rehearsal')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='policy', admitted='rehearsal\n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 258, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (step='lane', admitted='rehearsal\n')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 263, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises((intake.Refused, intake.Held)):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: (<class 'linux_tarball_workflow.Refused'>, <class 'linux_tarball_workflow.Held'>) not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (enabled=False)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 275, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+======================================================================
+FAIL: test_local_enable_requires_the_admitted_rehearsal_purpose (test_release_rehearsal.CoverageSwitchTests.test_local_enable_requires_the_admitted_rehearsal_purpose) (enabled=True)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_release_rehearsal.py", line 275, in test_local_enable_requires_the_admitted_rehearsal_purpose
+    with self.assertRaises(intake.Refused):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+AssertionError: Refused not raised
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.090s
+
+FAILED (failures=14)

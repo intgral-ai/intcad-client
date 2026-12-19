@@ -1,0 +1,2413 @@
+# Review package: 65e11b46..c0e78301
+
+## Commits
+c0e78301 Assemble packages from verified same-run lanes and agents
+
+## Files changed
+ .github/release-drafts/package_assemble.py         | 565 +++++++++++++---
+ .github/release-drafts/package_assemble_fanout.py  |  69 +-
+ .github/release-drafts/package_assemble_native.py  | 265 +++++++-
+ .../test_package_assemble_same_run.py              | 739 +++++++++++++++++++++
+ 4 files changed, 1502 insertions(+), 136 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/package_assemble.py b/.github/release-drafts/package_assemble.py
+index acbab968..2ddc942f 100644
+--- a/.github/release-drafts/package_assemble.py
++++ b/.github/release-drafts/package_assemble.py
+@@ -71,22 +71,24 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path, PurePosixPath
+ import re
+ import stat
+ from types import MappingProxyType
+ from typing import Mapping
+ from urllib.parse import urlsplit
+ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+ 
++import agent_inputs
+ import linux_tarball_workflow as intake
+ import make_linux_tarball as producer
++import native_package_readback as native
+ import package_inputs
+ import package_tools
+ 
+ 
+ Refused = intake.Refused
+ 
+ TARGET = producer.payload.TARGET
+ # kind -> the format name the lane code uses.
+ KINDS = MappingProxyType({
+     "tar": producer.TARBALL_FORMAT, "deb": "deb", "rpm": "rpm",
+@@ -106,20 +108,27 @@ INVENTORY_KIND = "intcad-client-linux-package-inventory"
+ EVIDENCE_FILES = MappingProxyType({
+     "releasePlatform": "release-platform.json",
+     "clientValidation": "client-validation.json",
+     "noticeDisposition": "notice-disposition.json",
+     "agentDisposition": "agent-disposition.json",
+     "toolchain": "toolchain.json",
+ })
+ MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
+ ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+ BLOCK = 1024 * 1024
++LANE_PLATFORMS = MappingProxyType({
++    "linux": ("linux-x64", TARGET),
++    "msi": ("windows-x64", "x86_64-pc-windows-msvc"),
++    "dmg": ("macos-arm64", "aarch64-apple-darwin"),
++})
++AGENT_TREE_PREFIX = "intcad-agent-tree-"
++AGENT_SMOKE_PREFIX = "intcad-agent-smoke-"
+ 
+ # The product's own licence and notice files, as reviewed: byte-identical to
+ # the files at the root of the published v0.1.3 source. The admitted tree
+ # carries them in PRODUCT_NOTICE_DIRECTORY; any other bytes are refused.
+ PRODUCT_NOTICE_DIRECTORY = DESKTOP + "assets/render/notices/"
+ PRODUCT_NOTICES = MappingProxyType({
+     "LICENSE-MIT":
+         "sha256:1a26c1e94401d5d221896c74dd1c58d227edc64516da95aaac6f675567c8af63",
+     "LICENSE-APACHE":
+         "sha256:0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+@@ -187,163 +196,217 @@ class Artifacts:
+     auxiliary_artifact: str
+     auxiliary_archive: Path
+     auxiliary_archive_sha256: str
+     evidence: Mapping[str, Path]
+     inventory: Path
+     files: Mapping[str, Mapping[str, object]]
+     file_count: int
+     total_bytes: int
+ 
+ 
++@dataclass(frozen=True)
++class ReleaseContext:
++    """The shared release identity normalized from ``ReleaseInputs`` or a lane.
++
++    ``binding`` has been checked by the producer/control validator; the
++    context also carries the measured admission pin and the optional
++    same-run source date used for the build-info recheck. Linux facts stay
++    outside this type: a native lane never has to invent them.
++    """
++
++    same_run: bool
++    run_id: int
++    run_attempt: int
++    workflow_sha: str
++    created_at: str
++    binding: dict
++    binding_sha256: str
++    admission: dict
++    version: str
++    source_date_epoch: str | None
++    shared: package_inputs.SharedInputs | None
++    lane: package_inputs.LinuxInputs | package_inputs.NativeInputs | None
++    legacy: package_inputs.ReleaseInputs | None
++
++
+ @dataclass(frozen=True)
+ class Staged:
+     """One staged installed tree and its auxiliary archive, for any lane."""
+ 
+     root: Path
+     stage: Path
+     auxiliary_archive: Path
+     auxiliary_archive_sha256: str
+     files: Mapping[str, Mapping[str, object]]
+     origins: Mapping[str, str]
+     source_blobs: Mapping[str, tuple]
+     identity: str
+ 
+ 
+-def stage(release: package_inputs.ReleaseInputs,
+-          agent: package_tools.AgentBuild, work: Path, *,
+-          source: Path, local_reference: bool = False) -> Staged:
++def stage(release: package_inputs.ReleaseInputs
++          | package_inputs.LinuxInputs,
++          agent: package_tools.AgentBuild | agent_inputs.AgentInputs,
++          work: Path, *, source: Path,
++          local_reference: bool = False) -> Staged:
+     """Stage the installed tree once, for ``assemble(..., staged=...)``.
+ 
+     The four lanes install the same files, so one tree and one auxiliary
+     archive serve them all. Everything is written to the new directory
+-    ``work``: ``stage/`` and ``auxiliary.zip``. ``local_reference`` is as
+-    for ``assemble`` and must be the same there.
++    ``work``: ``stage/`` and ``auxiliary.zip``. ``release``/``agent`` may be
++    the waiting-run ``ReleaseInputs``/``AgentBuild`` pair or the same-run
++    verified ``LinuxInputs``/``AgentInputs`` pair. ``local_reference`` is as
++    for ``assemble`` and is refused on the same-run path.
+     """
+-    _arguments(release, agent, work, source)
+-    binding, facts = _release(release)
++    same_run = _arguments(release, agent, work, source)
++    context = _context(release)
++    _require_selected_lane(context, "linux")
++    facts = _linux_facts(release, context)
++    agent_build, pins = _prepare_agent(
++        agent, context, lane="linux", local_reference=local_reference)
+     candidate = package_inputs.read_candidate(source, release)
+-    rows = _agent(agent, local_reference)
+-    plan = _plan(release, binding, rows, candidate)
++    rows = _agent(agent_build, local_reference)
++    plan = _plan(context, context.binding, rows, candidate)
+     _new_directory(work)
+-    return _stage_tree(plan, work, release, facts, agent, rows, candidate,
+-                       local_reference)
++    return _stage_tree(
++        plan, work, context, facts, agent_build, rows, candidate,
++        local_reference, pins=pins,
++        payload=_payload_path(release, context))
+ 
+ 
+-def assemble(kind: str, release: package_inputs.ReleaseInputs,
+-             agent: package_tools.AgentBuild, tools: package_tools.ToolLock,
++def assemble(kind: str, release: package_inputs.ReleaseInputs
++             | package_inputs.LinuxInputs | package_inputs.NativeInputs,
++             agent: package_tools.AgentBuild | agent_inputs.AgentInputs,
++             tools: package_tools.ToolLock,
+              work: Path, *, source: Path, staged: Staged | None = None,
+              opener=None, image: package_tools.HostImage | None = None,
+              zstd: Path | None = None,
+              local_reference: bool = False, tarball=None, runtime_check=None,
+-             git_tree=None):
+-    """Write one lane's document, kit and evidence for a staged Linux package.
+-
+-    ``source`` is the tree ``export_candidate`` wrote for this release. It is
+-    not trusted as a directory: it is re-hashed to the admitted Git tree
+-    (``package_inputs.read_candidate``), and every file taken from it is
+-    verified against that tree again as it is read. ``staged`` is the tree ``stage`` wrote for this release and agent; it is
+-    read back in full against its inventory before it is used. Without it the
+-    tree is staged here, in ``work/<kind>``. ``opener`` downloads the pinned
+-    kit tools; ``image`` is the runner image of this host (detected when
+-    omitted) and ``zstd`` the host zstd program, both as
+-    ``package_tools.fetch_tool`` takes them. The tar kind downloads nothing.
+-
+-    The agent must have passed its check, and its smoke must have passed,
+-    on whatever host this runs. ``local_reference=True`` is for a local
+-    reference assembly only, never a release: it accepts a smoke that did not
+-    run and says why. The agent evidence then says ``"localReference": true`` and that it is
+-    not a release build, and a staged tree made with one setting is refused
+-    with the other.
++             git_tree=None, dmg_manifest: Path | None = None):
++    """Write one lane's document, kit and evidence for a staged package.
++
++    ``release`` and ``agent`` are either the waiting-run ``ReleaseInputs``
++    and ``AgentBuild`` pair, or the verified same-run ``LinuxInputs`` /
++    ``NativeInputs`` and ``AgentInputs`` pair from T7a/T7.2. The same-run
++    path requires the lane selected by ``kind``, the same shared binding and
++    run, and the measured artifact pins; ``local_reference`` is refused there.
++    The staged tree is compared with the re-hashed candidate source and the
++    GUI build-info record is checked again from staged bytes before any
++    approval is written.
+ 
+     The fan-out kinds, ``arch`` and ``flatpak``, repackage the Linux tarball:
+     they need ``staged`` and ``tarball``, what
+     ``package_assemble_fanout.predict_tarball`` returned, and return its
+-    ``FanoutArtifacts`` (see that module). The Flatpak also needs
+-    ``git_tree``, what ``package_assemble_fanout.build_git_tree`` returned.
+-    The native kinds, ``msi`` and ``dmg``, take the Windows or macOS agent
+-    and return ``package_assemble_native.NativeArtifacts``. Every other
+-    kind returns ``Artifacts``.
++    ``FanoutArtifacts``. The Flatpak also needs ``git_tree``, what
++    ``package_assemble_fanout.build_git_tree`` returned. The native kinds,
++    ``msi`` and ``dmg``, take the Windows or macOS agent and return
++    ``package_assemble_native.NativeArtifacts``. A same-run DMG is split:
++    ``package_assemble_native.stage_dmg`` runs on the Linux control host and
++    writes a measured stage manifest; ``assemble(..., dmg_manifest=...)`` or
++    ``package_assemble_native.assemble_dmg`` verifies it on the macOS host
++    before acquiring Apple's tools and emitting the final approval.
+     """
+     if type(kind) is str and kind in NATIVE_KINDS:
+         intake._require(staged is None and tarball is None and runtime_check is None
+                         and git_tree is None,
+                         "only a Linux lane takes a staged tree, a tarball, a runtime check "
+                         "or a Git tree")
++        if dmg_manifest is not None:
++            intake._require(kind == "dmg",
++                            "only the DMG lane takes a stage manifest")
+         # Imported here: that module builds on this one.
+         import package_assemble_native
++        if dmg_manifest is not None:
++            intake._require(type(local_reference) is bool,
++                            "local_reference must be True or False")
++            intake._require(
++                local_reference is False,
++                "local_reference is not allowed on the same-run DMG release path")
++            return package_assemble_native.assemble_dmg(
++                dmg_manifest, release, agent, tools, work, source=source,
++                opener=opener, image=image)
+         return package_assemble_native.assemble_native(
+             kind, release, agent, tools, work, source=source, opener=opener, image=image,
+             local_reference=local_reference)
++    intake._require(dmg_manifest is None,
++                    "only the DMG lane takes a stage manifest")
+     if type(kind) is str and kind in FANOUT_KINDS:
+         # Imported here: that module builds on this one.
+         import package_assemble_fanout
+         return package_assemble_fanout.assemble_fanout(
+             kind, release, agent, tools, work, source=source, staged=staged,
+             tarball=tarball, opener=opener, image=image, zstd=zstd,
+             local_reference=local_reference, runtime_check=runtime_check,
+             git_tree=git_tree)
+     intake._require(type(kind) is str and kind in KINDS,
+                     f"unknown package kind {kind!r}")
+     intake._require(tarball is None and runtime_check is None and git_tree is None,
+                     "only a fan-out lane takes a tarball, a runtime check or a Git tree")
+     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+-    _arguments(release, agent, work, source)
++    same_run = _arguments(release, agent, work, source)
++    context = _context(release)
++    _require_selected_lane(context, "linux")
+     intake._require(staged is None or type(staged) is Staged,
+                     "invalid staged tree")
+-    binding, facts = _release(release)
++    facts = _linux_facts(release, context)
++    agent_build, pins = _prepare_agent(
++        agent, context, lane="linux", local_reference=local_reference)
+     candidate = package_inputs.read_candidate(source, release)
+-    rows = _agent(agent, local_reference)
++    rows = _agent(agent_build, local_reference)
+     # Resolve everything before anything is created or downloaded.
+-    plan = _plan(release, binding, rows, candidate) if staged is None else None
++    plan = _plan(context, context.binding, rows, candidate) if staged is None else None
+     members = _kit_plan(kind, candidate, tools)
+     if members and image is None:
+         # As build_agent: a host that is no locked runner image is refused
+         # unless the caller names it a reference host.
+         image = package_tools.host_image(tools)
+ 
+     root = work / kind
+     if staged is None:
+         _new_directory(root)
+-        staged = _stage_tree(plan, root, release, facts, agent, rows, candidate,
+-                             local_reference)
++        staged = _stage_tree(
++            plan, root, context, facts, agent_build, rows, candidate,
++            local_reference, pins=pins,
++            payload=_payload_path(release, context))
+     else:
+-        _verify_staged(staged, _identity(release, agent, rows, candidate,
+-                                         local_reference))
++        _verify_staged(staged, _identity(
++            context, agent_build, rows, candidate, local_reference, pins,
++            facts=facts))
+         _new_directory(root)
+     tree, files, origins = staged.stage, dict(staged.files), staged.origins
++    _check_stage_build_info(context, "linux", tree)
+     kit, evidence = root / "kit", root / "evidence"
+     _fetch_kit(members, tools, root / "tools", opener, image, zstd)
+     _mkdir(kit)
+     for name, member in members.items():
+         if "raw" in member:
+             _write(kit / name, member["raw"], member["mode"])
+ 
+     blobs = staged.source_blobs
+-    documents = _evidence(kind, release, binding, facts, agent, rows, tools,
+-                          members, files, origins, image, blobs, candidate,
+-                          local_reference)
++    documents = _evidence(kind, context, context.binding, facts, agent_build,
++                          rows, tools, members, files, origins, image, blobs,
++                          candidate, local_reference, artifact_pins=pins)
+     _mkdir(evidence)
+     paths = {}
+     for key, name in EVIDENCE_FILES.items():
+         paths[key] = evidence / name
+         _write(paths[key], _encode(documents[key]), 0o644)
+     inventory = evidence / "inventory.json"
+     _write(inventory, _encode({
+         "schemaVersion": 1, "kind": INVENTORY_KIND, "format": KINDS[kind],
+-        "target": TARGET, "bindingSha256": release.binding_sha256,
+-        "source": _source_identity(binding, candidate),
++        "target": TARGET, "bindingSha256": context.binding_sha256,
++        "source": _source_identity(context.binding, candidate),
+         "files": {name: {**files[name], "origin": origins[name],
+                          **dict(blobs.get(name, ()))}
+                   for name in sorted(files)},
+     }), 0o644)
+ 
+-    approval = _approval(kind, binding, files, members, {
++    approval = _approval(kind, context.binding, files, members, {
+         key: intake._sha(path.read_bytes()) for key, path in paths.items()})
+     raw = (json.dumps(approval, sort_keys=True, separators=(",", ":"))
+            + "\n").encode()
+     intake._require(len(raw) <= intake.MAX_APPROVAL_BYTES,
+                     "package document exceeds the lane's size limit")
+     _write(kit / "approval.json", raw, 0o644)
+     for written in (kit, evidence):
+         _fix_times(written)
+ 
+     kit_archive, auxiliary_archive = root / "approval.zip", staged.auxiliary_archive
+@@ -358,54 +421,371 @@ def assemble(kind: str, release: package_inputs.ReleaseInputs,
+         intake._require(size <= limit,
+                         f"{path.name} exceeds the lane's transport limit")
+ 
+     # The lane's own acceptance of exactly what was written.
+     pin = intake._sha(raw)
+     entries = intake._read_zip_entries(kit_archive, {
+         "approval.json": intake.MAX_APPROVAL_BYTES,
+         **{name: member["limit"] for name, member in members.items()
+            if "raw" in member}})
+     accepted = intake._validate_approval(
+-        entries["approval.json"], pin=pin, binding=binding, facts=facts,
++        entries["approval.json"], pin=pin, binding=context.binding, facts=facts,
+         format_name=KINDS[kind])
+     intake._require(all(intake._sha(entries[name]) == accepted["tools"][name]
+                         for name in entries if name != "approval.json"),
+                     "kit member differs from the package document")
+     intake._check_auxiliary(auxiliary_archive, accepted)
+ 
+     tarball = kind == "tar"
+     return Artifacts(
+         kind=kind, root=root, stage=tree, kit=kit,
+         approval=kit / "approval.json", approval_sha256=pin,
+         approval_artifact=(intake.APPROVAL_ARTIFACT_NAME if tarball
+                            else f"intcad-linux-{kind}-approval"),
+         kit_archive=kit_archive, kit_archive_sha256=digests[kit_archive],
+         auxiliary_artifact=(intake.AUXILIARY_ARTIFACT_NAME if tarball
+                             else f"intcad-linux-{kind}-auxiliary"),
+         auxiliary_archive=auxiliary_archive,
+         auxiliary_archive_sha256=digests[auxiliary_archive],
+         evidence=MappingProxyType(paths), inventory=inventory,
+         files=MappingProxyType(files), file_count=len(files),
+-        total_bytes=sum(row["size"] for row in files.values()),
+-    )
++        total_bytes=sum(row["size"] for row in files.values()))
+ 
+ 
+ def _arguments(release, agent, work, source):
+-    intake._require(type(release) is package_inputs.ReleaseInputs,
+-                    "invalid release inputs")
+-    intake._require(type(agent) is package_tools.AgentBuild,
+-                    "invalid agent build")
++    if type(release) is package_inputs.ReleaseInputs:
++        intake._require(type(agent) is package_tools.AgentBuild,
++                        "invalid agent build")
++        same_run = False
++    elif type(release) in (package_inputs.LinuxInputs, package_inputs.NativeInputs):
++        intake._require(type(agent) is agent_inputs.AgentInputs,
++                        "invalid agent build: same-run assembly needs the "
++                        "verified AgentInputs")
++        same_run = True
++    else:
++        raise Refused("invalid release inputs")
+     intake._require(isinstance(work, Path) and work.is_absolute(),
+                     "package work directory must be absolute")
+     intake._require(isinstance(source, Path) and source.is_absolute()
+                     and source.is_dir() and not source.is_symlink(),
+                     "candidate source tree is missing")
++    return same_run
++
++
++def _validate_pin(pin, label):
++    intake._require(
++        type(pin) is package_inputs.ArtifactPin
++        and type(pin.name) is str and bool(pin.name)
++        and intake._positive(pin.artifact_id)
++        and intake._matches(intake.SHA, pin.digest)
++        and type(pin.size) is int and 0 < pin.size < 10**20,
++        f"invalid {label}")
++    return pin
++
++
++def _pin_dict(pin, *, label="artifact pin"):
++    _validate_pin(pin, label)
++    return {"name": pin.name, "artifactId": pin.artifact_id,
++            "digest": pin.digest, "size": pin.size}
++
++
++def _verify_artifact_file(path, pin, label):
++    _validate_pin(pin, label)
++    intake._require(isinstance(path, Path) and path.is_absolute(),
++                    f"{label} path is missing")
++    try:
++        size, digest = intake._hash_path(path)
++    except (OSError, Refused):
++        raise Refused(f"{label} is unreadable") from None
++    intake._require(size == pin.size and digest == pin.digest,
++                    f"{label} differs from the measured artifact pin")
++    return pin
++
++
++def _require_pin_independence(*pins):
++    identifiers, names = set(), set()
++    for pin in pins:
++        _validate_pin(pin, "artifact pin")
++        intake._require(pin.artifact_id not in identifiers
++                        and pin.name not in names,
++                        "selected release artifacts must be unique and "
++                        "independent")
++        identifiers.add(pin.artifact_id)
++        names.add(pin.name)
++
++
++def _context(release):
++    """Validate the shared binding context without looking at Linux facts."""
++    if type(release) is package_inputs.ReleaseInputs:
++        binding = release.binding
++        intake._require(type(binding) is dict, "invalid release inputs")
++        try:
++            producer._validate_binding(binding)
++        except producer.Refused as error:
++            raise Refused(f"release binding is refused: {error}") from None
++        intake._require(
++            (release.run_id, release.run_attempt, release.workflow_sha)
++            == (binding["runId"], binding["runAttempt"], binding["workflowSha"]),
++            "release binding names another run")
++        intake._require(intake._matches(intake.SHA, release.binding_sha256),
++                        "invalid release binding digest")
++        intake._require(intake._matches(package_inputs._TIMESTAMP,
++                                       release.created_at),
++                        "invalid release run creation time")
++        intake._require(type(release.admission) is dict,
++                        "invalid release admission")
++        return ReleaseContext(
++            same_run=False, run_id=release.run_id,
++            run_attempt=release.run_attempt,
++            workflow_sha=release.workflow_sha,
++            created_at=release.created_at, binding=binding,
++            binding_sha256=release.binding_sha256,
++            admission=release.admission, version=binding["version"],
++            source_date_epoch=None, shared=None, lane=None, legacy=release)
++    if type(release) not in (package_inputs.LinuxInputs,
++                             package_inputs.NativeInputs):
++        raise Refused("invalid release inputs")
++    shared = release.shared
++    intake._require(type(shared) is package_inputs.SharedInputs,
++                    "invalid release lane shared inputs")
++    intake._require(
++        intake._positive(shared.run_id)
++        and type(shared.run_attempt) is int and shared.run_attempt == 1
++        and intake._matches(intake.COMMIT, shared.workflow_sha),
++        "invalid release lane run identity")
++    intake._require(
++        intake._matches(package_inputs._TIMESTAMP, shared.created_at),
++        "invalid release run creation time")
++    intake._require(type(shared.version) is str and bool(shared.version),
++                    "invalid release lane version")
++    intake._require(intake._matches(intake.SHA, shared.binding_sha256),
++                    "invalid release binding digest")
++    binding = shared.binding
++    intake._require(type(binding) is dict, "invalid release inputs")
++    try:
++        producer._validate_binding(binding)
++    except producer.Refused as error:
++        raise Refused(f"release binding is refused: {error}") from None
++    intake._require(
++        (shared.run_id, shared.run_attempt, shared.workflow_sha)
++        == (binding["runId"], binding["runAttempt"], binding["workflowSha"]),
++        "release binding names another run")
++    intake._require(shared.version == binding["version"],
++                    "release lane version differs from binding")
++    epoch = shared.source_date_epoch
++    intake._require(
++        type(epoch) is str and re.fullmatch(r"[1-9][0-9]{0,11}", epoch)
++        is not None and 0 < int(epoch)
++        <= native.build_info_record.LAST_FOUR_DIGIT_YEAR,
++        "invalid release source date")
++    admission = shared.admission
++    intake._require(
++        type(admission) is dict
++        and type(admission.get("runId")) is int
++        and admission["runId"] == shared.run_id
++        and type(admission.get("runAttempt")) is int
++        and admission["runAttempt"] == 1
++        and admission.get("workflowSha") == shared.workflow_sha,
++        "release lane admission does not name this run or attempt")
++    source = admission.get("source")
++    revision = binding["sourceRevision"]
++    tree = binding["sourceTree"]
++    lock_sha = binding["lockSha256"]
++    intake._require(
++        type(source) is dict and source.get("revision") == revision
++        and source.get("tree") == tree and source.get("lockSha256") == lock_sha,
++        "release lane admission names another source")
++    intake._require(
++        admission.get("bindingSha256") == shared.binding_sha256
++        and admission.get("qualificationSha256")
++        == binding["qualificationSha256"],
++        "release lane admission does not match the release binding")
++    _validate_pin(shared.admission_artifact, "admission artifact pin")
++    _require_pin_independence(
++        shared.admission_artifact,
++        getattr(release, "payload_artifact", None),
++        getattr(release, "receipt", None))
++    return ReleaseContext(
++        same_run=True, run_id=shared.run_id,
++        run_attempt=shared.run_attempt,
++        workflow_sha=shared.workflow_sha, created_at=shared.created_at,
++        binding=binding, binding_sha256=shared.binding_sha256,
++        admission=admission, version=shared.version,
++        source_date_epoch=epoch, shared=shared, lane=release, legacy=None)
++
++
++def _require_selected_lane(context, kind):
++    """Require exactly the lane selected by the package ``kind``."""
++    if not context.same_run:
++        return None
++    if kind == "linux":
++        intake._require(type(context.lane) is package_inputs.LinuxInputs,
++                        "the package lane needs the verified LinuxInputs lane")
++        return context.lane
++    if kind in ("msi", "dmg"):
++        intake._require(
++            type(context.lane) is package_inputs.NativeInputs
++            and context.lane.kind == kind,
++            f"the {kind} package lane needs the verified {kind} NativeInputs lane")
++        return context.lane
++    raise Refused("unknown package lane")
++
++
++def _linux_facts(release, context=None):
++    """Return the verified Linux facts; never fabricate them for native lanes."""
++    if type(release) is package_inputs.ReleaseInputs:
++        binding, facts = release.binding, release.linux_facts
++        try:
++            producer._validate_facts(facts)
++            producer._facts_match_binding(facts, binding)
++        except producer.Refused as error:
++            raise Refused(str(error)) from None
++        return facts
++    if type(release) is not package_inputs.LinuxInputs:
++        raise Refused("the lane does not carry verified Linux facts")
++    context = _context(release) if context is None else context
++    lane = release
++    intake._require(type(lane) is package_inputs.LinuxInputs
++                    and type(context.lane) is package_inputs.LinuxInputs,
++                    "the lane does not carry verified Linux facts")
++    facts = lane.facts
++    try:
++        producer._validate_facts(facts)
++        producer._facts_match_binding(facts, context.binding)
++    except producer.Refused as error:
++        raise Refused(str(error)) from None
++    _validate_pin(lane.payload_artifact, "payload artifact pin")
++    _validate_pin(lane.receipt, "receipt artifact pin")
++    intake._require(
++        facts.get("runId") == context.run_id
++        and facts.get("runAttempt") == context.run_attempt
++        and facts.get("workflowSha") == context.workflow_sha,
++        "verified payload run mismatch")
++    intake._require(
++        facts.get("artifactId") == lane.payload_artifact.artifact_id
++        and facts.get("artifactName") == lane.payload_artifact.name,
++        "payload facts differ from the measured artifact pin")
++    intake._require(
++        facts.get("archiveSha256") == lane.payload_artifact.digest
++        and facts.get("archiveBytes") == lane.payload_artifact.size,
++        "verified payload facts differ from the measured artifact pin")
++    _verify_artifact_file(lane.payload, lane.payload_artifact,
++                          "payload archive")
++    intake._require(
++        type(lane.build_info) is tuple
++        and all(type(row) is dict for row in lane.build_info)
++        and bool(lane.build_info),
++        "invalid verified Linux build-info")
++    _require_pin_independence(
++        context.shared.admission_artifact, lane.payload_artifact,
++        lane.receipt)
++    return facts
++
++
++def _payload_path(release, context):
++    if context.same_run:
++        return context.lane.payload
++    return release.linux_payload
++
++
++def _artifact_pins(context, agent=None):
++    if not context.same_run:
++        return None
++    pins = {
++        "admission": _pin_dict(context.shared.admission_artifact,
++                               label="admission artifact pin"),
++        "payload": _pin_dict(context.lane.payload_artifact,
++                             label="payload artifact pin"),
++        "receipt": _pin_dict(context.lane.receipt,
++                             label="receipt artifact pin"),
++    }
++    if agent is not None:
++        pins["agentTree"] = _pin_dict(agent.tree_artifact,
++                                      label="agent tree artifact pin")
++        if agent.smoke_artifact is not None:
++            pins["agentSmoke"] = _pin_dict(
++                agent.smoke_artifact, label="agent smoke artifact pin")
++    return pins
++
++
++def _prepare_agent(agent, context, *, lane, local_reference):
++    """Validate the agent input pair and return (AgentBuild, artifact pins)."""
++    if not context.same_run:
++        intake._require(type(agent) is package_tools.AgentBuild,
++                        "invalid agent build")
++        intake._require(type(local_reference) is bool,
++                        "local_reference must be True or False")
++        return agent, None
++    intake._require(type(agent) is agent_inputs.AgentInputs,
++                    "invalid agent build: same-run assembly needs AgentInputs")
++    intake._require(type(local_reference) is bool,
++                    "local_reference must be True or False")
++    intake._require(local_reference is False,
++                    "local_reference is not allowed on the same-run release path")
++    platform, target = LANE_PLATFORMS[lane]
++    intake._require(agent.lane == lane
++                    and agent.platform == platform
++                    and agent.target == target,
++                    "agent inputs are for another package lane or target")
++    intake._require(
++        type(agent.shared) is package_inputs.SharedInputs
++        and agent.shared == context.shared,
++        "agent inputs name another release or binding")
++    intake._require(type(agent.agent) is package_tools.AgentBuild
++                    and agent.agent.target == target,
++                    "agent inputs carry an invalid agent build")
++    _validate_pin(agent.tree_artifact, "agent tree artifact pin")
++    intake._require(agent.tree_artifact.name == AGENT_TREE_PREFIX + platform,
++                    "agent tree artifact pin names another lane")
++    intake._require(intake._matches(intake.SHA, agent.tree_sha256)
++                    and intake._matches(intake.SHA, agent.record_sha256),
++                    "invalid agent tree digests")
++    if lane == "linux":
++        intake._require(agent.smoke_artifact is None
++                        and agent.smoke_sha256 is None,
++                        "the Linux agent lane has no separate smoke artifact")
++    else:
++        _validate_pin(agent.smoke_artifact, "agent smoke artifact pin")
++        intake._require(agent.smoke_artifact.name == AGENT_SMOKE_PREFIX + platform,
++                        "agent smoke artifact pin names another lane")
++        intake._require(intake._matches(intake.SHA, agent.smoke_sha256),
++                        "invalid agent smoke digest")
++    pins = [context.shared.admission_artifact,
++            context.lane.payload_artifact, context.lane.receipt,
++            agent.tree_artifact]
++    if agent.smoke_artifact is not None:
++        pins.append(agent.smoke_artifact)
++    _require_pin_independence(*pins)
++    return agent.agent, _artifact_pins(context, agent)
++
++
++def _check_stage_build_info(context, kind, stage):
++    """Recheck the shipped GUI record from staged bytes with committed identity."""
++    if not context.same_run:
++        return None
++    try:
++        expected = native.release_build_info(
++            context.binding, context.source_date_epoch)
++    except producer.Refused as error:
++        raise Refused(f"staged GUI build-info expectation refused: {error}") from None
++    if kind == "linux":
++        try:
++            return native.build_info_record.check_file(
++                stage / "bin/intcad", "elf", expected)
++        except native.build_info_record.BuildInfoError as error:
++            raise Refused(f"staged GUI build-info differs: {error}") from None
++    if kind in ("msi", "dmg"):
++        try:
++            return native.check_build_info(kind, stage, expected)
++        except producer.Refused as error:
++            raise Refused(f"staged GUI build-info differs: {error}") from None
++    raise Refused(f"stage build-info check does not apply to {kind!r}")
+ 
+ 
+ def _source_identity(binding, candidate):
+     return {"revision": binding["sourceRevision"], "tree": candidate.tree}
+ 
+ 
+ def _plan(release, binding, rows, source):
+     """Plan every staged path; nothing is created."""
+     plan = _Plan()
+     for name in producer.payload.BINARIES:
+@@ -431,49 +811,61 @@ def _plan(release, binding, rows, source):
+              _metainfo(_source_bytes(source, template), binding, release),
+              0o644, f"rendered:{template}")
+     plan.blobs[METAINFO] = (("templateGitBlob", source.blobs[template][1]),)
+     for size in ICON_SIZES:
+         name = f"{size}x{size}/apps/{APP_ID}.png"
+         plan.source(source, "share/icons/hicolor/" + name, ICONS + name)
+     plan.finish()
+     return plan
+ 
+ 
+-def _identity(release, agent, rows, candidate, local_reference):
++def _identity(context, agent, rows, candidate, local_reference, pins=None,
++              facts=None):
+     """Digest of everything a staged tree is derived from.
+ 
+     ``candidate`` is the source after it hashed to the admitted Git tree, so
+     a staged tree is bound to that tree and can only be used with it.
+     """
+-    return intake._sha(_encode({
++    if facts is None and context.legacy is not None:
++        facts = context.legacy.linux_facts
++    document = {
+         "sourceTree": candidate.tree, "localReference": local_reference,
+-        "binding": release.binding, "bindingSha256": release.binding_sha256,
+-        "createdAt": release.created_at, "linuxFacts": release.linux_facts,
+-        "agentJsonSha256": agent.agent_json_sha256, "inventory": list(rows),
+-    }))
++        "binding": context.binding, "bindingSha256": context.binding_sha256,
++        "createdAt": context.created_at, "linuxFacts": facts,
++        "agentJsonSha256": agent.agent_json_sha256,
++        "inventory": list(rows),
++    }
++    if context.same_run:
++        document["sourceDateEpoch"] = context.source_date_epoch
++        document["artifactPins"] = pins
++    return intake._sha(_encode(document))
+ 
+ 
+-def _stage_tree(plan, root, release, facts, agent, rows, candidate,
+-                local_reference):
++def _stage_tree(plan, root, context, facts, agent, rows, candidate,
++                local_reference, *, pins=None, payload=None):
+     """Write ``root/stage`` and ``root/auxiliary.zip`` from a finished plan."""
+     tree, archive = root / "stage", root / "auxiliary.zip"
+-    files, origins = _stage(plan, tree, agent.root, release, facts)
++    if payload is None:
++        payload = context.legacy.linux_payload if context.legacy else None
++    files, origins = _stage(plan, tree, agent.root, payload, facts)
++    _check_stage_build_info(context, "linux", tree)
+     _fix_times(tree)
+     _zip(archive, [(name, tree / name, int(row["mode"], 8))
+                    for name, row in files.items()
+                    if name not in producer.BINARIES])
+     return Staged(
+         root=root, stage=tree, auxiliary_archive=archive,
+         auxiliary_archive_sha256=intake._hash_path(archive)[1],
+         files=MappingProxyType(files), origins=MappingProxyType(origins),
+         source_blobs=MappingProxyType(dict(plan.blobs)),
+-        identity=_identity(release, agent, rows, candidate, local_reference))
++        identity=_identity(context, agent, rows, candidate, local_reference,
++                           pins=pins, facts=facts))
+ 
+ 
+ def _verify_staged(staged, identity):
+     """Read a staged tree and its archive back before another lane uses them."""
+     intake._require(staged.identity == identity,
+                     "staged tree is for another release or agent")
+     seen = set()
+     try:
+         for current, _, names in os.walk(staged.stage):
+             for name in names:
+@@ -496,41 +888,23 @@ def _verify_staged(staged, identity):
+     try:
+         digest = intake._hash_path(staged.auxiliary_archive)[1]
+     except (OSError, Refused):
+         raise Refused("auxiliary archive differs from the staged tree") from None
+     intake._require(digest == staged.auxiliary_archive_sha256,
+                     "auxiliary archive differs from the staged tree")
+ 
+ 
+ def _release(release):
+     """Return the binding and Linux facts after the lanes' own validation."""
+-    binding, facts = release.binding, release.linux_facts
+-    try:
+-        producer._validate_binding(binding)
+-    except producer.Refused as error:
+-        raise Refused(f"release binding is refused: {error}") from None
+-    try:
+-        producer._validate_facts(facts)
+-        producer._facts_match_binding(facts, binding)
+-    except producer.Refused as error:
+-        raise Refused(str(error)) from None
+-    intake._require(
+-        (release.run_id, release.run_attempt, release.workflow_sha)
+-        == (binding["runId"], binding["runAttempt"], binding["workflowSha"]),
+-        "release binding names another run")
+-    intake._require(intake._matches(intake.SHA, release.binding_sha256),
+-                    "invalid release binding digest")
+-    intake._require(intake._matches(package_inputs._TIMESTAMP, release.created_at),
+-                    "invalid release run creation time")
+-    intake._require(type(release.admission) is dict,
+-                    "invalid release admission")
+-    return binding, facts
++    context = _context(release)
++    facts = _linux_facts(release, context)
++    return context.binding, facts
+ 
+ 
+ LOCAL_REFERENCE_NOTICE = (
+     "local reference assembly: the agent smoke may not have run; not a "
+     "release build")
+ 
+ 
+ def _agent_outcomes(agent, local_reference):
+     """Refuse an agent that was not checked or not smoked."""
+     intake._require(type(local_reference) is bool,
+@@ -710,29 +1084,29 @@ def _fetch_kit(members, tools, work, opener, image, zstd):
+                                         image=image, zstd=zstd)
+         path = (package_tools.tool_executable(tools, tool.name, root)
+                 if tool.executable_path is not None
+                 else root / PurePosixPath(urlsplit(tool.url).path).name)
+         raw = intake._read_regular(path, member["limit"], f"tool {tool.name}")
+         intake._require(intake._sha(raw) == member["sha256"],
+                         f"tool {tool.name!r} differs from its pin")
+         member["raw"] = raw
+ 
+ 
+-def _stage(plan, stage, agent_root, release, facts):
++def _stage(plan, stage, agent_root, payload, facts):
+     """Write the planned tree; return its inventory and each file's origin."""
+     _mkdir(stage)
+     for name in sorted({str(parent) for name in plan.entries
+                         for parent in PurePosixPath(name).parents} - {"."}):
+         _mkdir(stage / name)
+     try:
+         # Reads the payload archive back against the verified facts.
+-        producer._stage_payload(release.linux_payload, stage, facts)
++        producer._stage_payload(payload, stage, facts)
+     except producer.Refused as error:
+         raise Refused(str(error)) from None
+     files = {}
+     for name in sorted(plan.entries):
+         kind, value, mode = plan.entries[name]
+         if kind == "payload":
+             pin = facts["binaries"][name[len("bin/"):]]
+             size, digest = pin["bytes"], pin["sha256"]
+             os.chmod(stage / name, mode)
+         elif kind == "bytes":
+@@ -768,21 +1142,22 @@ def _approval(kind, binding, files, members, evidence):
+         "binding": binding,
+         "evidence": evidence,
+         "tools": (dict(producer.JAMMY_TOOLS) if tarball else
+                   {name: intake._sha(member["raw"])
+                    for name, member in members.items()}),
+         "files": files,
+     }
+ 
+ 
+ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
+-              files, origins, image, blobs, candidate, local_reference):
++              files, origins, image, blobs, candidate, local_reference,
++              artifact_pins=None):
+     """Return the five evidence documents; none holds a path or a clock."""
+     def document(name, **fields):
+         return {"schemaVersion": 1, "kind": EVIDENCE_KIND, "document": name,
+                 "format": KINDS[kind], "target": TARGET,
+                 "bindingSha256": release.binding_sha256,
+                 "source": _source_identity(binding, candidate), **fields}
+ 
+     def host(value):
+         return None if value is None else {
+             "runner": value.label, "imageOS": value.image_os,
+@@ -805,26 +1180,30 @@ def _evidence(kind, release, binding, facts, agent, rows, tools, members,
+                 **_tool_pin(tools.tool(name))}
+                for name, digest in sorted(producer.JAMMY_TOOLS.items())]
+     else:
+         kit = [{"member": name, "origin": member["origin"],
+                 "sha256": intake._sha(member["raw"]),
+                 "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
+                 **({"path": member["name"], "gitBlob": member["gitBlob"]}
+                    if member["origin"] == "source"
+                    else {"tool": member["name"], **_tool_pin(member["tool"])})}
+                for name, member in members.items()]
++    platform_fields = {}
++    if artifact_pins is not None:
++        platform_fields["artifactPins"] = artifact_pins
+     return {
+         "releasePlatform": document(
+             "release-platform", binding=binding, admission=release.admission,
+             run={"id": release.run_id, "attempt": release.run_attempt,
+                  "workflowSha": release.workflow_sha,
+-                 "createdAt": release.created_at}),
++                 "createdAt": release.created_at},
++            **platform_fields),
+         "clientValidation": document(
+             "client-validation", linuxPayload=facts,
+             binaries={name: files[name] for name in sorted(producer.BINARIES)},
+             checks={"payloadVerifier": "PASS", "payloadReadback": "PASS",
+                     "productAcceptance": "NOT_RUN"}),
+         "noticeDisposition": document(
+             "notice-disposition",
+             notices={name: {**files[name], "origin": origins[name],
+                             **dict(blobs.get(name, ()))}
+                      for name in sorted(files) if name.startswith(DOC)},
+diff --git a/.github/release-drafts/package_assemble_fanout.py b/.github/release-drafts/package_assemble_fanout.py
+index acfd193e..b736562e 100644
+--- a/.github/release-drafts/package_assemble_fanout.py
++++ b/.github/release-drafts/package_assemble_fanout.py
+@@ -201,52 +201,65 @@ class FanoutArtifacts:
+     approval_artifact: str
+     kit_archive: Path
+     kit_archive_sha256: str
+     evidence: Mapping[str, Path]
+     tarball: Tarball
+     files: Mapping[str, Mapping[str, object]]
+     file_count: int
+     total_bytes: int
+ 
+ 
+-def predict_tarball(artifacts: base.Artifacts, release: package_inputs.ReleaseInputs,
++def predict_tarball(artifacts: base.Artifacts,
++                    release: package_inputs.ReleaseInputs
++                    | package_inputs.LinuxInputs,
+                     work: Path) -> Tarball:
+     """Produce the tarball the tar lane will produce, from its assembled inputs.
+ 
+     ``artifacts`` is what ``package_assemble.assemble("tar", ...)`` returned
+-    for ``release``. The lane's own code takes the document and the auxiliary
+-    archive in and runs the deterministic producer in the new directory
+-    ``work``; it refuses unless ``/usr/bin/tar`` and ``/usr/bin/gzip`` are the
+-    measured Jammy programs.
++    for ``release``. ``release`` is the waiting-run ``ReleaseInputs`` or the
++    verified same-run ``LinuxInputs`` lane. The lane's own code takes the
++    document and the auxiliary archive in and runs the deterministic producer
++    in the new directory ``work``; it refuses unless ``/usr/bin/tar`` and
++    ``/usr/bin/gzip`` are the measured Jammy programs.
+     """
+     intake._require(type(artifacts) is base.Artifacts and artifacts.kind == "tar",
+                     "predicting the tarball needs the tar lane's assembled inputs")
+-    intake._require(type(release) is package_inputs.ReleaseInputs,
+-                    "invalid release inputs")
++    if type(release) is package_inputs.LinuxInputs:
++        context = base._context(release)
++        base._require_selected_lane(context, "linux")
++        facts = base._linux_facts(release, context)
++        binding = context.binding
++        payload = release.payload
++    elif type(release) is package_inputs.ReleaseInputs:
++        context = base._context(release)
++        facts = base._linux_facts(release, context)
++        binding = context.binding
++        payload = release.linux_payload
++    else:
++        raise Refused("invalid release inputs")
+     intake._require(isinstance(work, Path) and work.is_absolute(),
+                     "package work directory must be absolute")
+     base._new_directory(work)
+     raw = intake._read_zip_entries(
+         artifacts.kit_archive, {"approval.json": intake.MAX_APPROVAL_BYTES})["approval.json"]
+     approval = intake._validate_approval(
+-        raw, pin=artifacts.approval_sha256, binding=release.binding,
+-        facts=release.linux_facts)
++        raw, pin=artifacts.approval_sha256, binding=binding, facts=facts)
+     intake._check_auxiliary(artifacts.auxiliary_archive, approval)
+     auxiliary = intake._extract_auxiliary(artifacts.auxiliary_archive, approval,
+                                           work / "auxiliary")
+     paths = {name: work / name for name in ("approval.json", "binding.json", "facts.json")}
+     base._write(paths["approval.json"], raw, 0o644)
+-    base._write(paths["binding.json"], json.dumps(release.binding).encode(), 0o644)
+-    base._write(paths["facts.json"], json.dumps(release.linux_facts).encode(), 0o644)
++    base._write(paths["binding.json"], json.dumps(binding).encode(), 0o644)
++    base._write(paths["facts.json"], json.dumps(facts).encode(), 0o644)
+     try:
+         tarball, _ = producer.produce_from_verified_payload(
+-            payload_zip=release.linux_payload, verified_facts=paths["facts.json"],
++            payload_zip=payload, verified_facts=paths["facts.json"],
+             expected_binding=paths["binding.json"], approval_path=paths["approval.json"],
+             approval_sha256=artifacts.approval_sha256, auxiliary_snapshot=auxiliary,
+             output=work / "tarball")
+     except producer.Refused as error:
+         raise Refused(f"the tar lane's producer refused: {error}; predicting the "
+                       "tarball needs the measured Jammy tar and gzip") from None
+     size, digest = intake._hash_path(tarball)
+     return Tarball(path=tarball, name=tarball.name, sha256=digest, bytes=size)
+ 
+ 
+@@ -466,35 +479,42 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
+         staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
+         native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
+ 
+ 
+ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
+                     opener, image, zstd, local_reference, runtime_check=None,
+                     git_tree=None):
+     """Write one fan-out lane's document, kit and evidence.
+ 
+     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
+-    its arguments. ``staged`` is the tree ``package_assemble.stage`` wrote and
+-    ``tarball`` what ``predict_tarball`` returned; both are required. The
+-    Flatpak also requires ``git_tree``, what ``build_git_tree`` returned (or
+-    its artifact, read back): it must be exactly ``flatpak_git.GIT_FILES``.
++    its arguments. ``release``/``agent`` are the waiting-run pair or the
++    verified same-run ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the
++    tree ``package_assemble.stage`` wrote and ``tarball`` what
++    ``predict_tarball`` returned; both are required. The Flatpak also requires
++    ``git_tree``, what ``build_git_tree`` returned (or its artifact, read
++    back): it must be exactly ``flatpak_git.GIT_FILES``.
+     """
+     intake._require(kind in KIT, f"unknown package kind {kind!r}")
+     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+     base._arguments(release, agent, work, source)
+     intake._require(type(staged) is base.Staged,
+                     "a fan-out lane needs the staged tree its tarball was made from")
+     intake._require(type(tarball) is Tarball,
+                     "a fan-out lane needs the predicted tarball")
+-    binding, _ = base._release(release)
++    context = base._context(release)
++    base._require_selected_lane(context, "linux")
++    facts = base._linux_facts(release, context)
++    agent_build, pins = base._prepare_agent(
++        agent, context, lane="linux", local_reference=local_reference)
++    binding = context.binding
+     candidate = package_inputs.read_candidate(source, release)
+-    rows = base._agent(agent, local_reference)
++    rows = base._agent(agent_build, local_reference)
+     version = binding["version"]
+     # linux_tar_formats.stage_for_format looks for the policy version's name.
+     intake._require(version == producer.payload.PRODUCT_VERSION,
+                     "release version is not the build policy's product version, "
+                     "whose tarball the fan-out lanes look for")
+     intake._require(
+         runtime_check is None or (
+             kind == "flatpak" and type(runtime_check) is RuntimeCheck
+             and runtime_check.subject == "staged-tree"
+             and runtime_check.staged_identity == staged.identity
+@@ -504,47 +524,50 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
+         intake._require(git_tree is not None,
+                         "the Flatpak needs the Git tree built in the pinned Sdk")
+         git_archive = flatpak_git.verify_git_tree(git_tree)
+     else:
+         intake._require(git_tree is None, "only the Flatpak takes a Git tree")
+         git_archive = None
+     members = _kit_plan(kind, tools, git_archive)
+     optional = _arch_dependencies(candidate) if kind == "arch" else None
+     if image is None:
+         image = package_tools.host_image(tools)
+-    base._verify_staged(staged, base._identity(release, agent, rows, candidate,
+-                                               local_reference))
++    base._verify_staged(
++        staged, base._identity(context, agent_build, rows, candidate,
++                               local_reference, pins=pins, facts=facts))
++    base._check_stage_build_info(context, "linux", staged.stage)
+     files = dict(staged.files)
+     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
+ 
+     root = work / kind
+     base._new_directory(root)
+     kit, evidence = root / "kit", root / "evidence"
+     base._fetch_kit(members, tools, root / "tools", opener, image, zstd)
+     base._mkdir(kit)
+     for name, member in members.items():
+         base._write(kit / name, member["raw"], member["mode"])
+ 
+     def document(name, **fields):
+         return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
+                 "format": kind, "target": base.TARGET,
+-                "bindingSha256": release.binding_sha256,
++                "bindingSha256": context.binding_sha256,
+                 "source": base._source_identity(binding, candidate),
+                 "tarballSha256": tarball.sha256, **fields}
+ 
+     digests = {name: intake._sha(member["raw"]) for name, member in members.items()}
+     documents = {"toolchain": document(
+         "toolchain", lockSha256=tools.sha256,
+         hostImage={"runner": image.label, "imageOS": image.image_os,
+                    "imageVersion": image.image_version,
+                    "architecture": image.architecture},
+         tarball={"name": tarball.name, "bytes": tarball.bytes},
++        **({"artifactPins": pins} if pins is not None else {}),
+         **({"dependencies": list(ARCH_DEPENDENCIES),
+             "optionalDependenciesNotDeclared": optional,
+             "dependencySource": {
+                 "path": base.RECIPES + "nfpm.yaml",
+                 "gitBlob": candidate.blobs[base.RECIPES + "nfpm.yaml"][1]}}
+            if kind == "arch" else {}),
+         members=[{"member": name, "sha256": digests[name],
+                   "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
+                   **_member_origin(member, tools, git_tree)}
+                  for name, member in members.items()])}
+@@ -562,21 +585,21 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
+             git={"version": flatpak_git.GIT_VERSION, "installedAt": "/app",
+                  "files": len(git_tree.files)},
+             **_runtime_checks(runtime_check))
+     base._mkdir(evidence)
+     paths = {}
+     for key, value in documents.items():
+         paths[key] = evidence / ("runtime-abi.json" if key == "runtimeAbi"
+                                  else "toolchain.json")
+         base._write(paths[key], base._encode(value), 0o644)
+ 
+-    approval = {"format": kind, "bindingSha256": release.binding_sha256,
++    approval = {"format": kind, "bindingSha256": context.binding_sha256,
+                 "tarballSha256": tarball.sha256, "tools": digests}
+     if kind == "arch":
+         approval["dependencies"] = list(ARCH_DEPENDENCIES)
+     else:
+         approval["runtimeAbiSha256"] = intake._sha(paths["runtimeAbi"].read_bytes())
+         approval["extraFiles"] = {name: dict(row) for name, row in git_tree.files.items()}
+     raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
+     intake._require(len(raw) <= MAX_APPROVAL_BYTES,
+                     "package document exceeds the lane's size limit")
+     base._write(kit / "approval.json", raw, 0o644)
+@@ -590,21 +613,21 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
+     intake._require(size <= intake.MAX_APPROVAL_ARCHIVE_BYTES,
+                     "approval.zip exceeds the lane's transport limit")
+ 
+     # The lane's own acceptance of exactly what was written
+     # (linux_tar_formats.prepare_format and _approval).
+     pin = intake._sha(raw)
+     entries = intake._read_zip_entries(kit_archive, {
+         "approval.json": MAX_APPROVAL_BYTES,
+         **{name: member["limit"] for name, member in members.items()}})
+     accepted = formats._approval(kind, kit / "approval.json", pin, {
+-        "RELEASE_BINDING_SHA256": release.binding_sha256,
++        "RELEASE_BINDING_SHA256": context.binding_sha256,
+         "INTCAD_LINUX_TAR_TARBALL_SHA256": tarball.sha256})
+     intake._require(set(members) == set(formats.TOOLS[kind])
+                     and all(intake._sha(entries[name]) == accepted["tools"][name]
+                             for name in members),
+                     "kit member differs from the package document")
+     return FanoutArtifacts(
+         kind=kind, root=root, kit=kit, approval=kit / "approval.json",
+         approval_sha256=pin, approval_artifact=f"intcad-{kind}-approval",
+         kit_archive=kit_archive, kit_archive_sha256=kit_digest,
+         evidence=MappingProxyType(paths), tarball=tarball,
+diff --git a/.github/release-drafts/package_assemble_native.py b/.github/release-drafts/package_assemble_native.py
+index bde9d8f0..0f3166af 100644
+--- a/.github/release-drafts/package_assemble_native.py
++++ b/.github/release-drafts/package_assemble_native.py
+@@ -102,20 +102,23 @@ import package_assemble as base
+ import package_inputs
+ import package_tools
+ 
+ 
+ Refused = intake.Refused
+ 
+ KINDS = ("msi", "dmg")
+ TARGETS = MappingProxyType({"msi": package_tools.WINDOWS_TARGET,
+                             "dmg": "aarch64-apple-darwin"})
+ NODE = MappingProxyType({"msi": "node.exe", "dmg": "node"})
++STAGE_MANIFEST_KIND = "intcad-client-dmg-stage-manifest"
++STAGE_MANIFEST_NAME = "stage-manifest.json"
++MAX_STAGE_MANIFEST_BYTES = 16 * 1024 * 1024
+ AGENT = lane.AGENT_PREFIXES
+ STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+ 
+ # ---- MSI ----
+ WINDOWS = "desktop/assets/platforms/windows/"
+ WXS = WINDOWS + "solidcraft.wxs"
+ VC = "desktop/packaging/windows/"
+ LICENCE_PAGE = VC + "INTCAD-LICENSE.rtf"
+ # Pages that may never be shown again: the one before PR #220 summarised the
+ # runtime terms instead of presenting VC-RUNTIME-TERMS.txt and rendered its
+@@ -155,20 +158,33 @@ FILE_ID_PREFIX = "MastraAgent_"
+ FILE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,71}")
+ 
+ # ---- DMG ----
+ APP = "Intcad.app/Contents/"
+ BUNDLE_ID = "ai.intgral.intcad"
+ PLIST_TEMPLATE = "desktop/assets/platforms/macos/Info.plist.in"
+ ICNS = "desktop/assets/icons/app/macos/exports/icon.icns"
+ LICENCES = APP + "Resources/Licenses/"
+ 
+ 
++@dataclass(frozen=True)
++class DmgStage:
++    """The measured Linux-side DMG stage and manifest for macOS finalization."""
++
++    kind: str
++    root: Path
++    stage: Path
++    manifest: Path
++    manifest_sha256: str
++    files: Mapping[str, Mapping[str, object]]
++    origins: Mapping[str, str]
++
++
+ @dataclass(frozen=True)
+ class NativeArtifacts:
+     """The assembled inputs of one native package lane."""
+ 
+     kind: str
+     root: Path
+     stage: Path
+     kit: Path
+     approval: Path
+     approval_sha256: str
+@@ -182,120 +198,303 @@ class NativeArtifacts:
+     kit_files: Mapping[str, Mapping[str, object]]
+     file_count: int
+     total_bytes: int
+ 
+ 
+ def assemble_native(kind, release, agent, tools, work, *, source, opener=None,
+                     image=None, local_reference=False):
+     """Write one native lane's approval archive, staged tree, kit and evidence.
+ 
+     Called by ``package_assemble.assemble`` for ``msi`` and ``dmg``, with its
+-    arguments. Everything lands in the new directory ``work/<kind>``.
++    arguments. ``release``/``agent`` are either the waiting-run
++    ``ReleaseInputs``/``AgentBuild`` pair or, for the same-run MSI lane, the
++    verified ``NativeInputs``/``AgentInputs`` pair. The same-run DMG lane is
++    explicitly split: stage on Linux with ``stage_dmg`` and finalize on macOS
++    with ``assemble_dmg`` after verifying the measured stage manifest.
+     """
+     intake._require(kind in KINDS, f"unknown native package kind {kind!r}")
+     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
+-    base._arguments(release, agent, work, source)
+-    binding, _ = base._release(release)
++    same_run = base._arguments(release, agent, work, source)
++    context = base._context(release)
++    base._require_selected_lane(context, kind)
++    if same_run:
++        intake._require(type(local_reference) is bool,
++                        "local_reference must be True or False")
++        intake._require(
++            local_reference is False,
++            "local_reference is not allowed on the same-run release path")
++        intake._require(kind != "dmg",
++                        "same-run DMG assembly is split: stage_dmg on the "
++                        "Linux control host and assemble_dmg on macOS")
++    else:
++        base._linux_facts(release, context)
++    binding = context.binding
+     version = binding["version"]
+     intake._require(intake._matches(STABLE, version),
+                     "release version is not the stable X.Y.Z the native lanes build")
++    agent_build, agent_pins = base._prepare_agent(
++        agent, context, lane=kind, local_reference=local_reference)
+     candidate = package_inputs.read_candidate(source, release)
+-    rows = _agent(kind, agent, local_reference, tools, candidate)
++    rows = _agent(kind, agent_build, local_reference, tools, candidate)
+     payload, payload_sha256, pins = _payload(kind, release)
+     # Resolve everything before anything is created or downloaded.
+-    plan = _plan(kind, release, binding, rows, candidate)
++    plan = _plan(kind, context, binding, rows, candidate)
+     if image is None:
+         image = package_tools.host_image(tools)
+     members = _kit_plan(kind, candidate, tools, image)
+     if kind == "msi":
+         recipe, file_ids = package_wxs(base._source_bytes(candidate, WXS),
+                                        [row["path"] for row in rows])
+         members["package.wxs"] = {"origin": "generated", "raw": recipe, "mode": 0o644}
+     else:
+         file_ids = {}
+ 
+     root = work / kind
+     base._new_directory(root)
+     stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
+-    files, origins = _stage(kind, plan, stage, agent.root, payload, payload_sha256, pins)
++    files, origins = _stage(kind, plan, stage, agent_build.root, payload,
++                            payload_sha256, pins)
+     if kind == "dmg":
+         # The lane signs these; codesign would put a signature for anything
+         # else into extended attributes, which the lane refuses.
+         _lane(native.require_macho, stage, native.seal_targets(files))
++    base._check_stage_build_info(context, kind, stage)
+     _fetch_kit(kind, members, tools, root / "tools", opener, image)
++    return _finish_native(
++        kind, root, context, binding, agent_build, rows, tools, image,
++        files, origins, plan.blobs, candidate, members, payload, payload_sha256,
++        pins, file_ids, local_reference, artifact_pins=agent_pins)
++
++
++def _finish_native(kind, root, context, binding, agent_build, rows, tools,
++                   image, files, origins, blobs, candidate, members, payload,
++                   payload_sha256, pins, file_ids, local_reference, *,
++                   artifact_pins=None, stage_manifest_sha256=None):
++    """Write kit, evidence and approval, then take the result in by lane code."""
++    stage, kit, evidence = root / "stage", root / "kit", root / "evidence"
+     _require_unique(members, "kit")
+     base._mkdir(kit)
+     kit_files = {}
+     for name in sorted(members):
+         member = members[name]
+         path = kit / name
+         for parent in reversed(PurePosixPath(name).parents[:-1]):
+             if not (kit / parent).exists():
+                 base._mkdir(kit / parent)
+         base._write(path, member["raw"], member["mode"])
+-        kit_files[name] = {"sha256": intake._sha(member["raw"]), "size": len(member["raw"]),
++        kit_files[name] = {"sha256": intake._sha(member["raw"]),
++                           "size": len(member["raw"]),
+                            "mode": f"{member['mode']:04o}"}
+     if kind == "msi":
+         intake._require(sorted(file_ids.values()) == sorted(files),
+                         "WiX File IDs do not map to the staged files one to one")
+ 
+-    documents = _evidence(kind, release, binding, agent, rows, tools, image, files,
+-                          origins, plan.blobs, candidate, members, payload_sha256, pins,
+-                          local_reference)
++    documents = _evidence(
++        kind, context, binding, agent_build, rows, tools, image, files,
++        origins, blobs, candidate, members, payload_sha256, pins,
++        local_reference, artifact_pins=artifact_pins,
++        stage_manifest_sha256=stage_manifest_sha256)
+     base._mkdir(evidence)
+     paths = {}
+     for key, name in base.EVIDENCE_FILES.items():
+         paths[key] = evidence / name
+         base._write(paths[key], base._encode(documents[key]), 0o644)
+     inventory = evidence / "inventory.json"
+     base._write(inventory, base._encode({
+         "schemaVersion": 1, "kind": f"intcad-client-{kind}-package-inventory",
+-        "format": kind, "target": TARGETS[kind], "bindingSha256": release.binding_sha256,
++        "format": kind, "target": TARGETS[kind],
++        "bindingSha256": context.binding_sha256,
+         "source": base._source_identity(binding, candidate),
+         "files": {name: {**files[name], "origin": origins[name],
+-                         **dict(plan.blobs.get(name, ()))} for name in sorted(files)},
++                         **dict(blobs.get(name, ()))}
++                  for name in sorted(files)},
+         "kit": {name: {**kit_files[name], "origin": _kit_origin(members[name])}
+                 for name in sorted(kit_files)},
++        **({"artifactPins": artifact_pins}
++           if artifact_pins is not None else {}),
++        **({"stageManifestSha256": stage_manifest_sha256}
++           if stage_manifest_sha256 is not None else {}),
+     }), 0o644)
+ 
+-    approval = {"format": kind, "binding": binding, "files": files, "kit": kit_files,
+-                "fileIds": file_ids}
++    approval = {"format": kind, "binding": binding, "files": files,
++                "kit": kit_files, "fileIds": file_ids}
+     raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
+     intake._require(len(raw) <= 16 * 1024 * 1024,
+                     "native approval exceeds the lane's 16 MiB limit")
+     approval_path = root / "approval.json"
+     base._write(approval_path, raw, 0o644)
+     for written in (kit, evidence):
+         base._fix_times(written)
+     os.utime(approval_path, (0, 0))
+     archive = root / "approval.zip"
+     payload_names = set(native.BINARY_LAYOUTS[kind].values())
+     base._zip(archive, [("approval.json", approval_path, 0o644)]
+               + [(f"files/{name}", stage / name, int(row["mode"], 8))
+                  for name, row in files.items() if name not in payload_names]
+               + [(f"kit/{name}", kit / name, int(row["mode"], 8))
+                  for name, row in kit_files.items()])
+     size, archive_sha256 = intake._hash_path(archive)
+-    intake._require(size <= lane.ZIP_LIMIT, "approval.zip exceeds the native transport limit")
++    intake._require(size <= lane.ZIP_LIMIT,
++                    "approval.zip exceeds the native transport limit")
+     pin = intake._sha(raw)
+     _accept(kind, archive, pin, binding, files, kit_files, file_ids, payload,
+             payload_sha256, pins, root / "lane")
+     return NativeArtifacts(
+         kind=kind, root=root, stage=stage, kit=kit, approval=approval_path,
+         approval_sha256=pin, approval_artifact=f"intcad-{kind}-approval",
+         archive=archive, archive_sha256=archive_sha256,
+         evidence=MappingProxyType(paths), inventory=inventory,
+         files=MappingProxyType(files), file_ids=MappingProxyType(file_ids),
+         kit_files=MappingProxyType(kit_files), file_count=len(files),
+         total_bytes=sum(row["size"] for row in files.values()))
+ 
+ 
++def _prepare_dmg(lane, agent, tools, work, source):
++    """Validate the split same-run DMG inputs without acquiring any Apple kit."""
++    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
++    same_run = base._arguments(lane, agent, work, source)
++    intake._require(same_run,
++                    "DMG stage assembly needs the verified DMG lane and agent inputs")
++    context = base._context(lane)
++    base._require_selected_lane(context, "dmg")
++    binding = context.binding
++    intake._require(intake._matches(STABLE, binding["version"]),
++                    "release version is not the stable X.Y.Z the native lanes build")
++    agent_build, agent_pins = base._prepare_agent(
++        agent, context, lane="dmg", local_reference=False)
++    candidate = package_inputs.read_candidate(source, lane)
++    rows = _agent("dmg", agent_build, False, tools, candidate)
++    payload, payload_sha256, pins = _payload("dmg", lane)
++    plan = _plan("dmg", context, binding, rows, candidate)
++    return (context, binding, agent_build, agent_pins, candidate, rows,
++            payload, payload_sha256, pins, plan, agent)
++
++
++def _stage_manifest_document(context, lane, agent_inputs, tools, candidate,
++                             rows, files):
++    binding = context.binding
++    shared = context.shared
++    return {
++        "schemaVersion": 1,
++        "kind": STAGE_MANIFEST_KIND,
++        "format": "dmg",
++        "target": TARGETS["dmg"],
++        "binding": binding,
++        "bindingSha256": context.binding_sha256,
++        "admission": context.admission,
++        "admissionArtifact": base._pin_dict(
++            shared.admission_artifact, label="admission artifact pin"),
++        "run": {"id": context.run_id, "attempt": context.run_attempt,
++                "workflowSha": context.workflow_sha,
++                "createdAt": context.created_at},
++        "sourceDateEpoch": context.source_date_epoch,
++        "source": {"revision": binding["sourceRevision"], "tree": candidate.tree},
++        "payload": base._pin_dict(lane.payload_artifact,
++                                  label="payload artifact pin"),
++        "receipt": base._pin_dict(lane.receipt, label="receipt artifact pin"),
++        "agent": {
++            "lane": agent_inputs.lane, "platform": agent_inputs.platform,
++            "target": agent_inputs.target,
++            "tree": base._pin_dict(agent_inputs.tree_artifact,
++                                   label="agent tree artifact pin"),
++            "smoke": base._pin_dict(agent_inputs.smoke_artifact,
++                                    label="agent smoke artifact pin"),
++            "treeSha256": agent_inputs.tree_sha256,
++            "recordSha256": agent_inputs.record_sha256,
++            "smokeSha256": agent_inputs.smoke_sha256,
++            "agentJsonSha256": agent_inputs.agent.agent_json_sha256,
++            "inventorySha256": intake._sha(base._encode(list(rows))),
++            "toolLockSha256": tools.sha256,
++        },
++        "files": {name: {"sha256": row["sha256"], "size": row["size"],
++                         "mode": row["mode"]}
++                  for name, row in sorted(files.items())},
++    }
++
++
++def stage_dmg(lane, agent, tools, work, *, source):
++    """Stage the DMG payload on Linux and write its measured stage manifest.
++
++    Apple's ``hdiutil`` and ``codesign`` are not planned, fetched or named
++    here: this runs in the Linux ``inputs_macos`` control job. The result
++    carries only the freshly staged tree and its manifest; the final approval
++    is produced by ``assemble_dmg`` on the macOS host.
++    """
++    (context, binding, agent_build, agent_pins, candidate, rows, payload,
++     payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
++         lane, agent, tools, work, source)
++    root = work / "dmg"
++    base._new_directory(root)
++    stage = root / "stage"
++    files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
++                            payload_sha256, pins)
++    _lane(native.require_macho, stage, native.seal_targets(files))
++    base._check_stage_build_info(context, "dmg", stage)
++    raw = base._encode(_stage_manifest_document(
++        context, lane, agent_inputs, tools, candidate, rows, files))
++    intake._require(len(raw) <= MAX_STAGE_MANIFEST_BYTES,
++                    "DMG stage manifest exceeds its size limit")
++    manifest = root / STAGE_MANIFEST_NAME
++    base._write(manifest, raw, 0o644)
++    os.utime(manifest, (0, 0))
++    return DmgStage(
++        kind="dmg", root=root, stage=stage, manifest=manifest,
++        manifest_sha256=intake._sha(raw),
++        files=MappingProxyType(files), origins=MappingProxyType(origins))
++
++
++def assemble_dmg(manifest, lane, agent, tools, work, *, source, opener=None,
++                 image=None):
++    """Verify the Linux stage manifest and emit the final DMG approval on macOS.
++
++    The stage is reconstructed freshly from the verified DMG lane, agent and
++    candidate; its measured manifest must byte-equal the supplied Linux
++    manifest. Only after that check does this acquire the real Apple
++    ``hdiutil`` and ``codesign`` through the pinned authorizer for the macOS
++    runner image, bind their measured digests into the final approval and
++    toolchain evidence, and retain the lane's seal/readback intake.
++    """
++    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
++    intake._require(isinstance(manifest, Path) and manifest.is_absolute(),
++                    "DMG stage manifest path must be absolute")
++    (context, binding, agent_build, agent_pins, candidate, rows, payload,
++     payload_sha256, pins, plan, agent_inputs) = _prepare_dmg(
++         lane, agent, tools, work, source)
++    try:
++        known = intake._read_regular(manifest, MAX_STAGE_MANIFEST_BYTES,
++                                     "DMG stage manifest")
++    except FileNotFoundError:
++        raise Refused("DMG stage manifest is missing") from None
++    root = work / "dmg"
++    base._new_directory(root)
++    stage = root / "stage"
++    files, origins = _stage("dmg", plan, stage, agent_build.root, payload,
++                            payload_sha256, pins)
++    _lane(native.require_macho, stage, native.seal_targets(files))
++    base._check_stage_build_info(context, "dmg", stage)
++    expected = base._encode(_stage_manifest_document(
++        context, lane, agent_inputs, tools, candidate, rows, files))
++    intake._require(known == expected,
++                    "DMG stage manifest differs from the freshly reconstructed "
++                    "stage")
++    # Only now may the real macOS-host Apple tools be planned and acquired.
++    if image is None:
++        image = package_tools.host_image(tools)
++    members = _kit_plan("dmg", candidate, tools, image)
++    _fetch_kit("dmg", members, tools, root / "tools", opener, image)
++    return _finish_native(
++        "dmg", root, context, binding, agent_build, rows, tools, image,
++        files, origins, plan.blobs, candidate, members, payload, payload_sha256,
++        pins, {}, False, artifact_pins=agent_pins,
++        stage_manifest_sha256=intake._sha(known))
++
++
+ def _lane(call, *args, **kwargs):
+     """Run lane code; its own refusals become this module's."""
+     try:
+         return call(*args, **kwargs)
+     except producer.Refused as error:
+         raise Refused(str(error)) from None
+ 
+ 
+ def _required(kind):
+     """The agent files every lane fixes, as paths in the agent folder -> mode."""
+@@ -353,21 +552,37 @@ def _vc_runtime(by_path, tools, candidate):
+                         f"{file['name']} bytes")
+         for target in file["targets"]:
+             within = target.removeprefix(package_tools.VC_PREFIX)
+             row = by_path.get(within, {})
+             intake._require(row.get("sha256") == digest and size in (None, row.get("size")),
+                             f"{file['name']} at {within} is missing or not the reviewed "
+                             "bytes")
+ 
+ 
+ def _payload(kind, release):
+-    """Return the native payload archive, its digest and its binary pins."""
++    """Return the native payload archive, its measured digest and binary pins."""
++    if type(release) is package_inputs.NativeInputs:
++        intake._require(release.kind == kind,
++                        "native payload lane does not match the requested package")
++        path, pins = release.payload, release.facts
++        intake._require(
++            isinstance(path, Path) and path.is_absolute()
++            and type(pins) is dict
++            and set(pins) == set(native.BINARY_LAYOUTS[kind])
++            and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
++                    and intake._matches(intake.SHA, pin["sha256"])
++                    and type(pin["bytes"]) is int and pin["bytes"] > 0
++                    for pin in pins.values()),
++            f"release has no verified native payload for {kind}")
++        base._verify_artifact_file(path, release.payload_artifact,
++                                   "native payload")
++        return path, release.payload_artifact.digest, pins
+     payloads, facts = release.native_payloads, release.native_facts
+     path = payloads.get(kind) if type(payloads) is dict else None
+     pins = facts.get(kind) if type(facts) is dict else None
+     intake._require(isinstance(path, Path) and type(pins) is dict
+                     and set(pins) == set(native.BINARY_LAYOUTS[kind])
+                     and all(type(pin) is dict and set(pin) == {"sha256", "bytes"}
+                             for pin in pins.values()),
+                     f"release has no verified native payload for {kind}")
+     try:
+         return path, intake._hash_path(path)[1], pins
+@@ -746,27 +961,29 @@ def _kit_origin(member):
+     if member["origin"] == "source":
+         return f"source:{member['path']}"
+     if member["origin"] == "generated":
+         return "generated:package.wxs"
+     if member["origin"] == "system":
+         return f"tool:{member['tool'].name}:{member['tool'].origin['path']}"
+     return f"tool:{member['tool'].name}:{member['member']}"
+ 
+ 
+ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins, blobs,
+-              candidate, members, payload_sha256, pins, local_reference):
++              candidate, members, payload_sha256, pins, local_reference, *,
++              artifact_pins=None, stage_manifest_sha256=None):
+     """Return the five evidence documents; none holds a path or a clock."""
+     target = TARGETS[kind]
+ 
+     def document(name, **fields):
+         return {"schemaVersion": 1, "kind": base.EVIDENCE_KIND, "document": name,
+-                "format": kind, "target": target, "bindingSha256": release.binding_sha256,
++                "format": kind, "target": target,
++                "bindingSha256": release.binding_sha256,
+                 "source": base._source_identity(binding, candidate), **fields}
+ 
+     def host(value):
+         return None if value is None else {
+             "runner": value.label, "imageOS": value.image_os,
+             "imageVersion": value.image_version, "architecture": value.architecture}
+ 
+     def outcome(record, *keys):
+         record = record if type(record) is dict else {}
+         result = {"status": record.get("status"), "logSha256": record.get("logSha256")}
+@@ -810,38 +1027,46 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
+     else:
+         validation["infoPlist"] = {"template": PLIST_TEMPLATE,
+                                    "templateGitBlob": candidate.blobs[PLIST_TEMPLATE][1],
+                                    "version": binding["version"],
+                                    "sha256": files[APP + "Info.plist"]["sha256"]}
+         agent_extra["sealing"] = {
+             "signedInTheLane": [name for name, _ in native.seal_plan(files)],
+             "note": "the DMG lane seals the bundle ad hoc as v0.1.3 did; the approval "
+                     "pins the bytes before signing and the lane records the inventory "
+                     "after it (sealed-inventory.json)"}
++    if stage_manifest_sha256 is not None:
++        validation["stageManifestSha256"] = stage_manifest_sha256
+     kit_rows = []
+     for name in sorted(members):
+         member = members[name]
+         row = {"member": name, "sha256": intake._sha(member["raw"]),
+                "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
+                "origin": _kit_origin(member)}
+         if member["origin"] == "source":
+             row["gitBlob"] = member["gitBlob"]
+         elif member["origin"] in ("tool", "system"):
+             row.update(base._tool_pin(member["tool"]))
+             if "trust" in member:
+                 row["trust"] = member["trust"]
+         kit_rows.append(row)
++    platform_fields = {}
++    toolchain_fields = {}
++    if artifact_pins is not None:
++        platform_fields["artifactPins"] = artifact_pins
++        toolchain_fields["artifactPins"] = artifact_pins
+     return {
+         "releasePlatform": document(
+             "release-platform", binding=binding, admission=release.admission,
+             run={"id": release.run_id, "attempt": release.run_attempt,
+-                 "workflowSha": release.workflow_sha, "createdAt": release.created_at}),
++                 "workflowSha": release.workflow_sha, "createdAt": release.created_at},
++            **platform_fields),
+         "clientValidation": document(
+             "client-validation",
+             nativePayload={"archiveSha256": payload_sha256, "binaries": pins},
+             binaries={path: files[path] for path in sorted(
+                 native.BINARY_LAYOUTS[kind].values())},
+             checks={"payloadReadback": "PASS", "laneIntake": "PASS",
+                     "installerBuild": "NOT_RUN", "productAcceptance": "NOT_RUN"},
+             **validation),
+         "noticeDisposition": document("notice-disposition", **notices),
+         "agentDisposition": document(
+@@ -854,12 +1079,12 @@ def _evidence(kind, release, binding, agent, rows, tools, image, files, origins,
+                 {"path": row["path"], "built": row["mode"],
+                  "installed": required.get(row["path"], row["mode"])}
+                 for row in rows if required.get(row["path"], row["mode"]) != row["mode"]],
+             localReference=local_reference,
+             **({"localReferenceNotice": base.LOCAL_REFERENCE_NOTICE}
+                if local_reference else {}),
+             check=outcome(agent.check, "files", "problemCount", "target"),
+             smoke=outcome(agent.smoke, "summary"), hostImage=host(agent.host_image),
+             **agent_extra),
+         "toolchain": document("toolchain", lockSha256=tools.sha256, hostImage=host(image),
+-                              members=kit_rows),
++                              members=kit_rows, **toolchain_fields),
+     }
+diff --git a/.github/release-drafts/test_package_assemble_same_run.py b/.github/release-drafts/test_package_assemble_same_run.py
+new file mode 100644
+index 00000000..78100d4e
+--- /dev/null
++++ b/.github/release-drafts/test_package_assemble_same_run.py
+@@ -0,0 +1,739 @@
++"""Offline contract for per-lane assembly from the same-run lane and agent.
++
++The lane and agent are produced by the real T7a (`package_inputs.load_inputs`)
++and T7.2 (`agent_inputs.load_agent_inputs`) loaders from private synthetic
++same-run fixtures. Every packaging tool is one of the existing offline fixture
++kits. Apple's ``hdiutil`` and ``codesign`` are explicitly simulated fixture
++files and stand-ins: no Apple binary, macOS host, signing identity, network
++connection, candidate program or installer is executed or measured here.
++"""
++
++from copy import deepcopy
++import dataclasses
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import shutil
++import stat
++import sys
++import tarfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++from zipfile import ZipFile
++
++SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
++if SCRIPTS not in sys.path:
++    sys.path.append(SCRIPTS)
++import build_info_fixture as info  # noqa: E402
++import agent_inputs
++import flatpak_git as git_module
++import linux_tarball_workflow as intake
++import make_linux_tarball as producer
++import native_package_readback as native
++import native_package_workflow as workflow
++import package_assemble as assemble_module
++import package_assemble_fanout as fanout_module
++import package_assemble_native as native_assemble
++import package_inputs
++import package_tools as tools
++import release_admission
++import test_agent_inputs as agent_fixture
++import test_agent_tree as agent_tree_fixture
++from test_native_package_readback import CodesignStandIn
++from test_package_assemble import (
++    LINUX, NOTICES, SOURCE_FILES, TOOL_BYTES, lock_entries, sha, write_tree,
++)
++from test_package_assemble_fanout import recipe as fanout_recipe, tar_gz
++from test_package_assemble_native import (
++    CONTEXT, NATIVE_SOURCES, WIX_PACKAGE, EXTENSIONS,
++)
++from test_package_inputs import (
++    RUN_ID, FakeReader, archive, encode, git,
++)
++from test_package_tools import (
++    DISPLAY, JAMMY, SEQUOIA, Opener, apple_row, entry, lock_bytes, system_row,
++)
++
++AGENT_SOURCE = agent_fixture.AGENT_SOURCE_FILES
++PACKAGING_SOURCES = {
++    **{path: raw for path, raw in SOURCE_FILES.items()},
++    "desktop/packaging/linux/nfpm.yaml": fanout_recipe(),
++    **{path: raw for path, raw in NATIVE_SOURCES.items()
++       if path not in AGENT_SOURCE},
++}
++MACHO = b"\xcf\xfa\xed\xfe"
++WINDOWS = "x86_64-pc-windows-msvc"
++MACOS = "aarch64-apple-darwin"
++FANOUT = ("arch", "flatpak")
++GIT_TREE = {
++    "bin/git": (b"\x7fELF fixture git\n", "0755"),
++    "libexec/git-core/git-upload-pack": (b"\x7fELF fixture git\n", "0755"),
++    "libexec/git-core/git-remote-https": (b"\x7fELF remote\n", "0755"),
++    "share/git-core/templates/description": (b"Unnamed repository\n", "0644"),
++    "share/doc/intcad/GIT-COPYING.txt": (b"GPL v2\n", "0644"),
++}
++
++
++class SameRunAssemblyFixture(agent_fixture.AgentFixture):
++    """One complete same-run release with real lane and agent loader results."""
++
++    def setUp(self):
++        original = dict(agent_fixture.AGENT_SOURCE_FILES)
++        real_node = agent_tree_fixture.node_bytes
++        explicit_apple = {}
++
++        def node_bytes(target):
++            raw = real_node(target)
++            # The DMG lane's sealing-target check only needs a Mach-O magic.
++            return MACHO + raw if target == MACOS else raw
++
++        node_patch = patch.object(
++            agent_tree_fixture, "node_bytes", node_bytes)
++        node_patch.start()
++        self.addCleanup(node_patch.stop)
++        try:
++            agent_fixture.AGENT_SOURCE_FILES.clear()
++            agent_fixture.AGENT_SOURCE_FILES.update(
++                {**PACKAGING_SOURCES, **original})
++            super().setUp()
++        finally:
++            agent_fixture.AGENT_SOURCE_FILES.clear()
++            agent_fixture.AGENT_SOURCE_FILES.update(original)
++        pins = patch.object(assemble_module, "PRODUCT_NOTICES", {
++            name: sha(SOURCE_FILES[NOTICES + name])
++            for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE")})
++        pins.start()
++        self.addCleanup(pins.stop)
++
++        # Extend the committed lock with the existing fixture packaging kits.
++        rows = json.loads(self.lock_raw)["tools"]
++        names = {row["name"] for row in rows}
++        pkg_rows, pkg_bodies = lock_entries()
++        rows += [row for row in pkg_rows if row["name"] not in names]
++        self.bodies_packaging = dict(pkg_bodies)
++        for name, archive_bytes, fmt in (
++                ("wix", WIX_PACKAGE, "zip"),):
++            row = entry(name, archive_bytes, fmt, runner="windows-2025")
++            rows.append(row)
++            self.bodies_packaging[row["url"]] = archive_bytes
++        for name, dll in EXTENSIONS.items():
++            raw = agent_fixture.tool_fixtures.zip_bytes([
++                (f"wixext5/{dll}", f"MZ {dll}".encode(), 0o100644),
++                (f"{name}.nuspec", b"<package/>", 0o100644)])
++            row = entry(name, raw, "zip", runner="windows-2025")
++            rows.append(row)
++            self.bodies_packaging[row["url"]] = raw
++        # Explicitly simulated Apple runner programs (fixture bytes, not Apple).
++        programs = self.directory / "runner-bin"
++        programs.mkdir()
++        self.simulated_apple = {}
++        for name in ("hdiutil", "codesign"):
++            path = programs / name
++            path.write_bytes(MACHO + f" simulated {name} fixture".encode())
++            self.simulated_apple[name] = path
++            rows.append(system_row(name, path.read_bytes(), path))
++        self.lock_raw = lock_bytes(rows)
++        lock_path = self.directory / "packaging-lock.json"
++        lock_path.write_bytes(self.lock_raw)
++        self.tools_lock = tools.load_tool_lock(lock_path)
++        self.control_writes[agent_inputs.CONTROL_TOOL_LOCK] = self.lock_raw
++        self.rebuild()
++        # Rebuild reset the jobs and artifacts; restore the agent jobs.
++        for names_for_lane in agent_fixture.AGENT_JOB_NAMES.values():
++            for name in names_for_lane:
++                self.jobs.append({
++                    "id": 149700000000 + len(self.jobs) + 1,
++                    "run_id": RUN_ID, "run_attempt": 1,
++                    "head_sha": self.head_sha, "name": agent_fixture.base.CALLER + name,
++                    "status": "completed", "conclusion": "success",
++                    "workflow_name": "Protected Client release qualification",
++                })
++        self.agent_data = {}
++        self.agent_locators = {}
++        self.agent_work = {}
++        for lane in ("linux", "msi", "dmg"):
++            self.install_agent(lane, self.make_tree(lane))
++        # Assembly consumes the exported candidate tree, as the real jobs do,
++        # never the checkout's .git directory.
++        self.candidate = self.directory / "candidate"
++        context = package_inputs.SharedInputs(
++            run_id=RUN_ID, run_attempt=1, workflow_sha=self.head_sha,
++            created_at=self.run["created_at"], binding=self.binding,
++            binding_sha256=sha(self.binding_raw), admission=self.admission,
++            admission_artifact=package_inputs.ArtifactPin(
++                "intcad-release-admission", 7101, sha(b"admission"), 1),
++            version=self.binding["version"],
++            source_date_epoch=str(self.epoch))
++        package_inputs.export_candidate(self.source, context, self.candidate)
++
++    def inputs(self, lane):
++        lane_input = self.load_inputs(lane)
++        return lane_input, self.load_agent(lane, lane_inputs=lane_input)
++
++    def opener(self):
++        return Opener(self.bodies_packaging)
++
++    def work_dir(self, label):
++        self._counter += 1
++        return self.directory / f"asm-{label}-{self._counter}"
++
++    def stage(self, lane_input, agent_inputs_value, label="stage", *,
++              source=None):
++        return assemble_module.stage(
++            lane_input, agent_inputs_value, self.work_dir(label),
++            source=self.candidate if source is None else source)
++
++    def assemble_lane(self, kind, lane_input, agent_inputs_value, work,
++                      staged=None, **options):
++        defaults = {"source": self.candidate, "opener": self.opener(),
++                    "image": JAMMY}
++        defaults.update(options)
++        return assemble_module.assemble(
++            kind, lane_input, agent_inputs_value, self.tools_lock, work,
++            staged=staged, **defaults)
++
++    def extract(self, artifacts, binding, payload, facts):
++        work = artifacts.root / "lane-extract"
++        stage, kit = work / "stage", work / "kit"
++        stage.mkdir(parents=True)
++        kit.mkdir()
++        approval = workflow.extract_materials(
++            artifacts.archive, artifacts.approval_sha256, binding,
++            artifacts.kind, stage, kit)
++        native.stage_native_payload(
++            artifacts.kind, payload, sha(payload.read_bytes()), facts, stage)
++        native.verify_installer_tree(stage, approval["files"])
++        native.verify_installer_tree(kit, approval["kit"])
++        return approval, stage, kit
++
++    def extract_approval(self, artifacts):
++        """Extract approval materials and payload, despite no payload copy."""
++        work = artifacts.root / "lane-approval"
++        stage, kit = work / "stage", work / "kit"
++        stage.mkdir(parents=True)
++        kit.mkdir()
++        approval = workflow.extract_materials(
++            artifacts.archive, artifacts.approval_sha256, self.binding,
++            artifacts.kind, stage, kit)
++        return approval, kit, stage
++
++    def tar_from_staged(self, staged, name="tarball"):
++        root = "intcad-0.1.4-linux-x86_64"
++        raw = tar_gz(root, staged.stage, staged.files)
++        path = self.directory / name / f"{root}.tar.gz"
++        path.parent.mkdir(parents=True)
++        path.write_bytes(raw)
++        return fanout_module.Tarball(
++            path=path, name=path.name, sha256=sha(raw), bytes=len(raw))
++
++    def git_tree(self, name="git"):
++        root = self.directory / name / "tree"
++        for path, (raw, mode) in GIT_TREE.items():
++            (root / path).parent.mkdir(parents=True, exist_ok=True)
++            (root / path).write_bytes(raw)
++            (root / path).chmod(int(mode, 8))
++        inventory = {
++            path: {"size": len(raw), "mode": mode, "sha256": sha(raw)}
++            for path, (raw, mode) in GIT_TREE.items()}
++        archive_path = self.directory / name / "extra.tar"
++        git_module.write_archive(root, inventory, archive_path)
++        return git_module.GitTree(
++            root=root, files=inventory, archive=archive_path,
++            archive_sha256=sha(archive_path.read_bytes()),
++            archive_bytes=archive_path.stat().st_size)
++
++    def pin(self, value):
++        return {"name": value.name, "artifactId": value.artifact_id,
++                "digest": value.digest, "size": value.size}
++
++
++class SameRunLinuxTests(SameRunAssemblyFixture):
++    def test_shared_stage_and_four_lanes_consume_the_linux_lane(self):
++        lane, agent = self.inputs("linux")
++        staged = self.stage(lane, agent)
++        self.assertEqual(sha(staged.auxiliary_archive.read_bytes()),
++                         staged.auxiliary_archive_sha256)
++        for kind in ("tar", "deb", "rpm", "appimage"):
++            with self.subTest(kind=kind):
++                work = self.work_dir(kind)
++                artifacts = self.assemble_lane(
++                    kind, lane, agent, work, staged=staged)
++                self.assertEqual(artifacts.auxiliary_archive,
++                                 staged.auxiliary_archive)
++                self.assertFalse((artifacts.root / "stage").exists())
++                format_name = "tar.gz" if kind == "tar" else kind
++                limits = {"approval.json": intake.MAX_APPROVAL_BYTES} | {
++                    tool: 256 * 1024 * 1024
++                    for tool in producer.FORMAT_TOOLS.get(format_name, ())}
++                raw = intake._read_zip_entries(artifacts.kit_archive, limits)
++                accepted = intake._validate_approval(
++                    raw["approval.json"], pin=artifacts.approval_sha256,
++                    binding=self.binding, facts=lane.facts,
++                    format_name=format_name)
++                intake._check_auxiliary(artifacts.auxiliary_archive, accepted)
++                platform = json.loads(
++                    artifacts.evidence["releasePlatform"].read_bytes())
++                self.assertEqual(platform["artifactPins"], {
++                    "admission": self.pin(lane.shared.admission_artifact),
++                    "payload": self.pin(lane.payload_artifact),
++                    "receipt": self.pin(lane.receipt),
++                    "agentTree": self.pin(agent.tree_artifact),
++                })
++
++    def test_linux_fanout_and_tar_prediction_use_verified_linux_lane(self):
++        lane, agent = self.inputs("linux")
++        staged = self.stage(lane, agent)
++        tarball = self.tar_from_staged(staged)
++        git_tree = self.git_tree()
++        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
++        pin.start()
++        self.addCleanup(pin.stop)
++        version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
++        version.start()
++        self.addCleanup(version.stop)
++        for kind in FANOUT:
++            with self.subTest(kind=kind):
++                options = {"staged": staged, "tarball": tarball}
++                if kind == "flatpak":
++                    options["git_tree"] = git_tree
++                artifacts = self.assemble_lane(
++                    kind, lane, agent, self.work_dir(kind), **options)
++                toolchain = json.loads(
++                    artifacts.evidence["toolchain"].read_bytes())
++                self.assertIn("artifactPins", toolchain)
++                self.assertEqual(artifacts.tarball, tarball)
++                if kind == "flatpak":
++                    self.assertEqual(
++                        json.loads(artifacts.approval.read_bytes())["extraFiles"],
++                        dict(git_tree.files))
++
++    def test_linux_fanout_requires_git_tree_runtime_check_and_tar_prediction(self):
++        lane, agent = self.inputs("linux")
++        staged = self.stage(lane, agent)
++        tarball = self.tar_from_staged(staged)
++        git_tree = self.git_tree()
++        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
++        pin.start()
++        self.addCleanup(pin.stop)
++        version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
++        version.start()
++        self.addCleanup(version.stop)
++        with self.assertRaisesRegex(assemble_module.Refused, "Git tree"):
++            self.assemble_lane("flatpak", lane, agent, self.work_dir("no-git"),
++                               staged=staged, tarball=tarball, git_tree=None)
++        record = fanout_module.RuntimeCheck(
++            subject="staged-tree", staged_identity=staged.identity,
++            runtime_commit=fanout_module.FLATPAK_RUNTIME_COMMITS["runtime"],
++            node_version="v22.23.4", native_addons=1,
++            flatpak_sha256=sha(TOOL_BYTES["flatpak"]), bundle_sha256=None)
++        artifacts = self.assemble_lane(
++            "flatpak", lane, agent, self.work_dir("runtime"),
++            staged=staged, tarball=tarball, git_tree=git_tree,
++            runtime_check=record)
++        self.assertIn("runtimeAbi", artifacts.evidence)
++        with self.assertRaisesRegex(assemble_module.Refused, "runtime check"):
++            self.assemble_lane(
++                "arch", lane, agent, self.work_dir("bad-runtime"),
++                staged=staged, tarball=tarball, runtime_check=record)
++        tar = self.assemble_lane(
++            "tar", lane, agent, self.work_dir("tar"), staged=staged)
++        jammy = all(
++            Path(f"/usr/bin/{tool}").is_file()
++            and sha(Path(f"/usr/bin/{tool}").read_bytes()) == digest
++            for tool, digest in producer.JAMMY_TOOLS.items())
++        if not jammy:
++            with self.assertRaisesRegex(assemble_module.Refused, "Jammy"):
++                fanout_module.predict_tarball(
++                    tar, lane, self.work_dir("predict"))
++            return
++        predicted = fanout_module.predict_tarball(
++            tar, lane, self.work_dir("predict"))
++        self.assertEqual(predicted.name, tarball.name)
++        self.assertEqual(intake._sha(predicted.path.read_bytes()),
++                         predicted.sha256)
++        # The tar prediction check reads the lane with its verified facts.
++        self.assertEqual(predicted.bytes, predicted.path.stat().st_size)
++
++    def test_same_run_payload_pin_stage_drift_and_wrong_gui_record(self):
++        lane, agent = self.inputs("linux")
++        # A payload whose bytes no longer match the measured artifact pin.
++        original = lane.payload.read_bytes()
++        lane.payload.write_bytes(original + b"\0")
++        with self.assertRaisesRegex(assemble_module.Refused, "artifact pin|payload"):
++            self.stage(lane, agent, "bad-pin")
++        lane.payload.write_bytes(original)
++        staged = self.stage(lane, agent, "good-stage")
++        notice = staged.stage / "share/doc/intcad/NOTICE"
++        raw = notice.read_bytes()
++        notice.write_bytes(raw[::-1])
++        with self.assertRaisesRegex(assemble_module.Refused, "staged tree differs"):
++            self.assemble_lane(
++                "tar", lane, agent, self.work_dir("drift"), staged=staged)
++        notice.write_bytes(raw)
++        # A wrong GUI build-info record in an otherwise pin-consistent lane.
++        bad = self.bad_linux_lane(lane)
++        with self.assertRaisesRegex(assemble_module.Refused, "build-info"):
++            self.stage(bad, agent, "bad-record")
++
++    def bad_linux_lane(self, lane):
++        bad_record = info.record(
++            version=producer.payload.PRODUCT_VERSION,
++            commit=self.source_revision,
++            date=info.DATE,
++            account="sha256:" + "0" * 64)
++        binaries = {
++            "intcad": info.elf_executable(
++                bad_record, filler=b"synthetic wrong account\n"),
++            "intcad-cli": self.binaries["intcad-cli"],
++        }
++        zip_bytes = archive({
++            "intcad": binaries["intcad"], "intcad-cli": binaries["intcad-cli"],
++            "inventory.json": self.inventory_raw})
++        path = self.directory / "bad-linux-payload.zip"
++        path.write_bytes(zip_bytes)
++        facts = {
++            **lane.facts,
++            "archiveSha256": sha(zip_bytes),
++            "archiveBytes": len(zip_bytes),
++            "binaries": {
++                name: {"sha256": sha(raw), "bytes": len(raw)}
++                for name, raw in binaries.items()},
++        }
++        pin = package_inputs.ArtifactPin(
++            name=lane.payload_artifact.name,
++            artifact_id=lane.payload_artifact.artifact_id,
++            digest=sha(zip_bytes), size=len(zip_bytes))
++        return dataclasses.replace(
++            lane, payload=path, payload_artifact=pin, facts=facts)
++
++
++class SameRunNativeTests(SameRunAssemblyFixture):
++    def test_msi_same_run_kit_round_trip(self):
++        lane, agent = self.inputs("msi")
++        artifacts = self.assemble_lane(
++            "msi", lane, agent, self.work_dir("msi"))
++        self.assertEqual(artifacts.kind, "msi")
++        approval, stage, kit = self.extract(
++            artifacts, self.binding, lane.payload, lane.facts)
++        self.assertEqual(approval["format"], "msi")
++        self.assertEqual(approval["binding"], self.binding)
++        self.assertIn("package.wxs", approval["kit"])
++        platform = json.loads(
++            artifacts.evidence["releasePlatform"].read_bytes())
++        self.assertEqual(platform["artifactPins"], {
++            "admission": self.pin(lane.shared.admission_artifact),
++            "payload": self.pin(lane.payload_artifact),
++            "receipt": self.pin(lane.receipt),
++            "agentTree": self.pin(agent.tree_artifact),
++            "agentSmoke": self.pin(agent.smoke_artifact),
++        })
++
++    def test_msi_refuses_wrong_gui_record_after_pin_consistent_staging(self):
++        lane, agent = self.inputs("msi")
++        bad = self.bad_native_lane(lane, "msi")
++        with self.assertRaisesRegex(assemble_module.Refused, "build-info"):
++            self.assemble_lane(
++                "msi", bad, agent, self.work_dir("bad-msi"))
++
++    def test_dmg_split_stage_manifest_and_simulated_macos_approval(self):
++        lane, agent = self.inputs("dmg")
++        # Explicitly simulated Apple: Linux staging must not plan or fetch any
++        # hdiutil/codesign bytes at all.
++        with patch.object(native_assemble, "_kit_plan",
++                          side_effect=AssertionError("no Apple kit plan")), \
++                patch.object(native_assemble, "_fetch_kit",
++                             side_effect=AssertionError("no Apple kit fetch")):
++            staged = native_assemble.stage_dmg(
++                lane, agent, self.tools_lock, self.work_dir("dmg-stage"),
++                source=self.candidate)
++        self.assertTrue(staged.manifest.is_file())
++        self.assertFalse((staged.root / "kit").exists())
++        self.assertFalse((staged.root / "tools").exists())
++        manifest = json.loads(staged.manifest.read_bytes())
++        self.assertEqual(manifest["format"], "dmg")
++        self.assertEqual(manifest["binding"], self.binding)
++        self.assertEqual(manifest["bindingSha256"],
++                         lane.shared.binding_sha256)
++        self.assertEqual(manifest["admission"], self.admission)
++        self.assertEqual(manifest["admissionArtifact"],
++                         self.pin(lane.shared.admission_artifact))
++        self.assertEqual(manifest["source"], {
++            "revision": self.source_revision, "tree": self.source_tree})
++        self.assertEqual(manifest["payload"], self.pin(lane.payload_artifact))
++        self.assertEqual(manifest["files"], {
++            name: dict(row) for name, row in staged.files.items()})
++        # The final approval is emitted only on the (simulated) macOS host,
++        # after the manifest matches the freshly reconstructed stage.
++        artifacts = native_assemble.assemble_dmg(
++            staged.manifest, lane, agent, self.tools_lock,
++            self.work_dir("dmg-final"), source=self.candidate,
++            opener=self.opener(), image=SEQUOIA)
++        approval, stage, kit = self.extract(
++            artifacts, self.binding, lane.payload, lane.facts)
++        self.assertEqual(approval["format"], "dmg")
++        self.assertEqual(set(approval["kit"]), {"hdiutil", "codesign"})
++        for name, path in self.simulated_apple.items():
++            self.assertEqual((kit / name).read_bytes(), path.read_bytes())
++            self.assertEqual(approval["kit"][name]["sha256"],
++                             sha(path.read_bytes()))
++        validation = json.loads(
++            artifacts.evidence["clientValidation"].read_bytes())
++        self.assertEqual(validation["stageManifestSha256"],
++                         staged.manifest_sha256)
++        toolchain = json.loads(
++            artifacts.evidence["toolchain"].read_bytes())
++        self.assertEqual({row["member"] for row in toolchain["members"]},
++                         {"hdiutil", "codesign"})
++        self.assertEqual(toolchain["artifactPins"]["payload"],
++                         self.pin(lane.payload_artifact))
++        self.assertEqual(toolchain["artifactPins"]["agentSmoke"],
++                         self.pin(agent.smoke_artifact))
++        # Retain the lane's seal and readback path with simulated tools.
++        outputs = self.run_dmg_lane_stage(artifacts, lane)
++        self.assertEqual(outputs["name"], "intcad-0.1.4-macos-aarch64.dmg")
++        self.assertTrue((Path(outputs["package"])).is_file())
++
++    def test_dmg_final_binds_simulated_apple_signature_evidence(self):
++        lane, agent = self.inputs("dmg")
++        # Explicitly simulated Apple behavior: fixture bytes and a stand-in
++        # codesign, never a real Apple platform signature.
++        system = self.directory / "simulated-apple-root"
++        (system / "usr/bin").mkdir(parents=True)
++        identifiers = {"hdiutil": "com.apple.hdiutil",
++                       "codesign": "com.apple.security.codesign"}
++        for name in identifiers:
++            (system / "usr/bin" / name).write_bytes(
++                self.simulated_apple[name].read_bytes())
++        document = json.loads(self.lock_raw)
++        document["tools"] = [
++            apple_row(row["name"], identifiers[row["name"]])
++            if row["name"] in identifiers else row
++            for row in document["tools"]]
++        lock_path = self.directory / "apple-lock.json"
++        lock_path.write_bytes(lock_bytes(document["tools"],
++                                         document["runners"]))
++        apple_lock = tools.load_tool_lock(lock_path)
++        staged = native_assemble.stage_dmg(
++            lane, agent, apple_lock, self.work_dir("dmg-signed"),
++            source=self.candidate)
++        shown = []
++
++        def codesign(argv):
++            argv = [str(part) for part in argv]
++            shown.append(argv)
++            name = Path(argv[-1]).name
++            if "--verify" in argv:
++                return 0, ""
++            return 0, DISPLAY.format(path=argv[-1],
++                                     identifier=identifiers[name])
++
++        with patch.object(tools, "_APPLE_ROOT", system), \
++                patch.object(tools, "_codesign", codesign):
++            artifacts = native_assemble.assemble_dmg(
++                staged.manifest, lane, agent, apple_lock,
++                self.work_dir("dmg-signed-final"), source=self.candidate,
++                opener=self.opener(), image=SEQUOIA)
++        approval, kit, _ = self.extract_approval(artifacts)
++        self.assertEqual(set(approval["kit"]), set(identifiers))
++        toolchain = json.loads(
++            artifacts.evidence["toolchain"].read_bytes())
++        rows = {row["member"]: row for row in toolchain["members"]}
++        for name in identifiers:
++            raw = (system / "usr/bin" / name).read_bytes()
++            self.assertEqual((kit / name).read_bytes(), raw)
++            self.assertEqual(approval["kit"][name]["sha256"], sha(raw))
++            self.assertEqual(rows[name]["trust"]["rule"], "apple-platform")
++            self.assertEqual(rows[name]["trust"]["identifier"],
++                             identifiers[name])
++            self.assertEqual(rows[name]["trust"]["sha256"], sha(raw))
++        self.assertTrue(any("--verify" in argv for argv in shown))
++
++    def test_dmg_changed_manifest_is_refused_before_apple_kit(self):
++        lane, agent = self.inputs("dmg")
++        staged = native_assemble.stage_dmg(
++            lane, agent, self.tools_lock, self.work_dir("dmg-good"),
++            source=self.candidate)
++        changed = self.directory / "changed-manifest.json"
++        document = json.loads(staged.manifest.read_bytes())
++        first = next(iter(document["files"]))
++        document["files"][first]["sha256"] = "sha256:" + "0" * 64
++        changed.write_bytes(encode(document))
++        with patch.object(native_assemble, "_kit_plan",
++                          side_effect=AssertionError("no kit plan")), \
++                patch.object(native_assemble, "_fetch_kit",
++                             side_effect=AssertionError("no kit fetch")):
++            with self.assertRaisesRegex(assemble_module.Refused, "manifest"):
++                native_assemble.assemble_dmg(
++                    changed, lane, agent, self.tools_lock,
++                    self.work_dir("dmg-bad"), source=self.candidate,
++                    opener=self.opener(), image=SEQUOIA)
++        # A truncated or non-JSON manifest is refused the same way.
++        bad = self.directory / "missing-manifest.json"
++        with self.assertRaisesRegex(assemble_module.Refused, "manifest"):
++            native_assemble.assemble_dmg(
++                bad, lane, agent, self.tools_lock,
++                self.work_dir("dmg-missing"), source=self.candidate,
++                opener=self.opener(), image=SEQUOIA)
++
++    def bad_native_lane(self, lane, kind):
++        bad_record = info.record(
++            version=producer.payload.PRODUCT_VERSION,
++            commit=self.source_revision,
++            date=info.DATE,
++            account="sha256:" + "0" * 64)
++        if kind == "msi":
++            members = {
++                "intcad.exe": info.pe(bad_record),
++                "intcad-cli.exe": self.native_members["msi"]["intcad-cli.exe"],
++            }
++        else:
++            members = {
++                "intcad": info.macho(bad_record),
++                "intcad-cli": self.native_members["dmg"]["intcad-cli"],
++            }
++        raw = archive(members)
++        path = self.directory / f"bad-native-{kind}.zip"
++        path.write_bytes(raw)
++        facts = {name: {"sha256": sha(value), "bytes": len(value)}
++                 for name, value in members.items()}
++        pin = package_inputs.ArtifactPin(
++            name=lane.payload_artifact.name,
++            artifact_id=lane.payload_artifact.artifact_id,
++            digest=sha(raw), size=len(raw))
++        return dataclasses.replace(
++            lane, payload=path, payload_artifact=pin, facts=facts)
++
++    def run_dmg_lane_stage(self, artifacts, lane):
++        """Run the DMG lane's stage phase with explicitly simulated tools."""
++        work = artifacts.root / "lane-dmg"
++        work.mkdir()
++        binding = json.dumps(self.binding).encode()
++        with ZipFile(work / "admission.zip", "w") as archive_file:
++            archive_file.writestr("binding.json", binding)
++            archive_file.writestr("admission.json", b"{}")
++        shutil.copyfile(artifacts.archive, work / "approval.zip")
++        shutil.copyfile(lane.payload, work / "payload.zip")
++        output = artifacts.root / "lane-outputs"
++        output.touch()
++        env = {
++            "ADMISSION_SHA256": sha((work / "admission.zip").read_bytes()),
++            "RELEASE_BINDING_SHA256": sha(binding),
++            "NATIVE_APPROVAL_SHA256": artifacts.approval_sha256,
++            "PAYLOAD_SHA256": sha(lane.payload.read_bytes()),
++            "PAYLOAD_BINARY_PINS": json.dumps(lane.facts),
++            "RELEASE_SOURCE_DATE_EPOCH": lane.shared.source_date_epoch,
++            "INTCAD_LINUX_TAR_OUTPUT": str(output),
++        }
++        codesign = CodesignStandIn()
++        created = {}
++
++        def run(argv, *, work):
++            argv = [str(part) for part in argv]
++            if Path(argv[0]).name == "codesign":
++                return codesign(argv, work=work)
++            if argv[1] == "create":
++                created["source"] = Path(argv[argv.index("-srcfolder") + 1])
++                Path(argv[-1]).write_bytes(b"fixture image")
++            elif argv[1] == "attach":
++                shutil.copytree(
++                    created["source"],
++                    argv[argv.index("-mountpoint") + 1],
++                    dirs_exist_ok=True)
++
++        with patch.object(native, "_run_dmg_tool", side_effect=run):
++            workflow.stage("dmg", env, work, {
++                "run_id": RUN_ID, "attempt": 1,
++                "workflow_sha": self.head_sha})
++        return dict(line.split("=", 1)
++                    for line in output.read_text().splitlines())
++
++
++class SameRunRefusalTests(SameRunAssemblyFixture):
++    def test_wrong_lane_binding_candidate_and_mixed_types_are_refused(self):
++        linux, linux_agent = self.inputs("linux")
++        msi, msi_agent = self.inputs("msi")
++        dmg, dmg_agent = self.inputs("dmg")
++        with self.assertRaisesRegex(assemble_module.Refused, "lane"):
++            self.assemble_lane("msi", linux, msi_agent, self.work_dir("wrong-msi"))
++        with self.assertRaisesRegex(assemble_module.Refused, "lane"):
++            self.assemble_lane("dmg", msi, dmg_agent, self.work_dir("wrong-dmg"),
++                               dmg_manifest=self.directory / "none.json")
++        with self.assertRaisesRegex(assemble_module.Refused, "lane"):
++            self.stage(msi, linux_agent, "wrong-stage")
++        # An agent for another lane, run or binding is refused.
++        with self.assertRaisesRegex(assemble_module.Refused, "lane|shared|binding"):
++            self.stage(linux, dmg_agent, "wrong-agent-lane")
++        other_shared = dataclasses.replace(
++            linux_agent.shared,
++            binding={**linux_agent.shared.binding, "runId": RUN_ID + 1})
++        bad_agent = dataclasses.replace(
++            linux_agent, shared=other_shared)
++        with self.assertRaisesRegex(assemble_module.Refused, "run|binding|shared"):
++            self.stage(linux, bad_agent, "wrong-binding")
++        bad_lane = dataclasses.replace(
++            linux, shared=dataclasses.replace(
++                linux.shared,
++                binding={**linux.shared.binding,
++                         "sourceTree": "f" * 40}))
++        with self.assertRaisesRegex(assemble_module.Refused,
++                                    "binding|admission|source|mismatch"):
++            self.stage(bad_lane, linux_agent, "wrong-lane-binding")
++        # The candidate tree must still hash to the admitted Git tree.
++        notice = self.candidate / "desktop/packaging/linux/postinst.sh"
++        original = notice.read_bytes()
++        notice.write_bytes(original + b"# drift\n")
++        with self.assertRaisesRegex(assemble_module.Refused,
++                                    "differs from the admitted tree"):
++            self.stage(linux, linux_agent, "source-drift")
++        notice.write_bytes(original)
++        # Mixed legacy and same-run objects are never accepted.
++        stage_obj = object()
++        with self.assertRaisesRegex(assemble_module.Refused, "agent build|invalid"):
++            self.stage(linux, stage_obj, "mixed")
++        with self.assertRaisesRegex(assemble_module.Refused, "inputs|same-run"):
++            self.stage(stage_obj, linux_agent, "mixed-release")
++
++    def test_attempted_local_reference_and_incomplete_smoke_are_refused(self):
++        linux, linux_agent = self.inputs("linux")
++        with self.assertRaisesRegex(assemble_module.Refused, "local_reference"):
++            assemble_module.stage(
++                linux, linux_agent, self.work_dir("local-stage"),
++                source=self.candidate, local_reference=True)
++        with self.assertRaisesRegex(assemble_module.Refused, "local_reference"):
++            self.assemble_lane(
++                "tar", linux, linux_agent, self.work_dir("local-tar"),
++                local_reference=True)
++        msi, msi_agent = self.inputs("msi")
++        with self.assertRaisesRegex(assemble_module.Refused, "local_reference"):
++            self.assemble_lane(
++                "msi", msi, msi_agent, self.work_dir("local-msi"),
++                local_reference=True)
++        not_run = {"status": "NOT_RUN", "reason": "not run here",
++                   "log": None, "logSha256": None}
++        for lane, agent, label in ((linux, linux_agent, "linux"),
++                                   (msi, msi_agent, "msi")):
++            with self.subTest(label=label):
++                build = dataclasses.replace(agent.agent, smoke=not_run)
++                bad = dataclasses.replace(agent, agent=build)
++                with self.assertRaisesRegex(assemble_module.Refused, "smoke"):
++                    self.assemble_lane(
++                        ("tar" if label == "linux" else "msi"),
++                        lane, bad, self.work_dir(f"smoke-{label}"))
++        # Missing or malformed measured agent pins are refused.
++        bad_pin = dataclasses.replace(
++            linux_agent.tree_artifact,
++            name="intcad-agent-tree-windows-x64")
++        with self.assertRaisesRegex(assemble_module.Refused, "artifact pin|pin"):
++            self.stage(linux, dataclasses.replace(
++                linux_agent, tree_artifact=bad_pin), "bad-pin")
++        bad_smoke = dataclasses.replace(msi_agent, smoke_artifact=None)
++        with self.assertRaisesRegex(assemble_module.Refused, "artifact pin|smoke"):
++            self.assemble_lane(
++                "msi", msi, bad_smoke, self.work_dir("bad-smoke-pin"))
++
++
++if __name__ == "__main__":
++    unittest.main()

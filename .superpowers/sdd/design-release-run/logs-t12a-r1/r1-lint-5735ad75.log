@@ -1,0 +1,7 @@
+.....................................
+----------------------------------------------------------------------
+Ran 37 tests in 0.467s
+
+OK
+[{"message":"unexpected key \"queue\" for \"concurrency\" section. expected one of \"cancel-in-progress\", \"group\"","filepath":".github/workflows/desktop-build.yml","line":65,"column":3,"kind":"syntax-check","snippet":"  queue: max\n  ^~~~~~","end_column":8}]
+PASS: protected caller workflows checked; only the known actionlint 1.7.12 queue diagnostic was accepted.

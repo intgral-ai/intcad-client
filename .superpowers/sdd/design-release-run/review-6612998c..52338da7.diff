@@ -1,0 +1,803 @@
+# Review package: 6612998c..52338da7
+
+## Commits
+52338da7 Bind package input pins to the measured handoff
+
+## Files changed
+ .github/release-drafts/package_inputs_workflow.py  | 151 +++++++++++--
+ .../release-drafts/test_package_inputs_workflow.py | 248 ++++++++++++++++++++-
+ .../scripts/test_package_inputs_workflow_jobs.py   |   2 +
+ .github/workflows/desktop-build.yml                |   3 +
+ 4 files changed, 390 insertions(+), 14 deletions(-)
+
+## Diff
+diff --git a/.github/release-drafts/package_inputs_workflow.py b/.github/release-drafts/package_inputs_workflow.py
+index edbebeaf..c747657c 100644
+--- a/.github/release-drafts/package_inputs_workflow.py
++++ b/.github/release-drafts/package_inputs_workflow.py
+@@ -1,22 +1,34 @@
+ """Control-only same-run package input jobs: inputs_linux/windows/macos.
+ 
+ The jobs run on Jammy control runners with ``actions: read`` and
+ ``contents: read``. They validate the protected release context, load one
+ same-run desktop lane through ``package_inputs.load_inputs`` and its agent
+ through ``agent_inputs.load_agent_inputs``, export the admitted commit from
+ Git objects, and assemble the T7.3 package inputs from the trusted control
+-tool lock. No candidate program, script or smoke runs here; the only programs
+-started are Git object reads and, for the Linux tar prediction, the measured
+-Jammy ``tar`` and ``gzip``. The GitHub artifact reader (given the workflow read
+-token in the step environment only) is separate from the credential-free
+-packaging tool downloads.
++tool lock. No candidate program, script or smoke runs here. The programs
++started are Git object reads (the admitted commit's objects); for the Linux
++tar prediction, the measured Jammy ``tar`` and ``gzip``; and, when a pinned
++packaging tool is distributed as a zstd-compressed ``.deb``, the host
++``zstd`` after it is copied privately and its bytes are verified against the
++lock's ``zstd`` executable pin (the existing ``package_tools`` bootstrap, run
++with its minimal ``PATH``/``LANG`` environment). The GitHub artifact reader
++(given the workflow read token in the step environment only) is separate from
++the credential-free packaging tool downloads.
++
++The assembled handoff raw bytes are measured into the trusted
++``handoff_sha256`` step output. The pins step receives that digest explicitly
++from ``steps.assemble.outputs`` and verifies the raw file before parsing or
++validating any field; its pre-emission checks also require the handoff and
++publish member sets to equal :func:`member_set` and cross-check the embedded
++approval, evidence, inventory and manifest documents against the handoff's
++binding, source and artifact pins.
+ 
+ One outer artifact per lane is uploaded with ``compression-level: 0`` from the
+ private ``publish`` directory. Its files are the inner members of the outer
+ ZIP; the existing ZIP archives are copied byte-for-byte with their POSIX modes
+ preserved:
+ 
+ * ``linux`` (``intcad-package-inputs-linux``): ``approval-tar.zip``,
+   ``approval-deb.zip``, ``approval-rpm.zip``, ``approval-appimage.zip``,
+   ``approval-arch.zip``; one shared ``auxiliary.zip``; for tar/deb/rpm/appimage
+   the five ``evidence-<kind>-<document>.json`` files and
+@@ -87,20 +99,24 @@ STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+ PLACEHOLDER = "intcad-client-package-inputs"
+ 
+ TOKEN_ENV = "INTCAD_PACKAGE_INPUTS_TOKEN"
+ LANE_ENV = "INTCAD_PACKAGE_INPUTS_LANE"
+ CONTROL_ENV = "INTCAD_PACKAGE_INPUTS_CONTROL"
+ REPOSITORY_ENV = "INTCAD_PACKAGE_INPUTS_REPOSITORY"
+ POLICY_ENV = "INTCAD_PACKAGE_INPUTS_POLICY_ENABLED"
+ ADMIT_SOURCE_ENV = "INTCAD_PACKAGE_INPUTS_ADMIT_SOURCE_COMMIT"
+ UPLOAD_ID_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"
+ UPLOAD_DIGEST_ENV = "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"
++HANDOFF_SHA_ENV = "INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"
++REFUSED_MESSAGE = (
++    "Package inputs refused: invalid or mismatched release inputs.")
++FAILED_MESSAGE = "Package inputs failed: unexpected control error."
+ 
+ ADMISSION_ENV = MappingProxyType({
+     key: f"ADMISSION_{key.upper()}"
+     for key in package_inputs.ADMISSION_OUTPUT_NAMES
+ })
+ BUILD_ENV = MappingProxyType({
+     key: f"BUILD_{key.upper()}"
+     for key in package_inputs.BUILD_OUTPUT_NAMES
+ })
+ LINUX_ENV = MappingProxyType({
+@@ -611,20 +627,22 @@ def _validate_handoff(handoff, lane):
+              and (lane == "linux"
+                   or intake._matches(intake.SHA, agent_record["smokeSha256"])),
+              "invalid package input handoff agent")
+     members = handoff["members"]
+     _require(type(members) is dict and bool(members),
+              "invalid package input handoff members")
+     for name, digest in members.items():
+         _require(type(name) is str and MEMBER_NAME.fullmatch(name) is not None
+                  and intake._matches(intake.SHA, digest),
+                  "invalid package input handoff member")
++    _require(set(members) == member_set(lane),
++             "package input handoff members differ from the lane allowlist")
+     formats = handoff["formats"]
+     expected_kinds = (set(LINUX_FORMATS) if lane == "linux"
+                       else {lane})
+     _require(type(formats) is dict and set(formats) == expected_kinds,
+              "package input handoff formats do not name this lane")
+     referenced = set()
+     for kind, record in formats.items():
+         _require(type(record) is dict, "invalid package input format record")
+         if lane == "dmg":
+             _require(set(record) == {
+@@ -692,52 +710,150 @@ def _validate_handoff(handoff, lane):
+                      f"intcad-{handoff['version']}-linux-x86_64.tar.gz")
+                  and intake._matches(intake.SHA, predicted["sha256"])
+                  and type(predicted["bytes"]) is int
+                  and 0 < predicted["bytes"] < 10**20,
+                  "invalid predicted Linux tarball pin")
+         referenced.add(AUXILIARY_MEMBER)
+     _require(set(members) == referenced,
+              "package input handoff members differ from its allowlist")
+ 
+ 
++def _check_binding_fields(handoff, binding, label):
++    _require(type(binding) is dict
++             and binding.get("version") == handoff["version"]
++             and binding.get("workflowSha") == handoff["run"]["workflowSha"]
++             and binding.get("runId") == handoff["run"]["id"]
++             and binding.get("runAttempt") == handoff["run"]["attempt"]
++             and binding.get("sourceRevision") == handoff["source"]["revision"]
++             and binding.get("sourceTree") == handoff["source"]["tree"]
++             and binding.get("lockSha256") == handoff["source"]["lockSha256"],
++             f"{label} binding differs from the handoff")
++
++
++def _check_evidence_binding(handoff, document, label):
++    _require(type(document) is dict, f"{label} is not a JSON object")
++    _require(document.get("bindingSha256") == handoff["bindingSha256"],
++             f"{label} binding digest differs from the handoff")
++    source = document.get("source")
++    _require(type(source) is dict
++             and source.get("revision") == handoff["source"]["revision"]
++             and source.get("tree") == handoff["source"]["tree"],
++             f"{label} source differs from the handoff")
++    if "artifactPins" in document:
++        _require(document["artifactPins"] == handoff["artifacts"],
++                 f"{label} artifact pins differ from the handoff")
++    if "binding" in document:
++        _check_binding_fields(handoff, document["binding"], label)
++
++
++def _check_dmg_manifest(handoff, manifest):
++    label = "DMG stage manifest"
++    _require(type(manifest) is dict and manifest.get("format") == "dmg",
++             f"{label} is invalid")
++    _check_binding_fields(handoff, manifest.get("binding"), label)
++    _require(manifest.get("bindingSha256") == handoff["bindingSha256"]
++             and manifest.get("sourceDateEpoch") == handoff["sourceDateEpoch"]
++             and manifest.get("source") == {
++                 "revision": handoff["source"]["revision"],
++                 "tree": handoff["source"]["tree"]},
++             f"{label} binding or source differs from the handoff")
++    agent = manifest.get("agent")
++    _require(type(agent) is dict
++             and agent.get("tree") == handoff["artifacts"]["agentTree"]
++             and agent.get("smoke") == handoff["artifacts"]["agentSmoke"]
++             and agent.get("toolLockSha256") == handoff["toolLockSha256"],
++             f"{label} agent pins differ from the handoff")
++    _require(manifest.get("admissionArtifact")
++             == handoff["artifacts"]["admission"]
++             and manifest.get("payload") == handoff["artifacts"]["payload"]
++             and manifest.get("receipt") == handoff["artifacts"]["receipt"],
++             f"{label} artifact pins differ from the handoff")
++    run = manifest.get("run")
++    _require(type(run) is dict
++             and run.get("id") == handoff["run"]["id"]
++             and run.get("attempt") == handoff["run"]["attempt"]
++             and run.get("workflowSha") == handoff["run"]["workflowSha"],
++             f"{label} run differs from the handoff")
++
++
+ def _validate_publish(handoff, publish):
++    lane = handoff["lane"]
+     _require(isinstance(publish, Path) and publish.is_absolute()
+              and publish.is_dir() and not publish.is_symlink(),
+              "package input publish directory is missing")
+     entries = list(publish.iterdir())
+-    _require({path.name for path in entries} == set(handoff["members"]),
+-             "package input publish directory differs from its allowlist")
++    expected_members = member_set(lane)
++    _require(set(handoff["members"]) == expected_members,
++             "package input handoff members differ from the lane allowlist")
++    _require({path.name for path in entries} == expected_members,
++             "package input publish members differ from the lane allowlist")
+     for path in entries:
+         info = path.lstat()
+         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                  "package input publish member is not a regular file")
+         size, digest = intake._hash_path(path)
+         _require(digest == handoff["members"][path.name],
+                  "package input publish member differs from its pin")
+     for kind, record in handoff["formats"].items():
+-        if handoff["lane"] == "dmg":
++        if lane == "dmg":
+             raw = intake._read_regular(
+                 publish / record["manifestMember"],
+                 package_assemble_native.MAX_STAGE_MANIFEST_BYTES,
+                 "DMG stage manifest")
+             _require(len(raw) == record["manifestBytes"]
+                      and intake._sha(raw) == record["manifestSha256"],
+                      "DMG stage manifest differs from its pin")
++            _check_dmg_manifest(
++                handoff, intake._json(raw, "DMG stage manifest"))
+             continue
+         limit = (package_assemble_fanout.MAX_APPROVAL_BYTES
+                  if kind == "arch" else
+                  MSI_APPROVAL_BYTES if kind == "msi"
+                  else intake.MAX_APPROVAL_BYTES)
+         raw = intake._read_zip_member(
+             publish / record["approvalMember"], "approval.json", limit)
+         _require(intake._sha(raw) == record["approvalSha256"],
+                  f"{kind} approval JSON differs from its pin")
++        approval = intake._json(raw, f"{kind} approval")
++        expected_format = (
++            "msi" if kind == "msi" else
++            "arch" if kind == "arch" else
++            "tar.gz" if kind == "tar" else kind)
++        _require(type(approval) is dict
++                 and approval.get("format") == expected_format,
++                 f"{kind} approval format differs from its lane")
++        if kind == "arch":
++            _require(approval.get("bindingSha256") == handoff["bindingSha256"]
++                     and approval.get("tarballSha256")
++                     == handoff["stage"]["predictedTarball"]["sha256"],
++                     "arch approval binding or tarball differs from the handoff")
++        else:
++            _check_binding_fields(
++                handoff, approval.get("binding"), f"{kind} approval")
++        for key, row in record["evidence"].items():
++            raw_doc = intake._read_regular(
++                publish / row["member"], EVIDENCE_LIMIT,
++                f"{kind} evidence {key}")
++            _require(intake._sha(raw_doc) == row["sha256"],
++                     f"{kind} evidence {key} differs from its pin")
++            _check_evidence_binding(
++                handoff, intake._json(raw_doc, f"{kind} evidence {key}"),
++                f"{kind} evidence {key}")
++        if "inventory" in record:
++            row = record["inventory"]
++            raw_doc = intake._read_regular(
++                publish / row["member"], EVIDENCE_LIMIT, f"{kind} inventory")
++            _require(intake._sha(raw_doc) == row["sha256"],
++                     f"{kind} inventory differs from its pin")
++            _check_evidence_binding(
++                handoff, intake._json(raw_doc, f"{kind} inventory"),
++                f"{kind} inventory")
+ 
+ 
+ def assemble_from_environment(environ=None, *, reader=None, opener=None,
+                               image=None, now=None, token=None):
+     """Assemble one lane's measured package inputs from explicit outputs."""
+     given = os.environ if environ is None else environ
+     env = dict(given)
+     token_value = env.pop(TOKEN_ENV, None)
+     if token is not None:
+         token_value = token
+@@ -784,20 +900,22 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
+             lane_input, agent, tools_lock, candidate, root, publisher,
+             opener=opener, image=image)
+     elif lane == "msi":
+         formats, stage = _assemble_msi(
+             lane_input, agent, tools_lock, candidate, root, publisher,
+             opener=opener, image=image), None
+     else:
+         formats, stage = _assemble_dmg(
+             lane_input, agent, tools_lock, candidate, root, publisher), None
+     members = publisher.finish()
++    _require(set(members) == member_set(lane),
++             "package input publish members differ from the lane allowlist")
+     publish = root / "publish"
+     _require(not os.path.lexists(publish),
+              "package input publish directory already exists")
+     os.rename(partial, publish)
+     handoff = {
+         "schemaVersion": 1,
+         "kind": PLACEHOLDER,
+         "lane": lane,
+         "run": {"id": context["run_id"], "attempt": context["attempt"],
+                 "workflowSha": workflow_sha},
+@@ -821,21 +939,24 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
+         handoff["stage"] = stage
+     elif lane == "linux":
+         raise Refused("Linux package inputs have no stage pin")
+     _validate_handoff(handoff, lane)
+     _validate_publish(handoff, publish)
+     raw = (json.dumps(handoff, sort_keys=True, separators=(",", ":"))
+            + "\n").encode("utf-8")
+     _require(len(raw) <= MAX_HANDOFF_BYTES,
+              "package input handoff exceeds its size limit")
+     intake._write_private(root / "handoff.json", raw)
+-    _write_outputs(env, {"publish": str(publish)})
++    _write_outputs(env, {
++        "publish": str(publish),
++        "handoff_sha256": intake._sha(raw),
++    })
+     return handoff
+ 
+ 
+ def _upload_identity(environ):
+     raw_id = environ.get(UPLOAD_ID_ENV)
+     _require(type(raw_id) is str and DECIMAL.fullmatch(raw_id) is not None,
+              "invalid upload artifact ID")
+     raw_digest = environ.get(UPLOAD_DIGEST_ENV)
+     _require(intake._matches(intake.SHA, raw_digest),
+              "invalid upload artifact digest")
+@@ -843,22 +964,27 @@ def _upload_identity(environ):
+ 
+ 
+ def emit_pins_from_environment(environ=None):
+     """Validate the outer upload identity and emit compact per-lane pins."""
+     given = os.environ if environ is None else environ
+     env = dict(given)
+     lane = _lane(env)
+     context = _trusted_context(env)
+     root = _work_root(env, lane, create=False)
+     handoff_path = root / "handoff.json"
++    expected_handoff = env.get(HANDOFF_SHA_ENV)
++    _require(intake._matches(intake.SHA, expected_handoff),
++             "missing or invalid package input handoff digest")
+     raw = intake._read_regular(
+         handoff_path, MAX_HANDOFF_BYTES, "package input handoff")
++    _require(intake._sha(raw) == expected_handoff,
++             "package input handoff differs from its measured digest")
+     handoff = intake._json(raw, "package input handoff")
+     _validate_handoff(handoff, lane)
+     _require(handoff["lane"] == lane
+              and handoff["run"] == {
+                  "id": context["run_id"], "attempt": context["attempt"],
+                  "workflowSha": context["workflow_sha"]},
+              "package input handoff names another run")
+     publish = root / "publish"
+     _validate_publish(handoff, publish)
+     upload_id, upload_digest = _upload_identity(env)
+@@ -898,26 +1024,25 @@ def main(argv=None, environ=None):
+     source = os.environ if environ is None else environ
+     env = dict(source)
+     token = env.pop(TOKEN_ENV, None)
+     # Remove the token before any child program can inherit the environment.
+     os.environ.pop(TOKEN_ENV, None)
+     try:
+         if arguments.phase == "assemble":
+             assemble_from_environment(env, token=token)
+         else:
+             emit_pins_from_environment(env)
+-    except Refused as error:
+-        print(f"Package inputs refused: {error}", file=sys.stderr)
++    except Refused:
++        print(REFUSED_MESSAGE, file=sys.stderr)
+         return 1
+     except Exception:
+-        print("Package inputs refused: unexpected control failure",
+-              file=sys.stderr)
++        print(FAILED_MESSAGE, file=sys.stderr)
+         return 1
+     if arguments.phase == "assemble":
+         print("PASS: same-run package inputs assembled and measured.")
+     else:
+         print("PASS: package input upload identity validated; pins emitted.")
+     return 0
+ 
+ 
+ if __name__ == "__main__":
+     raise SystemExit(main())
+diff --git a/.github/release-drafts/test_package_inputs_workflow.py b/.github/release-drafts/test_package_inputs_workflow.py
+index 4b6d9ba4..3455b82b 100644
+--- a/.github/release-drafts/test_package_inputs_workflow.py
++++ b/.github/release-drafts/test_package_inputs_workflow.py
+@@ -3,46 +3,53 @@
+ Every lane fixture is the real T7a/T7.2/T7.3 synthetic same-run release:
+ ``package_inputs.load_inputs`` and ``agent_inputs.load_agent_inputs`` load
+ from a fake GitHub reader, the admitted tree is exported from Git objects,
+ and the packaging tools are the existing offline fixture kits. Apple's
+ ``hdiutil``/``codesign`` are never planned or fetched: the DMG job only calls
+ ``stage_dmg``. The Linux positive case needs the measured Jammy ``tar`` and
+ ``gzip`` for the tar prediction; elsewhere that case is refused rather than
+ faked, and it is skipped only on a host without those exact programs.
+ """
+ 
++from contextlib import redirect_stderr, redirect_stdout
++import io
+ import json
+ from pathlib import Path
+ import shutil
+ import subprocess
+ import sys
+ import unittest
+ from unittest.mock import patch
+ from zipfile import ZipFile
+ 
+ SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
+ if SCRIPTS not in sys.path:
+     sys.path.append(SCRIPTS)
+ import agent_inputs  # noqa: E402
+ import native_package_workflow as native_workflow  # noqa: E402
+ import package_assemble_native as native_assemble  # noqa: E402
+ import package_inputs  # noqa: E402
+ import package_inputs_workflow as module  # noqa: E402
++import package_tools as tools  # noqa: E402
+ import real_tools  # noqa: E402
++import test_package_assemble_same_run as same_run  # noqa: E402
+ import test_package_inputs as base  # noqa: E402
++from test_package_assemble import TOOL_BYTES  # noqa: E402
+ from test_package_assemble_same_run import SameRunAssemblyFixture  # noqa: E402
+ from test_package_inputs import (  # noqa: E402
+     ADMISSION_ARTIFACT, DMG_PAYLOAD_ARTIFACT, DMG_RECEIPT_ARTIFACT,
+     FakeReader, LINUX_ARTIFACT, LINUX_RECEIPT_ARTIFACT, MSI_PAYLOAD_ARTIFACT,
+     MSI_RECEIPT_ARTIFACT, NOW, REPOSITORY_ID, RUN_ID, encode, sha,
+ )
+-from test_package_tools import JAMMY, Opener  # noqa: E402
++from test_package_tools import (  # noqa: E402
++    FAKE_ZSTD, JAMMY, Opener, deb_bytes, entry, tar_bytes,
++)
+ from test_agent_inputs import AGENT_IDS, SMOKE_IDS  # noqa: E402
+ 
+ import linux_build_payload as payload  # noqa: E402
+ import linux_tarball_workflow as intake  # noqa: E402
+ import make_linux_tarball as producer  # noqa: E402
+ 
+ CALLER_REF = (
+     "intgral-ai/intcad-client/.github/workflows/"
+     "desktop-release.yml@refs/heads/main")
+ BUILD_REF = (
+@@ -156,20 +163,23 @@ class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
+         else:
+             runner = Path(env["RUNNER_TEMP"])
+             output = Path(env["GITHUB_OUTPUT"])
+         handoff = module.assemble_from_environment(
+             env,
+             reader=FakeReader(self.routes()) if reader is None else reader,
+             opener=Opener(self.bodies_packaging) if opener is None else opener,
+             image=image, now=now)
+         outputs = read_outputs(output)
+         self.assertEqual(outputs["publish"], str(runner / f"intcad-package-inputs-{lane}" / "publish"))
++        handoff_raw = (runner / f"intcad-package-inputs-{lane}" / "handoff.json").read_bytes()
++        self.assertEqual(outputs["handoff_sha256"], sha(handoff_raw))
++        env["INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"] = outputs["handoff_sha256"]
+         return handoff, env, outputs, runner, output
+ 
+     def emit(self, env, *, upload_id="910001", digest=None, **changes):
+         if digest is None:
+             digest = sha(b"outer-upload-" + str(env["INTCAD_PACKAGE_INPUTS_LANE"]).encode())
+         pin_env = dict(env)
+         pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = upload_id
+         pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = digest
+         pin_env.update(changes)
+         result = module.emit_pins_from_environment(pin_env)
+@@ -813,20 +823,256 @@ class RefusalTests(PackageInputsWorkflowFixture):
+             document["lane"] = "dmg"
+             handoff_path.write_bytes(encode(document))
+             emit_refused()
+             restore()
+         # The intact state still emits the exact expected pins.
+         text, pins = self.emit(env)
+         self.assertEqual(pins["members"], handoff["members"])
+         self.assertEqual(pins["formats"], handoff["formats"])
+ 
+ 
++class HandoffBindingTests(PackageInputsWorkflowFixture):
++    def rewrite(self, path, document):
++        raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
++               + "\n").encode("utf-8")
++        path.write_bytes(raw)
++        return sha(raw)
++
++    def emit_with(self, env, handoff_sha, *, regex=None, remove=False):
++        pin_env = dict(env)
++        pin_env["GITHUB_OUTPUT"] = str(self.new_output())
++        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = "910001"
++        pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = sha(
++            b"outer-upload-" + env["INTCAD_PACKAGE_INPUTS_LANE"].encode())
++        if remove:
++            pin_env.pop(module.HANDOFF_SHA_ENV, None)
++        else:
++            pin_env[module.HANDOFF_SHA_ENV] = handoff_sha
++        if regex is None:
++            with self.refusal():
++                module.emit_pins_from_environment(pin_env)
++        else:
++            with self.assertRaisesRegex(package_inputs.Refused, regex):
++                module.emit_pins_from_environment(pin_env)
++        self.assertNotIn("pins", read_outputs(pin_env["GITHUB_OUTPUT"]))
++
++    def test_handoff_digest_is_required_and_checked_before_parsing(self):
++        for lane in ("msi", "dmg"):
++            with self.subTest(lane=lane):
++                handoff, env, outputs, runner, output = self.assemble(lane)
++                path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
++                original = path.read_bytes()
++                self.emit_with(env, "", remove=True, regex="handoff")
++                for bad in (
++                    "", sha(original).removeprefix("sha256:"),
++                    "sha256:sha256:" + "a" * 64, "sha256:" + "A" * 64,
++                    sha(b"another handoff"),
++                ):
++                    with self.subTest(lane=lane, digest=bad[:20]):
++                        self.emit_with(env, bad, regex="handoff")
++                document = json.loads(original)
++                document["bindingSha256"] = sha(b"other binding")
++                self.rewrite(path, document)
++                with self.subTest(lane=lane, case="old digest valid JSON"):
++                    self.emit_with(
++                        env, env[module.HANDOFF_SHA_ENV],
++                        regex="handoff.*measured digest")
++                path.write_bytes(b"{not-json " + SENTINEL.encode())
++                with self.subTest(lane=lane, case="old digest malformed JSON"):
++                    self.emit_with(
++                        env, env[module.HANDOFF_SHA_ENV],
++                        regex="handoff.*measured digest")
++                path.write_bytes(original)
++
++    def test_valid_format_wrong_binding_and_artifact_pins_are_refused(self):
++        for lane in ("msi", "dmg"):
++            for field in ("binding", "artifact"):
++                with self.subTest(lane=lane, field=field):
++                    handoff, env, outputs, runner, output = self.assemble(lane)
++                    path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
++                    document = json.loads(path.read_bytes())
++                    if field == "binding":
++                        document["bindingSha256"] = sha(b"other binding")
++                        regex = "binding"
++                    else:
++                        document["artifacts"]["payload"]["artifactId"] += 1
++                        regex = "artifact pins|manifest"
++                    new_digest = self.rewrite(path, document)
++                    # Without a matching trusted handoff digest the measured
++                    # byte binding refuses first.
++                    self.emit_with(
++                        env, env[module.HANDOFF_SHA_ENV],
++                        regex="handoff.*measured digest")
++                    # Even when the digest matches the forged handoff, the
++                    # embedded measured evidence/manifest must agree.
++                    self.emit_with(env, new_digest, regex=regex)
++
++    def test_valid_format_wrong_stage_identity_is_refused(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires measured Jammy tar and gzip")
++        handoff, env, outputs, runner, output = self.assemble("linux")
++        path = runner / "intcad-package-inputs-linux" / "handoff.json"
++        document = json.loads(path.read_bytes())
++        document["stage"]["identity"] = sha(b"other stage identity")
++        self.rewrite(path, document)
++        self.emit_with(
++            env, env[module.HANDOFF_SHA_ENV],
++            regex="handoff.*measured digest")
++
++    def test_linux_valid_format_binding_artifact_pin_and_members_are_refused(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires measured Jammy tar and gzip")
++        handoff, env, outputs, runner, output = self.assemble("linux")
++        path = runner / "intcad-package-inputs-linux" / "handoff.json"
++        original = path.read_bytes()
++        cases = {
++            "binding": (lambda doc: doc.__setitem__(
++                "bindingSha256", sha(b"other binding")), "binding"),
++            "artifact pins": (lambda doc: doc["artifacts"]["payload"].__setitem__(
++                "artifactId", doc["artifacts"]["payload"]["artifactId"] + 1),
++                "artifact pins"),
++            "missing member": (lambda doc: doc["members"].pop(
++                next(iter(doc["members"]))), "members|allowlist"),
++            "extra member": (lambda doc: doc["members"].__setitem__(
++                "extra.bin", sha(b"extra")), "members|allowlist"),
++        }
++        for label, (change, regex) in cases.items():
++            with self.subTest(case=label):
++                document = json.loads(original)
++                change(document)
++                new_digest = self.rewrite(path, document)
++                self.emit_with(env, new_digest, regex=regex)
++                path.write_bytes(original)
++
++    def test_handoff_and_publish_member_sets_must_equal_the_lane_allowlist(self):
++        for lane in ("msi", "dmg"):
++            for change in ("missing", "extra"):
++                with self.subTest(lane=lane, change=change):
++                    handoff, env, outputs, runner, output = self.assemble(lane)
++                    path = runner / f"intcad-package-inputs-{lane}" / "handoff.json"
++                    document = json.loads(path.read_bytes())
++                    if change == "missing":
++                        document["members"].pop(next(iter(document["members"])))
++                    else:
++                        document["members"]["extra.bin"] = sha(b"extra")
++                    new_digest = self.rewrite(path, document)
++                    self.emit_with(
++                        env, new_digest, regex="members|allowlist")
++            handoff, env, outputs, runner, output = self.assemble(lane)
++            publish = Path(outputs["publish"])
++            backup = {p.name: p.read_bytes() for p in publish.iterdir()}
++            with self.subTest(lane=lane, change="publish extra"):
++                (publish / "extra.bin").write_bytes(b"extra")
++                self.emit_with(env, env[module.HANDOFF_SHA_ENV],
++                               regex="allowlist|publish")
++                (publish / "extra.bin").unlink()
++            with self.subTest(lane=lane, change="publish missing"):
++                victim = publish / sorted(backup)[0]
++                victim.unlink()
++                self.emit_with(env, env[module.HANDOFF_SHA_ENV],
++                               regex="allowlist|publish")
++                victim.write_bytes(backup[victim.name])
++
++
++class ZstdDebWorkflowFixture(PackageInputsWorkflowFixture):
++    """A Linux fixture whose dpkg-deb tool archive uses data.tar.zst."""
++
++    def setUp(self):
++        original = same_run.lock_entries
++
++        def zstd_entries():
++            rows, bodies = original()
++            new_rows, new_bodies = [], dict(bodies)
++            for row in rows:
++                if row["name"] != "dpkg-deb":
++                    new_rows.append(row)
++                    continue
++                path = "usr/bin/dpkg-deb"
++                archive = deb_bytes(
++                    tar_bytes([(path, "file", TOOL_BYTES["dpkg-deb"], 0o755)],
++                              "w:"), "zst")
++                replacement = entry(
++                    "dpkg-deb", archive, "deb", runner="ubuntu-22.04",
++                    executable={"path": path,
++                                "sha256": sha(TOOL_BYTES["dpkg-deb"])})
++                new_rows.append(replacement)
++                new_bodies.pop(row["url"], None)
++                new_bodies[replacement["url"]] = archive
++            return new_rows, new_bodies
++
++        with patch.object(same_run, "lock_entries", zstd_entries):
++            super().setUp()
++
++
++class ZstdDebTests(ZstdDebWorkflowFixture):
++    def test_deb_extraction_runs_only_the_pinned_host_zstd(self):
++        if not JAMMY_READY:
++            real_tools.missing("requires measured Jammy tar and gzip")
++        host = self.directory / "fixture-zstd"
++        host.write_bytes(FAKE_ZSTD)
++        host.chmod(0o755)
++        calls = []
++        real_popen = subprocess.Popen
++
++        def popen(argv, *args, **kwargs):
++            calls.append(([str(part) for part in argv],
++                          dict(kwargs.get("env") or {})))
++            return real_popen(argv, *args, **kwargs)
++
++        with patch.object(tools, "ZSTD_PROGRAM", host), \
++                patch.object(subprocess, "Popen", side_effect=popen):
++            handoff, env, outputs, runner, output = self.assemble("linux")
++        zstd_calls = [item for item in calls
++                      if item[0] and "host-zstd" in item[0][0]]
++        self.assertEqual(len(zstd_calls), 1)
++        argv, environment = zstd_calls[0]
++        self.assertTrue(argv[0].startswith(str(runner)))
++        self.assertEqual(argv[1:3], ["-d", "-c"])
++        self.assertEqual(environment, {
++            "PATH": tools.SYSTEM_PATH, "LANG": "C"})
++        for other, _ in calls:
++            if other[0] in ("git", "/usr/bin/tar", "/usr/bin/gzip"):
++                continue
++            self.assertIn("host-zstd", other[0])
++            self.assertNotIn("mastra-runtime/scripts", " ".join(other))
++        self.assertIn("approval-deb.zip", handoff["members"])
++
++
++class CliRefusalTests(PackageInputsWorkflowFixture):
++    def test_cli_refusals_print_only_fixed_categories_without_sensitive_text(self):
++        env, _, _ = self.make_env("msi")
++        for phase, target, error in (
++            ("assemble", "assemble_from_environment", package_inputs.Refused(
++                f"{SENTINEL} candidate/desktop/secret {self.source}")),
++            ("assemble", "assemble_from_environment",
++             RuntimeError(f"{SENTINEL} /secret/token")),
++            ("pins", "emit_pins_from_environment", package_inputs.Refused(
++                f"{SENTINEL} handoff/path")),
++            ("pins", "emit_pins_from_environment",
++             ValueError(f"{SENTINEL} unexpected")),
++        ):
++            stdout, stderr = io.StringIO(), io.StringIO()
++            with patch.object(module, target, side_effect=error), \
++                    redirect_stdout(stdout), redirect_stderr(stderr):
++                code = module.main([phase], environ=env)
++            self.assertEqual(code, 1)
++            output = stdout.getvalue() + stderr.getvalue()
++            self.assertNotIn(SENTINEL, output)
++            self.assertNotIn(str(self.directory), output)
++            self.assertNotIn("candidate/desktop", output)
++            expected = (module.REFUSED_MESSAGE
++                        if isinstance(error, package_inputs.Refused)
++                        else module.FAILED_MESSAGE)
++            self.assertEqual(stdout.getvalue(), "")
++            self.assertEqual(stderr.getvalue().strip(), expected)
++
++
+ class EmitContextTests(PackageInputsWorkflowFixture):
+     def test_main_passes_the_token_separately_from_child_environment(self):
+         env, _, _ = self.make_env("msi")
+         env["INTCAD_PACKAGE_INPUTS_TOKEN"] = "fixture-read-token"
+         seen = {}
+ 
+         def fake(environ, token=None):
+             seen["environ"] = environ
+             seen["token"] = token
+ 
+diff --git a/.github/scripts/test_package_inputs_workflow_jobs.py b/.github/scripts/test_package_inputs_workflow_jobs.py
+index 01354ef1..04026469 100644
+--- a/.github/scripts/test_package_inputs_workflow_jobs.py
++++ b/.github/scripts/test_package_inputs_workflow_jobs.py
+@@ -322,20 +322,22 @@ class InputJobTests(unittest.TestCase):
+                                  {"INTCAD_PACKAGE_INPUTS_TOKEN": TOKEN})
+                 pins_env = {
+                     key: self.doc.get(steps[pins_index]["env"].path + (key,)).text
+                     for key in self.doc.children(steps[pins_index]["env"].path)
+                 }
+                 self.assertEqual(pins_env, {
+                     "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID":
+                         "${{ steps.upload.outputs.artifact-id }}",
+                     "INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST":
+                         "${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}",
++                    "INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256":
++                        "${{ steps.assemble.outputs.handoff_sha256 }}",
+                 })
+                 for step in steps:
+                     if "env" not in step:
+                         continue
+                     tokens = [self.doc.get(step["env"].path + (key,)).text
+                               for key in self.doc.children(step["env"].path)]
+                     if step in (steps[assemble_index],):
+                         self.assertEqual(tokens.count(TOKEN), 1)
+                     else:
+                         self.assertNotIn(TOKEN, tokens)
+diff --git a/.github/workflows/desktop-build.yml b/.github/workflows/desktop-build.yml
+index 79da4c16..d39b9d78 100644
+--- a/.github/workflows/desktop-build.yml
++++ b/.github/workflows/desktop-build.yml
+@@ -1393,20 +1393,21 @@ jobs:
+             ${{ steps.assemble.outputs.publish }}/inventory-rpm.json
+             ${{ steps.assemble.outputs.publish }}/inventory-tar.json
+           retention-days: 90
+           compression-level: 0
+           if-no-files-found: error
+       - name: Validate the upload identity and emit the per-lane pins
+         id: pins
+         env:
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+ 
+   inputs_windows:
+     name: Assemble the same-run MSI package inputs
+     needs: [admit, release_admission, linux_tar_policy, windows, agent_windows, agent_windows_smoke]
+     if: >-
+       !cancelled() &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+@@ -1511,20 +1512,21 @@ jobs:
+             ${{ steps.assemble.outputs.publish }}/evidence-msi-toolchain.json
+             ${{ steps.assemble.outputs.publish }}/inventory-msi.json
+           retention-days: 90
+           compression-level: 0
+           if-no-files-found: error
+       - name: Validate the upload identity and emit the per-lane pins
+         id: pins
+         env:
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+ 
+   inputs_macos:
+     name: Assemble the same-run DMG package inputs
+     needs: [admit, release_admission, linux_tar_policy, macos, agent_macos, agent_macos_smoke]
+     if: >-
+       !cancelled() &&
+       (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') &&
+       github.workflow_ref == 'intgral-ai/intcad-client/.github/workflows/desktop-release.yml@refs/heads/main' &&
+       github.repository == 'intgral-ai/intcad-client' &&
+@@ -1623,20 +1625,21 @@ jobs:
+           path: |
+             ${{ steps.assemble.outputs.publish }}/stage-manifest.json
+           retention-days: 90
+           compression-level: 0
+           if-no-files-found: error
+       - name: Validate the upload identity and emit the per-lane pins
+         id: pins
+         env:
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
++          INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
+         run: python3 -B control/.github/release-drafts/package_inputs_workflow.py pins
+ 
+   linux_tar_input:
+     name: Produce and verify the private Linux tarball
+     # The tarball is a release format, not part of an ordinary direct dispatch.
+     # It waits only for the verified Linux payload, protected admission and the
+     # versioned enable switch. The protected approval environment is referenced
+     # only on this job, so a disabled policy skips it without scheduling a
+     # deployment or reading its secrets.
+     needs: [linux_tar_policy, linux_build_payload, release_admission]

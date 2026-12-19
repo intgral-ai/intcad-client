@@ -1,0 +1,23 @@
+E...E.........
+======================================================================
+ERROR: test_cli_prints_the_fixed_listing_category (test_rehearsal_evidence.EvidenceCollectionTests.test_cli_prints_the_fixed_listing_category)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 583, in test_cli_prints_the_fixed_listing_category
+    release_publish.RELEASE_LISTING_REFUSED + "\n")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'RELEASE_LISTING_REFUSED'
+
+======================================================================
+ERROR: test_release_listing_response_cap_fails_instead_of_truncating (test_rehearsal_evidence.EvidenceCollectionTests.test_release_listing_response_cap_fails_instead_of_truncating)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_evidence.py", line 548, in test_release_listing_response_cap_fails_instead_of_truncating
+    with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'ReleaseListingOverCap'
+
+----------------------------------------------------------------------
+Ran 14 tests in 0.073s
+
+FAILED (errors=2)

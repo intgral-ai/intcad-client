@@ -1,0 +1,18 @@
+F
+======================================================================
+FAIL: test_stage_refuses_a_caller_purpose_other_than_the_binding (test_package_assemble_native.NativeRecordPortabilityTests.test_stage_refuses_a_caller_purpose_other_than_the_binding) (kind='dmg')
+----------------------------------------------------------------------
+make_linux_tarball.Refused: sealing wrote no bundle signature (_CodeSignature/CodeResources)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_package_assemble_native.py", line 1005, in test_stage_refuses_a_caller_purpose_other_than_the_binding
+    self.assertRaisesRegex((intake.Refused, workflow.Refused), "purpose"):
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: "purpose" does not match "sealing wrote no bundle signature (_CodeSignature/CodeResources)"
+
+----------------------------------------------------------------------
+Ran 1 test in 0.114s
+
+FAILED (failures=1)

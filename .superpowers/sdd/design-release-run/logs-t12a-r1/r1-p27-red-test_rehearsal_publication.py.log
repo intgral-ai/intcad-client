@@ -1,0 +1,41 @@
+...EEE..E.
+======================================================================
+ERROR: test_an_oversized_response_is_a_typed_refusal_at_the_client (test_rehearsal_publication.PublicationRefusalTests.test_an_oversized_response_is_a_typed_refusal_at_the_client)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_publication.py", line 186, in test_an_oversized_response_is_a_typed_refusal_at_the_client
+    with self.assertRaises(release_publish.ResponseTooLarge):
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'ResponseTooLarge'
+
+======================================================================
+ERROR: test_cli_prints_the_fixed_listing_category_without_details (test_rehearsal_publication.PublicationRefusalTests.test_cli_prints_the_fixed_listing_category_without_details) (phase='preflight')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_publication.py", line 218, in test_cli_prints_the_fixed_listing_category_without_details
+    release_publish.RELEASE_LISTING_REFUSED + "\n")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'RELEASE_LISTING_REFUSED'
+
+======================================================================
+ERROR: test_cli_prints_the_fixed_listing_category_without_details (test_rehearsal_publication.PublicationRefusalTests.test_cli_prints_the_fixed_listing_category_without_details) (phase='publish')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_publication.py", line 218, in test_cli_prints_the_fixed_listing_category_without_details
+    release_publish.RELEASE_LISTING_REFUSED + "\n")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'RELEASE_LISTING_REFUSED'
+
+======================================================================
+ERROR: test_release_listing_constants_and_truncation_refusal (test_rehearsal_publication.PublicationRefusalTests.test_release_listing_constants_and_truncation_refusal)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/hyjing/Code/intgral/.worktrees/client-204-t12-rehearsal/.github/release-drafts/test_rehearsal_publication.py", line 147, in test_release_listing_constants_and_truncation_refusal
+    with self.assertRaises(release_publish.ReleaseListingOverCap) as raised:
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: module 'release_publish' has no attribute 'ReleaseListingOverCap'
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.007s
+
+FAILED (errors=4)
