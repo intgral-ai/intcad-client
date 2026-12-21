@@ -213,14 +213,46 @@ const HISTORY_COMMAND_BYTES: usize = 1024 * 1024;
 const HISTORY_COMMAND_TIME: Duration = Duration::from_secs(1);
 
 fn new_history_budget(until: Instant, commands: usize, command_time: Duration) -> Arc<Mutex<HistoryBudget>> {
-    Arc::new(Mutex::new(HistoryBudget {
+    let budget = Arc::new(Mutex::new(HistoryBudget {
         until,
         commands,
         bytes: 16 * HISTORY_COMMAND_BYTES,
         command_time,
         #[cfg(any(test, feature = "test-support"))]
         simulated: Duration::ZERO,
-    }))
+    }));
+    #[cfg(any(test, feature = "test-support"))]
+    TEST_BUDGETS.with(|budgets| budgets.borrow_mut().push(Arc::downgrade(&budget)));
+    budget
+}
+
+// Read budgets still alive on this thread. Host tests can spend one, as a long Windows write in
+// the middle of a page would, without waiting for its deadline.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static TEST_BUDGETS: std::cell::RefCell<Vec<std::sync::Weak<Mutex<HistoryBudget>>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Host tests: put every live read budget past its deadline. A budget created after this call
+/// keeps its own, so a test can prove a page starts its reads over after a write.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn test_expire_history_budgets() {
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+    TEST_BUDGETS.with(|budgets| {
+        budgets.borrow_mut().retain(|budget| {
+            let Some(budget) = budget.upgrade() else {
+                return false;
+            };
+            if let Ok(mut budget) = budget.lock() {
+                budget.until = past;
+            }
+            true
+        });
+    });
 }
 
 /// One command charged to an already-created allowance, shared by startup probes and later reads.

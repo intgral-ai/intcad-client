@@ -2260,6 +2260,74 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A01's shape on disk: a confirmed volume and envelope requirement on their own branches,
+    /// a goal that names its delivery destination, and a ticket whose copy resized the box to
+    /// 20 × 30 × 33 mm, integrated into the goal by the Assistant.
+    fn a01_integrated_goal() -> (super::super::test_support::Temp, PathBuf, Git, String) {
+        let root = super::super::test_support::scratch_repo();
+        let path = root.to_path_buf();
+        let git = Git::open(&path).unwrap();
+        let mut engine = solidcraft_engine::Session::default();
+        engine.execute("solid.box", &json!({"length":40,"width":40,"height":40})).unwrap();
+        std::fs::write(path.join("Box.sc"), solidcraft_io::write_design(&engine.doc)).unwrap();
+        git.text(&["add", "-A"]).unwrap();
+        git.text(&["commit", "-qm", "A01 box"]).unwrap();
+        let base = git.resolve("HEAD").unwrap();
+        let requirement = |id: &str, title: &str, constraint: kinds::Constraint| {
+            let mut item = Item::new(id.into(), "requirement", title.into());
+            kinds::set_requirement(&mut item, &kinds::RequirementSpec {
+                state: kinds::RequirementState::Confirmed,
+                constraint,
+                source: None,
+                proposed_by: None,
+                confirmed_by: None,
+            });
+            item
+        };
+        let volume = requirement("volume", "Maximum volume", kinds::Constraint::VolumeLimit {
+            path: "Box.sc".into(), max_mm3: 20_000.0,
+        });
+        let envelope = requirement("envelope", "Maximum dimensions", kinds::Constraint::Envelope {
+            path: "Box.sc".into(), max_mm: [20.0, 30.0, 35.0],
+        });
+        for item in [&volume, &envelope] {
+            let tree = git.tree_from(Some(&base), &[
+                (Item::path(&item.id), Some(format::item_bytes(item).unwrap())),
+            ]).unwrap();
+            let commit = git.commit_object(&tree, std::slice::from_ref(&base), "Work Items: confirm requirement").unwrap();
+            git.text(&["update-ref", &WorkItems::task_ref_for(&item.id), &commit]).unwrap();
+        }
+        let mut goal = Item::new("goal".into(), "goal", "Close the A01 goal".into());
+        for id in ["volume", "envelope"] {
+            goal.links.push(super::super::Link { rel: "requires".into(), id: id.into(), extra: Default::default() });
+        }
+        kinds::set_goal(&mut goal, &kinds::GoalSpec {
+            delivery_target: Some("refs/heads/main".into()),
+            design_path: Some("Box.sc".into()),
+        });
+        let tree = git.tree_from(Some(&base), &[
+            (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
+            (Item::path("volume"), Some(format::item_bytes(&volume).unwrap())),
+            (Item::path("envelope"), Some(format::item_bytes(&envelope).unwrap())),
+        ]).unwrap();
+        let goal_tip = git.commit_object(&tree, std::slice::from_ref(&base), "Work Items: record goal").unwrap();
+        git.text(&["update-ref", &WorkItems::task_ref_for("goal"), &goal_tip]).unwrap();
+        let mut ticket = Item::new("ticket".into(), "ticket", "Resize the box".into());
+        ticket.links.push(super::super::Link { rel: "parent".into(), id: "goal".into(), extra: Default::default() });
+        let mut resized = solidcraft_engine::Session::default();
+        resized.execute("solid.box", &json!({"length":20,"width":30,"height":33})).unwrap();
+        let tree = git.tree_from(Some(&goal_tip), &[
+            (Item::path("ticket"), Some(format::item_bytes(&ticket).unwrap())),
+            ("Box.sc".into(), Some(solidcraft_io::write_design(&resized.doc))),
+        ]).unwrap();
+        let ticket_tip = git.commit_object(&tree, std::slice::from_ref(&goal_tip), "Work Items: resize the box").unwrap();
+        git.text(&["update-ref", &WorkItems::task_ref_for("ticket"), &ticket_tip]).unwrap();
+        let tree = git.tree_from(Some(&ticket_tip), &[]).unwrap();
+        let integrated = git.commit_object(&tree, &[goal_tip, ticket_tip], "Work Items: integrate ticket").unwrap();
+        git.text(&["update-ref", &WorkItems::task_ref_for("goal"), &integrated]).unwrap();
+        (root, path, git, integrated)
+    }
+
     #[test]
     fn goal_review_finishes_on_a_twelve_item_project_at_two_hundred_ms_per_spawn() {
         let root = super::super::test_support::scratch_repo();
@@ -2561,5 +2629,30 @@ mod tests {
         same.extents_mm = Some([20.0, 30.0, 40.0]);
         assert!(same_check(&recorded, &same));
         assert!(!same_check(&recorded, &check(None)));
+    }
+
+    /// #324: the acceptance page merges the goal into the delivery destination before it reads
+    /// the frozen review. On Windows a `git.exe` start costs 95–207 ms (#178), so that merge's
+    /// own Git work can outlive the page's first read window; it is a write, and it must not be
+    /// charged to the reads that follow it.
+    #[test]
+    fn acceptance_review_reads_afresh_after_a_slow_windows_integration() {
+        let (_root, root, _git, tip) = a01_integrated_goal();
+        // The integration is where a Windows page spends its time: report every read budget
+        // already spent once the merge's tree is written.
+        super::super::integrate::set_test_after_integrate_tree(Box::new(super::super::git::test_expire_history_budgets));
+        super::super::git::reset_test_budgeted_spawn_count();
+        let review = AcceptanceReview::open(&root, Actor::human("alice").unwrap(), "goal", &tip, || true)
+            .map_err(|error| error.details().to_owned()).unwrap();
+        let spawns = super::super::git::test_budgeted_spawn_count();
+        assert_eq!(review.rows.len(), 2, "the review lists both requirements");
+        assert!(review.can_accept, "the integrated A01 goal may be delivered");
+        assert!(spawns <= 150, "the acceptance read grew beyond its pinned budget: {spawns} commands");
+
+        // And at the measured Windows Git start, the whole review read stays inside its budget.
+        super::super::git::set_test_spawn_cost(Duration::from_millis(200));
+        let costed = AcceptanceReview::open(&root, Actor::human("alice").unwrap(), "goal", &tip, || true);
+        super::super::git::set_test_spawn_cost(Duration::ZERO);
+        costed.map_err(|error| error.details().to_owned()).unwrap();
     }
 }
