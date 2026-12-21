@@ -4103,13 +4103,14 @@ fn refuses_design_write_outside_goal_copy(app: &mut SolveApp, req: &ControlReque
     let Some(goal) = app.work_items_session.active_binding().map(|binding| binding.goal().to_owned()) else {
         return false;
     };
-    let live = crate::work_items_session::context(app);
-    if live.copy().is_some_and(|copy| {
-        crate::work_items_session::dispatch::checkout_is_goal_copy(copy.root(), copy.branch(), &goal)
-    }) {
+    // Reads never need the Git check below, which costs real time per process start on Windows.
+    if !matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
         return false;
     }
-    matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_))
+    let live = crate::work_items_session::context(app);
+    !live.copy().is_some_and(|copy| {
+        crate::work_items_session::dispatch::checkout_is_goal_copy(copy.root(), copy.branch(), &goal)
+    })
 }
 
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
