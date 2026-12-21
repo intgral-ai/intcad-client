@@ -12240,6 +12240,207 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
 
 #[test]
 #[cfg(unix)]
+fn a_goal_bound_assistant_cannot_edit_the_main_design_but_still_reads_it() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    bind_window_goal(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let param = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .find(|name| !name.is_empty()).cloned().expect("the fixture box has a parameter");
+    let document = usable.app.session.document_stamp();
+    let bytes = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    let bodies = usable.app.session.doc.features.len();
+    let undo = usable.app.session.undo.len();
+    let dirty = usable.app.session.is_dirty();
+    let attempts = [
+        ("execute", json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}})),
+        ("batch", json!({"commands":[{"command":"solid.box","params":{"length":4,"width":5,"height":6}}]})),
+        ("set_parameter", json!({"name": param, "expression": "9"})),
+    ];
+    for (name, arguments) in attempts {
+        let request = ui::agent_chat::test_packaged_cad_tool(
+            &mut usable.app, scope.clone(), document.clone(), name, arguments,
+        );
+        let reply = settle_bridge_tool(&mut usable.app, &mut usable.ctx, request, None);
+        assert_eq!(reply["result"]["isError"], true, "{name} is refused: {reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("not run: "), "{name} says nothing ran: {reply}");
+        assert!(text.contains("goal's own copy") || text.contains("contribution copy"),
+            "{name} names the copy the assistant works in: {reply}");
+        assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::Approval { .. })),
+            "{name} asked for approval instead of refusing");
+        assert_eq!(solidcraft_engine::io::write_design(&usable.app.session.doc), bytes,
+            "{name} left the design bytes unchanged");
+        assert_eq!(usable.app.session.doc.features.len(), bodies, "{name} left the body count unchanged");
+        assert_eq!(usable.app.session.is_dirty(), dirty, "{name} left the saved state unchanged");
+        assert_eq!(usable.app.session.undo.len(), undo, "{name} left the undo depth unchanged");
+    }
+    assert_eq!(billing.began(), 0, "the refused design writes opened no billing operation");
+    // A read on the main design is still answered.
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope.clone(), document, "measure", json!({}),
+    );
+    let measured = settle_bridge_tool(&mut usable.app, &mut usable.ctx, request, None);
+    assert_ne!(measured["result"]["isError"], true, "the main design is still readable: {measured}");
+    // An unbound chat may still create a box on its design.
+    let mut unbound = Goal::new();
+    unbound.app.preferences.ai_features = true;
+    unbound.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, scope) = SaveBridgeAccount::install_in(&mut unbound.app, &unbound.root, "alice");
+    settle_ready_window(&mut unbound);
+    let before = unbound.app.session.doc.features.len();
+    let document = unbound.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut unbound.app, scope, document, "execute",
+        json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}}),
+    );
+    let created = settle_bridge_tool(&mut unbound.app, &mut unbound.ctx, request, None);
+    assert_ne!(created["result"]["isError"], true, "an unbound chat creates a box: {created}");
+    assert_eq!(unbound.app.session.doc.features.len(), before + 1,
+        "the box was added to the unbound chat's design");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_natural_handoff_keeps_the_main_design_and_records_the_first_create() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare_box([19, 28, 37]);
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let param = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .find(|name| !name.is_empty()).cloned().expect("the fixture box has a parameter");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (200, "execute", json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}})),
+        (100, "batch", json!({"commands":[{"command":"solid.box","params":{"length":4,"width":5,"height":6}}]})),
+        (100, "set_parameter", json!({"name": param, "expression": "9"})),
+        (100, "work_item_create", json!({"kind":"ticket","title":"Fit the size limit"})),
+        (100, "work_item_list", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    // Acceptance A02: one 19 x 28 x 37 mm box, a volume limit of 20,000 mm3 and a 20 x 30 x 35 mm envelope.
+    let draft = json!({"description":"Make this block fit the size limit","design":"Box.sc","extract":false,"requirements":[
+        {"text":"Maximum volume 20,000 mm3","constraint":{"kind":"volume","design":"Box.sc","max_mm3":20000.0}},
+        {"text":"Maximum dimensions 20 x 30 x 35 mm","constraint":{"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0,35.0]}},
+    ]});
+    let receipt = delegate_draft(&mut usable, draft);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let inbox = usable.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal.as_str() && row["requirements"].as_array().is_some_and(|rows| rows.len() == 2)));
+    let row = inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal.as_str()).unwrap();
+    let requirements = row["requirements"].as_array().unwrap();
+    let volume = requirements.iter().find(|row| row["constraint"]["kind"] == "volume").unwrap();
+    assert_eq!(volume["verdict"], "pass", "the app measured the volume: {volume}");
+    assert_eq!(volume["measured"], 19684.0, "{volume}");
+    let envelope = requirements.iter().find(|row| row["constraint"]["kind"] == "envelope").unwrap();
+    assert_eq!(envelope["verdict"], "miss", "the app measured the dimensions: {envelope}");
+    assert_eq!(envelope["extentsMm"], json!([19.0, 28.0, 37.0]), "{envelope}");
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let turn = plan_turn(&mut usable, &record, 0);
+    let bytes = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    let bodies = usable.app.session.doc.features.len();
+    let undo = usable.app.session.undo.len();
+    let dirty = usable.app.session.is_dirty();
+    let refs_before = usable.git.text(&["show-ref"]).unwrap();
+    for (offset, name) in ["execute", "batch", "set_parameter"].iter().enumerate() {
+        let reply = settle_plan_call(&mut usable, &record, 901 + offset as u64, &turn);
+        assert_eq!(reply["result"]["isError"], true, "{name} was not refused: {reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("not run: "), "{name}: {text}");
+        assert!(text.contains("goal's own copy") || text.contains("contribution copy"), "{name}: {text}");
+    }
+    assert_eq!(solidcraft_engine::io::write_design(&usable.app.session.doc), bytes,
+        "the natural hand-off left the main design unchanged");
+    assert_eq!(usable.app.session.doc.features.len(), bodies, "no body was added to the main design");
+    assert_eq!(usable.app.session.is_dirty(), dirty, "the main design stayed as saved");
+    assert_eq!(usable.app.session.undo.len(), undo, "the refused edits added no undo step");
+    // The first valid create is admitted and records exactly one ticket under the goal.
+    let created = settle_plan_call(&mut usable, &record, 904, &turn);
+    assert_ne!(created["result"]["isError"], true, "the first valid create is admitted: {created}");
+    let item = &created["result"]["structuredContent"]["item"];
+    assert_eq!(item["kind"], "ticket", "{created}");
+    let ticket = item["id"].as_str().expect("the created ticket id");
+    assert!(item["links"].as_array().unwrap().iter().any(|link| link["rel"] == "parent" && link["id"] == goal),
+        "the ticket hangs under the bound goal: {created}");
+    let new_refs: Vec<String> = usable.git.text(&["show-ref"]).unwrap().lines()
+        .filter(|line| !refs_before.lines().any(|old| old == *line)).map(str::to_owned).collect();
+    assert_eq!(new_refs.len(), 1, "exactly one ticket was written: {new_refs:?}");
+    assert!(new_refs[0].ends_with(&format!("refs/heads/task/{ticket}")), "{new_refs:?}");
+    let listed = settle_plan_call(&mut usable, &record, 905, &turn);
+    assert_ne!(listed["result"]["isError"], true, "the later read is admitted: {listed}");
+    assert_eq!(billing.began(), 2, "only the admitted create and read opened billing operations");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_bound_assistant_starts_a_copy_from_the_main_design_then_edits_and_saves_it() {
+    use intcad_entitlement::{AccountId, AuthenticatedHostScope, HostSessionBinding, InstallationId};
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let scope = AuthenticatedHostScope::new(
+        AccountId::new("alice"), InstallationId::new("fixture"), HostSessionBinding::new("save-session"),
+    );
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create",
+        json!({"kind":"ticket","title":"Resize in a copy"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &mut usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (1500, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (3000, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    // The conversation starts on the delivery destination (main), as a natural hand-off does.
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let destination = usable.git.resolve("refs/heads/main").unwrap();
+    let edited_main = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Work the ticket in its copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let started = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(started["result"]["isError"], true, "the copy starts: {started}");
+    let edited = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_ne!(edited["result"]["isError"], true, "the assistant edits its copy after starting it: {edited}");
+    let saved = settle_plan_call(&mut usable, &record, 903, &turn);
+    assert_ne!(saved["result"]["isError"], true, "the save in its copy is admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let branches = usable.git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work/"]).unwrap();
+    assert!(branches.lines().any(|branch| branch.starts_with(&format!("refs/heads/work/{ticket}/"))),
+        "the copy branch exists: {branches}");
+    assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), destination,
+        "the destination was not written");
+    assert_ne!(solidcraft_engine::io::write_design(&usable.app.session.doc), edited_main,
+        "the edit happened in the copy, not on the main design");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::bare();

@@ -4092,6 +4092,26 @@ fn test_wait_work_reply(
     }
 }
 
+/// A goal-bound Assistant may change the design only in the goal's own copy. The open design is
+/// read live from the window, while Work Items actions keep their own project route (including a
+/// window that is not ready yet): only ordinary design writes are refused here, before the gate.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuses_design_write_outside_goal_copy(app: &mut SolveApp, req: &ControlRequest, window_command: Option<bool>) -> bool {
+    if window_command.is_some() {
+        return false;
+    }
+    let Some(goal) = app.work_items_session.active_binding().map(|binding| binding.goal().to_owned()) else {
+        return false;
+    };
+    let live = crate::work_items_session::context(app);
+    if live.copy().is_some_and(|copy| {
+        crate::work_items_session::dispatch::checkout_is_goal_copy(copy.root(), copy.branch(), &goal)
+    }) {
+        return false;
+    }
+    matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_))
+}
+
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
 fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };
@@ -4127,6 +4147,21 @@ fn pump_tools(app: &mut SolveApp) {
             let reason = Phrase::id("ui.agent_chat_skill_read_only");
             app.agent_chat.notice(reason.clone(), true);
             refuse(req, reason.reading());
+            continue;
+        }
+        // A goal-bound Assistant works in the goal's own copy. Ordinary design writes on the
+        // delivery destination (or any other checkout) are refused before the gate or an
+        // approval card; Work Items actions stay on their own project route below.
+        #[cfg(not(target_arch = "wasm32"))]
+        if refuses_design_write_outside_goal_copy(app, &req, window_command) {
+            let reason = Phrase::id("ui.window_work_action_goal_copy");
+            app.agent_chat.notice(reason.clone(), true);
+            let message = reason.reading();
+            let _ = req.reply.send(json!({
+                "ok": false,
+                "error": message,
+                "errorDetails": {"code": "WORK_NOT_AVAILABLE", "message": message}
+            }));
             continue;
         }
         let undo_len = app.session.undo.len();
