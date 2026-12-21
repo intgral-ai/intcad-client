@@ -49,6 +49,8 @@ pub enum Situation {
     UnfinishedProject,
     /// This task's delivery was undone and the task has not changed since.
     DeliveryUndone,
+    /// The delivery target is open in another checkout, so this window cannot deliver into it.
+    DeliveryTargetOpen,
     /// Something changed since the page looked.
     Changed,
     /// The project is not a usable Work Items repository.
@@ -84,6 +86,7 @@ impl Situation {
             Self::OtherProjectChanges => "other_project_changes",
             Self::UnfinishedProject => "unfinished_project",
             Self::DeliveryUndone => "delivery_undone",
+            Self::DeliveryTargetOpen => "delivery_target_open",
             Self::Changed => "changed",
             Self::ProjectUnusable => "project_unusable",
             Self::Identity => "identity",
@@ -109,6 +112,7 @@ impl Situation {
             "other_project_changes" => Self::OtherProjectChanges,
             "unfinished_project" => Self::UnfinishedProject,
             "delivery_undone" => Self::DeliveryUndone,
+            "delivery_target_open" => Self::DeliveryTargetOpen,
             "changed" => Self::Changed,
             "project_unusable" => Self::ProjectUnusable,
             "identity" => Self::Identity,
@@ -164,6 +168,10 @@ impl Situation {
             Self::DeliveryUndone => (
                 "This task's delivery was undone and the task has not changed since.",
                 "此任务的交付已被撤销，且任务此后没有更改。",
+            ),
+            Self::DeliveryTargetOpen => (
+                "The main design is open in another tab or window.",
+                "主设计已在另一个标签页或窗口中打开。",
             ),
             Self::Changed => (
                 "Something changed since you looked.",
@@ -242,6 +250,10 @@ impl Situation {
             Self::DeliveryUndone => (
                 "Change the task and review it again, or restore the delivered files from the task's history.",
                 "请更改任务后重新审查，或从任务历史中恢复已交付的文件。",
+            ),
+            Self::DeliveryTargetOpen => (
+                "Switch to the main design's tab, then deliver again.",
+                "请切换到主设计的标签页，然后重新交付。",
             ),
             Self::Changed => (
                 "Refresh, then review it again.",
@@ -868,9 +880,9 @@ impl RefusalReason {
 }
 
 impl Situation {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Busy, Self::ForeignChanges, Self::GitMissing, Self::GitTooOld, Self::GitVersionUnknown, Self::NotRecorded, Self::UnrecordedChanges,
-        Self::OtherProjectChanges, Self::UnfinishedProject, Self::DeliveryUndone, Self::Changed,
+        Self::OtherProjectChanges, Self::UnfinishedProject, Self::DeliveryUndone, Self::DeliveryTargetOpen, Self::Changed,
         Self::ProjectUnusable, Self::Identity, Self::Slow, Self::Interrupted, Self::Incomplete,
         Self::Refused, Self::Unknown, Self::CheckoutRead,
     ];
@@ -881,7 +893,7 @@ impl Situation {
             Self::ForeignChanges => Action::Recover,
             Self::GitMissing | Self::GitTooOld | Self::GitVersionUnknown => Action::None,
             Self::NotRecorded | Self::UnrecordedChanges => Action::RecordNow,
-            Self::OtherProjectChanges | Self::UnfinishedProject | Self::DeliveryUndone => Action::None,
+            Self::OtherProjectChanges | Self::UnfinishedProject | Self::DeliveryUndone | Self::DeliveryTargetOpen => Action::None,
             Self::Changed => Action::Refresh,
             Self::ProjectUnusable => Action::Refresh,
             Self::Identity => Action::Identity,
@@ -1548,6 +1560,7 @@ impl From<&DeliveryError> for Situation {
             DeliveryError::Git(error) => Situation::of_git(error),
             DeliveryError::Lock(error) => Situation::of_lock(error),
             DeliveryError::Invalid(_) => Situation::Unknown,
+            DeliveryError::TargetOpenElsewhere { .. } => Situation::DeliveryTargetOpen,
             DeliveryError::Undone { .. } => Situation::DeliveryUndone,
             DeliveryError::ItemInGoal { .. } | DeliveryError::GoalWorkNotAccepted { .. } => {
                 Situation::Refused
@@ -1584,6 +1597,7 @@ mod tests {
             Situation::OtherProjectChanges,
             Situation::UnfinishedProject,
             Situation::DeliveryUndone,
+            Situation::DeliveryTargetOpen,
             Situation::Changed,
             Situation::ProjectUnusable,
             Situation::Identity,

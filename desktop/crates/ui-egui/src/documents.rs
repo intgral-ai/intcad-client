@@ -2,8 +2,10 @@
 //! always (`app.session`, `app.cam`…); the others wait here with their own session (undo,
 //! selection), camera, agent conversation and per-design view state, and are swapped in when
 //! their tab is picked.
-//! Closing a design with unsaved changes asks first, and so does quitting: one "save changes?"
-//! per design with unsaved changes ([`request_quit`]).
+//! Switching tabs or opening another design keeps every unsaved edit and its tab marker, without
+//! asking: the design waits in its tab until it is saved, closed or the app quits. Closing a
+//! design with unsaved changes asks first, and so does quitting: one "save changes?" per design
+//! with unsaved changes ([`request_quit`]).
 
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::ui_kit::{Container, Surface};
@@ -1012,17 +1014,38 @@ fn dirty(app: &SolveApp, i: usize) -> bool {
 
 /// Tab names (with an unsaved-changes flag), in order.
 pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    let name = |session: &Session| tab_name(locale, session);
     if app.docs.slots.is_empty() {
-        return vec![(app.session.doc.name.clone(), app.session.is_dirty())];
+        return vec![(name(&app.session), app.session.is_dirty())];
     }
     app.docs
         .slots
         .iter()
         .map(|s| match s {
-            Some(d) => (d.session.doc.name.clone(), d.session.is_dirty()),
-            None => (app.session.doc.name.clone(), app.session.is_dirty()),
+            Some(d) => (name(&d.session), d.session.is_dirty()),
+            None => (name(&app.session), app.session.is_dirty()),
         })
         .collect()
+}
+
+/// A tab's name: the saved file's stem, so an ordinary copied file shows its own name, and for a
+/// Work Items copy checkout the copy wording (`document.copy_name`) so it differs from the
+/// destination's tab of the same design. An unsaved design keeps its design name.
+fn tab_name(locale: crate::i18n::Locale, session: &Session) -> String {
+    let base = session
+        .path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_stem())
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&session.doc.name);
+    if session.path.as_deref().is_some_and(|path| crate::work_items_session::is_copy_checkout(std::path::Path::new(path))) {
+        // Reading order: the title bar turns names into display order itself.
+        return locale.format_reading("document.copy_name", &[("name", base)]);
+    }
+    base.to_owned()
 }
 
 /// A design open in another tab, as Insert Design offers it (#8570): its name, its file (`None`:

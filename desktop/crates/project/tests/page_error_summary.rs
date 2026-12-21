@@ -550,6 +550,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
         DeliveryError::Git(GitError::Failed { command: text.clone(), status: Some(1), stderr: text.clone() }),
         DeliveryError::Lock(LockError::Io { path: text.clone().into(), message: text.clone() }),
         DeliveryError::Invalid(text.clone()), DeliveryError::Undone { source: text.clone(), target: text.clone() },
+        DeliveryError::TargetOpenElsewhere { branch: text.clone(), folder: text.clone() },
         DeliveryError::Stale { reference: text.clone(), expected: text.clone(), found: text.clone() },
         DeliveryError::MissingCandidate(text.clone()), DeliveryError::Unresolved(vec![text.clone()]), DeliveryError::Io(text.clone()),
         DeliveryError::ItemInGoal { title: text.clone(), kind: "ticket" },
@@ -567,6 +568,7 @@ fn every_of_mapping_is_driven_over_every_source_variant() {
     fn delivery_exhaustive(error: &DeliveryError) {
         match error {
             DeliveryError::Git(_) | DeliveryError::Lock(_) | DeliveryError::Invalid(_)
+            | DeliveryError::TargetOpenElsewhere { .. }
             | DeliveryError::Undone { .. } | DeliveryError::Stale { .. }
             | DeliveryError::MissingCandidate(_) | DeliveryError::Unresolved(_) | DeliveryError::Io(_)
             | DeliveryError::GateBlocked(..) | DeliveryError::WriterRevoked

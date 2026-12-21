@@ -801,3 +801,16 @@ fn project_root_for(checkout: &Path) -> PathBuf {
     }
     intcad_project::path::plain_path_or_self(checkout)
 }
+
+/// Whether `path` belongs to a Work Items checkout that is a copy: a goal's task branch, a child
+/// ticket's branch, or a contribution branch. The delivery destination and unrelated branches
+/// are not copies. Reads `.git`/`HEAD`; it never starts Git.
+pub(crate) fn is_copy_checkout(path: &Path) -> bool {
+    let root = intcad_project::project::Project::locate(path).or_else(|| {
+        let start = path.parent()?;
+        start.ancestors().find(|at| at.join(".git").exists()).map(Path::to_path_buf)
+    });
+    let Some(root) = root else { return false };
+    let Some(git_dir) = read_git_dir(&root) else { return false };
+    branch_of(&git_dir).is_some_and(|branch| branch.starts_with("task/") || branch.starts_with("work/"))
+}
