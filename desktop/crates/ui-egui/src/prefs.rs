@@ -11,6 +11,7 @@ use serde_json::json;
 use solidcore_record::Vec3;
 pub use solidcraft_engine::doc::display_units::{format_length, length_number, length_precision, unit_scale};
 use solidcraft_engine::render::Camera;
+use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
 
 /// The key the apps keep the preferences under in eframe's storage.
 pub const STORAGE_KEY: &str = "solidcraft.prefs";
@@ -1216,6 +1217,11 @@ preference_settings! {
     /// `each_feature` (the default) checks the bodies each feature keeps once; `each_step`, as
     /// before, checks after every sweep, boolean and blend; `off` (experimental) never does.
     validation: solidcraft_engine::kernel::Validation = solidcraft_engine::kernel::Validation::EachFeature, PAGE_DESIGN;
+    /// What a body without a material weighs in Properties and Measure: `unknown` (the default),
+    /// so a total that includes it is unknown too, or `default_density`, the old behaviour: at the
+    /// default material's density, marked assumed. Every open design's session takes it
+    /// (`sync_unassigned_material_mass`).
+    unassigned_material_mass: UnassignedMaterialMass = UnassignedMaterialMass::Unknown, PAGE_DESIGN;
     /// A command's value (Extrude's Distance, Fillet's Radius…) in a box beside its handle in the
     /// view (`canvas::boxes_shown`). Off: it is typed in the command window only, which takes the
     /// keyboard after a pick instead, and nothing covers the model (#9479).
@@ -1528,6 +1534,8 @@ preference_settings! {
     print_face_highlight: f32 = 0.2, PAGE_GENERAL, accept(0.0..=1.0);
     /// The line about sending again replacing the slicer's file has been shown.
     slicer_resend_hint_seen: bool = false;
+    /// The note that an opened design has bodies of unknown mass (no material) has been shown.
+    unknown_mass_hint_seen: bool = false;
     /// The user has agreed to Open with EasyPrint uploading a model to Printables' servers.
     easyprint_consent: bool = false;
     /// Save as mesh: the last quality (`standard`, `fine` or `finest`, #4747).
@@ -2447,6 +2455,7 @@ fn sync_window_theme(app: &mut SolveApp, ctx: &egui::Context, follows_system: bo
 
 pub fn apply(app: &mut SolveApp, ctx: &egui::Context) {
     sync_surface_analysis(app);
+    sync_unassigned_material_mass(app);
     apply_network(&app.preferences);
     // The features computed from now on are checked as the preference says.
     app.session.set_validation(app.preferences.validation);
@@ -2520,6 +2529,16 @@ pub(crate) fn sync_surface_analysis(app: &mut SolveApp) {
     app.session.set_single_surface_analysis(single);
     for slot in app.docs.background_mut() {
         slot.session.set_single_surface_analysis(single);
+    }
+}
+
+/// What a body without a material weighs is the app's to say for every open design: the
+/// sessions take the preference (no request changes it, and it is no edit of the design).
+pub(crate) fn sync_unassigned_material_mass(app: &mut SolveApp) {
+    let setting = app.preferences.unassigned_material_mass;
+    app.session.unassigned_material_mass = setting;
+    for slot in app.docs.background_mut() {
+        slot.session.unassigned_material_mass = setting;
     }
 }
 
@@ -4155,6 +4174,11 @@ fn prepare_preferences(
         && v.as_str().and_then(solidcraft_engine::kernel::Validation::parse).is_none()
     {
         return Err("`validation` must be each_step, each_feature or off".into());
+    }
+    if let Some(v) = p.get("unassigned_material_mass")
+        && v.as_str().and_then(UnassignedMaterialMass::parse).is_none()
+    {
+        return Err("`unassigned_material_mass` must be unknown or default_density".into());
     }
     if let Some(value) = p.get("navigation_bar") {
         crate::navigation_bar::validate(value)?;
@@ -8541,6 +8565,34 @@ mod tests {
         assert_eq!((app.preferences.validation, app.session.validation()), (Validation::Off, Validation::Off));
         super::defaults(&mut app, super::PAGE_DESIGN);
         assert_eq!(app.preferences.validation, Validation::EachFeature);
+    }
+
+    /// What a body without a material weighs is unknown by default. Set by name (as `ui.prefs`
+    /// sets it), the commands run under it, so the old behaviour weighs the body at the default
+    /// density and says assumed; Restore Defaults on Design brings unknown back. A saved value
+    /// this version does not know reads as the default.
+    #[test]
+    fn unassigned_material_mass_defaults_to_unknown_and_reaches_the_session() {
+        use serde_json::json;
+        use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
+        let mut app = crate::SolveApp::new(solidcraft_engine::Session::default(), crate::Services::default());
+        assert_eq!(app.preferences.unassigned_material_mass, UnassignedMaterialMass::Unknown);
+        assert_eq!(super::lenient(&json!({"unassigned_material_mass": "guess"})).unassigned_material_mass, UnassignedMaterialMass::Unknown);
+        assert!(super::set(&mut app, &json!({"unassigned_material_mass": "zero"})).unwrap_err().contains("unknown or default_density"));
+        app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Cube"})).unwrap();
+        let measured = app.run("inspect.measure", json!({})).unwrap();
+        assert!(measured["total"]["mass_g"].is_null() && measured["total"]["mass_status"] == "unknown", "{measured}");
+        let out = super::set(&mut app, &json!({"unassigned_material_mass": "default_density"})).unwrap();
+        assert_eq!(out["unassigned_material_mass"], "default_density");
+        assert_eq!(super::lenient(&out).unassigned_material_mass, UnassignedMaterialMass::DefaultDensity);
+        let measured = app.run("inspect.measure", json!({})).unwrap();
+        assert_eq!(app.session.unassigned_material_mass, UnassignedMaterialMass::DefaultDensity);
+        assert_eq!(measured["total"]["mass_status"], "assumed", "{measured}");
+        assert!((measured["total"]["mass_g"].as_f64().unwrap() - 1.29).abs() < 1e-9, "{measured}");
+        super::defaults(&mut app, super::PAGE_DESIGN);
+        assert_eq!(app.preferences.unassigned_material_mass, UnassignedMaterialMass::Unknown);
+        super::sync_unassigned_material_mass(&mut app);
+        assert_eq!(app.session.unassigned_material_mass, UnassignedMaterialMass::Unknown);
     }
 
     #[test]

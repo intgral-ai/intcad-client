@@ -1,0 +1,57 @@
+{
+  "de": {
+    "bom.column.count": "Menge",
+    "bom.column.definition": "Definition",
+    "bom.column.description": "Beschreibung",
+    "bom.column.item": "Pos.",
+    "bom.column.part_number": "Teilenummer",
+    "bom.column.revision": "Rev.",
+    "bom.footer": "{rows} Zeilen, {placed} platziert",
+    "bom.working": "Stückliste wird ermittelt…",
+    "bom.working_failed": "Die Stückliste konnte nicht ermittelt werden."
+  },
+  "en": {
+    "bom.column.count": "Qty",
+    "bom.column.definition": "Definition",
+    "bom.column.description": "Description",
+    "bom.column.item": "Item",
+    "bom.column.part_number": "Part number",
+    "bom.column.revision": "Rev",
+    "bom.footer": "{rows} rows, {placed} placed",
+    "bom.working": "Working out the bill of materials…",
+    "bom.working_failed": "The bill of materials could not be worked out."
+  },
+  "ja": {
+    "bom.column.count": "数量",
+    "bom.column.definition": "定義",
+    "bom.column.description": "説明",
+    "bom.column.item": "番号",
+    "bom.column.part_number": "部品番号",
+    "bom.column.revision": "リビジョン",
+    "bom.footer": "{rows} 行、配置数 {placed}",
+    "bom.working": "部品表を作成しています…",
+    "bom.working_failed": "部品表を作成できませんでした。"
+  },
+  "ko": {
+    "bom.column.count": "수량",
+    "bom.column.definition": "정의",
+    "bom.column.description": "설명",
+    "bom.column.item": "번호",
+    "bom.column.part_number": "부품 번호",
+    "bom.column.revision": "리비전",
+    "bom.footer": "{rows}행, 배치 {placed}개",
+    "bom.working": "자재 명세서를 계산하는 중…",
+    "bom.working_failed": "자재 명세서를 계산할 수 없습니다."
+  },
+  "zh": {
+    "bom.column.count": "数量",
+    "bom.column.definition": "定义",
+    "bom.column.description": "描述",
+    "bom.column.item": "序号",
+    "bom.column.part_number": "零件号",
+    "bom.column.revision": "版本",
+    "bom.footer": "{rows} 行，已放置 {placed} 个",
+    "bom.working": "正在计算物料清单…",
+    "bom.working_failed": "无法计算物料清单。"
+  }
+}

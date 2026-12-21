@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! intcad-cli run <script.json|design.sc|part.step|mesh.3mf> [--in design|part.step|mesh.3mf] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--json-out FILE] [--allow-errors]
-//!                    [--param-check off|warn|strict]
+//!                    [--param-check off|warn|strict] [--unassigned-material-mass unknown|default_density]
 //! intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] (alias: inspect) measurements as JSON
+//!                    [--unassigned-material-mass unknown|default_density]
 //! intcad-cli script <design.sc> [--out script.json]     the design's history as a command script
 //! intcad-cli bench-open <design.sc | part.step> [--parse-only] [--save OUT.sc] [--display LEVEL [--edit NAME EXPR]] [--ops script.json] loading timings as JSON lines
 //! intcad-cli bench-agent [--scale F] [--save F] [--script-out F] a ~1,300-body design built command by command, timed
@@ -12,13 +13,14 @@
 //!                                                             the standard Assistant model test (#4851) on a running app
 //! intcad-cli snapshot <script|design> [--in design|part.step] --out shot.png [--width W] [--height H] [--view iso|front|top|…|NAME | --camera JSON] [--no-grid] [--no-axes] [--quality LEVEL]
 //!                                                             [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27]
+//!                                                             [--unassigned-material-mass unknown|default_density]
 //! intcad-cli exec <command> [json-params]                 run one command on an empty design
 //! intcad-cli commands                                     the command registry as JSON
 //! intcad-cli recipe <recipe.json>                         translate an oracle recipe to a script
 //! intcad-cli oracle <case-dir>...                         replay recipes and compare with expected.json
 //! intcad-cli kernel-cases [--json] [--dumps=DIR] [--validation=MODE] <case-dir>... the kernel regression rig (tests/kernel-cases)
 //! intcad-cli mcp [--headless] [--in design|script] [--connect HOST:PORT [--token T]] [--allow-path DIR]... [--allow-any-path]
-//!                    [--param-check off|warn|strict]
+//!                    [--param-check off|warn|strict] [--unassigned-material-mass unknown|default_density]
 //!                                                             MCP server on stdio (docs/mcp.md)
 //! intcad-cli mcp setup [--dry-run] [--client NAME] [--live] (alias: mcp install) add it to OpenCode, Claude Desktop, Claude Code, Cursor
 //! intcad-cli licences                                     Intcad's licence and the third-party licences
@@ -54,6 +56,7 @@ use serde_json::{Value, json};
 mod app_icon;
 
 use solidcraft_engine::Session;
+use solidcraft_engine::schema::mass_properties::UnassignedMaterialMass;
 use solidcraft_engine::view::Guides;
 
 /// The optional private pack is attached at session creation, not loaded from the caller's files.
@@ -76,9 +79,9 @@ struct Command {
 }
 
 /// `run`'s lines in the usage.
-const USAGE_RUN: &str = "  intcad-cli run <script.json|design.sc|part.step> [--in design.sc|part.step] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--profile-out trace.json] [--json-out FILE] [--allow-errors] [--validation each_step|each_feature|off]\n                     [--param-check off|warn|strict]\n  intcad-cli run --in <design.sc|part.step> [--out FILE]...\n      (a timeline feature that fails fails the run and nothing is written; --allow-errors writes anyway)\n      (--validation: when SMLib's full check runs on the features computed (diagnostics.validation), default each_feature)\n      (--param-check checks each step against its command's contract: warn reports on stderr, strict stops the run)\n      (--timings prints {timings: [{index, command, ms}], total_ms} for a script, with --results its results too;\n       --profile adds each command's profile: {boolean_ms, tessellate_ms, other_ms}, the kernel's share)\n      (--profile also records where the time goes, SMLib's calls, kernel operations, features, commands and import stages,\n       and prints the table to stderr: count, total, self time and longest per span; --profile-out FILE writes the spans\n       as a Chrome trace for chrome://tracing or ui.perfetto.dev; SOLIDCRAFT_PROFILE=1 does the same for any command)\n";
+const USAGE_RUN: &str = "  intcad-cli run <script.json|design.sc|part.step> [--in design.sc|part.step] [--out FILE]... [--save FILE] [--quiet] [--results] [--timings] [--profile] [--profile-out trace.json] [--json-out FILE] [--allow-errors] [--validation each_step|each_feature|off]\n                     [--param-check off|warn|strict] [--unassigned-material-mass unknown|default_density]\n  intcad-cli run --in <design.sc|part.step> [--out FILE]...\n      (a timeline feature that fails fails the run and nothing is written; --allow-errors writes anyway)\n      (--validation: when SMLib's full check runs on the features computed (diagnostics.validation), default each_feature)\n      (--param-check checks each step against its command's contract: warn reports on stderr, strict stops the run)\n      (--unassigned-material-mass: what a body without a material weighs in the properties and measure commands:\n       unknown (the default), so a total that includes it is unknown too, or default_density, the old behaviour,\n       marked assumed)\n      (--timings prints {timings: [{index, command, ms}], total_ms} for a script, with --results its results too;\n       --profile adds each command's profile: {boolean_ms, tessellate_ms, other_ms}, the kernel's share)\n      (--profile also records where the time goes, SMLib's calls, kernel operations, features, commands and import stages,\n       and prints the table to stderr: count, total, self time and longest per span; --profile-out FILE writes the spans\n       as a Chrome trace for chrome://tracing or ui.perfetto.dev; SOLIDCRAFT_PROFILE=1 does the same for any command)\n";
 /// `eval`'s lines in the usage.
-const USAGE_EVAL: &str = "  intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--profile] [--profile-out trace.json]     (alias: inspect)\n  intcad-cli eval --in <script.json|design.sc|part.step> [--json-out FILE]\n      (with both inputs, runs the positional script on --in before measuring; does not automatically save the modified design)\n      (--json-out FILE writes the JSON that run (with --results, else the measurement) and eval print to FILE instead of stdout,\n       as plain UTF-8: a shell's > can re-encode it, e.g. Windows PowerShell adds a byte-order mark)\n      (--profile and --profile-out as for run)\n";
+const USAGE_EVAL: &str = "  intcad-cli eval <script.json|design.sc|part.step> [--in design.sc|part.step] [--json-out FILE] [--profile] [--profile-out trace.json]     (alias: inspect)\n                     [--unassigned-material-mass unknown|default_density]\n  intcad-cli eval --in <script.json|design.sc|part.step> [--json-out FILE]\n      (with both inputs, runs the positional script on --in before measuring; does not automatically save the modified design)\n      (--json-out FILE writes the JSON that run (with --results, else the measurement) and eval print to FILE instead of stdout,\n       as plain UTF-8: a shell's > can re-encode it, e.g. Windows PowerShell adds a byte-order mark)\n      (--profile, --profile-out and --unassigned-material-mass as for run)\n";
 /// `script`'s lines in the usage.
 const USAGE_SCRIPT: &str =
     "  intcad-cli script <design.sc|script.json> [--out script.json]\n      (the design's history as a command script that eval and run replay)\n";
@@ -89,7 +92,7 @@ const USAGE_BENCH_AGENT: &str = "  intcad-cli bench-agent [--scale F] [--save de
 /// `bench-assistant`'s lines in the usage.
 const USAGE_BENCH_ASSISTANT: &str = "  intcad-cli bench-assistant --connect 127.0.0.1:PORT [--token T] --base-url URL --model NAME [--tasks 1,2,5] [--repeat N] [--timeout-s 300] [--json out.json] [--markdown out.md]\n";
 /// `snapshot`'s lines in the usage.
-const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design.sc|part.step] --out shot.png [--width W] [--height H] [--view NAME | --camera JSON] [--no-grid] [--no-axes]\n      [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27] [--quality coarse|normal|fine|ultra]\n  intcad-cli snapshot --in <design.sc|part.step> --out shot.png ...\n      (as with run, --in starts from a design and the script runs on top of it; an option snapshot doesn't take is an error;\n       --view: iso, front, back, top, bottom, left, right, or the name of a view saved in the design with view.save;\n       --camera: {target: [x,y,z], yaw, pitch, distance, fov?} in mm and radians, as the MCP screenshot takes it (docs/mcp.md);\n       --no-grid and --no-axes leave the ground grid (on Z 0) and the origin's axes out of the picture;\n       --body: how one body is drawn, as appearance.assign takes it: opacity 0-1 (below 1 is see-through, so what is inside\n         it shows) and color #rrggbb, either or both, once per body;\n       --tool: draw this body solid in the tool colour and every other body see-through, so a cut's or a join's tool body\n         is visible inside the material it meets; a later --body overrides it;\n       --section: cut the model as inspect.section does, so the inside shows: z=27 (the plane through that world\n         coordinate, keeping the smaller side), add ,flip to keep the other side, or XY, XZ, YZ, or its own JSON;\n       --quality: the display quality the bodies are meshed at, as the app's setting (default normal))\n";
+const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design.sc|part.step] --out shot.png [--width W] [--height H] [--view NAME | --camera JSON] [--no-grid] [--no-axes]\n      [--body NAME:opacity=0.3,color=#rrggbb]... [--tool NAME]... [--section z=27] [--quality coarse|normal|fine|ultra]\n      [--unassigned-material-mass unknown|default_density]\n  intcad-cli snapshot --in <design.sc|part.step> --out shot.png ...\n      (as with run, --in starts from a design and the script runs on top of it; an option snapshot doesn't take is an error;\n       --view: iso, front, back, top, bottom, left, right, or the name of a view saved in the design with view.save;\n       --camera: {target: [x,y,z], yaw, pitch, distance, fov?} in mm and radians, as the MCP screenshot takes it (docs/mcp.md);\n       --no-grid and --no-axes leave the ground grid (on Z 0) and the origin's axes out of the picture;\n       --body: how one body is drawn, as appearance.assign takes it: opacity 0-1 (below 1 is see-through, so what is inside\n         it shows) and color #rrggbb, either or both, once per body;\n       --tool: draw this body solid in the tool colour and every other body see-through, so a cut's or a join's tool body\n         is visible inside the material it meets; a later --body overrides it;\n       --section: cut the model as inspect.section does, so the inside shows: z=27 (the plane through that world\n         coordinate, keeping the smaller side), add ,flip to keep the other side, or XY, XZ, YZ, or its own JSON;\n       --quality: the display quality the bodies are meshed at, as the app's setting (default normal);\n       --unassigned-material-mass: as for run, for the script's session)\n";
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
@@ -105,7 +108,7 @@ const USAGE_KERNEL_CASES: &str = "  intcad-cli kernel-cases <case-dir>... [--jso
 /// `fuzz`'s lines in the usage.
 const USAGE_FUZZ: &str = "  intcad-cli fuzz [--from N] [--count N] [--jobs J] [--timeout S] [--steps N] [--minimise] [--out DIR] [--report FILE]\n";
 /// `mcp`'s lines in the usage.
-const USAGE_MCP: &str = "  intcad-cli mcp [--headless] [--in design.sc|script.json] [--connect 127.0.0.1:PORT [--token T]] [--allow-path DIR]... [--allow-any-path]\n                     [--param-check off|warn|strict] [--render-gpu]\n  intcad-cli mcp setup [--dry-run] [--client opencode|claude-desktop|claude-code|cursor] [--live]\n      (adds an `intcad` server, with this program's path, to each installed AI client; --live adds `intcad-live` for the running app; alias: mcp install)\n";
+const USAGE_MCP: &str = "  intcad-cli mcp [--headless] [--in design.sc|script.json] [--connect 127.0.0.1:PORT [--token T]] [--allow-path DIR]... [--allow-any-path]\n                     [--param-check off|warn|strict] [--unassigned-material-mass unknown|default_density] [--render-gpu]\n      (--unassigned-material-mass: as for run, for the session this starts; not with --connect, where the app's preference\n       decides, and it keeps this server from switching to a running app)\n  intcad-cli mcp setup [--dry-run] [--client opencode|claude-desktop|claude-code|cursor] [--live]\n      (adds an `intcad` server, with this program's path, to each installed AI client; --live adds `intcad-live` for the running app; alias: mcp install)\n";
 /// `crashes`'s lines in the usage.
 const USAGE_CRASHES: &str = "  intcad-cli crashes [list [--json] | show <id> | replay <id> | dir | clear [<id>]]\n";
 /// `licences`'s lines in the usage.
@@ -336,20 +339,26 @@ pub fn read_json(path: &str) -> Result<Value, String> {
 
 /// A session from a design file, a STEP/3MF/STL file, a point cloud, a command script, or an oracle recipe.
 pub fn load(path: &str) -> Result<Session, String> {
-    load_checked(path, solidcraft_engine::schema::ParamCheck::Off)
+    load_checked(path, solidcraft_engine::schema::ParamCheck::Off, UnassignedMaterialMass::default())
 }
 
-/// `load`, with scripts and recipes run at the parameter-check level `check`, which the
-/// session keeps.
-fn load_checked(path: &str, check: solidcraft_engine::schema::ParamCheck) -> Result<Session, String> {
-    load_with(path, check, solidcraft_engine::kernel::Validation::default())
+/// `load`, with scripts and recipes run at the parameter-check level `check` and a body without
+/// a material weighed as `mass` says, both of which the session keeps.
+fn load_checked(path: &str, check: solidcraft_engine::schema::ParamCheck, mass: UnassignedMaterialMass) -> Result<Session, String> {
+    load_with(path, check, mass, solidcraft_engine::kernel::Validation::default())
 }
 
 /// `load_checked`, the features computed under `validation` (`diagnostics.validation`), which
 /// the session keeps.
-fn load_with(path: &str, check: solidcraft_engine::schema::ParamCheck, validation: solidcraft_engine::kernel::Validation) -> Result<Session, String> {
+fn load_with(
+    path: &str,
+    check: solidcraft_engine::schema::ParamCheck,
+    mass: UnassignedMaterialMass,
+    validation: solidcraft_engine::kernel::Validation,
+) -> Result<Session, String> {
     let mut s = new_session();
     s.param_check = check;
+    s.unassigned_material_mass = mass;
     s.set_validation(validation);
     if solidcraft_engine::io::is_step_path(path) || solidcraft_engine::io::is_mesh_path(path) || solidcraft_engine::io::is_point_cloud_path(path) {
         s.execute("doc.open", &json!({"path": path})).map_err(|e| e.to_string())?;
@@ -360,6 +369,7 @@ fn load_with(path: &str, check: solidcraft_engine::schema::ParamCheck, validatio
         let doc = solidcraft_engine::io::read_design(&bytes).map_err(|e| format!("{path}: {e}"))?;
         let mut session = with_render_provider(Session::opened_at_validating(doc, None, Some(path), validation));
         session.param_check = check;
+        session.unassigned_material_mass = mass;
         return Ok(session);
     }
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))?;
@@ -394,6 +404,18 @@ fn parse_param_check(cmd: &str, args: &[String]) -> Result<solidcraft_engine::sc
         Some(v) => {
             solidcraft_engine::schema::ParamCheck::parse(v).ok_or_else(|| format!("{cmd}: --param-check wants off, warn or strict, not `{v}`"))
         }
+    }
+}
+
+/// `--unassigned-material-mass unknown|default_density`: what a body without a material weighs
+/// in the session's properties and measure commands; `None` when the option isn't given (the
+/// session's default, unknown).
+fn parse_unassigned_material_mass(cmd: &str, args: &[String]) -> Result<Option<UnassignedMaterialMass>, String> {
+    const WANTS: &str = "--unassigned-material-mass wants unknown or default_density";
+    match flag(args, "--unassigned-material-mass") {
+        None if args.iter().any(|a| a == "--unassigned-material-mass") => Err(format!("{cmd}: {WANTS}")),
+        None => Ok(None),
+        Some(v) => UnassignedMaterialMass::parse(v).map(Some).ok_or_else(|| format!("{cmd}: {WANTS}, not `{v}`")),
     }
 }
 
@@ -465,10 +487,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let json_out = json_out(args)?;
     // Before the option check, so a bare `--param-check` gets the words `mcp` uses.
     let check = parse_param_check("run", args)?;
+    let mass = parse_unassigned_material_mass("run", args)?.unwrap_or_default();
     known_args(
         "run",
         args,
-        &["--in", "--out", "--save", "--json-out", "--param-check", "--profile-out", "--validation"],
+        &["--in", "--out", "--save", "--json-out", "--param-check", "--unassigned-material-mass", "--profile-out", "--validation"],
         &["--quiet", "--results", "--timings", "--profile", "--allow-errors"],
         true,
     )?;
@@ -487,7 +510,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     let (mut s, results) = if want_results || timings {
         // Collect every command's result or time (scripts only), then process requested files too.
         let mut s = match base {
-            Some(b) => load_with(b, check, validation)?,
+            Some(b) => load_with(b, check, mass, validation)?,
             None => {
                 let mut s = new_session();
                 s.set_validation(validation);
@@ -495,6 +518,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
             }
         };
         s.param_check = check;
+        s.unassigned_material_mass = mass;
         let needs = if want_results { "--results needs a script" } else { "--timings needs a script" };
         let script = path.ok_or(needs)?;
         let v = read_json(script)?;
@@ -509,7 +533,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         };
         (s, Some(out))
     } else {
-        (open_validating(base, path, check, validation)?, None)
+        (open_validating(base, path, check, mass, validation)?, None)
     };
     // A feature that fails leaves the bodies as they were before it (a parameter change can
     // break a feature without failing the command that made it): writing them would hand out
@@ -534,19 +558,27 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
 }
 
 /// The session `run`, `eval` and `snapshot` start from: `--in` (a design or STEP file) with the
-/// positional script run on top of it, or either one alone, with scripts run at `check`.
-fn open(base: Option<&str>, path: Option<&String>, check: solidcraft_engine::schema::ParamCheck) -> Result<Session, String> {
-    open_validating(base, path, check, solidcraft_engine::kernel::Validation::default())
+/// positional script run on top of it, or either one alone, with scripts run at `check` and a
+/// body without a material weighed as `mass` says.
+fn open(
+    base: Option<&str>,
+    path: Option<&String>,
+    check: solidcraft_engine::schema::ParamCheck,
+    mass: UnassignedMaterialMass,
+) -> Result<Session, String> {
+    open_validating(base, path, check, mass, solidcraft_engine::kernel::Validation::default())
 }
 
-/// [`open`], the features computed under `validation`.
+/// [`open`], a body without a material weighed as `mass` says and the features computed under
+/// `validation`.
 fn open_validating(
     base: Option<&str>,
     path: Option<&String>,
     check: solidcraft_engine::schema::ParamCheck,
+    mass: UnassignedMaterialMass,
     validation: solidcraft_engine::kernel::Validation,
 ) -> Result<Session, String> {
-    let load = |p: &str| load_with(p, check, validation);
+    let load = |p: &str| load_with(p, check, mass, validation);
     match (base, path) {
         (Some(b), Some(p)) => {
             let mut s = load(b)?;
@@ -605,8 +637,9 @@ fn timeline_ok(s: &Session) -> Result<(), String> {
 
 fn cmd_eval(args: &[String]) -> Result<(), String> {
     let json_out = json_out(args)?;
-    known_args("eval", args, &["--in", "--json-out", "--profile-out"], &["--profile"], true)?;
-    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off)?;
+    let mass = parse_unassigned_material_mass("eval", args)?.unwrap_or_default();
+    known_args("eval", args, &["--in", "--json-out", "--profile-out", "--unassigned-material-mass"], &["--profile"], true)?;
+    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off, mass)?;
     let m = s.execute("inspect.measure", &json!({})).map_err(|e| e.to_string())?;
     let d = s.execute("document.inspect", &json!({})).map_err(|e| e.to_string())?;
     let out = json!({
@@ -684,10 +717,11 @@ fn install_renderer() {
 
 fn cmd_snapshot(args: &[String]) -> Result<(), String> {
     install_renderer();
+    let mass = parse_unassigned_material_mass("snapshot", args)?.unwrap_or_default();
     known_args(
         "snapshot",
         args,
-        &["--in", "--out", "--width", "--height", "--view", "--camera", "--body", "--tool", "--section", "--quality"],
+        &["--in", "--out", "--width", "--height", "--view", "--camera", "--body", "--tool", "--section", "--quality", "--unassigned-material-mass"],
         &["--no-grid", "--no-axes"],
         true,
     )?;
@@ -710,7 +744,7 @@ fn cmd_snapshot(args: &[String]) -> Result<(), String> {
         })?;
         set_current(level);
     }
-    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off)?;
+    let mut s = open(flag(args, "--in"), positional(args), solidcraft_engine::schema::ParamCheck::Off, mass)?;
     // How the bodies are drawn and where the model is cut, through the commands the app's
     // Appearance dialog and Section Analysis run (`preview`).
     preview::apply(&mut s, &flags(args, "--body"), &flags(args, "--tool"), flag(args, "--section"))?;
@@ -887,6 +921,14 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
     if render_gpu && flag(args, "--connect").is_some() {
         return Err("mcp: --render-gpu installs a headless image host; a connected application owns its own device".into());
     }
+    // What a body without a material weighs is the session's, set as it starts: a running app's
+    // session weighs as its preference says (Preferences › Design), so `--connect` refuses it.
+    let mass = parse_unassigned_material_mass("mcp", args)?;
+    if mass.is_some() && flag(args, "--connect").is_some() {
+        return Err("mcp: --unassigned-material-mass sets a session this server starts; a connected app weighs a body without a material \
+                    as its preference says (Preferences › Design, unassigned_material_mass)"
+            .into());
+    }
     install_renderer();
     let scope = (!args.iter().any(|a| a == "--allow-any-path"))
         .then(|| solidcraft_mcp::agent_scope(flags(args, "--allow-path").into_iter().map(std::path::PathBuf::from)));
@@ -922,14 +964,19 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             (Box::new(remote), account::McpRoute::GuiBridge)
         }
         (None, Some(path)) => {
-            let mut headless = solidcraft_mcp::Headless::new(load_checked(path, param_check)?);
+            let mut headless = solidcraft_mcp::Headless::new(load_checked(path, param_check, mass.unwrap_or_default())?);
             if render_gpu {
                 headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }
             (Box::new(headless), account::McpRoute::Headless)
         }
         (None, None) => {
-            let auto = !args.iter().any(|a| a == "--headless");
+            // With `--unassigned-material-mass` the session is this server's own: switching to a
+            // running app would weigh by the app's preference instead.
+            let auto = !args.iter().any(|a| a == "--headless") && mass.is_none();
+            if mass.is_some() && !args.iter().any(|a| a == "--headless") {
+                solidcraft_engine::note!("intcad mcp: --unassigned-material-mass runs a session of its own, not bridged to a running app");
+            }
             if auto && let Some(port) = discover_app() {
                 solidcraft_engine::note!("solidcraft mcp: bridged to the running app at 127.0.0.1:{port} (--headless starts a session of its own)");
                 let remote = solidcraft_mcp::Remote::new(&format!("127.0.0.1:{port}"), flag(args, "--token")).with_param_check(param_check);
@@ -937,6 +984,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             }
             let mut headless = solidcraft_mcp::Headless::new(new_session());
             headless.session.param_check = param_check;
+            headless.session.unassigned_material_mass = mass.unwrap_or_default();
             if render_gpu {
                 headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }
@@ -1300,5 +1348,97 @@ mod attribution_tests {
         assert!(text.contains(UPSTREAM_NOTICES_HEADING));
         let upstream = solidcraft_engine::licences::all();
         assert!(text.contains(upstream.as_str()), "upstream Engine notices changed");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod unassigned_material_mass_tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    /// `--unassigned-material-mass` takes unknown or default_density; without it the session's
+    /// default (unknown) stands; a bare or unknown value is refused with the two choices.
+    #[test]
+    fn the_unassigned_material_mass_option_takes_its_two_values() {
+        assert_eq!(parse_unassigned_material_mass("run", &args(&["script.json"])), Ok(None));
+        let given = |value: &str| parse_unassigned_material_mass("run", &args(&["script.json", "--unassigned-material-mass", value]));
+        assert_eq!(given("default_density"), Ok(Some(UnassignedMaterialMass::DefaultDensity)));
+        assert_eq!(given("unknown"), Ok(Some(UnassignedMaterialMass::Unknown)));
+        for bad in [args(&["--unassigned-material-mass"]), args(&["--unassigned-material-mass", "zero"])] {
+            let e = parse_unassigned_material_mass("run", &bad).unwrap_err();
+            assert!(e.starts_with("run: ") && e.contains("unknown or default_density"), "{e}");
+        }
+    }
+
+    /// A script run with the option keeps it in its session: the old behaviour weighs a body
+    /// without a material at the default density and says assumed; without it, it is unknown.
+    #[test]
+    fn a_script_runs_in_a_session_that_weighs_as_the_option_says() {
+        let dir = std::env::temp_dir().join(format!("intcad-cli-unassigned-mass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("cube.json");
+        let commands = json!({"commands": [{"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "body_name": "Cube"}}]});
+        std::fs::write(&script, commands.to_string()).unwrap();
+        let path = script.to_string_lossy();
+        let check = solidcraft_engine::schema::ParamCheck::Off;
+        let mut old = load_checked(&path, check, UnassignedMaterialMass::DefaultDensity).unwrap();
+        assert_eq!(old.unassigned_material_mass, UnassignedMaterialMass::DefaultDensity);
+        let m = old.execute("inspect.measure", &json!({})).unwrap();
+        assert_eq!(m["total"]["mass_status"], "assumed", "{m}");
+        let mut new = load(&path).unwrap();
+        let m = new.execute("inspect.measure", &json!({})).unwrap();
+        assert!(m["total"]["mass_g"].is_null() && m["total"]["mass_status"] == "unknown", "{m}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mcp --connect` refuses the option before it starts anything: a running app's session
+    /// weighs as the app's preference says.
+    #[test]
+    fn mcp_connect_refuses_the_option() {
+        let e = cmd_mcp(&args(&["--connect", "127.0.0.1:7878", "--unassigned-material-mass", "default_density"])).unwrap_err();
+        assert!(e.contains("--unassigned-material-mass") && e.contains("preference"), "{e}");
+    }
+
+    /// `eval` (and its alias `inspect`) takes the option as `run` does: what it prints weighs a
+    /// body without a material as unknown by default, and at the default density, assumed, with
+    /// default_density; a wrong value is refused with the two choices.
+    #[test]
+    fn eval_prints_masses_weighed_as_the_option_says() {
+        let dir = std::env::temp_dir().join(format!("intcad-cli-eval-unassigned-mass-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("cube.json");
+        let commands = json!({"commands": [{"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "body_name": "Cube"}}]});
+        std::fs::write(&script, commands.to_string()).unwrap();
+        let (script, out) = (script.to_string_lossy().to_string(), dir.join("out.json").to_string_lossy().to_string());
+        let eval = |extra: &[&str]| -> Value {
+            let mut list = vec![script.as_str(), "--json-out", out.as_str()];
+            list.extend_from_slice(extra);
+            cmd_eval(&args(&list)).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap()
+        };
+        let new = eval(&[]);
+        assert!(new["total"]["mass_g"].is_null() && new["total"]["mass_status"] == "unknown", "{new}");
+        let old = eval(&["--unassigned-material-mass", "default_density"]);
+        assert_eq!(old["total"]["mass_status"], "assumed", "{old}");
+        let assumed = 1000.0 * solidcraft_engine::doc::DEFAULT_DENSITY / 1000.0;
+        assert!(old["total"]["mass_g"].as_f64().is_some_and(|m| (m - assumed).abs() < 1e-9 * assumed), "{assumed}: {old}");
+        let e = cmd_eval(&args(&[script.as_str(), "--unassigned-material-mass", "zero"])).unwrap_err();
+        assert!(e.starts_with("eval: ") && e.contains("unknown or default_density"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `snapshot` opens its session as `run` and `eval` do, so it takes the option too: a right
+    /// value passes the option check (what is missing next is the picture's file), a wrong one is
+    /// refused with the two choices.
+    #[test]
+    fn snapshot_takes_the_option() {
+        let e = cmd_snapshot(&args(&["cube.json", "--unassigned-material-mass", "default_density"])).unwrap_err();
+        assert!(e.contains("needs --out"), "{e}");
+        let e = cmd_snapshot(&args(&["cube.json", "--unassigned-material-mass", "zero", "--out", "shot.png"])).unwrap_err();
+        assert!(e.starts_with("snapshot: ") && e.contains("unknown or default_density"), "{e}");
     }
 }
