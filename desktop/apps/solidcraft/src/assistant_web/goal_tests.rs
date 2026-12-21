@@ -1974,6 +1974,29 @@ fn a_copied_files_tab_shows_its_own_file_name() {
 }
 
 #[test]
+fn tab_copy_name_follows_save_as_between_a_copy_and_a_non_copy_path() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    goal.app.session.doc_mut().name = "R2v2 Block".into();
+    let plain_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    // Save As into the contribution copy checkout: the tab gets the copy wording.
+    let into_copy = copy_root.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": into_copy.to_string_lossy()})).unwrap();
+    let copy_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_ne!(copy_name, plain_name);
+    assert!(copy_name.to_lowercase().contains("copy"), "the copied checkout names the copy: {copy_name}");
+    // The same saved path keeps the cached answer without another lookup.
+    assert_eq!(ui::documents::tabs_info(&goal.app)[0].0, copy_name);
+    // Save As outside the copy checkout: the cache notices the new path and drops the copy wording.
+    let owner = Temp::new("goal-save-as-tab");
+    let outside = owner.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": outside.to_string_lossy()})).unwrap();
+    let outside_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_eq!(outside_name, "R2v2 Block", "a non-copy path drops the copy wording: {outside_name}");
+    assert!(!outside_name.to_lowercase().contains("copy"), "{outside_name}");
+}
+
+#[test]
 #[cfg(unix)]
 fn main_and_contribution_copy_tabs_show_which_design_is_the_copy() {
     let mut goal = Goal::bare();
