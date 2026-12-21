@@ -645,6 +645,8 @@ export type WorkItemsRecord = {
   versionOutcome?: 'notAttempted';
   fileSummary?: string;
   versionSummary?: string;
+  /** Who recorded this result: the account id, or `agent … for …` for the Assistant. */
+  actor?: string | null;
 } & (
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
@@ -1005,7 +1007,7 @@ export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: 
 );
 export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
 interface WorkItemDefinitionText { title: string; description: string }
-interface WorkItemPublication { item: string; reference: string; commit: string }
+interface WorkItemPublication { item: string; reference: string; commit: string; actor?: string | null }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | { status: 'unverified'; error: WorkItemsError }
   | { status: 'absent' }
