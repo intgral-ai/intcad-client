@@ -130,51 +130,353 @@ impl Kind {
         }
     }
 
+    fn description(self) -> String {
+        match self {
+            Self::OpenDecision => "Open a Decision for a person to choose. `resolves` takes item ids from \
+                `list` or `inspect` (`work_item.list` / `work_item.inspect`: the goal, a ticket or a \
+                requirement), not the keys a person sees."
+                .into(),
+            Self::Create => "Create a Work Item. `requirement` is for kind `requirement` only; `decision` \
+                is for kind `decision` only; do not combine the typed members a kind does not take."
+                .into(),
+            Self::Edit => "Edit a Work Item. `requirement` or `decision` must match the item's kind."
+                .into(),
+            Self::Check => "A check takes either reported `inputs` or the project `paths` and \
+                `requirements`, not both."
+                .into(),
+            _ => self.label().into(),
+        }
+    }
+
     fn property(self, field: &str) -> Value {
         match field {
             "kind" => json!({"type":"string", "enum":["goal","ticket","requirement","decision"]}),
             "result" => json!({"type":"string", "enum":["pass","miss","not_checked","manual"]}),
-            "links" | "alternatives" => json!({"type":"array","items":{"type":"object"}}),
-            "paths" | "requirements" | "resolves" | "uncovered" => {
-                json!({"type":"array","items":{"type":"string"}})
+            "links" => links_schema(),
+            "alternatives" => alternatives_schema(),
+            "paths" => {
+                let mut schema = string_array_schema();
+                schema["minItems"] = json!(1);
+                schema["description"] = json!(
+                    "Project files to pin. Use with optional `requirements`, not together with `inputs`."
+                );
+                schema
             }
-            "requirement" if self != Self::LinkRequirement => json!({"type":"object"}),
-            "decision" | "inputs" => json!({"type":"object"}),
+            "requirements" => {
+                let mut schema = string_array_schema();
+                if self == Self::Check {
+                    schema["description"] = json!(
+                        "Requirement ids to pin with `paths`, not together with `inputs`."
+                    );
+                }
+                schema
+            }
+            "uncovered" => string_array_schema(),
+            "resolves" => {
+                let mut schema = string_array_schema();
+                schema["minItems"] = json!(1);
+                schema
+            }
+            "requirement" if self != Self::LinkRequirement => {
+                let mut schema = requirement_schema();
+                if self == Self::Create {
+                    schema["description"] = json!(
+                        "Typed requirement members. Use only when `kind` is `requirement`, never with a decision."
+                    );
+                }
+                schema
+            }
+            "decision" => {
+                let mut schema = decision_schema();
+                if self == Self::Create {
+                    schema["description"] = json!(
+                        "Typed decision members. Use only when `kind` is `decision`, never with a requirement."
+                    );
+                }
+                schema
+            }
+            "inputs" => {
+                let mut schema = inputs_schema();
+                schema["description"] = json!(
+                    "Reported check inputs. Use either `inputs` or project `paths` with optional `requirements`, not both."
+                );
+                schema
+            }
             "measured" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         }
     }
 
+    fn schema(self) -> Value {
+        let (required, optional) = self.fields();
+        let properties: Map<String, Value> = required.iter().chain(optional).map(|field|
+            ((*field).into(), self.property(field))).collect();
+        json!({
+            "type":"object",
+            "properties":properties,
+            "required":required,
+            "additionalProperties":false,
+        })
+    }
+
+    /// The shape the window intake checks before a call starts. Edit keeps its nested members
+    /// shallow: only the project can tell which typed members an item kind takes, and its policy
+    /// refusal must come before a shape refusal for a member the person must decide.
+    fn intake_property(self, field: &str) -> Value {
+        if self == Self::Edit {
+            return match field {
+                "links" | "alternatives" => json!({"type":"array","items":{"type":"object"}}),
+                "requirement" | "decision" => json!({"type":"object"}),
+                "measured" => json!({"type":"number"}),
+                _ => json!({"type":"string"}),
+            };
+        }
+        self.property(field)
+    }
+
     fn decode(self, input: &Value) -> Result<WorkFields, WorkFailure> {
-        let invalid = || WorkFailure::new(Reason::Invalid);
+        let invalid = |field: &str| WorkFailure::new(Reason::Invalid).with_field(field);
         let (required, optional) = self.fields();
         if input.is_null() && required.is_empty() {
             return Ok(WorkFields(Map::new()));
         }
-        let params = input.as_object().ok_or_else(invalid)?;
-        if required.iter().any(|field| !params.contains_key(*field)) {
-            return Err(invalid());
+        let params = input
+            .as_object()
+            .ok_or_else(|| WorkFailure::new(Reason::Invalid))?;
+        if let Some(field) = required.iter().find(|field| !params.contains_key(**field)) {
+            return Err(invalid(field));
         }
         for (name, value) in params {
-            if !(required.contains(&name.as_str()) || optional.contains(&name.as_str()))
-                || !matches_property(value, &self.property(name))
-            {
-                return Err(invalid());
+            if !(required.contains(&name.as_str()) || optional.contains(&name.as_str())) {
+                return Err(invalid(name));
+            }
+            if !schema_accepts(&self.intake_property(name), value) {
+                return Err(invalid(name));
             }
         }
         Ok(WorkFields(params.clone()))
     }
 }
 
+fn string_array_schema() -> Value {
+    json!({"type":"array","items":{"type":"string"}})
+}
+
+fn links_schema() -> Value {
+    json!({
+        "type":"array",
+        "items":{
+            "type":"object",
+            "properties":{"rel":{"type":"string"},"id":{"type":"string"}},
+            "required":["rel","id"],
+            "additionalProperties":false,
+        },
+    })
+}
+
+fn alternatives_schema() -> Value {
+    json!({
+        "type":"array",
+        "items":{
+            "type":"object",
+            "properties":{
+                "id":{"type":"string"},
+                "title":{"type":"string"},
+                "note":{"type":"string"},
+                "candidate":{"type":"string"},
+                "review":{"type":"string"},
+            },
+            "required":["id","title","note"],
+            "additionalProperties":false,
+        },
+        "minItems":1,
+        "maxItems":16,
+    })
+}
+
+fn requirement_schema() -> Value {
+    json!({
+        "type":"object",
+        "properties":{
+            "constraint":{
+                "type":"object",
+                "description":"Use at most one of `volume_limit` or `envelope`, never both.",
+                "properties":{
+                    "volume_limit":{
+                        "type":"object",
+                        "properties":{"path":{"type":"string"},"max_mm3":{"type":"number"}},
+                        "required":["path","max_mm3"],
+                        "additionalProperties":false,
+                    },
+                    "envelope":{
+                        "type":"object",
+                        "properties":{
+                            "path":{"type":"string"},
+                            "max_mm":{
+                                "type":"array",
+                                "items":{"type":"number"},
+                                "minItems":3,
+                                "maxItems":3,
+                            },
+                        },
+                        "required":["path","max_mm"],
+                        "additionalProperties":false,
+                    },
+                },
+                "additionalProperties":false,
+            },
+            "source":{
+                "type":"object",
+                "properties":{
+                    "kind":{"type":"string","enum":["person","project_file"]},
+                    "path":{"type":"string"},
+                    "locator":{"type":"string"},
+                    "quote":{"type":"string"},
+                },
+                "required":["kind"],
+                "additionalProperties":false,
+            },
+        },
+        "additionalProperties":false,
+    })
+}
+
+fn decision_schema() -> Value {
+    json!({
+        "type":"object",
+        "properties":{"alternatives":alternatives_schema()},
+        "required":["alternatives"],
+        "additionalProperties":false,
+    })
+}
+
+fn inputs_schema() -> Value {
+    json!({
+        "type":"object",
+        "properties":{
+            "paths":{
+                "type":"array",
+                "items":{
+                    "type":"object",
+                    "properties":{"path":{"type":"string"},"blob":{"type":"string"}},
+                    "required":["path","blob"],
+                    "additionalProperties":false,
+                },
+            },
+            "requirements":{
+                "type":"array",
+                "items":{
+                    "type":"object",
+                    "properties":{"id":{"type":"string"},"blob":{"type":"string"}},
+                    "required":["id","blob"],
+                    "additionalProperties":false,
+                },
+            },
+            "selection":{"description":"Any JSON value recorded as the check selection."},
+            "method":{"type":"string"},
+            "version":{"type":"string"},
+            "units":{"type":"string"},
+        },
+        "additionalProperties":false,
+    })
+}
+
 pub(crate) fn tool_catalog() -> impl Iterator<Item = Value> {
     Kind::ALL.iter().copied().map(|kind| {
-        let (required, optional) = kind.fields();
-        let properties: Map<String, Value> = required.iter().chain(optional).map(|field|
-            ((*field).into(), kind.property(field))).collect();
-        json!({"name":kind.command(), "description":kind.label(),
-            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        json!({"name":kind.command(), "description":kind.description(),
+            "inputSchema":kind.schema(),
             "annotations":{"readOnlyHint":kind.effect() == ToolEffect::Read}})
     })
+}
+
+/// A small JSON Schema evaluator for the subset the tool catalog uses: types, enums, object
+/// properties/required/additionalProperties and array items/minItems/maxItems. It keeps the
+/// advertised schema and the window's intake check on the same rules without provider-specific
+/// combinators.
+fn schema_accepts(schema: &Value, value: &Value) -> bool {
+    let Some(object) = schema.as_object() else {
+        return schema.as_bool().unwrap_or(true);
+    };
+    let matches_type = |name: &str| match name {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        _ => false,
+    };
+    match object.get("type") {
+        Some(Value::String(name)) if !matches_type(name) => return false,
+        Some(Value::Array(names)) if !names.iter().filter_map(Value::as_str).any(matches_type) => {
+            return false;
+        }
+        Some(Value::String(_)) | Some(Value::Array(_)) | None => {}
+        Some(_) => return false,
+    }
+    if let Some(choices) = object.get("enum").and_then(Value::as_array)
+        && !choices.contains(value)
+    {
+        return false;
+    }
+    if let Some(fields) = value.as_object() {
+        if let Some(required) = object.get("required").and_then(Value::as_array) {
+            for field in required {
+                let Some(field) = field.as_str() else { return false };
+                if !fields.contains_key(field) {
+                    return false;
+                }
+            }
+        }
+        let properties = object.get("properties").and_then(Value::as_object);
+        if let Some(properties) = properties {
+            for (name, subschema) in properties {
+                if let Some(field) = fields.get(name)
+                    && !schema_accepts(subschema, field)
+                {
+                    return false;
+                }
+            }
+        }
+        match object.get("additionalProperties") {
+            Some(Value::Bool(false)) => {
+                if fields
+                    .keys()
+                    .any(|name| properties.is_none_or(|properties| !properties.contains_key(name)))
+                {
+                    return false;
+                }
+            }
+            Some(extra) if extra.is_object() => {
+                for (name, field) in fields {
+                    if properties.is_none_or(|properties| !properties.contains_key(name))
+                        && !schema_accepts(extra, field)
+                    {
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if let Some(schema) = object.get("items")
+            && !items.iter().all(|item| schema_accepts(schema, item))
+        {
+            return false;
+        }
+        if let Some(minimum) = object.get("minItems").and_then(Value::as_u64)
+            && (items.len() as u64) < minimum
+        {
+            return false;
+        }
+        if let Some(maximum) = object.get("maxItems").and_then(Value::as_u64)
+            && (items.len() as u64) > maximum
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn tool_label(command: &str) -> Option<&'static str> {
@@ -235,23 +537,16 @@ pub(crate) fn approval_title_in(locale: crate::i18n::Locale, command: &str) -> S
     if title == id { locale.format("ui.window_work_action_approval", &[]) } else { title }
 }
 
-fn matches_property(value: &Value, property: &Value) -> bool {
-    match property["type"].as_str() {
-        Some("string") => {
-            value.is_string()
-                && property["enum"]
-                    .as_array()
-                    .is_none_or(|choices| choices.contains(value))
-        }
-        Some("number") => value.is_number(),
-        Some("object") => value.is_object(),
-        Some("array") => value.as_array().is_some_and(|items| {
-            items
-                .iter()
-                .all(|item| matches_property(item, &property["items"]))
-        }),
-        _ => false,
-    }
+#[cfg(feature = "test-support")]
+pub fn test_tool_catalog() -> Vec<Value> {
+    tool_catalog().collect()
+}
+
+#[cfg(feature = "test-support")]
+pub fn test_tool_schema_accepts(command: &str, input: &Value) -> bool {
+    Kind::from_command(command)
+        .filter(|kind| kind.command() == command)
+        .is_some_and(|kind| schema_accepts(&kind.schema(), input))
 }
 
 impl WorkAction {
@@ -293,6 +588,8 @@ pub struct WorkFailure {
     /// A plainer sentence than the reason's own, where the window knows exactly what was wrong.
     /// The reason, and so the code and the settlement, stay as they are.
     pub words: Option<&'static str>,
+    /// The parameter field the project or the schema refused, under `errorDetails.details.field`.
+    pub field: Option<String>,
 }
 
 impl WorkFailure {
@@ -302,28 +599,38 @@ impl WorkFailure {
             requests: Vec::new(),
             unintegrated_tickets: Vec::new(),
             words: None,
+            field: None,
         }
+    }
+
+    fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
     }
 
     /// A create whose own parameters the project cannot use. It is refused before the project
     /// is opened, so nothing was attempted: an invalid request, never an unverified result.
     fn create_refused(refusal: command::WindowCreateRefusal) -> Self {
-        let words = match refusal {
-            command::WindowCreateRefusal::ParentNotBoundGoal => Some("ui.window_work_action_parent_not_goal"),
-            command::WindowCreateRefusal::Invalid => None,
+        let (words, field) = match refusal {
+            command::WindowCreateRefusal::ParentNotBoundGoal { field } => {
+                (Some("ui.window_work_action_parent_not_goal"), field)
+            }
+            command::WindowCreateRefusal::Invalid { field } => (None, field),
         };
-        Self { words, ..Self::new(Reason::Invalid) }
+        Self { words, ..Self::new(Reason::Invalid) }.with_field(field)
     }
 
     /// Any other write whose own parameters the project cannot use. Like a create, it is
     /// refused from the parameters alone, before the project is opened and before a billing
     /// operation exists: an invalid request that was not performed.
     fn write_refused(refusal: command::WindowWriteRefusal) -> Self {
-        let words = match refusal {
-            command::WindowWriteRefusal::CheckInputsAndFiles => Some("ui.window_work_action_check_inputs_or_files"),
-            command::WindowWriteRefusal::Invalid => None,
+        let (words, field) = match refusal {
+            command::WindowWriteRefusal::CheckInputsAndFiles { field } => {
+                (Some("ui.window_work_action_check_inputs_or_files"), field)
+            }
+            command::WindowWriteRefusal::Invalid { field } => (None, field),
         };
-        Self { words, ..Self::new(Reason::Invalid) }
+        Self { words, ..Self::new(Reason::Invalid) }.with_field(field)
     }
 
     fn response(self, app: &SolveApp) -> Value {
@@ -371,7 +678,11 @@ impl WorkFailure {
             message.push(' ');
             message.push_str(&locale.format("ui.window_work_action_integrate_ticket", &[]));
         }
-        json!({"ok":false, "error":message, "errorDetails":{"code":code,"message":message},
+        let mut error_details = json!({"code":code,"message":message});
+        if let Some(field) = self.field {
+            error_details["details"] = json!({"field":field});
+        }
+        json!({"ok":false, "error":message, "errorDetails":error_details,
             "requests":self.requests, "unintegratedTickets":self.unintegrated_tickets})
     }
 }
@@ -1181,6 +1492,7 @@ fn gate_failure(report: work_items::gate::GateReport) -> WorkFailure {
         requests: report.open_decisions,
         unintegrated_tickets: report.unintegrated_tickets,
         words: None,
+        field: None,
     }
 }
 

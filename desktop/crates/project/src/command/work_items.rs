@@ -206,7 +206,7 @@ impl ConstraintInput {
             (None, None) => Ok(Constraint::Manual),
             (Some(_), Some(_)) => Err(bad(
                 command,
-                "`constraint` names both `volume_limit` and `envelope`; use one",
+                "`requirement`: `constraint` names both `volume_limit` and `envelope`; use one",
             )),
         }
     }
@@ -246,7 +246,8 @@ fn typed_extra(
 ) -> Result<Map<String, Value>> {
     let mut item = Item::new(String::new(), kind, String::new());
     build(&mut item);
-    validate_typed(&item, command)?;
+    validate_typed(&item, command)
+        .map_err(|error| bad(command, format!("`{kind}`: {error}")))?;
     Ok(item.extra)
 }
 
@@ -295,7 +296,7 @@ fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<M
         "decision" => {
             let input: DecisionInput = optional(p, "decision", command)?;
             if input.alternatives.is_empty() {
-                return Err(bad(command, "a decision needs at least one alternative"));
+                return Err(bad(command, "`decision`: a decision needs at least one alternative"));
             }
             let spec = DecisionSpec {
                 alternatives: input.alternatives,
@@ -335,7 +336,7 @@ fn edit_typed(item: &mut Item, p: &Value, command: &str) -> Result<()> {
         "decision" if p.get("decision").is_some() => {
             let input: DecisionInput = optional(p, "decision", command)?;
             if input.alternatives.is_empty() {
-                return Err(bad(command, "a decision needs at least one alternative"));
+                return Err(bad(command, "`decision`: a decision needs at least one alternative"));
             }
             let bytes = work_items::format::item_bytes(item)
                 .map_err(|error| bad(command, error.to_string()))?;
@@ -573,16 +574,30 @@ fn create(s: &Session, host: &Host, p: &Value) -> Result<Value> {
     create_in_scope(s, host, p, None, None)
 }
 
+/// The field a parameter refusal names: the first backticked identifier in the project's own
+/// message, falling back to `params` for a refusal that names no field.
+fn parameter_field(error: &EngineError) -> String {
+    let EngineError::BadParams { msg, .. } = error else {
+        return "params".into();
+    };
+    let Some(start) = msg.find('`') else { return "params".into() };
+    let rest = &msg[start + 1..];
+    let Some(end) = rest.find('`') else { return "params".into() };
+    let field = &rest[..end];
+    if field.is_empty() { "params".into() } else { field.to_string() }
+}
+
 /// Why a create's own parameters cannot be used. Both are decided before the store is opened.
 enum DraftRefusal {
     /// A `parent` link names something other than the goal the bound window supplies.
     ForeignParent,
-    Invalid(EngineError),
+    Invalid { field: String, error: EngineError },
 }
 
 impl From<EngineError> for DraftRefusal {
     fn from(error: EngineError) -> Self {
-        Self::Invalid(error)
+        let field = parameter_field(&error);
+        Self::Invalid { field, error }
     }
 }
 
@@ -616,6 +631,13 @@ fn create_draft(
     let kind = str_(p, "kind")
         .ok_or_else(|| bad(ID, "missing `kind`"))?
         .to_string();
+    if !matches!(kind.as_str(), "goal" | "ticket" | "requirement" | "decision") {
+        return Err(bad(
+            ID,
+            format!("`kind`: `{kind}` is not a Work Item kind; use goal, ticket, requirement or decision"),
+        )
+        .into());
+    }
     let actor = actor_for(host, ID)?;
     let extra = create_typed(p, &kind, &actor, ID)?;
     let mut links = parse_links_for(p, ID)?;
@@ -646,8 +668,12 @@ pub(super) fn window_create_refusal(host: &Host, p: &Value, enclosing: &str) -> 
     work_items::actor::actor(host).ok()?;
     match create_draft(host, p, Some(enclosing)) {
         Ok(_) => None,
-        Err(DraftRefusal::ForeignParent) => Some(super::WindowCreateRefusal::ParentNotBoundGoal),
-        Err(DraftRefusal::Invalid(_)) => Some(super::WindowCreateRefusal::Invalid),
+        Err(DraftRefusal::ForeignParent) => Some(super::WindowCreateRefusal::ParentNotBoundGoal {
+            field: "links".into(),
+        }),
+        Err(DraftRefusal::Invalid { field, .. }) => {
+            Some(super::WindowCreateRefusal::Invalid { field })
+        }
     }
 }
 
@@ -661,7 +687,7 @@ pub(super) fn create_in_scope(
             ID,
             "the bound window supplies the enclosing goal; a `parent` link may name only that goal",
         ),
-        DraftRefusal::Invalid(error) => error,
+        DraftRefusal::Invalid { error, .. } => error,
     })?;
     let store = WorkItems::open(&root).map_err(|error| bad(ID, error.to_string()))?;
     #[cfg(any(test, feature = "test-support"))]
@@ -686,14 +712,20 @@ fn parse_links_for(p: &Value, command: &str) -> Result<Vec<Link>> {
     let mut links = Vec::new();
     if let Some(entries) = p.get("links").and_then(Value::as_array) {
         for entry in entries {
+            if let Some(key) = entry
+                .as_object()
+                .and_then(|object| object.keys().find(|key| !matches!(key.as_str(), "rel" | "id")))
+            {
+                return Err(bad(command, format!("`links`: `{key}` is not a link field; use only `rel` and `id`")));
+            }
             let rel = entry
                 .get("rel")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad(command, "each link needs `rel`"))?;
+                .ok_or_else(|| bad(command, "`links`: each link needs `rel`"))?;
             let id = entry
                 .get("id")
                 .and_then(Value::as_str)
-                .ok_or_else(|| bad(command, "each link needs `id`"))?;
+                .ok_or_else(|| bad(command, "`links`: each link needs `id`"))?;
             links.push(Link {
                 rel: rel.into(),
                 id: id.into(),
@@ -915,12 +947,13 @@ enum CheckSource {
 enum CheckRefusal {
     /// Reported `inputs` together with repository `paths` or `requirements`.
     InputsAndFiles,
-    Invalid(EngineError),
+    Invalid { field: String, error: EngineError },
 }
 
 impl From<EngineError> for CheckRefusal {
     fn from(error: EngineError) -> Self {
-        Self::Invalid(error)
+        let field = parameter_field(&error);
+        Self::Invalid { field, error }
     }
 }
 
@@ -955,7 +988,8 @@ fn check_draft(p: &Value) -> std::result::Result<(&str, CheckSource, work_items:
     let item = str_(p, "item").ok_or_else(|| bad(ID, "missing `item`"))?;
     let source = match (p.get("inputs"), p.get("paths")) {
         (Some(inputs), None) if p.get("requirements").is_none() => CheckSource::Reported(
-            serde_json::from_value::<work_items::Inputs>(inputs.clone()).map_err(|error| bad(ID, error.to_string()))?,
+            serde_json::from_value::<work_items::Inputs>(inputs.clone())
+                .map_err(|error| bad(ID, format!("`inputs`: {error}")))?,
         ),
         (Some(_), _) => return Err(CheckRefusal::InputsAndFiles),
         (None, Some(paths)) => {
@@ -979,7 +1013,7 @@ fn check_draft(p: &Value) -> std::result::Result<(&str, CheckSource, work_items:
         (None, None) => return Err(bad(ID, "missing `inputs` or `paths`").into()),
     };
     let result = serde_json::from_value(p.get("result").cloned().unwrap_or(Value::Null))
-        .map_err(|error| bad(ID, error.to_string()))?;
+        .map_err(|error| bad(ID, format!("`result`: {error}")))?;
     Ok((item, source, result))
 }
 
@@ -991,7 +1025,7 @@ pub(super) fn check_in_scope(s: &Session, host: &Host, p: &Value) -> Result<Valu
             ID,
             "supply either reported `inputs` or repository `paths` and `requirements`, not both",
         ),
-        CheckRefusal::Invalid(error) => error,
+        CheckRefusal::Invalid { error, .. } => error,
     })?;
     let actor = actor_for(host, ID)?;
     let inputs = match source {
@@ -1143,12 +1177,21 @@ fn open_decision_draft(p: &Value) -> Result<(&str, &str, Vec<String>, Vec<kinds:
                 .ok_or_else(|| bad(ID, "each entry in `resolves` must be an item id"))
         })
         .collect::<Result<_>>()?;
+    if resolves.is_empty() {
+        return Err(bad(ID, "`resolves`: a decision must name at least one item to resolve"));
+    }
     let alternatives: Vec<kinds::Alternative> = serde_json::from_value(
         p.get("alternatives")
             .cloned()
             .ok_or_else(|| bad(ID, "missing `alternatives`"))?,
     )
     .map_err(|error| bad(ID, format!("`alternatives`: {error}")))?;
+    if alternatives.is_empty() {
+        return Err(bad(ID, "`alternatives`: a decision needs at least one alternative"));
+    }
+    if alternatives.len() > 16 {
+        return Err(bad(ID, "`alternatives`: a decision offers at most 16 alternatives"));
+    }
     Ok((title, description, resolves, alternatives))
 }
 
@@ -1162,10 +1205,17 @@ pub(super) fn window_write_refusal(host: &Host, command: &str, p: &Value) -> Opt
     match command {
         CHECK => match check_draft(p) {
             Ok(_) => None,
-            Err(CheckRefusal::InputsAndFiles) => Some(super::WindowWriteRefusal::CheckInputsAndFiles),
-            Err(CheckRefusal::Invalid(_)) => Some(super::WindowWriteRefusal::Invalid),
+            Err(CheckRefusal::InputsAndFiles) => {
+                Some(super::WindowWriteRefusal::CheckInputsAndFiles { field: "inputs".into() })
+            }
+            Err(CheckRefusal::Invalid { field, .. }) => {
+                Some(super::WindowWriteRefusal::Invalid { field })
+            }
         },
-        OPEN_DECISION => open_decision_draft(p).err().map(|_| super::WindowWriteRefusal::Invalid),
+        OPEN_DECISION => open_decision_draft(p).err().map(|error| {
+            let field = parameter_field(&error);
+            super::WindowWriteRefusal::Invalid { field }
+        }),
         _ => None,
     }
 }
