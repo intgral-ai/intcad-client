@@ -1775,6 +1775,26 @@ impl WorkItems {
         self.edit_as_pinned(actor, item, seen, why, &[])
     }
 
+    /// Remove just this goal's link. Keep the requirement and its history intact.
+    pub fn unlink_requirement_pinned(
+        &self, actor: &Actor, goal: &str, seen_goal: &str, requirement: &str, seen_requirement: &str,
+    ) -> Result<Edited, StoreError> {
+        format::safe_id(requirement)?;
+        let (_, _, mut item) = self.local_definition(goal)?
+            .ok_or_else(|| StoreError::Missing(goal.into()))?;
+        if item.kind != "goal" {
+            return Err(StoreError::Refused("this Work Item is not a goal".into()));
+        }
+        let count = item.links.len();
+        item.links.retain(|link| link.rel != "requires" || link.id != requirement);
+        if item.links.len() == count {
+            return Err(StoreError::Missing(requirement.into()));
+        }
+        self.edit_as_pinned(actor, &item, Some(seen_goal), None, &[
+            (&task_ref(requirement), seen_requirement),
+        ])
+    }
+
     fn edit_as_pinned(
         &self, actor: &Actor, item: &Item, seen: Option<&str>, why: Option<&str>, pins: &[(&str, &str)],
     ) -> Result<Edited, StoreError> {
