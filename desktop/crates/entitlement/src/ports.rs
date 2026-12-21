@@ -28,6 +28,7 @@ pub trait AccountService {
 
     /// Take a GUI bridge hold only after obtaining a live lease that covers the required bound.
     /// Implementations without a pre-hold coverage check must not fall back to ordinary `begin`.
+    /// This read must not block; the window calls it on the egui thread.
     fn begin_covered_bridge(
         &mut self,
         _scope: &AuthenticatedHostScope,
@@ -36,6 +37,19 @@ pub trait AccountService {
         _deadline: Option<&crate::ConservativeDeadline>,
     ) -> Result<Admission, Refusal> {
         Err(Refusal::new(crate::RefusalCode::AuthUnavailable, "the host cannot prove bridge coverage before a hold"))
+    }
+
+    /// Worker-only covered bridge admission: the `bridge-account` worker may wait out a
+    /// momentary identity readiness pause before asking for any authorization or hold. The
+    /// default keeps the non-blocking [`Self::begin_covered_bridge`] behaviour.
+    fn begin_covered_bridge_waiting(
+        &mut self,
+        scope: &AuthenticatedHostScope,
+        operation: &OperationId,
+        required: std::time::Duration,
+        deadline: Option<&crate::ConservativeDeadline>,
+    ) -> Result<Admission, Refusal> {
+        self.begin_covered_bridge(scope, operation, required, deadline)
     }
 
     /// Take worker-owned copies, without performing credential, network or journal I/O here.
