@@ -1921,7 +1921,11 @@ fn chat_result(kind: Kind, value: Value, bound: Option<&str>) -> Value {
     };
     match kind {
         Kind::Create | Kind::Edit | Kind::OpenDecision => {
-            json!({"item":item(&value["item"]), "version": value["commit"]})
+            let mut result = json!({"item":item(&value["item"]), "version": value["commit"]});
+            if let Some(actor) = value.get("actor") {
+                result["actor"] = actor.clone();
+            }
+            result
         }
         Kind::Inspect => {
             json!({"item":inspected_item(&value["item"], item(&value["item"])), "version":value["version"]})

@@ -2149,6 +2149,8 @@ fn record_reopen_banner_lists_saved_changes_and_record_now_commits() {
     assert!(state["workItemsUnrecorded"]["paths"].as_array().unwrap().is_empty(), "{state}");
     assert!(ui::tickets::work_items_unrecorded(&host.app).is_empty());
     assert_eq!(state["workItemsRecord"]["status"], "recorded");
+    assert_eq!(state["workItemsRecord"]["actor"], state["workItemsSelfActor"]["human"],
+        "a person's own Record now names the signed-in account: {state}");
 }
 
 #[test]

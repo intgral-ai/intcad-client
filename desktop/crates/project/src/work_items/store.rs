@@ -873,7 +873,7 @@ impl WorkItems {
         }
         let item = self.record_delegated_goal(actor, request, draft, true)?;
         let commit = self.load(&item)?.tip;
-        Ok(super::panel::DefinitionResult::Recorded { item, reference, commit })
+        Ok(super::panel::DefinitionResult::Recorded { item, reference, commit, actor: actor.label() })
     }
 
     /// Read the current goal and its exact carries before opening an Assistant.

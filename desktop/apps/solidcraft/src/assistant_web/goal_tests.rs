@@ -738,6 +738,8 @@ fn panel_delegate_records_two_requirements_before_chat() {
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
     assert_eq!(receipt["status"], "recorded", "{receipt}");
+    assert_eq!(receipt["actor"], fixture.state()["workItemsSelfActor"]["human"],
+        "a person's own create names the signed-in account: {receipt}");
     let id = receipt["item"].as_str().unwrap();
     let store = WorkItems::open(&fixture.root).unwrap();
     let found = store.load(id).unwrap();
@@ -10952,6 +10954,10 @@ fn a_create_held_for_approval_is_recorded_once_after_the_person_views_the_goal()
         std::thread::yield_now();
     };
     assert_ne!(created["result"]["isError"], true, "the approval the person gave is honoured: {created}");
+    let self_actor = usable.state()["workItemsSelfActor"]["agent"].clone();
+    assert!(self_actor.is_string(), "the fixture names the Assistant: {}", usable.state()["workItemsSelfActor"]);
+    assert_eq!(created["result"]["structuredContent"]["actor"], self_actor,
+        "the Assistant's create result names the agent acting for the account: {created}");
     let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("a created ticket").to_owned();
     let new_refs: Vec<String> = usable.git.text(&["show-ref"]).unwrap().lines()
         .filter(|line| !before.lines().any(|old| old == *line)).map(str::to_owned).collect();
@@ -12608,6 +12614,16 @@ fn the_assistants_own_edit_then_its_save_are_recorded_as_the_agent() {
     let saved = packaged_reply_for(&lines, save).expect("the save's reply");
     assert_ne!(saved["result"]["isError"], true, "the agent's own save is admitted: {saved}");
     assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let self_actor = usable.state()["workItemsSelfActor"]["agent"].clone();
+    assert!(self_actor.is_string(), "the fixture names the Assistant: {}", usable.state()["workItemsSelfActor"]);
+    assert_eq!(saved["result"]["structuredContent"]["result"]["actor"], self_actor,
+        "the Assistant's save result names the agent acting for the account: {saved}");
+    let page = usable.state();
+    assert_eq!(page["workItemsRecord"]["status"], "recorded", "{page}");
+    assert_eq!(page["workItemsRecord"]["actor"], self_actor,
+        "the Tickets record line names the agent acting for the account: {page}");
+    assert_ne!(page["workItemsRecord"]["actor"], page["workItemsSelfActor"]["human"],
+        "the Assistant's save is not the person's own: {page}");
     assert_ne!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "the save recorded the agent's design");
     assert_eq!(billing.began(), 2, "the agent's own edit and its save each opened one billing operation");
     let tip = usable.git.resolve("refs/heads/task/goal").unwrap();
