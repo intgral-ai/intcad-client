@@ -51,12 +51,12 @@ use solidcraft_engine::geom::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use solidcraft_engine::batch::{CheckpointPolicy, run_document_steps, run_document_steps_gated};
 use intcad_entitlement::{
-    AccountService, Admission, AuthenticatedHostScope, AuthorizationBound, BillingPort, BudgetTable, Capability, CommitDecision, CommitGate,
+    AccountService, Admission, AuthenticatedHostScope, AuthorizationBound, Availability, BillingPort, BudgetTable, Capability, CommitDecision, CommitGate,
     ConservativeDeadline, EntryCategory, MonotonicClock, MonotonicInstant, OperationId, OperationStatus, OperationStore, Refusal, RefusalCode,
     ResultEvidence, SettlementAction, SettlementIntent, TrustedContext, UpperBound, settlement_for,
 };
@@ -1728,18 +1728,56 @@ fn settle_bridge_journal(
     Ok(())
 }
 
-fn check_available(account: &dyn AccountService) -> Result<(), Refusal> {
-    let available = account.status().map_err(|_| Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable"))?;
-    if let Some(code) = available.reasons.first() {
-        return Err(Refusal::new(*code, "the current account reports a refusal"));
+/// Pauses before each further read of a transiently unavailable account status.
+const STATUS_RETRY_PAUSES: [Duration; 4] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(1000),
+];
+/// Longest one action waits for the account status before failing closed.
+const STATUS_RETRY_BUDGET: Duration = Duration::from_secs(3);
+
+/// Read the account status, waiting out a momentary `AuthUnavailable` (a background sign-in
+/// check pausing admissions, or a status request that could not answer just now). Only that
+/// transient refusal is tried again; a revocation (`AuthRequired`) or any other answer is
+/// returned at once. Nothing is admitted on an unavailable status and the wait is bounded.
+fn check_available(account: &dyn AccountService) -> Result<Availability, Refusal> {
+    let started = Instant::now();
+    let mut pauses = STATUS_RETRY_PAUSES.iter().copied();
+    let unavailable = || Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable");
+    loop {
+        match account.status() {
+            Ok(available) => {
+                if let Some(code) = available.reasons.first() {
+                    return Err(Refusal::new(*code, "the current account reports a refusal"));
+                }
+                if !available.online {
+                    return Err(Refusal::new(RefusalCode::AuthUnavailable, "the current account is not online"));
+                }
+                if !available.version_supported {
+                    return Err(Refusal::new(RefusalCode::VersionUnsupported, "the current client version is not supported"));
+                }
+                return Ok(available);
+            }
+            Err(refusal) if refusal.code == RefusalCode::AuthUnavailable => {
+                let Some(pause) = pauses.next() else {
+                    return Err(unavailable());
+                };
+                let remaining = STATUS_RETRY_BUDGET.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(unavailable());
+                }
+                std::thread::sleep(pause.min(remaining));
+                if started.elapsed() >= STATUS_RETRY_BUDGET {
+                    return Err(unavailable());
+                }
+            }
+            Err(refusal) => {
+                return Err(Refusal::new(refusal.code, "the current account status is unavailable"));
+            }
+        }
     }
-    if !available.online {
-        return Err(Refusal::new(RefusalCode::AuthUnavailable, "the current account is not online"));
-    }
-    if !available.version_supported {
-        return Err(Refusal::new(RefusalCode::VersionUnsupported, "the current client version is not supported"));
-    }
-    Ok(())
 }
 
 /// Scheduling check before a grant is taken or work starts.
@@ -1847,19 +1885,10 @@ fn authority_refusal_with(app: &SolveApp, req: &ControlRequest, admission: &Admi
     if req.bridge_effect.is_none() && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref()) {
         return Some(Refusal::new(RefusalCode::AuthRequired, "the operation's admitting billing authority is no longer installed"));
     }
-    let availability = match account.status() {
+    let availability = match check_available(account) {
         Ok(availability) => availability,
-        Err(_) => return Some(Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable")),
+        Err(refusal) => return Some(refusal),
     };
-    if let Some(code) = availability.reasons.first() {
-        return Some(Refusal::new(*code, "the current account reports a refusal"));
-    }
-    if !availability.online {
-        return Some(Refusal::new(RefusalCode::AuthUnavailable, "the current account is not online"));
-    }
-    if !availability.version_supported {
-        return Some(Refusal::new(RefusalCode::VersionUnsupported, "the current client version is not supported"));
-    }
     let required = match required_bound(app, req) {
         Ok(required) => required,
         Err(refusal) => return Some(refusal),
