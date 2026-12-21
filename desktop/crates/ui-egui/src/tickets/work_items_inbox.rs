@@ -217,6 +217,8 @@ pub struct HumanResponse {
 pub enum HumanAction {
     Confirm,
     Edit { title: String, constraint: Constraint },
+    #[serde(rename_all = "camelCase")]
+    Unlink { goal_seen: String },
     Carry,
     Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
     SetTarget { name: String },
@@ -228,6 +230,7 @@ impl HumanAction {
         match self {
             Self::Confirm => "confirm",
             Self::Edit { .. } => "edit",
+            Self::Unlink { .. } => "unlink",
             Self::Carry => "carry",
             Self::Choose { .. } => "choose",
             Self::SetTarget { .. } => "setTarget",
@@ -552,6 +555,8 @@ fn request_words() -> BTreeMap<&'static str, String> {
     [
         ("confirm", "ui.work_items_inbox_confirm"),
         ("edit", "ui.work_items_requirement_edit"),
+        ("unlink", "ui.work_items_requirement_unlink"),
+        ("unlinkConfirm", "ui.work_items_requirement_unlink_confirm"),
         ("carry", "ui.work_items_inbox_carry"),
         ("review", "ui.work_items_decision_review"),
         ("target", "ui.work_items_goal_choose_destination"),
@@ -1197,7 +1202,8 @@ fn apply_human_with_submission(
     let selected = match (&response.action, request.as_ref()) {
         (HumanAction::Confirm, Some(request)) if request.kind == RequestKind::Confirm => None,
         (HumanAction::Carry, Some(request)) if request.kind == RequestKind::Carry => None,
-        (HumanAction::Edit { .. }, _) if goal.requirements.iter().any(|row|
+        (HumanAction::Unlink { goal_seen }, _) if goal_seen != &goal.seen => return Err(ResponseError::Changed),
+        (HumanAction::Edit { .. } | HumanAction::Unlink { .. }, _) if goal.requirements.iter().any(|row|
             row.item == response.item && row.seen.as_deref() == Some(response.seen.as_str())) => None,
         (HumanAction::Choose { alternative, waive, .. }, Some(request)) if request.kind == RequestKind::Choose => {
             let choice = request.alternatives.iter().find(|choice| &choice.id == alternative).ok_or(ResponseError::Changed)?;
@@ -1460,6 +1466,8 @@ fn write(
     let result = match &response.action {
         HumanAction::Confirm => store.confirm_requirement_pinned(actor, &response.item, &response.seen, &pins)
             .map(|confirmed| confirmed.skipped.into_iter().map(|(goal, _)| goal).collect()),
+        HumanAction::Unlink { goal_seen } => store.unlink_requirement_pinned(actor, &goal.goal, goal_seen, &response.item, &response.seen)
+            .map(|_| Vec::new()),
         HumanAction::Carry => store.carry_requirement_pinned(actor, &goal.goal, &response.item, &goal.seen, Some(&response.seen))
             .map(|_| Vec::new()),
         HumanAction::Edit { title, constraint } => store.edit_panel_requirement_pinned(actor, &response.item, &response.seen, title, Some(constraint.clone().into()), &pins)

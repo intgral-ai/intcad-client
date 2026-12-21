@@ -2,6 +2,8 @@
   "en": {
     "ui.work_items_standalone_requirement": "Add a requirement",
     "ui.work_items_requirement_edit": "Edit requirement",
+    "ui.work_items_requirement_unlink": "Remove from this goal",
+    "ui.work_items_requirement_unlink_confirm": "Remove this requirement from the goal? The goal will be checked again without it. The requirement itself is kept.",
     "ui.work_items_requirement_carry": "Update the goal’s copy of this requirement",
     "ui.work_items_requirement_carry_needed": "The requirement is saved. Some goals still need the updated requirement.",
     "ui.work_items_requirement_saved": "Requirement saved.",
@@ -26,6 +28,8 @@
   "zh": {
     "ui.work_items_standalone_requirement": "添加一条要求",
     "ui.work_items_requirement_edit": "编辑要求",
+    "ui.work_items_requirement_unlink": "从此目标移除",
+    "ui.work_items_requirement_unlink_confirm": "要从此目标移除这条要求吗？移除后会重新检查目标。要求本身会保留。",
     "ui.work_items_requirement_carry": "更新此目标中的要求",
     "ui.work_items_requirement_carry_needed": "要求已保存，部分目标仍需更新此要求。",
     "ui.work_items_requirement_saved": "要求已保存。",

@@ -178,12 +178,21 @@ pub fn execute_window_create(
 }
 
 /// Why the project cannot use the parameters of a bound window's create.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowCreateRefusal {
     /// A `parent` link names something other than the goal the window is bound to.
-    ParentNotBoundGoal,
+    ParentNotBoundGoal { field: String },
     /// Any other parameter the create rejects before it opens the project.
-    Invalid,
+    Invalid { field: String },
+}
+
+impl WindowCreateRefusal {
+    /// The parameter field that was refused, for `errorDetails.details.field`.
+    pub fn field(&self) -> &str {
+        match self {
+            Self::ParentNotBoundGoal { field } | Self::Invalid { field } => field,
+        }
+    }
 }
 
 /// Whether [`execute_window_create`] would refuse these parameters before it opens the project,
@@ -194,12 +203,21 @@ pub fn window_create_refusal(host: &Host, params: &Value, enclosing: &str) -> Op
 }
 
 /// Why the project cannot use the parameters of another bound-window write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowWriteRefusal {
     /// A check was given reported `inputs` together with repository `paths` or `requirements`.
-    CheckInputsAndFiles,
+    CheckInputsAndFiles { field: String },
     /// Any other parameter the write rejects before it opens the project.
-    Invalid,
+    Invalid { field: String },
+}
+
+impl WindowWriteRefusal {
+    /// The parameter field that was refused, for `errorDetails.details.field`.
+    pub fn field(&self) -> &str {
+        match self {
+            Self::CheckInputsAndFiles { field } | Self::Invalid { field } => field,
+        }
+    }
 }
 
 /// Whether [`execute_window_write`] would refuse these parameters before it opens the project,
