@@ -491,7 +491,8 @@ pub struct WriteNotice {
     pub paths: Vec<String>,
     /// The restored file, when the operation is a one-file restore.
     pub file: Option<String>,
-    /// The person the write was recorded for, when their name is not only the account id.
+    /// The account id the write was recorded for, in the same form as
+    /// `workItemsSelfActor.human`, so the page can tell the person's own writes from another's.
     pub actor: Option<String>,
     /// Milliseconds since the Unix epoch, formatted by the page in the reader's language.
     pub at: u64,
@@ -588,8 +589,7 @@ impl NoticeSubject {
             item_name: state.work_items.item_name(&item),
             item,
             file,
-            actor: state.host.account.as_ref().filter(|_| state.host.enabled)
-                .and_then(|person| person.shown()).map(str::to_owned),
+            actor: super::self_account(state).map(str::to_owned),
         }
     }
 

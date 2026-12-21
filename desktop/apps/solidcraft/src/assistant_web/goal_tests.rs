@@ -8313,6 +8313,9 @@ fn sign_in_as(fixture: &mut Goal, account: &'static str, display_name: &str) {
     ui::tickets::test_set_computer_user_name(Some(display_name));
     fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in(account)));
     ui::tickets::pass_host(&mut fixture.app);
+    // The account change opens a new window generation; the page must acknowledge it before any
+    // goal or delivery command from this page is admitted.
+    fixture.report_page_ready();
     assert_eq!(ui::tickets::test_computer_user_name().as_deref(), Some(display_name));
     assert_ne!(Some(display_name), Some(account), "the fixture must sign in with an id unlike its display name");
 }
@@ -8348,6 +8351,11 @@ fn a_persons_own_acceptance_delivery_notice_carries_their_account_id() {
     let mut fixture = acceptance_goal();
     sign_in_as(&mut fixture, "acct_123", "Alice");
     assert_eq!(fixture.state()["workItemsSelfActor"]["human"], "acct_123");
+    // Signing in opens a new window generation and retires the goal view; the person returns to
+    // the goal before accepting it.
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}));
+    fixture.settle_read();
     let request = fixture.request("accept_review", "acceptance");
     fixture.send(request).unwrap();
     fixture.settle();

@@ -2505,6 +2505,14 @@ pub fn pass_host(app: &mut SolveApp) {
     }
 }
 
+/// The signed-in account id the host records as an actor, when the host is enabled and the id is
+/// not empty. Both `workItemsSelfActor.human` and every notice's actor come from here, so the
+/// page's exact self comparison cannot drift from what the host writes.
+pub(crate) fn self_account(state: &State) -> Option<&str> {
+    state.host.account.as_ref().filter(|_| state.host.enabled)
+        .map(|person| person.account.as_str()).filter(|account| !account.is_empty())
+}
+
 /// The agent the host records Work Items as, when an agent rather than the person acts. Set by
 /// native host composition; no page message, control method or tool parameter names it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3297,9 +3305,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
             "workItemsReady": work_items_ready(app),
-            "workItemsSelfActor": app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| serde_json::json!({
-                "human": person.account,
-                "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {}", person.account)),
+            "workItemsSelfActor": self_account(&app.tickets).map(|account| serde_json::json!({
+                "human": account,
+                "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {account}")),
             })),
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
             "workItemsMainDeliveryTarget": snapshot.main_delivery_target(),
