@@ -4108,9 +4108,29 @@ fn refuses_design_write_outside_goal_copy(app: &mut SolveApp, req: &ControlReque
         return false;
     }
     let live = crate::work_items_session::context(app);
-    !live.copy().is_some_and(|copy| {
-        crate::work_items_session::dispatch::checkout_is_goal_copy(copy.root(), copy.branch(), &goal)
-    })
+    !live.copy().is_some_and(|copy| goal_copy_cached(copy.root(), copy.branch(), &goal))
+}
+
+/// `checkout_is_goal_copy` starts Git, which takes real time on the window thread (each start
+/// costs 95–207 ms on Windows, #178). Which goal a checked-out branch belongs to does not change,
+/// so a positive answer is kept per checkout, branch and goal; the Assistant's later writes in
+/// that copy start no Git. A negative answer is not kept: it refuses the write (fails safe), and
+/// a Git error must not leave a real copy refused for the rest of the session.
+#[cfg(not(target_arch = "wasm32"))]
+fn goal_copy_cached(root: &std::path::Path, branch: Option<&str>, goal: &str) -> bool {
+    type Key = (std::path::PathBuf, Option<String>, String);
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::HashSet<Key>> = std::cell::RefCell::default();
+    }
+    let key = (root.to_path_buf(), branch.map(str::to_owned), goal.to_owned());
+    if KNOWN.with(|known| known.borrow().contains(&key)) {
+        return true;
+    }
+    let copy = crate::work_items_session::dispatch::checkout_is_goal_copy(root, branch, goal);
+    if copy {
+        KNOWN.with(|known| known.borrow_mut().insert(key));
+    }
+    copy
 }
 
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
