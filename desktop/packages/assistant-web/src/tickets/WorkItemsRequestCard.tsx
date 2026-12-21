@@ -57,6 +57,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     seen: row.seen ?? '', title: row.title, ...limitDraft(constraint, designs[0]?.path ?? ''),
   });
   const [draft, setDraft] = useState<Draft | null>(() => editOnly ? initialDraft() : null);
+  const [removing, setRemoving] = useState(false);
   const [choice, setChoice] = useState<{ seen?: string; value: string }>();
   const selected = choice?.seen === row.seen ? choice?.value ?? '' : '';
   const enabled = !inbox.readOnly && inbox.loaded && row.answerable !== false && !goal.legacy && !goal.readOnly;
@@ -66,7 +67,7 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     if (!response) post({ type: 'ticket_work_items_request_open', ...target });
     else if (enabled) {
       const id = workItemRequestId();
-      if (response.kind === 'edit') {
+      if (response.kind === 'edit' || response.kind === 'unlink') {
         if (submission.current) return;
         submission.current = id;
         setSubmitting(true);
@@ -78,10 +79,11 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
   const editing = enabled && !stale && !submitting;
   const response = inbox.lastResponse;
   useEffect(() => {
-    if (submission.current && response?.submission === submission.current && response.operation === 'edit') {
+    if (submission.current && response?.submission === submission.current && (response.operation === 'edit' || response.operation === 'unlink')) {
       submission.current = undefined;
       setSubmitting(false);
-      if (!response.error) setDraft(null);
+      setRemoving(false);
+      if (!response.error) { setDraft(null); if (response.operation === 'unlink') onClose?.(); }
     }
   }, [response]);
   const limit = draft ? limitOf(draft, designs) : null;
@@ -121,6 +123,15 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
         <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
       </div>}
+      {editOnly && goal.seen && (removing ? <div role="group" aria-label={words.unlink} className="space-y-2 rounded border border-border p-2">
+        <p>{words.unlinkConfirm}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" type="button" aria-disabled={!editing}
+            onClick={() => { if (editing) send({ kind: 'unlink', goalSeen: goal.seen! }); }}>{words.unlink}</Button>
+          <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => setRemoving(false)}>{words.cancel}</Button>
+        </div>
+      </div> : <Button size="sm" type="button" variant="ghost" aria-disabled={!editing}
+        onClick={() => { if (editing) setRemoving(true); }}>{words.unlink}</Button>)}
     </Editor> : editOnly ? <>
       {inbox.requests.filter(retry => retry.kind === 'carry' && retry.item === row.item).map(retry => {
         const target = inbox.goals.find(candidate => candidate.goal === retry.goal);

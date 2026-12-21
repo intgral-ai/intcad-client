@@ -1026,6 +1026,32 @@ fn linking_a_confirmed_requirement_carries_it_at_once() {
 }
 
 #[test]
+fn unlink_requirement_checks_both_tips_and_only_changes_the_selected_goal() {
+    let (_repo, git) = project("unlink-requirement");
+    let store = open_store(&git);
+    let a = pending_requirement(&store, "Keep the bracket light");
+    let b = pending_requirement(&store, "Keep the holes");
+    let goal = goal_requiring(&store, "Ship the bracket", &a.item.id);
+    let other = goal_requiring(&store, "Another goal", &a.item.id);
+    let linked = store.link_requirement(&human(), &goal.item.id, &b.item.id, &goal.commit).unwrap();
+    let remove = |actor: &Actor, goal_tip: &str, requirement_tip: &str| {
+        store.unlink_requirement_pinned(actor, &goal.item.id, goal_tip, &a.item.id, requirement_tip)
+    };
+    assert!(remove(&agent(), &linked.commit, &a.commit).is_err());
+    assert!(remove(&human(), &goal.commit, &a.commit).is_err());
+    assert!(remove(&human(), &linked.commit, &b.commit).is_err());
+    remove(&human(), &linked.commit, &a.commit).unwrap();
+    let tip = |id: &str| git.ref_target(&WorkItems::task_ref_for(id)).unwrap().unwrap();
+    let next = tip(&goal.item.id);
+    assert_eq!(git.parents(&next).unwrap(), vec![linked.commit]);
+    let updated = store.load_at(&goal.item.id, &next).unwrap();
+    assert_eq!(updated.links.len(), 1);
+    assert_eq!(updated.links[0].id, b.item.id);
+    assert_eq!(tip(&other.item.id), other.commit);
+    assert_eq!(tip(&a.item.id), a.commit);
+}
+
+#[test]
 fn a_pending_requirement_is_linked_but_not_carried() {
     let (_repo, git) = project("link-pending");
     let store = open_store(&git);
