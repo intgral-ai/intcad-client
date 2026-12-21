@@ -2285,6 +2285,7 @@ pub(crate) fn open_windows(app: &SolveApp) -> Vec<&'static str> {
         (properties == Some(true), "component.metadata"),
         (app.sketch_report.is_some(), "sketch.inspect"),
         (app.bom.is_some(), "assembly.bom"),
+        (app.release.is_some(), "file.export_release"),
         (app.part_record.material.is_some(), "component.material.set"),
         (app.part_record.mass.is_some(), "component.mass.set"),
         (app.material_card_review.is_some(), "material.properties.validate"),
