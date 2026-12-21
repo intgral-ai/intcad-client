@@ -710,7 +710,7 @@ fn a_person_removes_a_requirement_from_the_goal_and_only_that_link_changes() {
     assert_eq!(left["requirements"][0]["item"], ideas[1]);
     assert_ne!(left["seen"], row["seen"], "the goal moved, so its review is read again");
     let definition = store.load(id).unwrap();
-    assert_eq!(definition.item.links.iter().filter(|link| link.rel == "requires").map(|link| &link.id).collect::<Vec<_>>(), vec![&ideas[1]]);
+    assert_eq!(definition.item.as_ref().unwrap().links.iter().filter(|link| link.rel == "requires").map(|link| &link.id).collect::<Vec<_>>(), vec![&ideas[1]]);
     let now: Vec<_> = ideas.iter().map(|idea| store.load(idea).unwrap().tip).collect();
     assert_eq!(now, requirement_tips, "the requirements themselves are kept unchanged");
 }
