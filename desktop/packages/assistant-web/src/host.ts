@@ -728,7 +728,7 @@ export interface WorkItemsInbox {
 }
 
 export type WorkItemsRequestWords = Record<
-  'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+  'confirm' | 'edit' | 'unlink' | 'unlinkConfirm' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
   'workItemsAcceptMain' | 'workItemsAcceptRedirected' | 'workItemsAcceptDestinationAmbiguous', string>;
@@ -772,6 +772,7 @@ export interface WorkItemsDecision {
 export type WorkItemsHumanAnswer =
   | { kind: 'confirm' | 'carry' }
   | { kind: 'edit'; title: string; constraint: RequestConstraint }
+  | { kind: 'unlink'; goalSeen: string }
   | { kind: 'choose'; alternative: string; reason: string }
   | { kind: 'setTarget'; name: string };
 

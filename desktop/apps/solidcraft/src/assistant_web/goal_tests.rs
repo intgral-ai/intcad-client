@@ -667,6 +667,54 @@ fn panel_partial_confirmation_and_stale_card() {
     assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).is_err());
 }
 
+#[test]
+fn a_person_removes_a_requirement_from_the_goal_and_only_that_link_changes() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let ideas: Vec<_> = ["Keep the mounting holes", "Inspect the finish"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft {
+            kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending","source":{"kind":"person","quote":title}})).unwrap(),
+            ..Default::default()
+        }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(), links: ideas.iter().map(|id| Link {
+            rel: "requires".into(), id: id.clone(), extra: Default::default(),
+        }).collect(), ..Default::default()
+    }).unwrap();
+    let id = &goal.item.id;
+    ui::work_items_session::bind(&mut fixture.app, id).unwrap();
+    let goal_row = |inbox: &Value| inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == *id).cloned();
+    let first = fixture.inbox(|inbox| goal_row(inbox).is_some_and(|row| row["requirements"].as_array().unwrap().len() == 2));
+    let row = goal_row(&first).unwrap();
+    let removed = row["requirements"].as_array().unwrap().iter().find(|row| row["item"] == ideas[0]).unwrap().clone();
+    let context = fixture.state()["workItemsContext"].clone();
+    let unlink = |goal_seen: &Value| json!({
+        "type":"ticket_work_items_request_respond","context":context,"generation":first["generation"],"goal":id,
+        "item":ideas[0],"seen":removed["seen"],"response":{"kind":"unlink","goalSeen":goal_seen},
+    });
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let _ = fixture.send(unlink(&json!("an-older-goal-tip")));
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "a removal pinned to an older goal writes nothing");
+
+    let requirement_tips: Vec<_> = ideas.iter().map(|idea| store.load(idea).unwrap().tip).collect();
+    fixture.send(unlink(&row["seen"])).unwrap();
+    let after = fixture.inbox(|inbox| inbox["lastResponse"]["operation"] == "unlink"
+        && goal_row(inbox).is_some_and(|row| row["requirements"].as_array().unwrap().len() == 1));
+    assert!(after["lastResponse"]["error"].is_null(), "{after}");
+    let left = goal_row(&after).unwrap();
+    assert_eq!(left["requirements"][0]["item"], ideas[1]);
+    assert_ne!(left["seen"], row["seen"], "the goal moved, so its review is read again");
+    let definition = store.load(id).unwrap();
+    assert_eq!(definition.item.links.iter().filter(|link| link.rel == "requires").map(|link| &link.id).collect::<Vec<_>>(), vec![&ideas[1]]);
+    let now: Vec<_> = ideas.iter().map(|idea| store.load(idea).unwrap().tip).collect();
+    assert_eq!(now, requirement_tips, "the requirements themselves are kept unchanged");
+}
+
 fn delegate(fixture: &mut Goal) -> Value {
     let state = fixture.state();
     let context = &state["workItemsContext"];
