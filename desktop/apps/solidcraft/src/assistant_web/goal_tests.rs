@@ -1831,20 +1831,59 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
     let requirement = &tool("work_item.create")["inputSchema"]["properties"]["requirement"];
     assert_eq!(requirement["additionalProperties"], false, "{requirement}");
     assert_eq!(requirement["properties"]["constraint"]["additionalProperties"], false, "{requirement}");
-    assert_eq!(requirement["properties"]["constraint"]["maxProperties"], 1, "{requirement}");
+    assert!(
+        requirement["properties"]["constraint"]["description"].as_str().is_some_and(|text|
+            text.contains("at most one") && text.contains("volume_limit") && text.contains("envelope") && text.contains("never both")),
+        "the constraint description keeps volume_limit and envelope exclusive: {requirement}"
+    );
+    assert!(
+        requirement["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `requirement`") && text.contains("never with a decision")),
+        "the create requirement description names its kind: {requirement}"
+    );
+    let decision = &tool("work_item.create")["inputSchema"]["properties"]["decision"];
+    assert!(
+        decision["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `decision`") && text.contains("never with a requirement")),
+        "the create decision description names its kind: {decision}"
+    );
     assert_eq!(
         requirement["properties"]["source"]["properties"]["kind"]["enum"],
         json!(["person", "project_file"])
     );
     assert_eq!(requirement["properties"]["source"]["additionalProperties"], false);
     let check = &tool("work_item.check")["inputSchema"];
-    assert!(check["oneOf"].is_array(), "the check schema keeps inputs and paths exclusive: {check}");
     let inputs = &check["properties"]["inputs"];
+    assert!(
+        inputs["description"].as_str().is_some_and(|text|
+            text.contains("either") && text.contains("inputs") && text.contains("paths") && text.contains("not both")),
+        "the check inputs description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["paths"]["description"].as_str().is_some_and(|text|
+            text.contains("not together with `inputs`")),
+        "the check paths description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["requirements"]["description"].as_str().is_some_and(|text|
+            text.contains("with `paths`") && text.contains("not together with `inputs`")),
+        "the check requirements description keeps inputs and paths exclusive: {check}"
+    );
     assert_eq!(inputs["properties"]["paths"]["items"]["required"], json!(["path", "blob"]));
     assert_eq!(inputs["properties"]["requirements"]["items"]["required"], json!(["id", "blob"]));
     assert_eq!(inputs["additionalProperties"], false);
-    let create = &tool("work_item.create")["inputSchema"];
-    assert!(create["allOf"].is_array(), "the create schema keeps kind-specific members apart: {create}");
+    let create_description = tool("work_item.create")["description"].as_str().unwrap();
+    assert!(
+        create_description.contains("kind `requirement` only")
+            && create_description.contains("kind `decision` only")
+            && create_description.contains("do not combine"),
+        "the create description keeps kind-specific members apart: {create_description}"
+    );
+    let check_description = tool("work_item.check")["description"].as_str().unwrap();
+    assert!(
+        check_description.contains("either") && check_description.contains("not both"),
+        "the check description keeps inputs and paths apart: {check_description}"
+    );
 
     let long = "a".repeat(40);
     let seventeen: Vec<Value> = (0..17)
@@ -1880,11 +1919,6 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
         ("work_item.create", json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}), false),
         ("work_item.create", json!({"kind":"ticket","title":"Extra link key",
             "links":[{"rel":"parent","id":"goal","extra":true}]}), false),
-        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
-            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), false),
-        ("work_item.create", json!({"kind":"requirement","title":"Both",
-            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
-                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), false),
         ("work_item.create", json!({"kind":"requirement","title":"Unknown requirement member",
             "requirement":{"unknown":true}}), false),
         ("work_item.create", json!({"kind":"requirement","title":"Unknown constraint member",
@@ -1918,9 +1952,6 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             "selection":{},"method":"measure","version":"1","units":"mm3"}}), true),
         ("work_item.check", json!({"item":"goal","result":"manual","paths":["Box.sc"],"requirements":["limit"]}), true),
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[],"requirements":[]}}), true),
-        ("work_item.check", json!({"item":"goal","result":"pass"}), false),
-        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), false),
-        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), false),
         ("work_item.check", json!({"item":"goal","result":"pass","paths":[]}), false),
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[{"path":"Box.sc"}]}}), false),
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"requirements":[{"id":"limit"}]}}), false),
@@ -1932,11 +1963,41 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
         assert_eq!(schema, parser, "{command} {arguments}: the advertised schema and parser disagree");
         assert_eq!(parser, expected, "{command} {arguments}: parser expectation");
     }
+    // These rules cannot be expressed portably in the advertised schema (provider tool
+    // schemas reject combinators), so the property descriptions state them and the project
+    // parser enforces them; the refusal names the parameter field.
+    for (command, arguments, field) in [
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}},"source":{"kind":"person"}}}), "requirement"),
+        ("work_item.create", json!({"kind":"requirement","title":"Both",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("work_item.check", json!({"item":"goal","result":"pass"}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), "inputs"),
+    ] {
+        assert!(ui::work_items_session::dispatch::test_tool_schema_accepts(command, &arguments),
+            "{command} {arguments}: the shape itself is portable; the exclusivity rule is parser-owned");
+        let refused_field = if command == "work_item.create" {
+            intcad_project::command::window_create_refusal(&host, &arguments, "goal")
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        } else {
+            intcad_project::command::window_write_refusal(&host, command, &arguments)
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        };
+        assert_eq!(refused_field, field, "{command} {arguments}: wrong field");
+    }
     for (arguments, expected) in [
         (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}},
             "source":{"kind":"person","quote":"Keep it small"}}}), true),
         (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
-            "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), false),
+            "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), true),
         (json!({"id":"goal","seen":"seen","links":[{"rel":"parent","id":"goal"}]}), true),
         (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), true),
         (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t"}]}}), false),
@@ -1947,6 +2008,61 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             "work_item.edit {arguments}"
         );
     }
+}
+
+#[test]
+fn work_item_tool_schemas_use_only_plain_portable_keywords() {
+    /// The keywords model tool input schemas accept everywhere; provider adapters reject top-level
+    /// or nested combinators, refs and pattern properties, which can refuse the whole request.
+    const ALLOWED: &[&str] = &[
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "enum",
+        "minItems",
+        "maxItems",
+        "description",
+    ];
+    fn walk(value: &Value, path: &str, bad: &mut Vec<String>) {
+        let Some(object) = value.as_object() else { return };
+        for (key, child) in object {
+            if !ALLOWED.contains(&key.as_str()) {
+                bad.push(format!("{path}.{key}"));
+                continue;
+            }
+            match key.as_str() {
+                "properties" => {
+                    if let Some(properties) = child.as_object() {
+                        for (name, property) in properties {
+                            walk(property, &format!("{path}.properties.{name}"), bad);
+                        }
+                    }
+                }
+                "items" => walk(child, &format!("{path}.items"), bad),
+                "additionalProperties" if child.is_object() => {
+                    walk(child, &format!("{path}.additionalProperties"), bad);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    let catalog = ui::work_items_session::dispatch::test_tool_catalog();
+    for tool in &catalog {
+        let name = tool["name"].as_str().unwrap_or("unknown");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{name}: the root is a plain object: {schema}");
+        assert!(schema["properties"].is_object(), "{name}: the root has properties: {schema}");
+        assert!(schema["required"].is_array(), "{name}: the root lists required fields: {schema}");
+        assert_eq!(schema["additionalProperties"], false, "{name}: the root refuses extras: {schema}");
+        walk(schema, name, &mut bad);
+    }
+    assert!(
+        bad.is_empty(),
+        "advertised work-item tool schemas use provider-restricted or unsupported keywords: {bad:?}"
+    );
 }
 
 #[test]
@@ -1962,6 +2078,10 @@ fn window_work_names_the_refused_field_in_error_details() {
         ("create", json!({"kind":"requirement","title":"Both",
             "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
                 "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("create", json!({"kind":"ticket","title":"Wrong decision member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("create", json!({"kind":"ticket","title":"Wrong requirement member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}}}}), "requirement"),
         ("create", json!({"kind":"ticket","title":"Unknown","bogus":1}), "bogus"),
     ] {
         let refused = journey.write(tool, arguments.clone());

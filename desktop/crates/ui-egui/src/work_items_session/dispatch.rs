@@ -136,8 +136,8 @@ impl Kind {
                 `list` or `inspect` (`work_item.list` / `work_item.inspect`: the goal, a ticket or a \
                 requirement), not the keys a person sees."
                 .into(),
-            Self::Create => "Create a Work Item. `requirement` is for kind requirement only; `decision` \
-                is for kind decision only."
+            Self::Create => "Create a Work Item. `requirement` is for kind `requirement` only; `decision` \
+                is for kind `decision` only; do not combine the typed members a kind does not take."
                 .into(),
             Self::Edit => "Edit a Work Item. `requirement` or `decision` must match the item's kind."
                 .into(),
@@ -157,17 +157,51 @@ impl Kind {
             "paths" => {
                 let mut schema = string_array_schema();
                 schema["minItems"] = json!(1);
+                schema["description"] = json!(
+                    "Project files to pin. Use with optional `requirements`, not together with `inputs`."
+                );
                 schema
             }
-            "requirements" | "uncovered" => string_array_schema(),
+            "requirements" => {
+                let mut schema = string_array_schema();
+                if self == Self::Check {
+                    schema["description"] = json!(
+                        "Requirement ids to pin with `paths`, not together with `inputs`."
+                    );
+                }
+                schema
+            }
+            "uncovered" => string_array_schema(),
             "resolves" => {
                 let mut schema = string_array_schema();
                 schema["minItems"] = json!(1);
                 schema
             }
-            "requirement" if self != Self::LinkRequirement => requirement_schema(),
-            "decision" => decision_schema(),
-            "inputs" => inputs_schema(),
+            "requirement" if self != Self::LinkRequirement => {
+                let mut schema = requirement_schema();
+                if self == Self::Create {
+                    schema["description"] = json!(
+                        "Typed requirement members. Use only when `kind` is `requirement`, never with a decision."
+                    );
+                }
+                schema
+            }
+            "decision" => {
+                let mut schema = decision_schema();
+                if self == Self::Create {
+                    schema["description"] = json!(
+                        "Typed decision members. Use only when `kind` is `decision`, never with a requirement."
+                    );
+                }
+                schema
+            }
+            "inputs" => {
+                let mut schema = inputs_schema();
+                schema["description"] = json!(
+                    "Reported check inputs. Use either `inputs` or project `paths` with optional `requirements`, not both."
+                );
+                schema
+            }
             "measured" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         }
@@ -177,34 +211,12 @@ impl Kind {
         let (required, optional) = self.fields();
         let properties: Map<String, Value> = required.iter().chain(optional).map(|field|
             ((*field).into(), self.property(field))).collect();
-        let mut schema = json!({
+        json!({
             "type":"object",
             "properties":properties,
             "required":required,
             "additionalProperties":false,
-        });
-        match self {
-            // The check parser takes reported inputs, or repository files and requirements,
-            // never both. Keep the two forms mutually exclusive in the advertised schema.
-            Self::Check => {
-                schema["oneOf"] = json!([
-                    {"required":["inputs"], "not":{"anyOf":[{"required":["paths"]},{"required":["requirements"]}]}},
-                    {"required":["paths"], "not":{"required":["inputs"]}},
-                ]);
-            }
-            // create_typed accepts `requirement` only for a requirement and `decision` only
-            // for a decision; the other kind rejects a typed member that belongs to another kind.
-            Self::Create => {
-                schema["allOf"] = json!([
-                    {"if":{"properties":{"kind":{"const":"requirement"}},"required":["kind"]},
-                        "else":{"not":{"required":["requirement"]}}},
-                    {"if":{"properties":{"kind":{"const":"decision"}},"required":["kind"]},
-                        "else":{"not":{"required":["decision"]}}},
-                ]);
-            }
-            _ => {}
-        }
-        schema
+        })
     }
 
     /// The shape the window intake checks before a call starts. Edit keeps its nested members
@@ -288,6 +300,7 @@ fn requirement_schema() -> Value {
         "properties":{
             "constraint":{
                 "type":"object",
+                "description":"Use at most one of `volume_limit` or `envelope`, never both.",
                 "properties":{
                     "volume_limit":{
                         "type":"object",
@@ -310,7 +323,6 @@ fn requirement_schema() -> Value {
                         "additionalProperties":false,
                     },
                 },
-                "maxProperties":1,
                 "additionalProperties":false,
             },
             "source":{
@@ -360,7 +372,7 @@ fn inputs_schema() -> Value {
                     "additionalProperties":false,
                 },
             },
-            "selection":{},
+            "selection":{"description":"Any JSON value recorded as the check selection."},
             "method":{"type":"string"},
             "version":{"type":"string"},
             "units":{"type":"string"},
@@ -377,10 +389,10 @@ pub(crate) fn tool_catalog() -> impl Iterator<Item = Value> {
     })
 }
 
-/// A small JSON Schema evaluator for the subset the tool catalog uses: types, enums, const,
-/// object properties/required/additionalProperties/maxProperties, array items/minItems/maxItems,
-/// and the allOf/anyOf/oneOf/not/if-then-else combinators. It keeps the advertised schema and
-/// the window's intake check on the same rules.
+/// A small JSON Schema evaluator for the subset the tool catalog uses: types, enums, object
+/// properties/required/additionalProperties and array items/minItems/maxItems. It keeps the
+/// advertised schema and the window's intake check on the same rules without provider-specific
+/// combinators.
 fn schema_accepts(schema: &Value, value: &Value) -> bool {
     let Some(object) = schema.as_object() else {
         return schema.as_bool().unwrap_or(true);
@@ -407,44 +419,6 @@ fn schema_accepts(schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
-    if let Some(expected) = object.get("const")
-        && expected != value
-    {
-        return false;
-    }
-    if let Some(all) = object.get("allOf").and_then(Value::as_array)
-        && !all.iter().all(|branch| schema_accepts(branch, value))
-    {
-        return false;
-    }
-    if let Some(any) = object.get("anyOf").and_then(Value::as_array)
-        && !any.iter().any(|branch| schema_accepts(branch, value))
-    {
-        return false;
-    }
-    if let Some(one) = object.get("oneOf").and_then(Value::as_array)
-        && one.iter().filter(|branch| schema_accepts(branch, value)).count() != 1
-    {
-        return false;
-    }
-    if let Some(inner) = object.get("not")
-        && schema_accepts(inner, value)
-    {
-        return false;
-    }
-    if let Some(condition) = object.get("if") {
-        if schema_accepts(condition, value) {
-            if let Some(then) = object.get("then")
-                && !schema_accepts(then, value)
-            {
-                return false;
-            }
-        } else if let Some(otherwise) = object.get("else")
-            && !schema_accepts(otherwise, value)
-        {
-            return false;
-        }
-    }
     if let Some(fields) = value.as_object() {
         if let Some(required) = object.get("required").and_then(Value::as_array) {
             for field in required {
@@ -453,11 +427,6 @@ fn schema_accepts(schema: &Value, value: &Value) -> bool {
                     return false;
                 }
             }
-        }
-        if let Some(limit) = object.get("maxProperties").and_then(Value::as_u64)
-            && fields.len() as u64 > limit
-        {
-            return false;
         }
         let properties = object.get("properties").and_then(Value::as_object);
         if let Some(properties) = properties {
@@ -478,7 +447,7 @@ fn schema_accepts(schema: &Value, value: &Value) -> bool {
                     return false;
                 }
             }
-            Some(extra) if extra.is_object() || extra.is_boolean() => {
+            Some(extra) if extra.is_object() => {
                 for (name, field) in fields {
                     if properties.is_none_or(|properties| !properties.contains_key(name))
                         && !schema_accepts(extra, field)
