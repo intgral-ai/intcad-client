@@ -75,7 +75,7 @@
     },
     "packages/mastra-runtime/agent/session.mjs": {
       "mode": "644",
-      "sha256": "0b8ba956903f65c884e58a508f21709d2d1e82f91f19fa90e9c075c3c0fca2a2"
+      "sha256": "55bdff7a3fc72d54ce5782db6a3bbe9a4b8a9f3bdb9bf08301625de0e6ab14d2"
     },
     "packages/mastra-runtime/agent/signin.mjs": {
       "mode": "644",
@@ -87,7 +87,7 @@
     },
     "packages/mastra-runtime/scripts/agent-package.mjs": {
       "mode": "644",
-      "sha256": "ea34acc1fc4769ebdcd0c7249202bd4fbfc3f0ad900a29b5449e355488ce69e1"
+      "sha256": "ab59c973db60259b6113e9960b96627caef7d46f6188a668d63042451410e603"
     },
     "packages/mastra-runtime/scripts/remove-enterprise.mjs": {
       "mode": "644",
@@ -151,7 +151,7 @@
     },
     "skills/solidcraft-modeling/SKILL.md": {
       "mode": "644",
-      "sha256": "b8e1ae5ce84186306f33a58d5b51e1c662c855afe073977911ea833a2be298d3"
+      "sha256": "367d557021651006ceffb0274be7ce76f9dcc991b3f6c582b2be2d1060454ac3"
     },
     "skills/solidcraft-modeling/reference.md": {
       "mode": "644",
