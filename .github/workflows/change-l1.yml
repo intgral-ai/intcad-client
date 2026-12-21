@@ -25,6 +25,9 @@ jobs:
           persist-credentials: false
       - name: Check desktop attribution and package-source notices
         run: python3 -B tests/test_product_attribution.py
+      - name: Check Assistant and Tickets page for undeclared names
+        working-directory: desktop/packages/assistant-web/tools/identifiers
+        run: npm ci --ignore-scripts --no-audit --no-fund && node check.mjs
       - name: Test third-party licence generator
         run: python3 -B tests/test_third_party_licences.py
       - name: Test built-in agent licence generator
