@@ -91,17 +91,19 @@ impl AcceptanceReview {
             .map_err(|error| super::PageError::refused(super::RefusalReason::PersonOnly, error.to_string()))?;
         let check_error = |error: CheckError| super::PageError::of_check_read(&error);
         let git = Git::open(root).map_err(|error| check_error(error.into()))?
-            .exact_local_objects().with_strict_refs().bounded_history(false);
-        complete_local(&git).map_err(|error| check_error(error.into()))?;
+            .exact_local_objects().with_strict_refs();
+        // The goal's pin and its destination are read under one bounded window …
+        let pin = git.bounded_history(false);
+        complete_local(&pin).map_err(|error| check_error(error.into()))?;
         let source = WorkItems::task_ref_for(item);
-        if !exact_ref(&git, &source, tip).map_err(|error| check_error(error.into()))? {
+        if !exact_ref(&pin, &source, tip).map_err(|error| check_error(error.into()))? {
             return Err(super::PageError::refused(super::RefusalReason::CheckoutChanged, "the goal moved; open the review again"));
         }
-        let (definition, bytes) = check::read_definition_at(&git, tip, item).map_err(check_error)?;
+        let (definition, bytes) = check::read_definition_at(&pin, tip, item).map_err(check_error)?;
         let spec = kinds::goal(&bytes).map_err(|error| check_error(CheckError::Format(error.to_string())))?;
         let target = spec.delivery_target.as_deref().filter(|reference| super::deliver::is_panel_destination(reference))
             .ok_or_else(|| super::PageError::refused(super::RefusalReason::SelectItem, "choose a delivery destination first"))?;
-        let target_tip = git.ref_target(target).map_err(|error| check_error(error.into()))?
+        let target_tip = pin.ref_target(target).map_err(|error| check_error(error.into()))?
             .ok_or_else(|| super::PageError::refused(super::RefusalReason::CheckoutChanged, "the delivery destination moved"))?;
         if !authorized() {
             return Err(super::PageError::refused(super::RefusalReason::SignIn, "sign in again before preparing this delivery review"));
@@ -116,6 +118,11 @@ impl AcceptanceReview {
         let candidate = integration.finish_review_authorized(Some(item), &actor, "Work Items: review goal for acceptance", authorized)
             .map_err(integration_error)?;
         drop(integration);
+        // … and the review is read under a fresh one. The merge above is a write, and on Windows
+        // each of its `git.exe` starts costs 95–207 ms (#178); charging those starts to the read
+        // window above made this page refuse with "reading the project history took too long"
+        // once the merge was slow (#324). Only the reads are charged to a read window.
+        let git = git.bounded_history(false);
         let frozen = super::deliver::read_frozen_review(&git, item, &candidate.review)
             .map_err(|error| ComparisonFailure::from_delivery(error).error)?;
         let report = gate::evaluate_review(&git, item, &candidate.review).map_err(check_error)?;
