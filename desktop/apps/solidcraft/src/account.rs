@@ -1467,6 +1467,25 @@ impl AccountService for HttpSessionAccountService {
         required: Duration,
         deadline: Option<&intcad_entitlement::ConservativeDeadline>,
     ) -> Result<Admission, Refusal> {
+        self.check_admission()?;
+        let Some(check) = self.bridge_scope_check(scope) else {
+            return Err(Refusal::new(RefusalCode::AuthUnavailable, "the live bridge credential binding is no longer proved"));
+        };
+        if check().is_none() {
+            return Err(Refusal::new(RefusalCode::AuthUnavailable, "the live bridge credential binding is no longer proved"));
+        }
+        self.service().begin_covered_bridge(scope, operation, required, deadline, || {
+            self.check_admission().is_ok() && check().is_some()
+        })
+    }
+
+    fn begin_covered_bridge_waiting(
+        &mut self,
+        scope: &AuthenticatedHostScope,
+        operation: &OperationId,
+        required: Duration,
+        deadline: Option<&intcad_entitlement::ConservativeDeadline>,
+    ) -> Result<Admission, Refusal> {
         self.wait_for_admission()?;
         let Some(check) = self.bridge_scope_check(scope) else {
             return Err(Refusal::new(RefusalCode::AuthUnavailable, "the live bridge credential binding is no longer proved"));
@@ -8217,7 +8236,7 @@ mod tests {
         let operation_for_worker = operation.clone();
         let worker = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            service.begin_covered_bridge(&scope_for_worker, &operation_for_worker, Duration::from_secs(30), None)
+            service.begin_covered_bridge_waiting(&scope_for_worker, &operation_for_worker, Duration::from_secs(30), None)
         });
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         std::thread::sleep(Duration::from_millis(80));
@@ -8249,7 +8268,7 @@ mod tests {
             let operation = OperationId::mint_from_entropy(&[4; 16]).unwrap();
             let started = Instant::now();
             assert_eq!(
-                service.begin_covered_bridge(&scope, &operation, Duration::from_secs(30), None).unwrap_err().code,
+                service.begin_covered_bridge_waiting(&scope, &operation, Duration::from_secs(30), None).unwrap_err().code,
                 RefusalCode::AuthRequired,
                 "{case}"
             );
@@ -8272,13 +8291,128 @@ mod tests {
         runtime.identity_ready.store(false, Ordering::Release);
         let operation = OperationId::mint_from_entropy(&[5; 16]).unwrap();
         let started = Instant::now();
-        let refusal = service.begin_covered_bridge(&scope, &operation, Duration::from_secs(30), None).unwrap_err();
+        let refusal = service.begin_covered_bridge_waiting(&scope, &operation, Duration::from_secs(30), None).unwrap_err();
         assert_eq!(refusal.code, RefusalCode::AuthUnavailable);
         assert_eq!(refusal.message, "account identity is not currently verified");
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_secs(2), "the paused admission did not wait: {elapsed:?}");
         assert!(elapsed < Duration::from_secs(6), "the paused admission was not bounded: {elapsed:?}");
         assert!(product.requests().is_empty(), "a refused paused admission sent a grant or hold");
+    }
+
+    /// Every UI-thread admission check is a single non-blocking read. A status port that keeps
+    /// returning AuthUnavailable must return the refusal in well under the worker wait, both for
+    /// the pre-admission snapshot and for the post-admission/commit check that already holds a
+    /// grant; only the bridge-account worker may wait.
+    #[test]
+    fn ui_account_checks_never_wait_for_a_transient_status() {
+        struct ToggleStatusAuthority {
+            unavailable: Arc<AtomicBool>,
+        }
+
+        impl AccountService for ToggleStatusAuthority {
+            fn status(&self) -> Result<Availability, Refusal> {
+                if self.unavailable.load(Ordering::SeqCst) {
+                    Err(Refusal::new(RefusalCode::AuthUnavailable, "the account is briefly unavailable"))
+                } else {
+                    Ok(Availability {
+                        online: true,
+                        version_supported: true,
+                        model_available: true,
+                        balance: 10,
+                        held: 0,
+                        reasons: Vec::new(),
+                    })
+                }
+            }
+            fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> {
+                Err(Refusal::new(RefusalCode::AuthUnavailable, "unused in the status fixture"))
+            }
+            fn begin(
+                &mut self,
+                _: &AuthenticatedHostScope,
+                operation: &OperationId,
+                capability: Capability,
+                _: EntryCategory,
+            ) -> Result<Admission, Refusal> {
+                Ok(Admission::NewlyAdmitted {
+                    operation: operation.clone(),
+                    grant: Grant::from_server(
+                        intcad_entitlement::GrantId::new("grant_ui_status_fixture"),
+                        capability,
+                        MonotonicInstant::from_millis(60_000),
+                    ),
+                })
+            }
+            fn finalize(&mut self, _: &AuthenticatedHostScope, _: &OperationId, result: BillingResult) -> Result<OperationStatus, Refusal> {
+                Ok(match result {
+                    BillingResult::FailedNoEffect => OperationStatus::Released,
+                    _ => OperationStatus::Charged,
+                })
+            }
+            fn operation(&self, _: &AuthenticatedHostScope, _: &OperationId) -> Result<OperationStatus, Refusal> {
+                Ok(OperationStatus::Held)
+            }
+        }
+
+        struct FixedClock;
+        impl MonotonicClock for FixedClock {
+            fn now(&self) -> MonotonicInstant {
+                MonotonicInstant::from_millis(0)
+            }
+            fn wall_now(&self) -> SystemTime {
+                UNIX_EPOCH
+            }
+        }
+
+        use solidcraft_ui_egui::control::disposal_test;
+
+        let unavailable = Arc::new(AtomicBool::new(false));
+        let scope = active_session().authenticated_scope().unwrap();
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Control, EntryCategory::DirectControl, Duration::from_secs(30));
+        budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+        app.install_budget(budget);
+        app.install_commit_authority(
+            scope,
+            Box::new(ToggleStatusAuthority { unavailable: Arc::clone(&unavailable) }),
+            Box::new(FixedClock),
+        );
+
+        let (mut admitted, _) =
+            solidcraft_ui_egui::ControlRequest::trusted_control("engine.execute", json!({"command":"document.inspect"}));
+        disposal_test::admit(&mut app, &mut admitted).expect("the status is available for the baseline admission");
+        unavailable.store(true, Ordering::SeqCst);
+
+        // Post-admission UI check (authority_refusal_with, reached through admit_once and
+        // commit_decision): a single read, no wait, under 250 ms even if the port stays unavailable.
+        let started = Instant::now();
+        let refusal = disposal_test::admit(&mut app, &mut admitted).expect_err("a transient status refuses the post-admission check");
+        let post = started.elapsed();
+        assert_eq!(refusal.code, RefusalCode::AuthUnavailable, "{refusal:?}");
+        assert!(post < Duration::from_millis(250), "the post-admission UI check waited {post:?}");
+
+        // Fresh UI pre-check (authority_snapshot_refusal): a single read, no wait.
+        let (mut fresh, _) =
+            solidcraft_ui_egui::ControlRequest::trusted_control("engine.execute", json!({"command":"document.inspect"}));
+        let started = Instant::now();
+        let refusal = disposal_test::admit(&mut app, &mut fresh).expect_err("a transient status refuses the Direct Control pre-check");
+        let pre = started.elapsed();
+        assert_eq!(refusal.code, RefusalCode::AuthUnavailable, "{refusal:?}");
+        assert!(pre < Duration::from_millis(250), "the pre-admission UI check waited {pre:?}");
+
+        // The Assistant bridge lane may continue past a transient UI pre-check to its worker's
+        // waiting check; with no worker admission supplied, this path still refuses at once and
+        // admits nothing.
+        let (mut bridge, _) =
+            solidcraft_ui_egui::ControlRequest::trusted_bridge("engine.execute", json!({"command":"document.inspect"}));
+        let started = Instant::now();
+        let refusal = disposal_test::admit(&mut app, &mut bridge).expect_err("no bridge worker supplied an admission");
+        let bridged = started.elapsed();
+        assert_eq!(refusal.code, RefusalCode::AuthUnavailable, "{refusal:?}");
+        assert!(bridged < Duration::from_millis(250), "the bridge pre-check waited {bridged:?}");
+        assert!(!disposal_test::has_admission(&bridge), "nothing may be admitted on the UI thread after a transient status");
     }
 
     #[test]

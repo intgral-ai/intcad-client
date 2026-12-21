@@ -760,7 +760,7 @@ fn begin_covered_bridge(app: &mut SolveApp, req: &ControlRequest) -> Result<Admi
     else {
         return Err(Refusal::new(RefusalCode::AuthUnavailable, "the host has no bridge account authority or journal"));
     };
-    begin_registered_bridge(req, scope, account, store, required)
+    begin_registered_bridge(req, scope, account, store, required, false)
 }
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -778,10 +778,16 @@ fn begin_registered_bridge(
     account: &mut dyn AccountService,
     store: &mut dyn OperationStore,
     required: Duration,
+    wait_for_admission: bool,
 ) -> Result<Admission, Refusal> {
     let operation =
         req.operation.as_ref().ok_or_else(|| Refusal::new(RefusalCode::CapabilityDenied, "the bridge did not mint a logical operation"))?;
-    match account.begin_covered_bridge(scope, operation, required, req.deadline.as_ref())? {
+    let admission = if wait_for_admission {
+        account.begin_covered_bridge_waiting(scope, operation, required, req.deadline.as_ref())
+    } else {
+        account.begin_covered_bridge(scope, operation, required, req.deadline.as_ref())
+    };
+    match admission? {
         Admission::NewlyAdmitted { operation: admitted, grant } if &admitted == operation => {
             let capability = grant.capability().wire();
             let admission = Admission::NewlyAdmitted { operation: admitted, grant };
@@ -1571,7 +1577,7 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
         .spawn(move || {
             let mut admit = || -> Result<_, Refusal> {
                 let mut store = open_store().ok_or_else(available)?;
-                check_available(account.as_ref())?;
+                wait_for_available(account.as_ref())?;
                 let operation = req.operation.as_ref().ok_or_else(available)?.clone();
                 if chat_turn_cancelled(req.chat_turn.as_deref()) {
                     return Err(Refusal::new(RefusalCode::UnsafeToStart, "the chat turn ended before admission"));
@@ -1580,7 +1586,7 @@ fn queue_bridge_request(app: &mut SolveApp, mut req: ControlRequest, save: Optio
                 if chat_turn_cancelled(req.chat_turn.as_deref()) {
                     return Err(Refusal::new(RefusalCode::UnsafeToStart, "the chat turn ended before admission"));
                 }
-                let admission = begin_registered_bridge(&req, &scope, account.as_mut(), store.as_mut(), required)?;
+                let admission = begin_registered_bridge(&req, &scope, account.as_mut(), store.as_mut(), required, true)?;
                 Ok((store, operation, admission))
             };
             let (mut store, operation, admission) = match admit() {
@@ -1728,6 +1734,46 @@ fn settle_bridge_journal(
     Ok(())
 }
 
+/// One non-blocking account status read, classified so the window can distinguish a momentary
+/// `AuthUnavailable` from an answer that must refuse on every path.
+enum StatusRead {
+    Available(Availability),
+    Transient,
+    Refused(Refusal),
+}
+
+fn read_account_status(account: &dyn AccountService) -> StatusRead {
+    let available = match account.status() {
+        Ok(available) => available,
+        Err(refusal) if refusal.code == RefusalCode::AuthUnavailable => return StatusRead::Transient,
+        Err(refusal) => return StatusRead::Refused(Refusal::new(refusal.code, "the current account status is unavailable")),
+    };
+    if let Some(code) = available.reasons.first() {
+        return StatusRead::Refused(Refusal::new(*code, "the current account reports a refusal"));
+    }
+    if !available.online {
+        return StatusRead::Refused(Refusal::new(RefusalCode::AuthUnavailable, "the current account is not online"));
+    }
+    if !available.version_supported {
+        return StatusRead::Refused(Refusal::new(RefusalCode::VersionUnsupported, "the current client version is not supported"));
+    }
+    StatusRead::Available(available)
+}
+
+fn status_unavailable() -> Refusal {
+    Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable")
+}
+
+/// Non-blocking account status check for the egui frame and commit gates. A momentary
+/// `AuthUnavailable` is returned as a refusal here; only the bridge worker may wait it out.
+fn check_available_once(account: &dyn AccountService) -> Result<Availability, Refusal> {
+    match read_account_status(account) {
+        StatusRead::Available(available) => Ok(available),
+        StatusRead::Transient => Err(status_unavailable()),
+        StatusRead::Refused(refusal) => Err(refusal),
+    }
+}
+
 /// Pauses before each further read of a transiently unavailable account status.
 const STATUS_RETRY_PAUSES: [Duration; 4] = [
     Duration::from_millis(250),
@@ -1735,46 +1781,32 @@ const STATUS_RETRY_PAUSES: [Duration; 4] = [
     Duration::from_millis(1000),
     Duration::from_millis(1000),
 ];
-/// Longest one action waits for the account status before failing closed.
+/// Longest the bridge-account worker waits for the account status before failing closed.
 const STATUS_RETRY_BUDGET: Duration = Duration::from_secs(3);
 
-/// Read the account status, waiting out a momentary `AuthUnavailable` (a background sign-in
-/// check pausing admissions, or a status request that could not answer just now). Only that
-/// transient refusal is tried again; a revocation (`AuthRequired`) or any other answer is
+/// Worker-only account status read, waiting out a momentary `AuthUnavailable` (a background
+/// sign-in check pausing admissions, or a status request that could not answer just now). Only
+/// that transient refusal is tried again; a revocation (`AuthRequired`) or any other answer is
 /// returned at once. Nothing is admitted on an unavailable status and the wait is bounded.
-fn check_available(account: &dyn AccountService) -> Result<Availability, Refusal> {
+fn wait_for_available(account: &dyn AccountService) -> Result<Availability, Refusal> {
     let started = Instant::now();
     let mut pauses = STATUS_RETRY_PAUSES.iter().copied();
-    let unavailable = || Refusal::new(RefusalCode::AuthUnavailable, "the current account status is unavailable");
     loop {
-        match account.status() {
-            Ok(available) => {
-                if let Some(code) = available.reasons.first() {
-                    return Err(Refusal::new(*code, "the current account reports a refusal"));
-                }
-                if !available.online {
-                    return Err(Refusal::new(RefusalCode::AuthUnavailable, "the current account is not online"));
-                }
-                if !available.version_supported {
-                    return Err(Refusal::new(RefusalCode::VersionUnsupported, "the current client version is not supported"));
-                }
-                return Ok(available);
-            }
-            Err(refusal) if refusal.code == RefusalCode::AuthUnavailable => {
+        match read_account_status(account) {
+            StatusRead::Available(available) => return Ok(available),
+            StatusRead::Refused(refusal) => return Err(refusal),
+            StatusRead::Transient => {
                 let Some(pause) = pauses.next() else {
-                    return Err(unavailable());
+                    return Err(status_unavailable());
                 };
                 let remaining = STATUS_RETRY_BUDGET.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
-                    return Err(unavailable());
+                    return Err(status_unavailable());
                 }
                 std::thread::sleep(pause.min(remaining));
                 if started.elapsed() >= STATUS_RETRY_BUDGET {
-                    return Err(unavailable());
+                    return Err(status_unavailable());
                 }
-            }
-            Err(refusal) => {
-                return Err(Refusal::new(refusal.code, "the current account status is unavailable"));
             }
         }
     }
@@ -1817,8 +1849,14 @@ fn authority_snapshot_refusal(app: &mut SolveApp, req: &ControlRequest) -> Optio
     {
         return Some(Refusal::new(RefusalCode::AuthRequired, "the forwarded operation belongs to a different account, installation or session"));
     }
-    if let Err(refusal) = check_available(account) {
-        return Some(refusal);
+    match read_account_status(account) {
+        StatusRead::Available(_) => {}
+        // A transient status read is not the bridge worker's refusal: let the request continue
+        // only for the Assistant bridge lane, whose worker waits and checks again before any
+        // authorization or hold. Other entries stay fail-closed here.
+        StatusRead::Transient if req.entry == EntryCategory::GuiBridgeMcp && req.helper.is_none() => {}
+        StatusRead::Transient => return Some(status_unavailable()),
+        StatusRead::Refused(refusal) => return Some(refusal),
     }
     let required = match required_bound(app, req) {
         Ok(required) => required,
@@ -1885,7 +1923,9 @@ fn authority_refusal_with(app: &SolveApp, req: &ControlRequest, admission: &Admi
     if req.bridge_effect.is_none() && !same_billing_authority(app, req.admission_scope.as_ref(), req.admission_billing.as_ref()) {
         return Some(Refusal::new(RefusalCode::AuthRequired, "the operation's admitting billing authority is no longer installed"));
     }
-    let availability = match check_available(account) {
+    // A UI-thread post-admission read must not wait: the worker already waited before any hold,
+    // and a transient status read here fails closed under the original single-read rule.
+    let availability = match check_available_once(account) {
         Ok(availability) => availability,
         Err(refusal) => return Some(refusal),
     };
