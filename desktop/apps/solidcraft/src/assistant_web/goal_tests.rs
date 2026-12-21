@@ -2279,6 +2279,134 @@ fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() 
 }
 
 #[test]
+fn switching_tabs_keeps_unsaved_changes_and_their_marker_without_asking() {
+    let mut goal = Goal::bare();
+    goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    let first_uid = goal.app.session.uid;
+    // Files ▸ Switch folder ▸ double-click another design adds a tab and leaves the first tab,
+    // its edit and its unsaved marker as they were, without a prompt.
+    let mut other = Session::default();
+    other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    other.path = Some(goal.root.join("Other.sc").to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    assert_ne!(goal.app.session.uid, first_uid, "the other design is shown in its own tab");
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert_eq!(sheets["documents"].as_array().map(Vec::len), Some(2), "{sheets}");
+    assert!(sheets["closing"].is_null() && sheets["quitting"] == false, "switching never opens a save prompt: {sheets}");
+    let first_index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.uid == first_uid).expect("the first tab stays open");
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert_eq!(tabs[first_index].1, true, "the waiting tab keeps its unsaved marker: {tabs:?}");
+    assert!(ui::documents::open_sessions(&goal.app)[first_index].is_dirty(), "the waiting tab keeps its edits");
+    // Switching by tab also keeps them and asks nothing.
+    ui::documents::switch(&mut goal.app, first_index);
+    assert_eq!(goal.app.session.uid, first_uid);
+    assert!(goal.app.session.is_dirty());
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert!(sheets["closing"].is_null() && sheets["quitting"] == false, "switching tabs asks nothing: {sheets}");
+    // Closing that design still asks first.
+    ui::documents::close(&mut goal.app, first_index, false);
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert_eq!(sheets["closing"], json!(first_index), "closing the unsaved design asks first: {sheets}");
+}
+
+#[test]
+fn a_copied_files_tab_shows_its_own_file_name() {
+    let owner = Temp::new("goal-copy-tab");
+    let dir = owner.to_path_buf();
+    let mut design = Session::default();
+    design.execute("solid.box", &json!({"length": 19, "width": 28, "height": 37})).unwrap();
+    design.doc_mut().name = "R2v2 Block".into();
+    let bytes = solidcraft_engine::io::write_design(&design.doc);
+    let original = dir.join("R2v2 Block.sc");
+    let copy = dir.join("R2v2 Block (copy).sc");
+    std::fs::write(&original, &bytes).unwrap();
+    std::fs::copy(&original, &copy).unwrap();
+    let mut goal = Goal::bare();
+    goal.app.open_path(original.to_str().unwrap()).unwrap();
+    goal.app.open_path(copy.to_str().unwrap()).unwrap();
+    assert_eq!(goal.app.session.doc.name, "R2v2 Block", "the copied file still carries the design's own name");
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert!(tabs.iter().any(|(name, _)| name == "R2v2 Block"), "{tabs:?}");
+    assert!(tabs.iter().any(|(name, _)| name == "R2v2 Block (copy)"), "the copied file's tab shows its own name: {tabs:?}");
+}
+
+#[test]
+fn tab_copy_name_follows_save_as_between_a_copy_and_a_non_copy_path() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    goal.app.session.doc_mut().name = "R2v2 Block".into();
+    let plain_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    // Save As into the contribution copy checkout: the tab gets the copy wording.
+    let into_copy = copy_root.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": into_copy.to_string_lossy()})).unwrap();
+    let copy_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_ne!(copy_name, plain_name);
+    assert!(copy_name.to_lowercase().contains("copy"), "the copied checkout names the copy: {copy_name}");
+    // The same saved path keeps the cached answer without another lookup.
+    assert_eq!(ui::documents::tabs_info(&goal.app)[0].0, copy_name);
+    // Save As outside the copy checkout: the cache notices the new path and drops the copy wording.
+    let owner = Temp::new("goal-save-as-tab");
+    let outside = owner.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": outside.to_string_lossy()})).unwrap();
+    let outside_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_eq!(outside_name, "R2v2 Block", "a non-copy path drops the copy wording: {outside_name}");
+    assert!(!outside_name.to_lowercase().contains("copy"), "{outside_name}");
+}
+
+#[test]
+#[cfg(unix)]
+fn main_and_contribution_copy_tabs_show_which_design_is_the_copy() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    goal.app.session.doc_mut().name = "R2v2 Block".into();
+    let mut copy_session = Session::opened(
+        solidcraft_engine::io::read_design(&std::fs::read(copy_root.join("Box.sc")).unwrap()).unwrap(), None,
+    );
+    copy_session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
+    copy_session.doc_mut().name = "R2v2 Block".into();
+    ui::documents::open_tab(&mut goal.app, copy_session).unwrap();
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert_eq!(tabs.len(), 2, "{tabs:?}");
+    let main_name = &tabs[0].0;
+    assert!(!main_name.is_empty(), "{tabs:?}");
+    assert_ne!(tabs[1].0, *main_name, "the contribution copy's tab differs from the main design's: {tabs:?}");
+    assert!(tabs[1].0.to_lowercase().contains("copy"), "the copy's tab says it is a copy: {tabs:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn delivering_from_a_copy_tab_says_to_switch_to_the_main_design_tab() {
+    let mut fixture = acceptance_goal();
+    let (copy_root, _, _) = fixture.contribution("Alice");
+    fixture.app.session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
+    open_goal_page(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsCanReturnToMain"], true, "{state}");
+    let review = fixture.request("accept_review", "acceptance-in-copy");
+    fixture.post(review);
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let main = fixture.git.resolve("refs/heads/main").unwrap();
+    let mut accept = fixture.request("accept_deliver", "deliver-from-copy");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let error = &reply["result"]["error"];
+    assert_eq!(error["situation"], "delivery_target_open", "{reply}");
+    assert_eq!(error["summary"], "The main design is open in another tab or window.", "{reply}");
+    assert_eq!(error["next"], "Switch to the main design's tab, then deliver again.", "{reply}");
+    assert_eq!(error["action"], "none", "no generic Retry button: {reply}");
+    assert!(error["details"].as_str().unwrap_or_default().contains("`main` is open in"), "{reply}");
+    assert_eq!(fixture.git.resolve("refs/heads/main").unwrap(), main, "the refused delivery changed nothing");
+}
+
+#[test]
 fn panel_goal_projection_reads_goal_activity_in_history_order() {
     use intcad_project::work_items::{Actor, WorkItems};
     let mut goal = Goal::bare();

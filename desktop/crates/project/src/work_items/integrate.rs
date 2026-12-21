@@ -175,6 +175,7 @@ impl From<super::deliver::DeliveryError> for IntegrationError {
             DeliveryError::Git(error) => Self::Git(error),
             DeliveryError::Lock(error) => Self::Lock(error),
             DeliveryError::Invalid(message) => Self::Invalid(message),
+            DeliveryError::TargetOpenElsewhere { .. } => Self::Invalid(error.to_string()),
             DeliveryError::Undone { source, target } => Self::DeliveryUndone { source, target },
             DeliveryError::Io(message) => Self::Io(message),
             DeliveryError::Unresolved(paths) => Self::Unresolved(paths),

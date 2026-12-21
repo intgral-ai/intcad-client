@@ -29,6 +29,8 @@ pub enum DeliveryError {
     Lock(LockError),
     /// The item id, ref or candidate is not usable.
     Invalid(String),
+    /// The delivery target branch is checked out in another worktree or window.
+    TargetOpenElsewhere { branch: String, folder: String },
     /// A reviewed ref moved after the reviewer saw it.
     Stale {
         reference: String,
@@ -57,6 +59,10 @@ impl fmt::Display for DeliveryError {
             Self::Git(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Invalid(message) => write!(f, "{message}"),
+            Self::TargetOpenElsewhere { branch, folder } => write!(
+                f,
+                "`{branch}` is open in {folder}; deliver from the window that has it open"
+            ),
             Self::Stale { reference, expected, found } => write!(
                 f,
                 "`{reference}` moved from {expected} to {found}; review the updated candidate before confirming again"
@@ -1031,10 +1037,10 @@ fn ensure_delivery_checkout(git: &Git, reference: &str) -> Result<(), DeliveryEr
         if entry.branch.as_deref() == Some(reference)
             && !super::contribution::same_path(&entry.path, git.root())
         {
-            return Err(DeliveryError::Invalid(format!(
-                "`{branch}` is open in {}; deliver from the window that has it open",
-                entry.path.display()
-            )));
+            return Err(DeliveryError::TargetOpenElsewhere {
+                branch: branch.to_owned(),
+                folder: entry.path.display().to_string(),
+            });
         }
     }
     ensure_target_checkout(git, reference).map_err(Into::into)
