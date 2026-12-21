@@ -7,7 +7,7 @@ import { DeliveryResult, WorkItemsDeliveryChangeView } from './WorkItemsDelivery
 import { snapshotRequestId, WorkItemsSnapshotView } from './WorkItemsSnapshotView';
 import { CheckoutNote } from './parts';
 import type { SnapshotAttempt } from './WorkItemsSnapshotView';
-import { TechnicalDetails } from './ErrorNotice';
+import { TechnicalDetails, useActorName } from './ErrorNotice';
 import { WorkItemsReview } from './WorkItemsReview';
 import { fill } from './shared';
 
