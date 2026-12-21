@@ -1781,6 +1781,317 @@ fn goal_with_extra_requirement(id: &str, constraint: Option<Value>) -> Goal {
 }
 
 #[test]
+fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
+    let host = intcad_project::project::tickets::Host {
+        enabled: true,
+        account: Some(intcad_project::project::tickets::Person {
+            account: "alice".into(),
+            name: String::new(),
+        }),
+        agent: Some("fixture-agent".into()),
+        limit: Default::default(),
+    };
+    let catalog = ui::work_items_session::dispatch::test_tool_catalog();
+    let tool = |name: &str| {
+        catalog.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let description = tool("work_item.open_decision")["description"].as_str().unwrap();
+    assert!(
+        description.contains("resolves")
+            && description.contains("item ids")
+            && description.contains("list")
+            && description.contains("inspect")
+            && description.contains("not the keys a person sees"),
+        "the decision tool says resolves takes item ids, not display keys: {description}"
+    );
+    for (name, field) in [
+        ("work_item.open_decision", "alternatives"),
+        ("work_item.open_decision", "resolves"),
+        ("work_item.create", "links"),
+        ("work_item.create", "requirement"),
+        ("work_item.create", "decision"),
+        ("work_item.edit", "requirement"),
+        ("work_item.edit", "decision"),
+        ("work_item.check", "inputs"),
+    ] {
+        let schema = &tool(name)["inputSchema"]["properties"][field];
+        assert_ne!(schema, &json!({"type":"object"}), "{name}.{field} is still a bare object");
+        assert_ne!(
+            schema,
+            &json!({"type":"array","items":{"type":"object"}}),
+            "{name}.{field} is still a bare object array"
+        );
+    }
+    let open = &tool("work_item.open_decision")["inputSchema"];
+    assert_eq!(open["properties"]["resolves"]["minItems"], 1, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["minItems"], 1, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["maxItems"], 16, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["items"]["required"], json!(["id", "title", "note"]));
+    assert_eq!(open["properties"]["alternatives"]["items"]["additionalProperties"], false);
+    let requirement = &tool("work_item.create")["inputSchema"]["properties"]["requirement"];
+    assert_eq!(requirement["additionalProperties"], false, "{requirement}");
+    assert_eq!(requirement["properties"]["constraint"]["additionalProperties"], false, "{requirement}");
+    assert!(
+        requirement["properties"]["constraint"]["description"].as_str().is_some_and(|text|
+            text.contains("at most one") && text.contains("volume_limit") && text.contains("envelope") && text.contains("never both")),
+        "the constraint description keeps volume_limit and envelope exclusive: {requirement}"
+    );
+    assert!(
+        requirement["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `requirement`") && text.contains("never with a decision")),
+        "the create requirement description names its kind: {requirement}"
+    );
+    let decision = &tool("work_item.create")["inputSchema"]["properties"]["decision"];
+    assert!(
+        decision["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `decision`") && text.contains("never with a requirement")),
+        "the create decision description names its kind: {decision}"
+    );
+    assert_eq!(
+        requirement["properties"]["source"]["properties"]["kind"]["enum"],
+        json!(["person", "project_file"])
+    );
+    assert_eq!(requirement["properties"]["source"]["additionalProperties"], false);
+    let check = &tool("work_item.check")["inputSchema"];
+    let inputs = &check["properties"]["inputs"];
+    assert!(
+        inputs["description"].as_str().is_some_and(|text|
+            text.contains("either") && text.contains("inputs") && text.contains("paths") && text.contains("not both")),
+        "the check inputs description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["paths"]["description"].as_str().is_some_and(|text|
+            text.contains("not together with `inputs`")),
+        "the check paths description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["requirements"]["description"].as_str().is_some_and(|text|
+            text.contains("with `paths`") && text.contains("not together with `inputs`")),
+        "the check requirements description keeps inputs and paths exclusive: {check}"
+    );
+    assert_eq!(inputs["properties"]["paths"]["items"]["required"], json!(["path", "blob"]));
+    assert_eq!(inputs["properties"]["requirements"]["items"]["required"], json!(["id", "blob"]));
+    assert_eq!(inputs["additionalProperties"], false);
+    let create_description = tool("work_item.create")["description"].as_str().unwrap();
+    assert!(
+        create_description.contains("kind `requirement` only")
+            && create_description.contains("kind `decision` only")
+            && create_description.contains("do not combine"),
+        "the create description keeps kind-specific members apart: {create_description}"
+    );
+    let check_description = tool("work_item.check")["description"].as_str().unwrap();
+    assert!(
+        check_description.contains("either") && check_description.contains("not both"),
+        "the check description keeps inputs and paths apart: {check_description}"
+    );
+
+    let long = "a".repeat(40);
+    let seventeen: Vec<Value> = (0..17)
+        .map(|index| json!({"id":format!("a{index}"), "title":"An option", "note":"It does something"}))
+        .collect();
+    let accepts = |command: &str, arguments: &Value| -> (bool, bool) {
+        let schema = ui::work_items_session::dispatch::test_tool_schema_accepts(command, arguments);
+        let parser = match command {
+            "work_item.create" => {
+                intcad_project::command::window_create_refusal(&host, arguments, "goal").is_none()
+            }
+            "work_item.check" | "work_item.open_decision" => {
+                intcad_project::command::window_write_refusal(&host, command, arguments).is_none()
+            }
+            _ => schema,
+        };
+        (schema, parser)
+    };
+    let cases = [
+        ("work_item.create", json!({"kind":"ticket","title":"Fix"}), true),
+        ("work_item.create", json!({"kind":"ticket","title":"Fix","links":[{"rel":"parent","id":"goal"}]}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Volume",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":20000.0}},
+                "source":{"kind":"project_file","path":"brief.md","locator":"Limits","quote":"At most 20 cm3"}}}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Envelope",
+            "requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[20.0,30.0,35.0]}}}}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Manual","requirement":{}}), true),
+        ("work_item.create", json!({"kind":"decision","title":"Choose",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}}), true),
+        ("work_item.create", json!({"kind":"decision","title":"Choose",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design",
+                "candidate":long.clone(),"review":"review-1"}]}}), true),
+        ("work_item.create", json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}), false),
+        ("work_item.create", json!({"kind":"ticket","title":"Extra link key",
+            "links":[{"rel":"parent","id":"goal","extra":true}]}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Unknown requirement member",
+            "requirement":{"unknown":true}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Unknown constraint member",
+            "requirement":{"constraint":{"max_mm3":10.0}}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Short envelope",
+            "requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[1.0,2.0]}}}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Bad source",
+            "requirement":{"source":{"kind":"person","extra":1}}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"No options","decision":{"alternatives":[]}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"Too many","decision":{"alternatives":seventeen.clone()}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"Half an option",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship"}]}}), false),
+        ("work_item.create", json!({"kind":"epic","title":"Not a Work Item kind"}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}), true),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"},
+                {"id":"a2","title":"Revise","note":"Make it smaller","candidate":long.clone(),"review":"review-1"}]}), true),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":[],"alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":[]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship"}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n","extra":1}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":seventeen.clone()}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n"}],"extra":1}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{
+            "paths":[{"path":"Box.sc","blob":"abc"}],
+            "requirements":[{"id":"limit","blob":"def"}],
+            "selection":{},"method":"measure","version":"1","units":"mm3"}}), true),
+        ("work_item.check", json!({"item":"goal","result":"manual","paths":["Box.sc"],"requirements":["limit"]}), true),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[],"requirements":[]}}), true),
+        ("work_item.check", json!({"item":"goal","result":"pass","paths":[]}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[{"path":"Box.sc"}]}}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"requirements":[{"id":"limit"}]}}), false),
+        ("work_item.check", json!({"item":"goal","result":"maybe","inputs":{}}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"unexpected":true}), false),
+    ];
+    for (command, arguments, expected) in cases {
+        let (schema, parser) = accepts(command, &arguments);
+        assert_eq!(schema, parser, "{command} {arguments}: the advertised schema and parser disagree");
+        assert_eq!(parser, expected, "{command} {arguments}: parser expectation");
+    }
+    // These rules cannot be expressed portably in the advertised schema (provider tool
+    // schemas reject combinators), so the property descriptions state them and the project
+    // parser enforces them; the refusal names the parameter field.
+    for (command, arguments, field) in [
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}},"source":{"kind":"person"}}}), "requirement"),
+        ("work_item.create", json!({"kind":"requirement","title":"Both",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("work_item.check", json!({"item":"goal","result":"pass"}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), "inputs"),
+    ] {
+        assert!(ui::work_items_session::dispatch::test_tool_schema_accepts(command, &arguments),
+            "{command} {arguments}: the shape itself is portable; the exclusivity rule is parser-owned");
+        let refused_field = if command == "work_item.create" {
+            intcad_project::command::window_create_refusal(&host, &arguments, "goal")
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        } else {
+            intcad_project::command::window_write_refusal(&host, command, &arguments)
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        };
+        assert_eq!(refused_field, field, "{command} {arguments}: wrong field");
+    }
+    for (arguments, expected) in [
+        (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}},
+            "source":{"kind":"person","quote":"Keep it small"}}}), true),
+        (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+            "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), true),
+        (json!({"id":"goal","seen":"seen","links":[{"rel":"parent","id":"goal"}]}), true),
+        (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), true),
+        (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t"}]}}), false),
+    ] {
+        assert_eq!(
+            ui::work_items_session::dispatch::test_tool_schema_accepts("work_item.edit", &arguments),
+            expected,
+            "work_item.edit {arguments}"
+        );
+    }
+}
+
+#[test]
+fn work_item_tool_schemas_use_only_plain_portable_keywords() {
+    /// The keywords model tool input schemas accept everywhere; provider adapters reject top-level
+    /// or nested combinators, refs and pattern properties, which can refuse the whole request.
+    const ALLOWED: &[&str] = &[
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "enum",
+        "minItems",
+        "maxItems",
+        "description",
+    ];
+    fn walk(value: &Value, path: &str, bad: &mut Vec<String>) {
+        let Some(object) = value.as_object() else { return };
+        for (key, child) in object {
+            if !ALLOWED.contains(&key.as_str()) {
+                bad.push(format!("{path}.{key}"));
+                continue;
+            }
+            match key.as_str() {
+                "properties" => {
+                    if let Some(properties) = child.as_object() {
+                        for (name, property) in properties {
+                            walk(property, &format!("{path}.properties.{name}"), bad);
+                        }
+                    }
+                }
+                "items" => walk(child, &format!("{path}.items"), bad),
+                "additionalProperties" if child.is_object() => {
+                    walk(child, &format!("{path}.additionalProperties"), bad);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    let catalog = ui::work_items_session::dispatch::test_tool_catalog();
+    for tool in &catalog {
+        let name = tool["name"].as_str().unwrap_or("unknown");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{name}: the root is a plain object: {schema}");
+        assert!(schema["properties"].is_object(), "{name}: the root has properties: {schema}");
+        assert!(schema["required"].is_array(), "{name}: the root lists required fields: {schema}");
+        assert_eq!(schema["additionalProperties"], false, "{name}: the root refuses extras: {schema}");
+        walk(schema, name, &mut bad);
+    }
+    assert!(
+        bad.is_empty(),
+        "advertised work-item tool schemas use provider-restricted or unsupported keywords: {bad:?}"
+    );
+}
+
+#[test]
+fn window_work_names_the_refused_field_in_error_details() {
+    let mut journey = WindowJourney::new(Goal::new());
+    for (tool, arguments, field) in [
+        ("open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship"}]}), "alternatives"),
+        ("open_decision", json!({"title":"Choose","resolves":[],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), "resolves"),
+        ("check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
+        ("create", json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}), "links"),
+        ("create", json!({"kind":"requirement","title":"Both",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("create", json!({"kind":"ticket","title":"Wrong decision member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("create", json!({"kind":"ticket","title":"Wrong requirement member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}}}}), "requirement"),
+        ("create", json!({"kind":"ticket","title":"Unknown","bogus":1}), "bogus"),
+    ] {
+        let refused = journey.write(tool, arguments.clone());
+        assert_eq!(refused["ok"], false, "{tool} {arguments}: {refused}");
+        assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{tool} {arguments}: {refused}");
+        assert_eq!(refused["errorDetails"]["details"]["field"], field, "{tool} {arguments}: {refused}");
+    }
+}
+
+#[test]
 fn window_work_end_to_end_measured_pass() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement(
         "envelope", Some(json!({"path":"Box.sc","max_mm":[5,5,5]})),
@@ -2012,6 +2323,108 @@ fn window_work_end_to_end_miss_human_waiver_and_changed_tree() {
     let refused = journey.write("deliver_goal", json!({}));
     assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
     assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_miss_decision_delivers_as_is_after_waiver() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let before = journey.fixture.git.resolve("HEAD").unwrap();
+    for tool in ["close_goal", "deliver_goal"] {
+        let refused = journey.write(tool, json!({}));
+        assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    }
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let reviewed_tree = journey.review_tree(&review);
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let refreshed = journey.review(json!({}));
+    assert_eq!(journey.review_tree(&refreshed), reviewed_tree);
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "waived" && row["decision"] == id), "{gate}");
+
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    let delivered = journey.write("deliver_goal", json!({}));
+    assert_eq!(delivered["ok"], true, "{delivered}");
+    let git = &journey.fixture.git;
+    let tip = git.resolve("refs/heads/main").unwrap();
+    let paths = git.text(&["diff", "--name-only", &reviewed_tree, &tip]).unwrap();
+    assert_eq!(paths.lines().count(), 1, "{paths}");
+    let receipt = format::parse_event(&git.blob(&tip, &paths).unwrap().unwrap()).unwrap();
+    assert_eq!(receipt.kind, "delivery");
+    assert_eq!(receipt.extra["decision"], "evidence");
+    assert!(receipt.extra["waiver_versions"][id].is_string(),
+        "the delivery receipt keeps the waived decision's version: {}", receipt.extra["waiver_versions"]);
+    let delivered_tree = git.tree_from(Some(&tip), &[(paths, None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree, "the waived design is delivered as reviewed");
+    assert_ne!(git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_miss_decision_person_delivers_as_is_after_waiver() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let reviewed_tree = journey.review_tree(&review);
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let fixture = &mut journey.fixture;
+    open_goal_page(fixture);
+    let main = fixture.git.resolve("refs/heads/main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    let result = fixture.send(request);
+    assert!(result.is_ok(), "a waived miss opens the person's acceptance review: {result:?}");
+    fixture.settle();
+    let shown = fixture.state();
+    let reply = &shown["workItemsGoal"];
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    assert_eq!(reply["review"]["canAccept"], true, "a waived miss is ready for acceptance: {reply}");
+    assert_eq!(fixture.git.resolve("refs/heads/main").unwrap(), main, "review alone must not publish");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["result"]["status"], "recorded", "{reply}");
+    let after = fixture.git.resolve("refs/heads/main").unwrap();
+    assert_ne!(after, main, "the person's delivery published the reviewed design");
+    let receipts = intcad_project::work_items::deliver::history(fixture.root.as_path(), "goal", "refs/heads/main", &after)
+        .unwrap().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].present && !receipts[0].undone);
+    assert_eq!(receipts[0].event.extra["acceptance"]["reviewer"], "alice");
+    let delivered_tree = fixture.git.tree_from(Some(&after), &[(receipts[0].path.clone(), None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree, "the waived design is delivered as reviewed");
 }
 
 #[test]
