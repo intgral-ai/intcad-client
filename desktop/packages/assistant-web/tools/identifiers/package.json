@@ -1,0 +1,5 @@
+{
+  "name": "assistant-web-identifier-check",
+  "private": true,
+  "dependencies": { "typescript": "5.9.3" }
+}

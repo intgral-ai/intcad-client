@@ -56,6 +56,7 @@ class ClientQueueWorkflowTests(unittest.TestCase):
         self.assert_read_only_checkout(workflow, "${{ github.sha }}", "ubuntu-24.04")
         self.assertEqual(re.findall(r"(?m)^        run: (.*)$", workflow), [
             "python3 -B tests/test_product_attribution.py",
+            "npm ci --ignore-scripts --no-audit --no-fund && node check.mjs",
             "python3 -B tests/test_third_party_licences.py",
             "python3 -B tests/test_agent_licences.py",
             "python3 -B tests/test_msi_licence_page.py",
