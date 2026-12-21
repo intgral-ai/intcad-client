@@ -930,8 +930,16 @@ pub fn findings_for(session: &Session, run: &str) -> Result<crate::dfm::findings
 mod tests {
     use super::*;
 
+    /// The worker, its port and the store roots are process-wide: tests that start real checks
+    /// take turns.
+    fn fixture() -> std::sync::MutexGuard<'static, ()> {
+        static FIXTURE: Mutex<()> = Mutex::new(());
+        FIXTURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn reserved_worker_port_failure_leaves_readable_terminal_evidence() {
+        let _fixture = fixture();
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) {
@@ -1026,6 +1034,137 @@ mod tests {
         let last = worker_failure(&owned, &shared, JobError::Run(RunStoreError::Validation("outcome unknown".into())));
         assert!(last.run_id.is_empty(), "an error from the run cannot prove a pre-submission stop");
         assert!(!store.run_dir("run-stale").unwrap().exists());
+    }
+
+    /// T18: a part's material is the bill of materials' and the mass's, never DFM's. The same
+    /// native sheet, checked before and after its part takes 5052-H32, is checked against the
+    /// project's declared 6061-T6 both times, with the same findings and configuration.
+    #[test]
+    #[ignore = "every DFM run is refused until the DFM runner reports the Platform engine's version: it reports intcad-client-dfm's 0.1.4, the captured candidate says 0.1.3 (INVALID_CANDIDATE)"]
+    fn a_part_material_leaves_the_dfm_check_on_the_projects_declared_material() {
+        let _fixture = fixture();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                reset_for_tests();
+                solidcraft_engine::cmd::set_candidate_store(None);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn run(session: &mut Session, id: &str, params: Value) -> Value {
+            let reply = match intcad_project::command::execute(session, &crate::project::tickets::Host::default(), id, &params) {
+                Some(reply) => reply,
+                None => crate::dispatch::execute(session, id, &params),
+            };
+            let reply = reply.unwrap_or_else(|error| panic!("{id} {params}: {error}"));
+            println!("T18 {id} {reply}");
+            reply
+        }
+
+        /// `dfm.check`, then `dfm.status` until the check is done, then `inspect.dfm` and the
+        /// run's profile and rule evidence as written.
+        fn checked(session: &mut Session, previous: &Value) -> [Value; 5] {
+            let ticket = run(session, "dfm.check", json!({}));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            let status = loop {
+                let status = run(session, "dfm.status", json!({}));
+                // `dfm.check` marks the queue running before it returns, so idle means this check ended.
+                if status["running"] == json!(false) {
+                    assert!(status["lastRun"].is_string() && status["lastRun"] != *previous, "the check left no run: {status}");
+                    break status;
+                }
+                assert!(std::time::Instant::now() < deadline, "the check did not finish: {status}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            let inspected = run(session, "inspect.dfm", json!({"run": status["lastRun"]}));
+            let run_id = inspected["runId"].as_str().unwrap().to_string();
+            let dir = RunStore::new(open_project(session).unwrap().root()).run_dir(&run_id).unwrap();
+            let read = |file: &str| -> Value { serde_json::from_slice(&std::fs::read(dir.join(file)).unwrap()).unwrap() };
+            let (profile, rules) = (read("profile.json"), read("evidence/sheet-0.rules.json"));
+            println!("T18 profile.json {profile}");
+            println!("T18 sheet-0.rules.json {rules}");
+            [ticket, status, inspected, profile, rules]
+        }
+
+        /// The run id, candidate digest and profile version (a hash over the candidate, the project
+        /// and the sheets) become placeholders; times, the document revision and the profile digest
+        /// (a hash over a profile that names the candidate) go.
+        fn normalized(value: &Value, swaps: &[(&str, &str)]) -> Value {
+            match value {
+                Value::String(text) => Value::String(swaps.iter().fold(text.clone(), |text, (from, to)| text.replace(from, to))),
+                Value::Array(items) => Value::Array(items.iter().map(|item| normalized(item, swaps)).collect()),
+                Value::Object(map) => Value::Object(
+                    map.iter()
+                        .filter(|(key, _)| {
+                            let time = ["At", "AtMs", "_at", "_at_ms"].iter().any(|end| key.ends_with(end));
+                            !time && !matches!(key.as_str(), "sourceRevision" | "source_revision" | "profileDigest" | "profile_digest")
+                        })
+                        .map(|(key, item)| (key.clone(), normalized(item, swaps)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+
+        fn declared_materials(value: &Value, found: &mut Vec<String>) {
+            match value {
+                Value::Object(map) => {
+                    if let Some(declared) = map.get("declared") {
+                        found.push(declared["material"].as_str().unwrap_or_default().to_string());
+                    }
+                    map.values().for_each(|item| declared_materials(item, found));
+                }
+                Value::Array(items) => items.iter().for_each(|item| declared_materials(item, found)),
+                _ => {}
+            }
+        }
+
+        let folder = std::env::temp_dir().join(format!("intcad-dfm-part-material-{}", solidcraft_engine::validation::uuid_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let scratch = Scratch(folder);
+        set_store_root(Some(scratch.0.join("private")));
+        set_generic_store_root(Some(scratch.0.join("generic")));
+        solidcraft_engine::cmd::set_candidate_store(Some(scratch.0.join("candidates")));
+
+        let mut session = Session::default();
+        run(&mut session, "sketch.create", json!({"plane": "XY", "name": "Base"}));
+        run(&mut session, "sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [100, 60]}));
+        run(&mut session, "sketch.finish", json!({}));
+        run(&mut session, "sheet.flange", json!({"sketch": "Base"}));
+        run(&mut session, "project.create", json!({"name": "T18", "folder": scratch.0.display().to_string()}));
+        run(&mut session, "project.settings_set", json!({"material": "6061-T6"}));
+
+        let before = checked(&mut session, &Value::Null);
+        let set = run(&mut session, "component.material.set", json!({"component": "root", "material": "5052-H32", "acknowledge_reference": true}));
+        assert_eq!(set["material"], json!("5052-H32"), "{set}");
+        let after = checked(&mut session, &before[2]["runId"]);
+
+        for result in [&before, &after] {
+            assert_eq!(result[0]["sheets"], json!(1), "{}", result[0]);
+            assert_eq!(result[2]["outcome"], json!("current"), "{}", result[2]);
+            let mut materials = Vec::new();
+            declared_materials(&result[3], &mut materials);
+            declared_materials(&result[4], &mut materials);
+            assert!(!materials.is_empty() && materials.iter().all(|material| material == "6061-T6"), "{materials:?}");
+        }
+        assert_ne!(before[0]["candidateDigest"], after[0]["candidateDigest"], "the part material changed the design");
+        assert_eq!(before[0]["configDigest"], after[0]["configDigest"]);
+        assert_eq!(before[2]["configDigest"], after[2]["configDigest"]);
+        assert_eq!(before[0]["configDigest"], before[2]["configDigest"]);
+        let swaps = |result: &[Value; 5]| -> Vec<(String, &'static str)> {
+            vec![
+                (result[2]["runId"].as_str().unwrap().to_string(), "<run>"),
+                (result[2]["candidateDigest"].as_str().unwrap().to_string(), "<candidate>"),
+                (result[3]["version"].as_str().unwrap().to_string(), "<profile version>"),
+            ]
+        };
+        let (first, second) = (swaps(&before), swaps(&after));
+        let first: Vec<(&str, &str)> = first.iter().map(|(from, to)| (from.as_str(), *to)).collect();
+        let second: Vec<(&str, &str)> = second.iter().map(|(from, to)| (from.as_str(), *to)).collect();
+        for (index, name) in [(0, "dfm.check"), (1, "dfm.status"), (2, "inspect.dfm"), (3, "profile.json"), (4, "sheet-0.rules.json")] {
+            assert_eq!(normalized(&before[index], &first), normalized(&after[index], &second), "{name} differs");
+        }
     }
 
     #[test]
