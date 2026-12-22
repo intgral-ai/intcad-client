@@ -2773,31 +2773,32 @@ fn requires_ids(links: &[Link]) -> BTreeSet<&str> {
 }
 
 /// A person's edit of a goal records each requirement link they remove and forgets each one they
-/// add back, so a removed requirement stays removed until a person restores it.
+/// add back, so a removed requirement stays removed until a person restores it. Only that record
+/// is written onto the proposed definition: the goal's other fields (its design, its delivery
+/// branch) keep what the same edit set.
 fn reconcile_removed_goal_requirements(before_item: &Item, before_bytes: &[u8], after: &mut Item) {
-    let Ok(mut spec) = kinds::goal(before_bytes) else {
+    let Ok(before_spec) = kinds::goal(before_bytes) else {
         return;
     };
+    let mut removed = before_spec.removed_requirements;
     let before_requires = requires_ids(&before_item.links);
     let after_requires = requires_ids(&after.links);
     let mut changed = false;
     for id in before_requires.difference(&after_requires) {
-        if format::safe_id(id).is_ok()
-            && !spec.removed_requirements.iter().any(|removed| removed.as_str() == *id)
-        {
-            spec.removed_requirements.push((*id).to_string());
+        if format::safe_id(id).is_ok() && !removed.iter().any(|known| known.as_str() == *id) {
+            removed.push((*id).to_string());
             changed = true;
         }
     }
     for id in after_requires.difference(&before_requires) {
-        let count = spec.removed_requirements.len();
-        spec.removed_requirements.retain(|removed| removed.as_str() != *id);
-        if spec.removed_requirements.len() != count {
+        let count = removed.len();
+        removed.retain(|known| known.as_str() != *id);
+        if removed.len() != count {
             changed = true;
         }
     }
     if changed {
-        kinds::set_goal(after, &spec);
+        kinds::set_goal_removed_requirements(after, &removed);
     }
 }
 

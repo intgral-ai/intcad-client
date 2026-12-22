@@ -349,12 +349,18 @@ pub fn set_decision(item: &mut Item, spec: &DecisionSpec) {
 pub fn set_goal(item: &mut Item, spec: &GoalSpec) {
     write_string(&mut item.extra, "delivery_target", spec.delivery_target.as_deref());
     write_string(&mut item.extra, "design_path", spec.design_path.as_deref());
-    if spec.removed_requirements.is_empty() {
+    set_goal_removed_requirements(item, &spec.removed_requirements);
+}
+
+/// Write only a goal's removed requirements, leaving its other members as they are. An empty
+/// list removes the member.
+pub fn set_goal_removed_requirements(item: &mut Item, removed: &[String]) {
+    if removed.is_empty() {
         item.extra.remove("removed_requirements");
     } else {
         item.extra.insert(
             "removed_requirements".into(),
-            serde_json::to_value(&spec.removed_requirements).expect("a goal's removed requirements serialize"),
+            serde_json::to_value(removed).expect("a goal's removed requirements serialize"),
         );
     }
 }

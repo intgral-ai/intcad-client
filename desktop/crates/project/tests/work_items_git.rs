@@ -1164,6 +1164,52 @@ fn a_human_edit_adding_a_removed_requirement_back_clears_it() {
 }
 
 #[test]
+fn a_human_edit_that_changes_requirements_keeps_its_other_goal_changes() {
+    let (_repo, git) = project("removal-edit-fields");
+    let store = open_store(&git);
+    let removed = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &removed.item.id);
+    // One edit removes the requirement and names the goal's design and delivery branch.
+    let mut edited = store.load_at(&goal.item.id, &goal.commit).unwrap();
+    edited.links.retain(|link| !(link.rel == "requires" && link.id == removed.item.id));
+    let mut spec = kinds::goal(&format::item_bytes(&edited).unwrap()).unwrap();
+    spec.design_path = Some("Bracket.sc".into());
+    spec.delivery_target = Some("refs/heads/main".into());
+    kinds::set_goal(&mut edited, &spec);
+    let saved = store
+        .edit_as(&human(), &edited, Some(&goal.commit), Some("remove the requirement and name the design"))
+        .unwrap()
+        .commit
+        .commit;
+    let spec = kinds::goal(&git.blob(&saved, &Item::path(&goal.item.id)).unwrap().unwrap()).unwrap();
+    assert_eq!(spec.removed_requirements, vec![removed.item.id.clone()], "the removal is remembered");
+    assert_eq!(spec.design_path.as_deref(), Some("Bracket.sc"), "the same edit's design is kept");
+    assert_eq!(spec.delivery_target.as_deref(), Some("refs/heads/main"), "the same edit's delivery branch is kept");
+
+    // One edit adds it back and changes the design again: both are kept, and the record is cleared.
+    let mut back = store.load_at(&goal.item.id, &saved).unwrap();
+    back.links.push(Link {
+        rel: "requires".into(),
+        id: removed.item.id.clone(),
+        extra: Default::default(),
+    });
+    let mut spec = kinds::goal(&format::item_bytes(&back).unwrap()).unwrap();
+    spec.design_path = Some("Plate.sc".into());
+    kinds::set_goal(&mut back, &spec);
+    let restored = store
+        .edit_as(&human(), &back, Some(&saved), Some("restore the requirement and change the design"))
+        .unwrap()
+        .commit
+        .commit;
+    let bytes = git.blob(&restored, &Item::path(&goal.item.id)).unwrap().unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert!(spec.removed_requirements.is_empty(), "{:?}", spec.removed_requirements);
+    assert_eq!(spec.design_path.as_deref(), Some("Plate.sc"), "the same edit's design is kept");
+    assert_eq!(spec.delivery_target.as_deref(), Some("refs/heads/main"), "the delivery branch is untouched");
+    assert!(format::parse_item(&bytes).unwrap().links.iter().any(|link| link.rel == "requires" && link.id == removed.item.id));
+}
+
+#[test]
 fn an_assistant_integration_keeps_the_goals_removed_requirements() {
     let (repo, git) = project("removal-integration");
     let store = open_store(&git);
