@@ -2422,23 +2422,25 @@ fn a_narrow_tab_keeps_copy_wording_at_whichever_end_the_language_puts_it() {
     use ui::documents::{copy_tail_chars, elide_middle};
     let room = |text: &str| text.chars().count() <= 10;
     // `{name} copy`: the wording is the label's tail, and a narrow tab keeps it.
-    assert_eq!(copy_tail_chars("R2v2-Block copy", "R2v2-Block", true), 5);
+    assert_eq!(copy_tail_chars("R2v2-Block copy", "R2v2-Block", Some(5)), 5);
     // `Copia de {name}`: the wording leads. Keeping as many characters of the name's end in its
     // place showed `…2v2-Block`, which no longer says the tab is a copy.
-    assert_eq!(copy_tail_chars("Copia de R2v2-Block", "R2v2-Block", false), 0);
+    assert_eq!(copy_tail_chars("Copia de R2v2-Block", "R2v2-Block", None), 0);
     let leading = elide_middle("Copia de R2v2-Block", 0, room);
     assert_eq!(leading, "Copia de …", "the copy wording stays where the language puts it");
     let unsaved = elide_middle("Copia de R2v2-Block •", 2, room);
     assert_eq!(unsaved, "Copia d… •", "an unsaved copy keeps its wording's start and its dot");
     assert_ne!(elide_middle("R2v2-Block •", 2, |text: &str| text.chars().count() <= 8), unsaved);
     // A right-to-left catalog's wording is drawn after the name.
-    assert_eq!(copy_tail_chars("R2v2 של עותק", "R2v2", true), 8);
-    // The name stands at both ends (it repeats the wording) or at neither (a default name
-    // translated on its own): the catalog's own order decides.
-    assert_eq!(copy_tail_chars("copy copy", "copy", true), 5);
-    assert_eq!(copy_tail_chars("Kopie van Kopie van", "Kopie van", false), 0);
-    assert_eq!(copy_tail_chars("Untitled copy", "Sin título", true), 3);
-    assert_eq!(copy_tail_chars("Copia de Untitled", "Sin título", false), 0);
+    assert_eq!(copy_tail_chars("R2v2 של עותק", "R2v2", Some(8)), 8);
+    // The name stands at both ends (it repeats the wording): the catalog's own order decides.
+    assert_eq!(copy_tail_chars("copy copy", "copy", Some(5)), 5);
+    assert_eq!(copy_tail_chars("Kopie van Kopie van", "Kopie van", None), 0);
+    // The name is not found in the shown one at all: the catalog's own wording is the tail, not
+    // a difference of two unrelated lengths (`Untitl…ia` lost the wording of `Untitled copia`).
+    assert_eq!(copy_tail_chars("Untitled copia", "Senza titolo", Some(6)), 6);
+    assert_eq!(elide_middle("Untitled copia", 6, room), "Unt… copia");
+    assert_eq!(copy_tail_chars("Copia de Untitled", "Sin título", None), 0);
 }
 
 #[test]
@@ -2451,12 +2453,19 @@ fn a_narrow_contribution_copy_tab_reads_as_a_copy_in_every_language() {
     );
     copy_session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
     ui::documents::open_tab(&mut goal.app, copy_session).unwrap();
+    // The same copy checkout holds a design whose file has a default name.
+    std::fs::copy(copy_root.join("Box.sc"), copy_root.join("Untitled.sc")).unwrap();
+    let mut untitled_session = Session::opened(
+        solidcraft_engine::io::read_design(&std::fs::read(copy_root.join("Untitled.sc")).unwrap()).unwrap(), None,
+    );
+    untitled_session.path = Some(copy_root.join("Untitled.sc").to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut goal.app, untitled_session).unwrap();
     let (mut leading, mut trailing) = (0, 0);
     for catalog in ui::i18n::LOCALES {
         let language = catalog.id;
         goal.app.preferences.language = language.into();
         let labels = ui::documents::tab_labels(&goal.app);
-        assert_eq!(labels.len(), 2, "{language}: {labels:?}");
+        assert_eq!(labels.len(), 3, "{language}: {labels:?}");
         let (main, main_tail) = &labels[0];
         let (copy, copy_tail) = &labels[1];
         assert_eq!(*main_tail, 0, "{language}: the main design has nothing to keep: {labels:?}");
@@ -2472,6 +2481,12 @@ fn a_narrow_contribution_copy_tab_reads_as_a_copy_in_every_language() {
         let short = ui::documents::elide_middle(copy, *copy_tail, |text: &str| text.chars().count() <= width);
         let expected = if trails { format!("…{wording}") } else { format!("{wording}…") };
         assert_eq!(short, expected, "{language}: a narrow copy tab keeps its copy wording ({copy})");
+        // A copy whose file has a default name, which the language words on its own for the main
+        // design (`Untitled` is `Senza titolo`), keeps the same wording: the tail is the
+        // wording's, whatever the plain name is shown as.
+        let (untitled, untitled_tail) = &labels[2];
+        assert_eq!(*untitled, copy.replace(main.as_str(), "Untitled"), "{language}: {labels:?}");
+        assert_eq!(untitled_tail, copy_tail, "{language}: a default-named copy keeps the same wording: {labels:?}");
     }
     assert!(leading > 0 && trailing > 0, "catalogs of both orders were checked: {leading} leading, {trailing} trailing");
 }

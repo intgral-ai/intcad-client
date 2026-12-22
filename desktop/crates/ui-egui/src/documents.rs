@@ -1053,47 +1053,51 @@ struct TabRow {
     tail: usize,
 }
 
-fn tab_row(locale: crate::i18n::Locale, wording_trails: bool, session: &Session, copy: bool) -> TabRow {
+fn tab_row(locale: crate::i18n::Locale, trailing_wording: Option<usize>, session: &Session, copy: bool) -> TabRow {
     let plain = tab_name(locale, session, false);
     let name = if copy { tab_name(locale, session, true) } else { plain.clone() };
-    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &locale.given_name(&plain), wording_trails) } else { 0 };
+    // The copy's name carries the plain name as it is, so it is looked for as it is: `given_name`
+    // would put a default name (`Untitled`) into the language and no longer find it.
+    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &crate::bidi::visual(&plain), trailing_wording) } else { 0 };
     TabRow { name, dirty: session.is_dirty(), tail }
 }
 
-/// Whether a catalog's copy wording (`document.copy_name`) stands after the name on screen:
-/// `{name} copy` does and `Copia de {name}` does not. A right-to-left catalog writes its wording
-/// before the name in reading order and `given_name` draws it after the name, so there the order
-/// is the other way round.
-fn copy_wording_trails(locale: crate::i18n::Locale, language: &str) -> bool {
-    let name_first = locale.reading("document.copy_name").trim_start().starts_with("{name}");
-    name_first != crate::i18n::right_to_left(language)
+/// How many characters of copy wording a catalog (`document.copy_name`) draws after the name on
+/// screen, or `None` when it draws its wording before the name. `{name} copy` gives 5 and
+/// `Copia de {name}` gives `None`. A right-to-left catalog writes its wording before the name in
+/// reading order and `given_name` draws it after the name, so there the order is the other way
+/// round.
+fn copy_trailing_wording(locale: crate::i18n::Locale, language: &str) -> Option<usize> {
+    let template = locale.reading("document.copy_name");
+    let (before, after) = template.split_once("{name}")?;
+    let name_first = before.trim().is_empty();
+    let wording = if name_first { after } else { before };
+    (name_first != crate::i18n::right_to_left(language)).then(|| wording.chars().count())
 }
 
 /// How many trailing characters of the shown copy name are copy wording, both names in display
 /// order. Wording after the name (`R2v2 Block copy`) is that tail, which a narrow tab keeps.
 /// Wording before the name (`Copia de R2v2 Block`) needs no kept tail: a narrow tab keeps the
 /// label's start, so the wording stays as far as the room allows (keeping the name's end in its
-/// place hid that the tab is a copy). `wording_trails` is the catalog's own order, and decides
-/// when the plain name stands at both ends of the shown one or at neither (a default name that
-/// is translated on its own).
-pub fn copy_tail_chars(shown: &str, plain: &str, wording_trails: bool) -> usize {
+/// place hid that the tab is a copy). `trailing_wording` is the catalog's own answer (see
+/// `copy_trailing_wording`); it decides when the plain name stands at both ends of the shown one,
+/// and it is the tail when the plain name is not found in the shown one at all.
+pub fn copy_tail_chars(shown: &str, plain: &str, trailing_wording: Option<usize>) -> usize {
     let after = shown.strip_prefix(plain).map(|rest| rest.chars().count());
     let before = shown.strip_suffix(plain).is_some();
     match (after, before) {
         (Some(tail), false) => tail,
         (None, true) => 0,
         (Some(tail), true) => {
-            if wording_trails { tail } else { 0 }
+            if trailing_wording.is_some() { tail } else { 0 }
         }
-        (None, false) => {
-            if wording_trails { shown.chars().count().saturating_sub(plain.chars().count()) } else { 0 }
-        }
+        (None, false) => trailing_wording.map_or(0, |wording| wording.min(shown.chars().count())),
     }
 }
 
 fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
     let locale = crate::i18n::Locale::for_language(&app.preferences.language);
-    let trails = copy_wording_trails(locale, &app.preferences.language);
+    let trails = copy_trailing_wording(locale, &app.preferences.language);
     if app.docs.slots.is_empty() {
         let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
         return vec![tab_row(locale, trails, &app.session, copy)];
