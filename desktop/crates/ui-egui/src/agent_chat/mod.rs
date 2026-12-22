@@ -4092,6 +4092,47 @@ fn test_wait_work_reply(
     }
 }
 
+/// A goal-bound Assistant may change the design only in the goal's own copy. The open design is
+/// read live from the window, while Work Items actions keep their own project route (including a
+/// window that is not ready yet): only ordinary design writes are refused here, before the gate.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuses_design_write_outside_goal_copy(app: &mut SolveApp, req: &ControlRequest, window_command: Option<bool>) -> bool {
+    if window_command.is_some() {
+        return false;
+    }
+    let Some(goal) = app.work_items_session.active_binding().map(|binding| binding.goal().to_owned()) else {
+        return false;
+    };
+    // Reads never need the Git check below, which costs real time per process start on Windows.
+    if !matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
+        return false;
+    }
+    let live = crate::work_items_session::context(app);
+    !live.copy().is_some_and(|copy| goal_copy_cached(copy.root(), copy.branch(), &goal))
+}
+
+/// `checkout_is_goal_copy` starts Git, which takes real time on the window thread (each start
+/// costs 95–207 ms on Windows, #178). Which goal a checked-out branch belongs to does not change,
+/// so a positive answer is kept per checkout, branch and goal; the Assistant's later writes in
+/// that copy start no Git. A negative answer is not kept: it refuses the write (fails safe), and
+/// a Git error must not leave a real copy refused for the rest of the session.
+#[cfg(not(target_arch = "wasm32"))]
+fn goal_copy_cached(root: &std::path::Path, branch: Option<&str>, goal: &str) -> bool {
+    type Key = (std::path::PathBuf, Option<String>, String);
+    thread_local! {
+        static KNOWN: std::cell::RefCell<std::collections::HashSet<Key>> = std::cell::RefCell::default();
+    }
+    let key = (root.to_path_buf(), branch.map(str::to_owned), goal.to_owned());
+    if KNOWN.with(|known| known.borrow().contains(&key)) {
+        return true;
+    }
+    let copy = crate::work_items_session::dispatch::checkout_is_goal_copy(root, branch, goal);
+    if copy {
+        KNOWN.with(|known| known.borrow_mut().insert(key));
+    }
+    copy
+}
+
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
 fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };
@@ -4127,6 +4168,21 @@ fn pump_tools(app: &mut SolveApp) {
             let reason = Phrase::id("ui.agent_chat_skill_read_only");
             app.agent_chat.notice(reason.clone(), true);
             refuse(req, reason.reading());
+            continue;
+        }
+        // A goal-bound Assistant works in the goal's own copy. Ordinary design writes on the
+        // delivery destination (or any other checkout) are refused before the gate or an
+        // approval card; Work Items actions stay on their own project route below.
+        #[cfg(not(target_arch = "wasm32"))]
+        if refuses_design_write_outside_goal_copy(app, &req, window_command) {
+            let reason = Phrase::id("ui.window_work_action_goal_copy");
+            app.agent_chat.notice(reason.clone(), true);
+            let message = reason.reading();
+            let _ = req.reply.send(json!({
+                "ok": false,
+                "error": message,
+                "errorDetails": {"code": "WORK_NOT_AVAILABLE", "message": message}
+            }));
             continue;
         }
         let undo_len = app.session.undo.len();

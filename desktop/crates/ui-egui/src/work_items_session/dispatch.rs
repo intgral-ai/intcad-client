@@ -932,14 +932,21 @@ pub fn test_ready(app: &mut SolveApp) {
 /// Whether the admitted checkout is the bound goal's own copy (its task branch, a child's
 /// branch, or a contribution from one), never the destination or an unrelated branch.
 pub(crate) fn lease_is_goal_copy(lease: &WorkLease) -> bool {
-    let Some(branch) = lease.branch() else { return false };
+    checkout_is_goal_copy(lease.copy(), lease.branch(), lease.goal())
+}
+
+/// Whether a live checkout (`root` and checked-out `branch`) is the goal's own copy: its task
+/// branch, a child's branch, or a contribution from one, never the destination or an unrelated
+/// branch. A detached or unreadable checkout is never the goal's copy.
+pub(crate) fn checkout_is_goal_copy(root: &std::path::Path, branch: Option<&str>, goal: &str) -> bool {
+    let Some(branch) = branch else { return false };
     // The bound goal's own task branch is always its copy.
-    if branch == format!("task/{}", lease.goal()) {
+    if branch == format!("task/{goal}") {
         return true;
     }
     let reference = format!("refs/heads/{branch}");
     let Ok(git) = work_items::Git::open_bounded(
-        lease.copy(),
+        root,
         Instant::now() + Duration::from_secs(60),
         2048,
     ) else {
@@ -947,7 +954,7 @@ pub(crate) fn lease_is_goal_copy(lease: &WorkLease) -> bool {
     };
     let Ok(Some(tip)) = git.ref_target(&reference) else { return false };
     work_items::goal_copy(&git, &reference, &tip)
-        .is_ok_and(|goal| goal.as_deref() == Some(lease.goal()))
+        .is_ok_and(|copy| copy.as_deref() == Some(goal))
 }
 
 /// Whether the panel can offer the assistant for a bound conversation, without consulting the
