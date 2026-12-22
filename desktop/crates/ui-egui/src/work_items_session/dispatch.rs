@@ -134,7 +134,12 @@ impl Kind {
         match self {
             Self::OpenDecision => "Open a Decision for a person to choose. `resolves` takes item ids from \
                 `list` or `inspect` (`work_item.list` / `work_item.inspect`: the goal, a ticket or a \
-                requirement), not the keys a person sees."
+                requirement), not the keys a person sees. `resolves` must list the goal and each \
+                requirement the person may waive. Every option in `alternatives` must carry `review`, \
+                the id `work_item.integrate` returned when it was called for the goal (not for a \
+                ticket): call `work_item.integrate` for the goal first, then pass the id it returned. \
+                `candidate` is filled by the app. An option without a `review` cannot be chosen by the \
+                person, and `open_decision` refuses it."
                 .into(),
             Self::Create => "Create a Work Item. `requirement` is for kind `requirement` only; `decision` \
                 is for kind `decision` only; do not combine the typed members a kind does not take."
@@ -175,6 +180,9 @@ impl Kind {
             "resolves" => {
                 let mut schema = string_array_schema();
                 schema["minItems"] = json!(1);
+                schema["description"] = json!(
+                    "Item ids the decision resolves: the goal and each requirement the person may waive. Use ids from `list` or `inspect`, not the keys a person sees."
+                );
                 schema
             }
             "requirement" if self != Self::LinkRequirement => {
@@ -277,14 +285,15 @@ fn links_schema() -> Value {
 fn alternatives_schema() -> Value {
     json!({
         "type":"array",
+        "description":"Options the person can choose. Every option must carry `review`, the id `work_item.integrate` returned when called for the goal; an option without a review cannot be chosen by the person.",
         "items":{
             "type":"object",
             "properties":{
                 "id":{"type":"string"},
                 "title":{"type":"string"},
                 "note":{"type":"string"},
-                "candidate":{"type":"string"},
-                "review":{"type":"string"},
+                "candidate":{"type":"string","description":"The reviewed candidate commit, filled by the app from the goal's review. Leave it out; the app sets it when `review` is given."},
+                "review":{"type":"string","description":"The id `work_item.integrate` returned in `review` when it was called for the goal (not for a ticket). Call `work_item.integrate` for the goal first, then pass the id it returned. An option without a review cannot be chosen by the person."},
             },
             "required":["id","title","note"],
             "additionalProperties":false,
@@ -627,6 +636,9 @@ impl WorkFailure {
         let (words, field) = match refusal {
             command::WindowWriteRefusal::CheckInputsAndFiles { field } => {
                 (Some("ui.window_work_action_check_inputs_or_files"), field)
+            }
+            command::WindowWriteRefusal::DecisionOptionWithoutReview { field } => {
+                (Some("ui.window_work_action_decision_option_without_review"), field)
             }
             command::WindowWriteRefusal::Invalid { field } => (None, field),
         };
@@ -1927,6 +1939,18 @@ fn execute(
             .ok_or_else(|| WorkFailure::new(Reason::Unavailable))?
     }
     .map_err(|error| {
+        // The store refuses a review alternative that is not this decision's or is not a delivery
+        // review. The window names the option field and says how to get a review that works, the
+        // same as a missing review, instead of reading the valid refusal as an unverified write.
+        if let (Kind::OpenDecision, solidcraft_engine::EngineError::BadParams { msg, .. }) = (&kind, &error)
+            && (msg.starts_with("a frozen review alternative")
+                || msg.starts_with("the alternative's candidate"))
+        {
+            return WorkFailure {
+                words: Some("ui.window_work_action_decision_option_without_review"),
+                ..WorkFailure::new(Reason::Invalid).with_field("alternatives")
+            };
+        }
         WorkFailure::new(match (kind, error) {
             // The project's write boundary rechecks this writer; a refusal while it is revoked
             // means the write never recorded, not that its outcome is unknown.
