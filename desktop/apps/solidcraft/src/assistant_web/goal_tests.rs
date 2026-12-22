@@ -1530,7 +1530,7 @@ fn window_work_stops_for_decision() {
     let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
         "title":"Review the measured volume", "resolves":["goal","limit"],
         "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."},
-            {"id":"revise","title":"Revise the design","note":"Reduce the volume."}]
+            {"id":"revise","title":"Revise the design","review":review["review"],"note":"Reduce the volume."}]
     }));
     assert_eq!(decision["ok"], true, "{decision}");
     let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
@@ -1685,14 +1685,15 @@ fn window_work_decision_lookup_reuses_the_inbox_inventory() {
 fn window_work_bound_goal_scope_and_decisions() {
     use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
     let mut journey = WindowJourney::new(Goal::new());
+    let review = journey.review(json!({}));
     let actor = Actor::human("alice").unwrap();
     let store = WorkItems::open(&journey.fixture.root).unwrap();
     let other = store.create_as(&actor, CreateDraft {
         kind: "goal".into(), title: "Unrelated".into(), ..Default::default()
     }).unwrap();
     let linked = journey.write("open_decision", json!({
-        "title":"Review the volume", "resolves":["limit"],
-        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+        "title":"Review the volume", "resolves":["goal","limit"],
+        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this", "review":review["review"]}]
     }));
     assert_eq!(linked["ok"], true, "{linked}");
     assert_eq!(journey.call("open_decisions", json!({}), None)["decisions"][0]["id"], linked["item"]["id"]);
@@ -1703,7 +1704,7 @@ fn window_work_bound_goal_scope_and_decisions() {
         ("check", json!({"item":other.item.id,"result":"manual","paths":["Box.sc"]})),
         ("open_decision", json!({
             "title":"Out of scope","resolves":[other.item.id],
-            "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+            "alternatives":[{"id":"one","title":"Review","note":"A person reviews this","review":review["review"]}]
         })),
     ] {
         let result = journey.write(tool, args);
@@ -1851,8 +1852,14 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             && description.contains("item ids")
             && description.contains("list")
             && description.contains("inspect")
-            && description.contains("not the keys a person sees"),
-        "the decision tool says resolves takes item ids, not display keys: {description}"
+            && description.contains("not the keys a person sees")
+            && description.contains("work_item.integrate")
+            && description.contains("goal")
+            && description.contains("ticket")
+            && description.contains("`review`")
+            && description.contains("`candidate`")
+            && description.contains("cannot be chosen"),
+        "the decision tool says resolves takes item ids and what a choosable option needs: {description}"
     );
     for (name, field) in [
         ("work_item.open_decision", "alternatives"),
@@ -1874,10 +1881,31 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
     }
     let open = &tool("work_item.open_decision")["inputSchema"];
     assert_eq!(open["properties"]["resolves"]["minItems"], 1, "{open}");
+    assert!(
+        open["properties"]["resolves"]["description"].as_str().is_some_and(|text|
+            text.contains("goal") && text.contains("requirement") && text.contains("waive")),
+        "resolves names the goal and the requirements the choice may waive: {open}"
+    );
     assert_eq!(open["properties"]["alternatives"]["minItems"], 1, "{open}");
     assert_eq!(open["properties"]["alternatives"]["maxItems"], 16, "{open}");
     assert_eq!(open["properties"]["alternatives"]["items"]["required"], json!(["id", "title", "note"]));
     assert_eq!(open["properties"]["alternatives"]["items"]["additionalProperties"], false);
+    assert!(
+        open["properties"]["alternatives"]["description"].as_str().is_some_and(|text|
+            text.contains("review") && text.contains("work_item.integrate") && text.contains("cannot be chosen")),
+        "alternatives says every option needs a review from the goal's integration: {open}"
+    );
+    let alt = &open["properties"]["alternatives"]["items"]["properties"];
+    assert!(
+        alt["review"]["description"].as_str().is_some_and(|text|
+            text.contains("work_item.integrate") && text.contains("goal") && text.contains("ticket")
+                && text.contains("cannot be chosen")),
+        "review names the goal's integration id and what happens without it: {open}"
+    );
+    assert!(
+        alt["candidate"]["description"].as_str().is_some_and(|text| text.contains("filled by the app")),
+        "candidate says the app fills it in: {open}"
+    );
     let requirement = &tool("work_item.create")["inputSchema"]["properties"]["requirement"];
     assert_eq!(requirement["additionalProperties"], false, "{requirement}");
     assert_eq!(requirement["properties"]["constraint"]["additionalProperties"], false, "{requirement}");
@@ -1983,9 +2011,9 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             "decision":{"alternatives":[{"id":"a1","title":"Ship"}]}}), false),
         ("work_item.create", json!({"kind":"epic","title":"Not a Work Item kind"}), false),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
-            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}), true),
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design","review":"review-1"}]}), true),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
-            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"},
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design","review":"review-1"},
                 {"id":"a2","title":"Revise","note":"Make it smaller","candidate":long.clone(),"review":"review-1"}]}), true),
         ("work_item.open_decision", json!({"title":"Choose","resolves":[],"alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), false),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":[]}), false),
@@ -2027,6 +2055,8 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
         ("work_item.check", json!({"item":"goal","result":"pass"}), "inputs"),
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), "inputs"),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}), "alternatives"),
     ] {
         assert!(ui::work_items_session::dispatch::test_tool_schema_accepts(command, &arguments),
             "{command} {arguments}: the shape itself is portable; the exclusivity rule is parser-owned");
@@ -2139,6 +2169,97 @@ fn window_work_names_the_refused_field_in_error_details() {
         assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{tool} {arguments}: {refused}");
         assert_eq!(refused["errorDetails"]["details"]["field"], field, "{tool} {arguments}: {refused}");
     }
+}
+
+#[test]
+fn window_work_decision_option_without_a_review_is_refused_before_anything_is_recorded() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let refused = journey.write("open_decision", json!({
+        "title":"Choose", "resolves":["goal","limit"],
+        "alternatives":[{"id":"one","title":"Review","note":"A person reviews this"}]
+    }));
+    let sentence = "Every option in a Decision needs a `review` id from `work_item.integrate` called for the goal. Call `work_item.integrate` for the goal, then pass the id it returned in each option's `review`. Nothing was recorded.";
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{refused}");
+    assert_eq!(refused["errorDetails"]["details"]["field"], "alternatives", "{refused}");
+    assert_eq!(refused["error"], sentence, "{refused}");
+    assert_eq!(refused["errorDetails"]["message"], sentence, "{refused}");
+    let listed = journey.call("open_decisions", json!({}), None);
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["decisions"], json!([]), "nothing was recorded: {listed}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "the refused decision moved no ref");
+}
+
+#[test]
+fn window_work_decision_review_from_a_ticket_is_refused_where_the_option_is_named() {
+    let mut journey = WindowJourney::new(Goal::new());
+    let created = journey.write("create", json!({"kind":"ticket","title":"A ticket"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap().to_owned();
+    let ticket_review = journey.review(json!({"item":ticket}));
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let refused = journey.write("open_decision", json!({
+        "title":"Choose", "resolves":["goal","limit",ticket],
+        "alternatives":[{"id":"one","title":"Ticket work","note":"Not the goal's delivery review",
+            "review":ticket_review["review"]}]
+    }));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{refused}");
+    assert_eq!(refused["errorDetails"]["details"]["field"], "alternatives", "{refused}");
+    assert!(refused["errorDetails"]["message"].as_str().is_some_and(|text|
+        text.contains("work_item.integrate") && text.contains("goal") && text.contains("Nothing was recorded")),
+        "the refusal says how to make an option choosable: {refused}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "the refused decision moved no ref");
+    let listed = journey.call("open_decisions", json!({}), None);
+    assert_eq!(listed["decisions"], json!([]), "{listed}");
+    let belonging = journey.write("open_decision", json!({
+        "title":"Choose", "resolves":["limit"],
+        "alternatives":[{"id":"one","title":"Another item's review","note":"Not this decision's item",
+            "review":ticket_review["review"]}]
+    }));
+    assert_eq!(belonging["ok"], false, "{belonging}");
+    assert_eq!(belonging["errorDetails"]["code"], "INVALID_REQUEST", "{belonging}");
+    assert_eq!(belonging["errorDetails"]["details"]["field"], "alternatives", "{belonging}");
+    assert_eq!(belonging["errorDetails"]["message"], refused["errorDetails"]["message"], "{belonging}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "the refused decision moved no ref");
+}
+
+#[test]
+fn window_work_decision_review_reaches_the_page_and_chooses_through_it() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","note":"The box is wider than requested.",
+            "review":review["review"]}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision").to_owned();
+    let seen = decision["version"].as_str().expect("the decision's version").to_owned();
+    let page = open_decision_review(&mut journey.fixture, "goal", &id, &seen);
+    let option = page["options"].as_array().unwrap().iter().find(|option| option["id"] == "accept")
+        .unwrap_or_else(|| panic!("the native page shows the reviewed option: {page}"));
+    assert_eq!(option["ready"], true, "the option is choosable in the native page: {page}");
+    let checks = option["checks"].as_array().unwrap_or_else(|| panic!("the option shows its checks: {page}"));
+    assert!(checks.iter().any(|row| row["verdict"] == "miss" && row["waiver"] == true),
+        "the option shows the missed requirement it may waive: {page}");
+    let context = journey.fixture.state()["workItemsContext"].clone();
+    journey.fixture.send(json!({
+        "type":"ticket_work_items_decision_choose", "context":context, "review":page["id"],
+        "option":"accept", "reason":"Accept this measured result."
+    })).unwrap();
+    let saved = journey.inbox(|inbox| inbox["lastResponse"]["item"] == id.as_str() && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose", "{saved}");
+    use intcad_project::work_items::{WorkItems, kinds};
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let selected = store.load(&id).unwrap().item.unwrap();
+    let chosen = kinds::decision(&format::item_bytes(&selected).unwrap()).unwrap().choice.unwrap();
+    assert_eq!(chosen.alternative, "accept", "the person's choice was recorded");
 }
 
 #[test]
@@ -2455,14 +2576,14 @@ fn panel_goal_projection_reads_goal_activity_in_history_order() {
 #[test]
 fn window_work_end_to_end_uncovered() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement("manual", None));
-    journey.review(json!({}));
+    let review = journey.review(json!({}));
     let gate = journey.gate();
     assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "manual" && row["verdict"] == "uncovered"), "{gate}");
     let closed = journey.write("close_goal", json!({}));
     assert_eq!(closed["errorDetails"]["code"], "DECISION_REQUIRED", "{closed}");
     let decision = journey.write("open_decision", json!({
         "title":"Review the requirement", "resolves":["goal","manual"],
-        "alternatives":[{"id":"measure","title":"Arrange a manual check","note":"Review before continuing"}]
+        "alternatives":[{"id":"measure","title":"Arrange a manual check","review":review["review"],"note":"Review before continuing"}]
     }));
     assert_eq!(decision["ok"], true, "{decision}");
 }
