@@ -20,7 +20,12 @@ export function useActorName() {
   return (actor: string | null | undefined, words: TicketsState['strings']) => {
     if (!actor || !self) return words.workItemsActorAnAccount;
     if (actor === self.human) return words.workItemsActorYou;
-    if (self.agent && actor === self.agent) return words.workItemsActorAssistantForYou;
+    // The host writes an agent's change as `agent <name> for <account>`. The in-app Assistant pins
+    // its own name when a goal is handed to it, which need not be the name the window reports as
+    // `self.agent`: any agent acting for the signed-in account is the assistant, for you (#319).
+    if ((self.agent && actor === self.agent) || (actor.startsWith('agent ') && actor.endsWith(` for ${self.human}`))) {
+      return words.workItemsActorAssistantForYou;
+    }
     return words.workItemsActorAnother;
   };
 }
