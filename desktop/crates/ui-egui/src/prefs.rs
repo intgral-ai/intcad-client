@@ -2536,9 +2536,14 @@ pub(crate) fn sync_surface_analysis(app: &mut SolveApp) {
 /// sessions take the preference (no request changes it, and it is no edit of the design).
 pub(crate) fn sync_unassigned_material_mass(app: &mut SolveApp) {
     let setting = app.preferences.unassigned_material_mass;
+    let changed = app.session.unassigned_material_mass != setting;
     app.session.unassigned_material_mass = setting;
     for slot in app.docs.background_mut() {
         slot.session.unassigned_material_mass = setting;
+    }
+    // An open Properties card shows a mass measured under the previous setting: measure again.
+    if changed {
+        crate::design_properties::refresh_object(app);
     }
 }
 
