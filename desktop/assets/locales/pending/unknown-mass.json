@@ -1,0 +1,57 @@
+{
+  "de": {
+    "prefs.unassigned_material_mass": "Körper ohne Material",
+    "prefs.unassigned_material_mass.default_density": "Mit der Standarddichte",
+    "prefs.unassigned_material_mass.label": "Masse",
+    "prefs.unassigned_material_mass.unknown": "Unbekannt",
+    "prefs.unassigned_material_mass_note": "Unbekannt: Eigenschaften und Messen zeigen für einen Körper ohne Material keine Masse, und auch keine Summe, die ihn enthält.\nMit der Standarddichte (wie bisher): Ein solcher Körper wird mit 1,29 g/cm³ gerechnet, und die Masse ist als angenommen markiert.",
+    "ui.properties.assumed": "angenommen",
+    "ui.properties.no_material": "Kein Material",
+    "ui.properties.unknown": "Unbekannt",
+    "ui.properties.unknown_mass_hint": "Körper ohne Material ({count}, z. B. {body}) haben eine unbekannte Masse. Weisen Sie ein Material zu, oder rechnen Sie unter Einstellungen › Konstruktion mit der Standarddichte."
+  },
+  "en": {
+    "prefs.unassigned_material_mass": "Bodies without a material",
+    "prefs.unassigned_material_mass.default_density": "At the default density",
+    "prefs.unassigned_material_mass.label": "Mass",
+    "prefs.unassigned_material_mass.unknown": "Unknown",
+    "prefs.unassigned_material_mass_note": "Unknown: Properties and Measure show no mass for a body without a material, nor a total that includes it.\nAt the default density (as before): such a body weighs 1.29 g/cm³, and its mass is marked assumed.",
+    "ui.properties.assumed": "assumed",
+    "ui.properties.no_material": "No material",
+    "ui.properties.unknown": "Unknown",
+    "ui.properties.unknown_mass_hint": "Bodies without a material ({count}, such as {body}) have unknown mass. Assign a material, or weigh them at the default density under Preferences › Design."
+  },
+  "ja": {
+    "prefs.unassigned_material_mass": "材料のないボディ",
+    "prefs.unassigned_material_mass.default_density": "既定の密度で",
+    "prefs.unassigned_material_mass.label": "質量",
+    "prefs.unassigned_material_mass.unknown": "不明",
+    "prefs.unassigned_material_mass_note": "不明：材料のないボディについて、プロパティと測定は質量を表示せず、それを含む合計も表示しません。\n既定の密度で（従来どおり）：そのようなボディは 1.29 g/cm³ で計算され、質量は仮定と表示されます。",
+    "ui.properties.assumed": "仮定",
+    "ui.properties.no_material": "材料なし",
+    "ui.properties.unknown": "不明",
+    "ui.properties.unknown_mass_hint": "{count} 個のボディ（{body} など）に材料がないため、質量は不明です。材料を割り当てるか、環境設定 › デザイン で既定の密度で計算するように変更してください。"
+  },
+  "ko": {
+    "prefs.unassigned_material_mass": "재료가 없는 바디",
+    "prefs.unassigned_material_mass.default_density": "기본 밀도로",
+    "prefs.unassigned_material_mass.label": "질량",
+    "prefs.unassigned_material_mass.unknown": "알 수 없음",
+    "prefs.unassigned_material_mass_note": "알 수 없음: 재료가 없는 바디는 속성과 측정에서 질량을 표시하지 않으며, 그 바디를 포함한 합계도 표시하지 않습니다.\n기본 밀도로(이전 방식): 그런 바디는 1.29 g/cm³로 계산되고, 질량은 가정으로 표시됩니다.",
+    "ui.properties.assumed": "가정",
+    "ui.properties.no_material": "재료 없음",
+    "ui.properties.unknown": "알 수 없음",
+    "ui.properties.unknown_mass_hint": "바디 {count}개({body} 등)에 재료가 없어 질량을 알 수 없습니다. 재료를 지정하거나, 환경 설정 › 디자인에서 기본 밀도로 계산하도록 바꾸세요."
+  },
+  "zh": {
+    "prefs.unassigned_material_mass": "没有材料的实体",
+    "prefs.unassigned_material_mass.default_density": "按默认密度",
+    "prefs.unassigned_material_mass.label": "质量",
+    "prefs.unassigned_material_mass.unknown": "未知",
+    "prefs.unassigned_material_mass_note": "未知：没有材料的实体，属性和测量不显示它的质量，也不显示包含它的总质量。\n按默认密度（旧行为）：这样的实体按 1.29 g/cm³ 计算，质量标为假设。",
+    "ui.properties.assumed": "假设",
+    "ui.properties.no_material": "无材料",
+    "ui.properties.unknown": "未知",
+    "ui.properties.unknown_mass_hint": "{count} 个实体（如 {body}）没有材料，质量未知。请指定材料，或在 首选项 › 设计 中改为按默认密度计算。"
+  }
+}

@@ -277,6 +277,8 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
     app.params = None;
     app.design_properties = None;
     app.bom = None;
+    // A package still being written was for the design left; dropping it stops it.
+    app.release = None;
     app.cancel_view_animation();
     app.viewport.orbit_free = None;
     app.preview.reset();

@@ -1,0 +1,22 @@
+{
+  "de": {
+    "ui.design_properties.finish": "Oberflächenbehandlung",
+    "ui.design_properties.process": "Fertigungsverfahren"
+  },
+  "en": {
+    "ui.design_properties.finish": "Finish",
+    "ui.design_properties.process": "Process"
+  },
+  "ja": {
+    "ui.design_properties.finish": "表面処理",
+    "ui.design_properties.process": "加工方法"
+  },
+  "ko": {
+    "ui.design_properties.finish": "표면 처리",
+    "ui.design_properties.process": "가공 공정"
+  },
+  "zh": {
+    "ui.design_properties.finish": "表面处理",
+    "ui.design_properties.process": "工艺"
+  }
+}
