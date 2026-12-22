@@ -1635,7 +1635,8 @@ fn execute(
                     DeliveryError::GateBlocked(report, _) => gate_failure(*report),
                     DeliveryError::WriterRevoked
                     | DeliveryError::Stale { .. }
-                    | DeliveryError::Invalid(_) => WorkFailure::new(Reason::Changed),
+                    | DeliveryError::Invalid(_)
+                    | DeliveryError::TargetOpenElsewhere { .. } => WorkFailure::new(Reason::Changed),
                     DeliveryError::Git(_) => git_failure(),
                     _ => WorkFailure::new(Reason::Unverified),
                 })

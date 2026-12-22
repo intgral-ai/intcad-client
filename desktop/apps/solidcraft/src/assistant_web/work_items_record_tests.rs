@@ -4762,7 +4762,7 @@ pub(super) mod save_bridge_fixture {
     use super::*;
     use intcad_entitlement::*;
     use solidcraft_account_native::FileOperationStore;
-    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}};
 
     #[derive(Clone)]
     pub(crate) struct SaveBridgeAccount {
@@ -4772,6 +4772,10 @@ pub(super) mod save_bridge_fixture {
         pub(super) finalized: Arc<Mutex<Vec<BillingResult>>>,
         pub(super) begun: Arc<Mutex<Vec<OperationId>>>,
         pub(super) fail_finalize: Arc<AtomicBool>,
+        /// The next `remaining` status reads fail with this refusal, for a transient gap or a
+        /// revoked session test; exhausted or absent, status is the fixture's available snapshot.
+        status_fail: Arc<Mutex<Option<(Refusal, usize)>>>,
+        status_calls: Arc<AtomicUsize>,
     }
 
     impl SaveBridgeAccount {
@@ -4786,7 +4790,8 @@ pub(super) mod save_bridge_fixture {
         pub(crate) fn install_in(app: &mut SolveApp, root: &std::path::Path, name: &str) -> (Self, AuthenticatedHostScope) {
             let scope = AuthenticatedHostScope::new(AccountId::new(name), InstallationId::new("fixture"), HostSessionBinding::new("save-session"));
             let authority = Self { root: root.join(".git").join(format!("test-billing-{name}")), scope: scope.clone(),
-                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default(), fail_finalize: Arc::default() };
+                live: Arc::new(AtomicBool::new(true)), finalized: Arc::default(), begun: Arc::default(), fail_finalize: Arc::default(),
+                status_fail: Arc::default(), status_calls: Arc::default() };
             let mut budget = BudgetTable::unverified_default();
             budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
             app.install_budget(budget);
@@ -4798,6 +4803,13 @@ pub(super) mod save_bridge_fixture {
 
         /// How many bridge operations the window started (`begin_covered_bridge`).
         pub(crate) fn began(&self) -> usize { self.begun.lock().unwrap().len() }
+
+        /// Make the next `times` account status reads refuse with `refusal`.
+        pub(crate) fn fail_status(&self, refusal: Refusal, times: usize) {
+            *self.status_fail.lock().unwrap() = Some((refusal, times));
+        }
+
+        pub(crate) fn status_calls(&self) -> usize { self.status_calls.load(Ordering::SeqCst) }
     }
 
     struct Clock;
@@ -4808,6 +4820,18 @@ pub(super) mod save_bridge_fixture {
 
     impl AccountService for SaveBridgeAccount {
         fn status(&self) -> Result<Availability, Refusal> {
+            self.status_calls.fetch_add(1, Ordering::SeqCst);
+            let mut failure = self.status_fail.lock().unwrap();
+            if let Some((refusal, remaining)) = failure.as_mut()
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                let refusal = refusal.clone();
+                if *remaining == 0 {
+                    *failure = None;
+                }
+                return Err(refusal);
+            }
             Ok(Availability { online: true, version_supported: true, model_available: true, balance: 100, held: 0, reasons: Vec::new() })
         }
         fn authorize(&mut self, _: &AuthenticatedHostScope, _: Capability) -> Result<Grant, Refusal> { unreachable!() }
@@ -5240,6 +5264,77 @@ fn window_work_names_the_action_and_approval_is_once_only() {
         ui::agent_chat::approve_always(&mut host.app, approval);
         assert_eq!(settle_matrix_tool(&mut host, reply, None)["result"]["structuredContent"]["ok"], true);
     }
+}
+
+#[test]
+fn window_work_recovers_once_after_a_transient_account_status() {
+    let mut host = Host::new("work-transient-status");
+    let goal = inbox_goal(&host, "Recovered once");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    billing.fail_status(Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "the account is briefly unavailable"), 1);
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"After the short gap"}}
+    }));
+    let reply = settle_matrix_tool(&mut host, reply, Some(true));
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true, "{reply}");
+    assert!(billing.status_calls() >= 2, "the transient status was not checked again");
+    assert_eq!(billing.began(), 1, "the write was admitted once");
+    assert_eq!(*billing.finalized.lock().unwrap(), [intcad_entitlement::BillingResult::Succeeded]);
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert_eq!(events.iter().filter(|event| event.text.as_deref() == Some("After the short gap")).count(), 1,
+        "a recovered action wrote more than once");
+}
+
+#[test]
+fn window_work_refuses_a_revoked_account_status_without_retry_or_write() {
+    let mut host = Host::new("work-revoked-status");
+    let goal = inbox_goal(&host, "Revoked session");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    billing.fail_status(Refusal::new(intcad_entitlement::RefusalCode::AuthRequired, "the account session is no longer current"), 100);
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Must not run"}}
+    }));
+    let reply = settle_matrix_tool(&mut host, reply, Some(true));
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["ok"], false, "{reply}");
+    assert_eq!(result["errorDetails"]["code"], "AuthRequired", "{reply}");
+    assert_eq!(result["errorDetails"]["retry"], "never", "{reply}");
+    assert_eq!(billing.status_calls(), 1, "a revoked account status was retried");
+    assert_eq!(billing.began(), 0, "a revoked account admitted a write");
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert!(!events.iter().any(|event| event.text.as_deref() == Some("Must not run")));
+}
+
+#[test]
+fn window_work_fails_closed_when_the_account_status_stays_unavailable() {
+    let mut host = Host::new("work-unavailable-status");
+    let goal = inbox_goal(&host, "Unavailable account");
+    ui::tickets::set_host_agent(&mut host.app, Some("fixture-agent"));
+    ui::work_items_session::bind(&mut host.app, &goal).unwrap();
+    let (billing, scope) = SaveBridgeAccount::install(&mut host);
+    billing.fail_status(Refusal::new(intcad_entitlement::RefusalCode::AuthUnavailable, "the account is unavailable"), 100);
+    let reply = ui::agent_chat::test_in_app_tool_request(&mut host.app, scope, true, json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"work_item.comment","arguments":{"id":goal,"text":"Must not run"}}
+    }));
+    let started = Instant::now();
+    let reply = settle_matrix_tool(&mut host, reply, Some(true));
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["ok"], false, "{reply}");
+    assert_eq!(result["errorDetails"]["code"], "AuthUnavailable", "{reply}");
+    assert_eq!(result["errorDetails"]["retry"], "never", "{reply}");
+    assert_eq!(result["error"], "the current account status is unavailable", "{reply}");
+    assert!(billing.status_calls() >= 2 && billing.status_calls() <= 6, "the status retry was unbounded: {}", billing.status_calls());
+    assert!(started.elapsed() < Duration::from_secs(8), "the Assistant action waited too long to fail closed");
+    assert_eq!(billing.began(), 0, "an unavailable account admitted a write");
+    let events = WorkItems::open(&host.root).unwrap().events(&goal).unwrap();
+    assert!(!events.iter().any(|event| event.text.as_deref() == Some("Must not run")));
 }
 
 #[test]
