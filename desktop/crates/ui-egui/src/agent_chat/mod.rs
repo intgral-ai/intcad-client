@@ -2358,6 +2358,21 @@ pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
 
+/// Whether a conversation is idle: no turn running, no approval or permission request waiting,
+/// no waiting goal hand-off, and nothing queued (neither the pre-connect queue nor messages
+/// waiting while the agent worked).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_idle(chat: &AgentChat) -> bool {
+    chat.state() != State::Busy
+        && !chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
+        && chat.waiting() == 0
+        && !chat.items.iter().any(|item| matches!(item, Item::Approval { answer: None, .. }))
+        && chat.goal_handoff.is_none()
+        && chat.queued.is_none()
+        && chat.pending.is_empty()
+        && !review::waiting(chat)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str, extract: bool, attempt: &str) -> Result<(), Phrase> {
     if !crate::tickets::handoff_attempt_matches(app, attempt) {
@@ -2746,6 +2761,20 @@ pub fn send_now(app: &mut SolveApp, ctx: &egui::Context) {
 /// fresh session on the same agent (no restart); the agent and its mode stay, the design's undo
 /// history is untouched.
 pub fn new_chat(app: &mut SolveApp) {
+    new_chat_keeping_handoff(app, false);
+}
+
+/// Start a fresh conversation for a goal hand-off that has already made room. It keeps the
+/// hand-off's own attempt alive: this replacement is part of that hand-off, not Stop or a
+/// person's New chat.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn new_chat_for_handoff(app: &mut SolveApp) {
+    new_chat_keeping_handoff(app, true);
+}
+
+fn new_chat_keeping_handoff(app: &mut SolveApp, keep_handoff_attempt: bool) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = keep_handoff_attempt;
     let running = app.agent_chat.state() == State::Busy;
     if running {
         cancel(app);
@@ -2754,7 +2783,9 @@ pub fn new_chat(app: &mut SolveApp) {
     end_turn(app);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::tickets::cancel_handoff_attempt(app, None);
+        if !keep_handoff_attempt {
+            crate::tickets::cancel_handoff_attempt(app, None);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
