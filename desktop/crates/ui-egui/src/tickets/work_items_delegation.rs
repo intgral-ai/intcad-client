@@ -343,7 +343,7 @@ fn record(checkout: &WorkItemsRootKey, writer: &RecordWriter, actor: &Actor, req
             .and_then(|item| {
                 let reference = WorkItems::task_ref_for(&item);
                 let commit = store.load(&item)?.tip;
-                Ok(Recorded::Definition(DefinitionResult::Recorded { item, reference, commit }))
+                Ok(Recorded::Definition(DefinitionResult::Recorded { item, reference, commit, actor: actor.label() }))
             }),
         Change::Requirement(RequirementChange::Create { goal, seen, title, constraint }) =>
             store.create_panel_requirement(actor, request, &goal, &seen, &title, constraint.into()).map(|_| Recorded::Requirement(false)),

@@ -1099,7 +1099,7 @@ fn hold_request_write(app: &mut SolveApp, req: &mut ControlRequest, bound_save: 
     if !bound_save && crate::execution_guard::unbound_save(app, req) {
         req.local_no_effect.store(true, Ordering::Relaxed);
         release_unstarted(app, req);
-        let reply = work_save_response(app, "notSaved", "ui.window_work_save_unbound");
+        let reply = work_save_response(app, "notSaved", "ui.window_work_save_unbound", None);
         app.set_status(reply["error"].as_str().expect("localized save refusal").to_owned(), true);
         return Some(reply);
     }
@@ -3026,7 +3026,7 @@ pub(crate) fn start_work_save_admitted(
     let origin = app.session.path.clone().map(|design| (
         crate::tickets::WorkItemsRootKey::new(lease.copy()), design, lease.actor().account.clone(),
     ));
-    let completion = WorkSaveCompletion { req, admission, origin, post_save: None };
+    let completion = WorkSaveCompletion { req, admission, origin, actor: lease.actor().label(), post_save: None };
     if crate::execution_guard::check_application(app, &completion.req).is_err() {
         completion.finish(app, WorkSaveResult::Refused("ui.window_work_save_context_changed"));
     } else if let Err(error) = crate::save_job::start_for_work_with_turn_admitted(
@@ -3093,6 +3093,8 @@ pub(crate) struct WorkSaveCompletion {
     req: ControlRequest,
     admission: Admission,
     origin: Option<(crate::tickets::WorkItemsRootKey, String, String)>,
+    /// Who started this save, in the page's actor form, for the reply the Assistant reads.
+    actor: String,
     /// The exact design stamp the disk save produced, kept from adoption through recording: the
     /// turn pin advances only to this stamp, never to a revision a person edited afterwards.
     post_save: Option<solidcraft_engine::DocumentStamp>,
@@ -3211,7 +3213,7 @@ impl WorkSaveResult {
 
     fn response(self, app: &SolveApp) -> ControlResponse {
         let (status, key) = self.status_and_key();
-        work_save_response(app, status, key)
+        work_save_response(app, status, key, None)
     }
 
     pub(crate) fn show(self, app: &mut SolveApp) {
@@ -3221,10 +3223,14 @@ impl WorkSaveResult {
     }
 }
 
-fn work_save_response(app: &SolveApp, status: &str, key: &str) -> ControlResponse {
+fn work_save_response(app: &SolveApp, status: &str, key: &str, actor: Option<&str>) -> ControlResponse {
     let message = crate::i18n::Locale::for_language(&app.preferences.language).format(key, &[]);
     let ok = matches!(status, "recorded" | "recordedNeedsRecovery");
-    let mut reply = json!({"ok":ok, "result":{"status":status,"message":message}});
+    let mut result = json!({"status":status,"message":message});
+    if let Some(actor) = actor {
+        result["actor"] = actor.into();
+    }
+    let mut reply = json!({"ok":ok, "result":result});
     if !ok {
         reply["error"] = message.into();
     }
@@ -3255,7 +3261,8 @@ impl WorkSaveCompletion {
             WorkSaveResult::SaveUnverified | WorkSaveResult::RecordUnverified => ResultEvidence::Unknown,
             _ => ResultEvidence::Effect,
         };
-        let outcome = Outcome::Done(result.response(app));
+        let (status, key) = result.status_and_key();
+        let outcome = Outcome::Done(work_save_response(app, status, key, Some(&self.actor)));
         let Outcome::Done(settled) = finish_request(app, &self.req, &self.admission, outcome, evidence)
             else { unreachable!("save completion cannot request a picture") };
         let _ = self.req.reply.send(settled);

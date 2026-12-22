@@ -801,6 +801,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             {record?.fileSummary && <p className="w-full">{record.fileSummary}</p>}
             {record?.versionSummary && <p className="w-full">{record.versionSummary}</p>}
             {recordText && <p className="min-w-0 flex-1 break-words">{recordText}</p>}
+            {record?.actor && <p className="w-full text-xs text-muted-foreground">{actorName(record.actor, words)}</p>}
             {recordNotice && <div className="w-full"><ErrorNotice error={recordNotice} words={words} context={context} /></div>}
             {record?.status === 'recorded' && !record.warning &&
               <TechnicalDetails text={record.commit} words={words} />}
@@ -902,6 +903,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         }}>{words.workItemsDefRetainedDraft}</Button>}
         {recorded && <div role="status" className="mb-3 space-y-1 text-sm">
           <p>{words.workItemsDefRecorded}</p>
+          {recorded.actor && <p className="text-xs text-muted-foreground">{actorName(recorded.actor, words)}</p>}
           <TechnicalDetails text={`${recorded.item}\n${recorded.reference}\n${recorded.commit}`} words={words} />
         </div>}
         {thirdRetained && <div role="status" className="text-xs">
