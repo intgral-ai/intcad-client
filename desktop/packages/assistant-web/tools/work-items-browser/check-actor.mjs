@@ -20,8 +20,11 @@ await fixture(async function recordLineNamesTheActor(page, push, language, strin
   const status = page.locator('[data-work-items-record]');
   for (const [actor, word, label] of [
     [agent, words.assistant, 'the assistant for the signed-in account'],
+    // The bound Assistant records under the name pinned at hand-off, not the window's agent name.
+    [`agent Mastra Code 1.19.1 for ${human}`, words.assistant, 'the bound assistant under its pinned name'],
     [human, words.you, 'the signed-in account'],
     [other, words.another, 'another account'],
+    [`agent Mastra Code 1.19.1 for ${other}`, words.another, 'an agent acting for another account'],
   ]) {
     await push({ ...initial, workItemsRecord: {
       status: 'recorded', path: 'Box.sc', commit: 'deadbeefcafe7719', shortCommit: 'deadbee',
