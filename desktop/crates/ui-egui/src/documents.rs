@@ -1043,13 +1043,40 @@ fn dirty(app: &SolveApp, i: usize) -> bool {
     app.docs.slots.get(i).and_then(Option::as_ref).is_some_and(|s| s.session.is_dirty())
 }
 
-/// Tab names (with an unsaved-changes flag), in order. The copy-checkout lookup is cached per
-/// design by saved path, so drawing the tab strip reads no files each frame.
-pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
+/// A tab as the strip reads it: its name, its unsaved flag, and how many trailing characters of
+/// the shown name distinguish it from the main design (the copy wording; `tabs` adds the two
+/// characters of the unsaved marker when `dirty`).
+struct TabRow {
+    name: String,
+    dirty: bool,
+    tail: usize,
+}
+
+fn tab_row(locale: crate::i18n::Locale, session: &Session, copy: bool) -> TabRow {
+    let plain = tab_name(locale, session, false);
+    let name = if copy { tab_name(locale, session, true) } else { plain.clone() };
+    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &locale.given_name(&plain)) } else { 0 };
+    TabRow { name, dirty: session.is_dirty(), tail }
+}
+
+/// How many trailing characters of the shown copy name carry the wording `tab_name` added around
+/// the plain name. A right-to-left catalog puts that wording before the name in reading order and
+/// `given_name` puts it after the name in display order, so the plain name is at either end.
+fn copy_tail_chars(shown: &str, plain: &str) -> usize {
+    if let Some(rest) = shown.strip_prefix(plain) {
+        rest.chars().count()
+    } else if let Some(rest) = shown.strip_suffix(plain) {
+        rest.chars().count()
+    } else {
+        shown.chars().count().saturating_sub(plain.chars().count())
+    }
+}
+
+fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
     let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     if app.docs.slots.is_empty() {
         let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-        return vec![(tab_name(locale, &app.session, copy), app.session.is_dirty())];
+        return vec![tab_row(locale, &app.session, copy)];
     }
     app.docs
         .slots
@@ -1057,14 +1084,20 @@ pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
         .map(|s| match s {
             Some(d) => {
                 let copy = d.tab_copy.borrow_mut().is_copy(d.session.path.as_deref());
-                (tab_name(locale, &d.session, copy), d.session.is_dirty())
+                tab_row(locale, &d.session, copy)
             }
             None => {
                 let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-                (tab_name(locale, &app.session, copy), app.session.is_dirty())
+                tab_row(locale, &app.session, copy)
             }
         })
         .collect()
+}
+
+/// Tab names (with an unsaved-changes flag), in order. The copy-checkout lookup is cached per
+/// design by saved path, so drawing the tab strip reads no files each frame.
+pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
+    tab_rows(app).into_iter().map(|row| (row.name, row.dirty)).collect()
 }
 
 /// A tab's name: the saved file's stem, so an ordinary copied file shows its own name, and for a
@@ -1121,6 +1154,52 @@ fn tab_tooltip(name: &str, path: Option<&str>, cut: bool, dirty: bool) -> String
     let place = path.map_or_else(|| crate::i18n::tr_label("Not saved yet").to_string(), crate::home::friendly_path);
     let place = if dirty && path.is_some() { format!("{place}\n{}", crate::i18n::tr("document.tab_unsaved_changes")) } else { place };
     if cut { format!("{name}\n{place}") } else { place }
+}
+
+/// `label` shortened in the middle when it does not fit: its start, then `…`, then its last
+/// `keep_tail_chars` characters (clamped to the label's length), so a copied or unsaved tab keeps
+/// the copy wording and the unsaved dot that tell it apart from the main design (#320). When even
+/// `…` and the whole tail do not fit, only as much of the tail as fits is kept. Counts characters,
+/// never bytes, so any name is safe; `fits` says whether a candidate label fits the room.
+pub fn elide_middle(label: &str, keep_tail_chars: usize, fits: impl Fn(&str) -> bool) -> String {
+    if fits(label) {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let n = chars.len();
+    let tail_len = keep_tail_chars.min(n);
+    let tail: String = chars[n - tail_len..].iter().collect();
+    let with_ellipsis = format!("…{tail}");
+    if !fits(&with_ellipsis) {
+        let (mut low, mut high) = (0, tail_len);
+        while low < high {
+            let mid = low + (high - low).div_ceil(2);
+            let suffix: String = chars[n - mid..].iter().collect();
+            if fits(&suffix) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        return chars[n - low..].iter().collect();
+    }
+    // At most `n - tail_len` characters can start the label before the tail begins.
+    let (mut low, mut high) = (0, n - tail_len);
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        candidate.push_str(&tail);
+        if fits(&candidate) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut result: String = chars[..low].iter().collect();
+    result.push('…');
+    result.push_str(&tail);
+    result
 }
 
 /// The designs a launch with no file to open reopens: those open at the last quit that still
@@ -1223,19 +1302,19 @@ struct TabDrag {
 /// drag to reorder, + for a new design.
 pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
     let t = Tokens::get();
-    let info = tabs_info(app);
+    let rows = tab_rows(app);
     let paths = tab_paths(app);
-    let n = info.len();
+    let n = rows.len();
     let (first, shown, w) = layout(n, app.docs.active, x1 - x0);
     let mut pick: Option<usize> = None;
     let mut shut: Option<usize> = None;
     // Each tab fits its name (up to MAX_FIT) while all of them fit; otherwise they share the room.
     const MAX_FIT: f32 = 200.0;
-    let natural: Vec<f32> = info
+    let natural: Vec<f32> = rows
         .iter()
-        .map(|(name, dirty)| {
-            let shown_name = crate::i18n::Locale::for_language(&app.preferences.language).given_name(name);
-            let label = format!("{shown_name}{}", if *dirty { " •" } else { "" });
+        .map(|row| {
+            let shown_name = crate::i18n::Locale::for_language(&app.preferences.language).given_name(&row.name);
+            let label = format!("{shown_name}{}", if row.dirty { " •" } else { "" });
             let text = ui.painter().layout_no_wrap(label, crate::fonts::semibold(crate::theme::Tokens::get().font_button), t.app_bar_text).size().x;
             (text + 40.0).clamp(72.0, MAX_FIT)
         })
@@ -1276,7 +1355,9 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
     order.extend(held.map(|(from, _)| from));
     let mut dropped: Option<(usize, usize)> = None;
     for i in order {
-        let Some((name, dirty)) = info.get(i) else { continue };
+        let Some(row) = rows.get(i) else { continue };
+        let name = &row.name;
+        let dirty = row.dirty;
         let w = width(i);
         let left = match held {
             Some((from, left)) if from == i => left,
@@ -1313,15 +1394,25 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
         tab_shape(ui.painter(), &t, tr, active, lit || resp.has_focus());
         let ink = if active || lit { t.app_bar_text } else { t.app_bar_text.gamma_multiply(0.7) };
         let name_display = crate::i18n::Locale::for_language(&app.preferences.language).given_name(name);
-        let label = format!("{name_display}{}", if *dirty { " •" } else { "" });
+        let label = format!("{name_display}{}", if dirty { " •" } else { "" });
         let font = if active {
             crate::fonts::semibold(crate::theme::Tokens::get().font_button)
         } else {
             FontId::proportional(crate::theme::Tokens::get().font_button)
         };
-        let g = ui.painter().layout_no_wrap(label, font, ink);
+        let full = ui.painter().layout_no_wrap(label.clone(), font.clone(), ink);
         let text_w = (tr.width() - 30.0).max(10.0);
-        let tip = tab_tooltip(&name_display, paths.get(i).cloned().flatten().as_deref(), g.size().x > text_w, *dirty);
+        let cut = full.size().x > text_w;
+        let tip = tab_tooltip(&name_display, paths.get(i).cloned().flatten().as_deref(), cut, dirty);
+        let g = if cut {
+            // Shorten the middle so the end stays visible: the unsaved dot and a copy's wording.
+            let keep_tail = row.tail + if dirty { 2 } else { 0 };
+            let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), ink).size().x <= text_w;
+            let shown = elide_middle(&label, keep_tail, fits);
+            ui.painter().layout_no_wrap(shown, font, ink)
+        } else {
+            full
+        };
         let clip = Rect::from_min_size(tr.min, vec2(text_w + 10.0, tr.height()));
         ui.painter().with_clip_rect(clip).galley(pos2(tr.left() + 10.0, tr.center().y - g.size().y / 2.0), g, ink);
         // ×
@@ -1382,8 +1473,8 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
                     crate::context_menu::menu_frame(ui, |ui| {
-                        for (i, (name, dirty)) in info.iter().enumerate() {
-                            let label = format!("{name}{}", if *dirty { " •" } else { "" });
+                        for (i, row) in rows.iter().enumerate() {
+                            let label = format!("{}{}", row.name, if row.dirty { " •" } else { "" });
                             if ui_kit::list_picker(ui, &format!("document:{i}"), &label, i == app.docs.active).clicked() {
                                 pick = Some(i);
                             }

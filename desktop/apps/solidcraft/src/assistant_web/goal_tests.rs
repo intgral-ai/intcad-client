@@ -2385,6 +2385,39 @@ fn tab_copy_name_follows_save_as_between_a_copy_and_a_non_copy_path() {
 }
 
 #[test]
+fn a_narrow_tab_keeps_the_end_of_its_name_visible() {
+    let room = |text: &str| text.chars().count() <= 10;
+    // Fits: unchanged.
+    assert_eq!(ui::documents::elide_middle("R2v2-Block", 0, room), "R2v2-Block");
+    // Too long: keep as much of the start as fits, then `…`, then the distinguishing tail.
+    let copy = ui::documents::elide_middle("R2v2-Block copy •", 7, room);
+    assert_eq!(copy.chars().count(), 10, "{copy}");
+    assert!(copy.starts_with("R2"), "{copy}");
+    assert!(copy.contains('…'), "{copy}");
+    assert!(copy.ends_with(" copy •"), "the dirty copy keeps its copy wording and unsaved dot: {copy}");
+    let main = ui::documents::elide_middle("R2v2-Block •", 2, room);
+    assert_ne!(main, copy, "the main design and the dirty copy still read differently: {main} vs {copy}");
+    assert!(main.ends_with(" •") && main.contains('…') && !main.contains("copy"), "{main}");
+    // A room too small for even `…` and the tail keeps the tail as far as it fits.
+    let tiny = ui::documents::elide_middle("R2v2-Block copy •", 7, |s| s.chars().count() <= 6);
+    assert_eq!(tiny, "copy •");
+    let none = ui::documents::elide_middle("R2v2-Block", 0, |_| false);
+    assert!(none.is_empty(), "{none:?}");
+    // Non-ASCII names count characters, not bytes, including right-to-left names.
+    let unicode = ui::documents::elide_middle("ブラケット copy •", 7, |s| s.chars().count() <= 9);
+    assert_eq!(unicode.chars().count(), 9, "{unicode}");
+    assert!(unicode.starts_with('ブ') && unicode.contains('…') && unicode.ends_with(" copy •"), "{unicode}");
+    let rtl = ui::documents::elide_middle("עותק של R2v2 Block", 4, |s| s.chars().count() <= 9);
+    assert_eq!(rtl.chars().count(), 9, "{rtl}");
+    assert!(rtl.ends_with("lock") && rtl.contains('…'), "{rtl}");
+    // No width of room makes the result longer than the room.
+    for max in 0..=18 {
+        let text = ui::documents::elide_middle("R2v2-Block copy •", 7, |s| s.chars().count() <= max);
+        assert!(text.chars().count() <= max, "{max}: {text:?}");
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn main_and_contribution_copy_tabs_show_which_design_is_the_copy() {
     let mut goal = Goal::bare();
