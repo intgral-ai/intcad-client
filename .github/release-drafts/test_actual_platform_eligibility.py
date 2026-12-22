@@ -1,8 +1,8 @@
 """Admit the real narrowed Platform eligibility record for the pinned Client candidate.
 
 The fixture bytes are the public Platform artifact
-`platform-release-eligibility-50209702960-1` (artifact 17190417778) from run
-`50209702960/1` at control `caf589440c2c6bdaab3a5d473dd3fb181123252d`. This
+`platform-release-eligibility-51110723708-1` (artifact 17575620998) from run
+`51110723708/1` at control `0c881a91f5114f8c51574a604abcd308cfd2a0e4`. This
 test proves the offline Client admission accepts that exact record and binds it
 to the reviewed Client candidate and its resolved Engine. It does not fetch
 GitHub, build the desktop, qualify an installer, or authorize a release.
@@ -22,24 +22,24 @@ from platform_release_eligibility import PlatformEligibilityPins
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures"
-RECORD = FIXTURES / "platform-release-eligibility-50209702960.json"
-ARCHIVE = FIXTURES / "platform-release-eligibility-50209702960.zip"
-CLIENT_LOCK = FIXTURES / "client-ff380df-desktop-Cargo.lock"
+RECORD = FIXTURES / "platform-release-eligibility-51110723708.json"
+ARCHIVE = FIXTURES / "platform-release-eligibility-51110723708.zip"
+CLIENT_LOCK = FIXTURES / "client-0f4fea2-desktop-Cargo.lock"
 
-CONTROL = "caf589440c2c6bdaab3a5d473dd3fb181123252d"
-RUN = 50209702960
-GATE = 154870721616
-ARTIFACT = 17190417778
-ARCHIVE_SHA = "sha256:4ac02d3e7dd5d35916dc9c5676f2da8dd3d39b4b23159c2aec9e96f2c1711512"
-POLICY = "e79c6948bfe0eea72e16937299d2a6c0a9f91b7d715152867213ac74d23274bd"
-SOURCE = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
-TREE = "2efa85c766d2f8210b43e6c76f1912c423da881c"
+CONTROL = "0c881a91f5114f8c51574a604abcd308cfd2a0e4"
+RUN = 51110723708
+GATE = 157876762597
+ARTIFACT = 17575620998
+ARCHIVE_SHA = "sha256:664b58bdb25dd87c1670f9db39bef80f9140befc4bfc219a26dca39b7c266c17"
+POLICY = "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804"
+SOURCE = "a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
+TREE = "05dda9e73b4cab6fb45feba8b3f1246df496e6b1"
 PLATFORM_LOCK = "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1"
 
-CLIENT_SHA = "ff380df29064d454d11f83c052d12ffd19aba783"
-CLIENT_TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
+CLIENT_SHA = "0f4fea24a7c4e06a00c9e94772173d0f006bd1a7"
+CLIENT_TREE = "887b8f09e6a675e7dde32511e043b3e88d10e7a9"
 CLIENT_REF = "refs/heads/release-candidate/0.1.4"
-CLIENT_LOCK_SHA = "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
+CLIENT_LOCK_SHA = "sha256:972364915c3f460ac172b03cbf649c6ffc905713b3c5f6889b18655fe527b25c"
 ENGINE_URL = "git+https://github.com/intgral-ai/intcad-platform"
 CHECKOUT = Path("/staging/reviewed-client")
 NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
@@ -74,7 +74,7 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
         self.record = RECORD.read_bytes()
         self.archive = ARCHIVE.read_bytes()
         self.lock = CLIENT_LOCK.read_bytes()
-        self.assertEqual(digest(self.record), "sha256:eb1ae4f4fa92bb9dd832f785a66497874d9fdd2fdf61d1011b179d95a45d241a")
+        self.assertEqual(digest(self.record), "sha256:be3d8369cfabe312ed7e259007afd07e748e5a5b5c5602e0145e05d4452fe6ea")
         self.assertEqual(digest(self.archive), ARCHIVE_SHA)
         self.assertEqual(digest(self.lock), CLIENT_LOCK_SHA)
         self.assertEqual(json.loads(self.record)["source"]["revision"], SOURCE)
@@ -134,7 +134,7 @@ class ActualPlatformEligibilityTest(unittest.TestCase):
         ]}
         self.artifact = {
             "id": ARTIFACT, "name": f"platform-release-eligibility-{RUN}-1", "expired": False,
-            "expires_at": "2026-12-25T03:15:37Z", "size_in_bytes": len(self.archive),
+            "expires_at": "2026-12-29T17:32:24Z", "size_in_bytes": len(self.archive),
             "digest": ARCHIVE_SHA,
             "workflow_run": {"id": RUN, "repository_id": 1472230006,
                              "head_repository_id": 1472230006, "head_branch": "main",

@@ -12,11 +12,11 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
-SOURCE = "ff380df29064d454d11f83c052d12ffd19aba783"
-TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
+SOURCE = "0f4fea24a7c4e06a00c9e94772173d0f006bd1a7"
+TREE = "887b8f09e6a675e7dde32511e043b3e88d10e7a9"
 REF = "refs/heads/release-candidate/0.1.4"
 CONTROL = "a" * 40
-ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
+ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=a8afbe1e4edaeecb3e6331c102b0e58996a3737a#a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
 
 
 class DesktopBuildPolicyTests(unittest.TestCase):
@@ -159,7 +159,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
+        lock = "972364915c3f460ac172b03cbf649c6ffc905713b3c5f6889b18655fe527b25c"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):
@@ -187,27 +187,27 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.require_qualification(record + b"\n")
         artifact = {
-            "id": 17191465457,
-            "name": "qualification-record-d98a05eecd86470fd178596f745a17180918abc3d9fb9c558e1d83888ccc290c",
+            "id": 17525412566,
+            "name": "qualification-record-1bc8108080920c4447f2ad7844d1778edd4fe784aeb47bc7f52f33fd168e6746",
             "expired": False,
             "workflow_run": {
-                "id": 48622176063, "repository_id": 1472230006,
-                "head_sha": "e8c576e144d40e69d2875eac7c4b4da5d28adede",
+                "id": 51003201439, "repository_id": 1472230006,
+                "head_sha": "a8afbe1e4edaeecb3e6331c102b0e58996a3737a",
             },
         }
         policy.require_qualification_artifact(artifact)
-        for key, value in [("id", 17191465458), ("expired", True), ("name", ""), ("workflow_run", None)]:
+        for key, value in [("id", 17525412567), ("expired", True), ("name", ""), ("workflow_run", None)]:
             with self.subTest(key=key), self.assertRaises(policy.PolicyError):
                 policy.require_qualification_artifact(artifact | {key: value})
 
     def test_qualification_attempt_is_a_positive_pin_equal_to_the_record(self):
-        record = b'{"runAttempt": 2}\n'
+        record = b'{"runAttempt": 1}\n'
         digest = hashlib.sha256(record).hexdigest()
-        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=1,
                             QUALIFICATION_SHA256=digest):
             policy.require_qualification(record)
-        mismatch = b'{"runAttempt": 1}\n'
-        with patch.multiple(policy, QUALIFICATION_ATTEMPT=2,
+        mismatch = b'{"runAttempt": 2}\n'
+        with patch.multiple(policy, QUALIFICATION_ATTEMPT=1,
                             QUALIFICATION_SHA256=hashlib.sha256(mismatch).hexdigest()):
             with self.assertRaisesRegex(policy.PolicyError, "attempt"):
                 policy.require_qualification(mismatch)
