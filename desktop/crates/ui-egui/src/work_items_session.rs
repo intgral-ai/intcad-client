@@ -319,10 +319,13 @@ impl WindowWork {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn release_owned_by(&mut self, conversation: &std::sync::Arc<()>) {
+    pub(crate) fn release_owned_by(&mut self, conversation: &std::sync::Arc<()>) -> bool {
         if self.owner.as_ref().is_some_and(|owner| std::sync::Arc::ptr_eq(owner, conversation)) {
             self.active = None;
             self.owner = None;
+            true
+        } else {
+            false
         }
     }
 
@@ -637,8 +640,69 @@ pub fn test_end_active_binding(app: &mut SolveApp) -> bool {
     end(app, &binding).is_ok()
 }
 
-pub(crate) fn release_conversation(app: &mut SolveApp) {
-    app.work_items_session.release_owned_by(&app.agent_chat.conversation);
+pub(crate) fn release_conversation(app: &mut SolveApp) -> bool {
+    let released = app.work_items_session.release_owned_by(&app.agent_chat.conversation);
+    if released {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::work_items_session::dispatch::invalidate_copy_transition(app);
+    }
+    released
+}
+
+/// Make room in this window for a goal hand-off when doing so loses nothing. A hold owned by a
+/// conversation in a background tab is released when that chat is idle (its history stays in the
+/// tab), and an orphaned hold (no open tab's chat has that conversation) is released too. The
+/// active chat is replaced with a fresh conversation when it holds the session or has earlier
+/// messages, is idle, has an empty message box, and nothing queued or waiting for the person.
+/// Returns false when the hold belongs to a working chat or the active chat cannot be replaced,
+/// leaving every hold and conversation exactly as it was.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn make_room_for_handoff(app: &mut SolveApp) -> bool {
+    let active_conversation = app.agent_chat.conversation.clone();
+    let session_active = app.work_items_session.session_active();
+    let active_owns = app
+        .work_items_session
+        .owner
+        .as_ref()
+        .is_some_and(|owner| std::sync::Arc::ptr_eq(owner, &active_conversation));
+    let mut release_hold = false;
+    if session_active {
+        if active_owns {
+            // The active chat holds the session; replacing it below releases the hold.
+        } else if let Some(owner) = app.work_items_session.owner.as_ref() {
+            match app.docs.background_chat_idle(owner) {
+                // A background owning chat that is idle, or no open tab's chat holding it.
+                Some(true) | None => release_hold = true,
+                // The owning chat in the background tab is working: refuse as today.
+                Some(false) => return false,
+            }
+        } else {
+            release_hold = true;
+        }
+    }
+    let active_has_messages = app
+        .agent_chat
+        .items
+        .iter()
+        .any(|item| matches!(item, crate::agent_chat::Item::User { .. }));
+    let replace_active = (session_active && active_owns) || active_has_messages;
+    if replace_active {
+        let replaceable = crate::agent_chat::handoff_idle(&app.agent_chat)
+            && app.agent_chat.input.trim().is_empty()
+            && !crate::agent_chat::new_chat_needs_confirm(app);
+        if !replaceable {
+            return false;
+        }
+    }
+    if release_hold {
+        app.work_items_session.active = None;
+        app.work_items_session.owner = None;
+        crate::work_items_session::dispatch::invalidate_copy_transition(app);
+    }
+    if replace_active {
+        crate::agent_chat::new_chat_for_handoff(app);
+    }
+    true
 }
 
 /// Admit work for a binding, observing the live window context exactly once.
