@@ -2344,13 +2344,19 @@ fn dialog_state(app: &SolveApp) -> Value {
 }
 
 /// The windows open beside the model (#9087), each named by what opens it: the command
-/// `ui.start` takes, or the `ui.help` item.
-fn open_windows(app: &SolveApp) -> Vec<&'static str> {
+/// `ui.start` takes, or the `ui.help` item; a component's Part Properties by the command that
+/// reads them.
+pub(crate) fn open_windows(app: &SolveApp) -> Vec<&'static str> {
+    let properties = app.design_properties.as_ref().map(|d| d.component.is_some());
     [
         (app.params.is_some(), "parameters.change"),
-        (app.design_properties.is_some(), "document.metadata"),
+        (properties == Some(false), "document.metadata"),
+        (properties == Some(true), "component.metadata"),
         (app.sketch_report.is_some(), "sketch.inspect"),
         (app.bom.is_some(), "assembly.bom"),
+        (app.release.is_some(), "file.export_release"),
+        (app.part_record.material.is_some(), "component.material.set"),
+        (app.part_record.mass.is_some(), "component.mass.set"),
         (app.material_card_review.is_some(), "material.properties.validate"),
         (app.help.about, "about"),
         (app.updater.open, "updates"),

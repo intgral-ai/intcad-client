@@ -62,6 +62,12 @@ Work the part out as numbers first. Then build it in a few large `batch` calls, 
 ## Finish
 `export {path}` writes `.step` for CAD, `.3mf`/`.stl` for printing, or `.urdf` (an assembly with joints, for robot simulators). `save {path}` writes `.sc` (`.solidcraft` files from earlier releases still open).
 
+For a shop, `file.export_release {"path":"<folder>"}` writes a release package: each made part's STEP file and flat patterns, `bom.csv`, `bom.json` and `manifest.json`. Save first: an unsaved design is not ready. When you report its reply, or `assembly.bom`'s:
+- Read `conflicts` and `warnings` first, and pass each one on.
+- `mass_status` `unknown` or `assumed`: give no mass figure; say why. A `null` `total_mass_g` means no total, so never quote `known_mass_g` as one.
+- `mass_status` `declared`: give the figure, say it was declared, not computed, and name its `mass_source`.
+- `ready` false: never say the package can go to a shop; list each `not_ready` reason.
+
 ## Red flags
 
 | Thought | Do instead |

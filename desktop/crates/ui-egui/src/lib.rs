@@ -212,6 +212,7 @@ pub mod open_elsewhere;
 pub(crate) mod open_meshing;
 pub mod panel_runtime;
 pub mod params_dialog;
+pub mod part_record;
 pub mod personal_sheet_rules;
 pub(crate) mod pick_index;
 pub(crate) mod place_gizmo;
@@ -237,6 +238,7 @@ pub(crate) mod recent_colors;
 pub mod recovery_ui;
 pub mod ref_images;
 pub(crate) mod refused_part;
+pub mod release_package;
 mod render_ui;
 pub mod render_workspace;
 pub mod resume_ui;
@@ -643,6 +645,10 @@ pub struct SolveApp {
     pub sketch_report: Option<sketch_report::SketchReport>,
     /// The Bill of Materials window, when open.
     pub bom: Option<bom_panel::BomPanel>,
+    /// The Release Package window (File › Export Release Package…), when open.
+    pub release: Option<release_package::ReleaseWindow>,
+    /// The Part Material and Declared Mass windows, and the Properties window's declared mass.
+    pub part_record: part_record::State,
     material_card_review: Option<material_card_review::ReviewWindow>,
     /// Context menus, rename box and Properties window.
     pub menu: context_menu::MenuState,
@@ -988,6 +994,8 @@ impl SolveApp {
             design_properties: None,
             sketch_report: None,
             bom: None,
+            release: None,
+            part_record: part_record::State::default(),
             material_card_review: None,
             menu: context_menu::MenuState::default(),
             gesture: mouse_gesture::State::default(),
@@ -1625,6 +1633,7 @@ impl SolveApp {
             solidcraft_engine::slicers::set_chosen_programs(&self.preferences.custom_slicers);
         }
         self.session.set_validation(self.preferences.validation);
+        self.session.unassigned_material_mass = self.preferences.unassigned_material_mass;
         if id == "timeline.play" {
             let reply = self.session.execute(id, &params).map_err(|e| e.to_string())?;
             let action = serde_json::from_value(reply["action"].clone()).map_err(|e| e.to_string())?;
@@ -1920,6 +1929,9 @@ impl SolveApp {
                     render_workspace::reset_document(self);
                     dim_view::cancel();
                     design_properties::close_object(self);
+                    self.part_record = part_record::State::default();
+                    // A package still being written was for the design replaced; dropping it stops it.
+                    self.release = None;
                     timeline::stop_playback(self);
                     self.menu.props = None;
                     sketch_attachment_ui::clear(self);
@@ -2292,6 +2304,11 @@ impl SolveApp {
         if dialogs_sheet::start_export(self, id) || toolbar::start_export(self, id) {
             return;
         }
+        // A release package asks for its folder, then shows how it went (BM-8).
+        if id == "file.export_release" {
+            release_package::start(self);
+            return;
+        }
         if id == "component.finish_edit" {
             edit_in_place::finish(self);
             return;
@@ -2379,6 +2396,11 @@ impl SolveApp {
         }
         if id == "assembly.bom" {
             bom_panel::open(self);
+            return;
+        }
+        // The part's material and declared mass: their windows, for the selected part.
+        if matches!(id, "component.material.set" | "component.mass.set") {
+            part_record::start(self, id);
             return;
         }
         // Inspect → Measure → Properties: the window, not a reply nobody sees (#8095).
@@ -3821,6 +3843,8 @@ impl SolveApp {
         design_properties::show(self, ui.ctx());
         sketch_report::show(self, ui.ctx());
         bom_panel::show(self, ui.ctx());
+        release_package::show(self, ui.ctx());
+        part_record::show(self, ui.ctx());
         material_card_review::show(self, ui.ctx());
         recovery_ui::show(self, ui.ctx());
         stand_up::show(self, ui.ctx());

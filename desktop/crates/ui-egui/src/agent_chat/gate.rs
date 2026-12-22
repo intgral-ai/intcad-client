@@ -457,6 +457,8 @@ mod tests {
         assert!(matches!(exec("file.new", json!({})), Verdict::Ask(_)));
         assert!(matches!(exec("doc.open", json!({"path": "x.step"})), Verdict::Ask(_)));
         assert!(matches!(exec("file.export", json!({"path": "x.stl"})), Verdict::Ask(_)));
+        // A release package: a folder of files for a shop, named in the question.
+        assert!(matches!(exec("file.export_release", json!({"path": "out/release"})), Verdict::Ask(a) if a.contains("out/release")));
         // Any command given a file, whatever its area.
         assert!(matches!(exec("sketch.insert_dxf", json!({"file": "a.dxf"})), Verdict::Ask(_)));
         let batch = json!({"commands": [{"command": "solid.box", "params": {}}, {"command": "file.save", "params": {"path": "/etc/x"}}]});
