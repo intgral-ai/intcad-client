@@ -1044,39 +1044,59 @@ fn dirty(app: &SolveApp, i: usize) -> bool {
 }
 
 /// A tab as the strip reads it: its name, its unsaved flag, and how many trailing characters of
-/// the shown name distinguish it from the main design (the copy wording; `tabs` adds the two
-/// characters of the unsaved marker when `dirty`).
+/// the shown name carry the copy wording that tells it from the main design (`tab_label` adds the
+/// two characters of the unsaved marker when `dirty`). Copy wording that stands before the name
+/// counts for nothing here: shortening keeps a label's start.
 struct TabRow {
     name: String,
     dirty: bool,
     tail: usize,
 }
 
-fn tab_row(locale: crate::i18n::Locale, session: &Session, copy: bool) -> TabRow {
+fn tab_row(locale: crate::i18n::Locale, wording_trails: bool, session: &Session, copy: bool) -> TabRow {
     let plain = tab_name(locale, session, false);
     let name = if copy { tab_name(locale, session, true) } else { plain.clone() };
-    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &locale.given_name(&plain)) } else { 0 };
+    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &locale.given_name(&plain), wording_trails) } else { 0 };
     TabRow { name, dirty: session.is_dirty(), tail }
 }
 
-/// How many trailing characters of the shown copy name carry the wording `tab_name` added around
-/// the plain name. A right-to-left catalog puts that wording before the name in reading order and
-/// `given_name` puts it after the name in display order, so the plain name is at either end.
-fn copy_tail_chars(shown: &str, plain: &str) -> usize {
-    if let Some(rest) = shown.strip_prefix(plain) {
-        rest.chars().count()
-    } else if let Some(rest) = shown.strip_suffix(plain) {
-        rest.chars().count()
-    } else {
-        shown.chars().count().saturating_sub(plain.chars().count())
+/// Whether a catalog's copy wording (`document.copy_name`) stands after the name on screen:
+/// `{name} copy` does and `Copia de {name}` does not. A right-to-left catalog writes its wording
+/// before the name in reading order and `given_name` draws it after the name, so there the order
+/// is the other way round.
+fn copy_wording_trails(locale: crate::i18n::Locale, language: &str) -> bool {
+    let name_first = locale.reading("document.copy_name").trim_start().starts_with("{name}");
+    name_first != crate::i18n::right_to_left(language)
+}
+
+/// How many trailing characters of the shown copy name are copy wording, both names in display
+/// order. Wording after the name (`R2v2 Block copy`) is that tail, which a narrow tab keeps.
+/// Wording before the name (`Copia de R2v2 Block`) needs no kept tail: a narrow tab keeps the
+/// label's start, so the wording stays as far as the room allows (keeping the name's end in its
+/// place hid that the tab is a copy). `wording_trails` is the catalog's own order, and decides
+/// when the plain name stands at both ends of the shown one or at neither (a default name that
+/// is translated on its own).
+pub fn copy_tail_chars(shown: &str, plain: &str, wording_trails: bool) -> usize {
+    let after = shown.strip_prefix(plain).map(|rest| rest.chars().count());
+    let before = shown.strip_suffix(plain).is_some();
+    match (after, before) {
+        (Some(tail), false) => tail,
+        (None, true) => 0,
+        (Some(tail), true) => {
+            if wording_trails { tail } else { 0 }
+        }
+        (None, false) => {
+            if wording_trails { shown.chars().count().saturating_sub(plain.chars().count()) } else { 0 }
+        }
     }
 }
 
 fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
     let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    let trails = copy_wording_trails(locale, &app.preferences.language);
     if app.docs.slots.is_empty() {
         let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-        return vec![tab_row(locale, &app.session, copy)];
+        return vec![tab_row(locale, trails, &app.session, copy)];
     }
     app.docs
         .slots
@@ -1084,14 +1104,27 @@ fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
         .map(|s| match s {
             Some(d) => {
                 let copy = d.tab_copy.borrow_mut().is_copy(d.session.path.as_deref());
-                tab_row(locale, &d.session, copy)
+                tab_row(locale, trails, &d.session, copy)
             }
             None => {
                 let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-                tab_row(locale, &app.session, copy)
+                tab_row(locale, trails, &app.session, copy)
             }
         })
         .collect()
+}
+
+/// A tab's label as the strip draws it (display order, with the unsaved dot), and how many of its
+/// trailing characters `elide_middle` keeps when the tab is too narrow for the whole label.
+fn tab_label(locale: crate::i18n::Locale, row: &TabRow) -> (String, usize) {
+    let mark = if row.dirty { " •" } else { "" };
+    (format!("{}{mark}", locale.given_name(&row.name)), row.tail + mark.chars().count())
+}
+
+/// Every tab's label and kept tail (see `tab_label`), in tab order.
+pub fn tab_labels(app: &SolveApp) -> Vec<(String, usize)> {
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    tab_rows(app).iter().map(|row| tab_label(locale, row)).collect()
 }
 
 /// Tab names (with an unsaved-changes flag), in order. The copy-checkout lookup is cached per
@@ -1393,8 +1426,9 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
         let lit = resp.hovered() || held.is_some_and(|(from, _)| from == i);
         tab_shape(ui.painter(), &t, tr, active, lit || resp.has_focus());
         let ink = if active || lit { t.app_bar_text } else { t.app_bar_text.gamma_multiply(0.7) };
-        let name_display = crate::i18n::Locale::for_language(&app.preferences.language).given_name(name);
-        let label = format!("{name_display}{}", if dirty { " •" } else { "" });
+        let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+        let name_display = locale.given_name(name);
+        let (label, keep_tail) = tab_label(locale, row);
         let font = if active {
             crate::fonts::semibold(crate::theme::Tokens::get().font_button)
         } else {
@@ -1405,8 +1439,8 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
         let cut = full.size().x > text_w;
         let tip = tab_tooltip(&name_display, paths.get(i).cloned().flatten().as_deref(), cut, dirty);
         let g = if cut {
-            // Shorten the middle so the end stays visible: the unsaved dot and a copy's wording.
-            let keep_tail = row.tail + if dirty { 2 } else { 0 };
+            // Shorten the middle so the end stays visible: the unsaved dot, and a copy's wording
+            // where the language puts it after the name.
             let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), ink).size().x <= text_w;
             let shown = elide_middle(&label, keep_tail, fits);
             ui.painter().layout_no_wrap(shown, font, ink)

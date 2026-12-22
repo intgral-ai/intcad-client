@@ -2418,6 +2418,65 @@ fn a_narrow_tab_keeps_the_end_of_its_name_visible() {
 }
 
 #[test]
+fn a_narrow_tab_keeps_copy_wording_at_whichever_end_the_language_puts_it() {
+    use ui::documents::{copy_tail_chars, elide_middle};
+    let room = |text: &str| text.chars().count() <= 10;
+    // `{name} copy`: the wording is the label's tail, and a narrow tab keeps it.
+    assert_eq!(copy_tail_chars("R2v2-Block copy", "R2v2-Block", true), 5);
+    // `Copia de {name}`: the wording leads. Keeping as many characters of the name's end in its
+    // place showed `…2v2-Block`, which no longer says the tab is a copy.
+    assert_eq!(copy_tail_chars("Copia de R2v2-Block", "R2v2-Block", false), 0);
+    let leading = elide_middle("Copia de R2v2-Block", 0, room);
+    assert_eq!(leading, "Copia de …", "the copy wording stays where the language puts it");
+    let unsaved = elide_middle("Copia de R2v2-Block •", 2, room);
+    assert_eq!(unsaved, "Copia d… •", "an unsaved copy keeps its wording's start and its dot");
+    assert_ne!(elide_middle("R2v2-Block •", 2, |text: &str| text.chars().count() <= 8), unsaved);
+    // A right-to-left catalog's wording is drawn after the name.
+    assert_eq!(copy_tail_chars("R2v2 של עותק", "R2v2", true), 8);
+    // The name stands at both ends (it repeats the wording) or at neither (a default name
+    // translated on its own): the catalog's own order decides.
+    assert_eq!(copy_tail_chars("copy copy", "copy", true), 5);
+    assert_eq!(copy_tail_chars("Kopie van Kopie van", "Kopie van", false), 0);
+    assert_eq!(copy_tail_chars("Untitled copy", "Sin título", true), 3);
+    assert_eq!(copy_tail_chars("Copia de Untitled", "Sin título", false), 0);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_narrow_contribution_copy_tab_reads_as_a_copy_in_every_language() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    let mut copy_session = Session::opened(
+        solidcraft_engine::io::read_design(&std::fs::read(copy_root.join("Box.sc")).unwrap()).unwrap(), None,
+    );
+    copy_session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut goal.app, copy_session).unwrap();
+    let (mut leading, mut trailing) = (0, 0);
+    for catalog in ui::i18n::LOCALES {
+        let language = catalog.id;
+        goal.app.preferences.language = language.into();
+        let labels = ui::documents::tab_labels(&goal.app);
+        assert_eq!(labels.len(), 2, "{language}: {labels:?}");
+        let (main, main_tail) = &labels[0];
+        let (copy, copy_tail) = &labels[1];
+        assert_eq!(*main_tail, 0, "{language}: the main design has nothing to keep: {labels:?}");
+        // The copy's label is the main design's name with the language's wording at one end.
+        let (wording, trails) = match (copy.strip_prefix(main.as_str()), copy.strip_suffix(main.as_str())) {
+            (Some(rest), _) if !rest.is_empty() => (rest, true),
+            (_, Some(rest)) if !rest.is_empty() => (rest, false),
+            _ => panic!("{language}: the copy's label is the name with wording at one end: {labels:?}"),
+        };
+        if trails { trailing += 1 } else { leading += 1 }
+        // Room for the wording and the ellipsis, and not for the name as well.
+        let width = wording.chars().count() + 1;
+        let short = ui::documents::elide_middle(copy, *copy_tail, |text: &str| text.chars().count() <= width);
+        let expected = if trails { format!("…{wording}") } else { format!("{wording}…") };
+        assert_eq!(short, expected, "{language}: a narrow copy tab keeps its copy wording ({copy})");
+    }
+    assert!(leading > 0 && trailing > 0, "catalogs of both orders were checked: {leading} leading, {trailing} trailing");
+}
+
+#[test]
 #[cfg(unix)]
 fn main_and_contribution_copy_tabs_show_which_design_is_the_copy() {
     let mut goal = Goal::bare();
