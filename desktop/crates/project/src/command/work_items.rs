@@ -703,7 +703,7 @@ pub(super) fn create_in_scope(
         error => bad(ID, error.to_string()),
     })?;
     reply(
-        json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree}),
+        json!({"item": created.item, "branch": created.branch, "commit": created.commit, "tree": created.tree, "actor": actor.label()}),
         ID,
     )
 }

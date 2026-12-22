@@ -3515,7 +3515,7 @@ mod tests {
         git.text(&["update-ref", reference, &other, &commit]).unwrap();
         let evidence = PublicationEvidence {
             item: "t01".into(), reference: reference.into(), commit: commit.clone(),
-            parent: base.clone(), blob: git.hash_blob(&bytes).unwrap(),
+            parent: base.clone(), blob: git.hash_blob(&bytes).unwrap(), actor: "alice".into(),
         };
         let result = finish_publication(&git, evidence,
             Err(DefinitionRefError::PossiblyCommitted(GitError::Repository("lost commit acknowledgement".into()))));

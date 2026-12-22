@@ -198,7 +198,13 @@ pub enum DefinitionOperation {
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DefinitionResult {
-    Recorded { item: String, reference: String, commit: String },
+    Recorded {
+        item: String,
+        reference: String,
+        commit: String,
+        /// The account id, or the agent acting for it, in the same form as the page's self actor.
+        actor: String,
+    },
     /// A multi-record create can be reconciled by reusing its reserved request IDs.
     Unverified { error: super::PageError },
     Absent,
@@ -246,6 +252,9 @@ pub struct PublicationEvidence {
     pub(super) parent: String,
     #[serde(skip)]
     pub(super) blob: String,
+    /// Who wrote the candidate; kept out of the uncertain receipt, whose shape stays unchanged.
+    #[serde(skip)]
+    pub(super) actor: String,
 }
 
 impl PublicationEvidence {
@@ -266,7 +275,10 @@ impl PublicationEvidence {
     }
 
     fn recorded(&self) -> DefinitionResult {
-        DefinitionResult::Recorded { item: self.item.clone(), reference: self.reference.clone(), commit: self.commit.clone() }
+        DefinitionResult::Recorded {
+            item: self.item.clone(), reference: self.reference.clone(),
+            commit: self.commit.clone(), actor: self.actor.clone(),
+        }
     }
 }
 
@@ -921,7 +933,7 @@ pub(super) fn record(store: &WorkItems, actor: &Actor, request: &Request) -> Res
     {
         return Ok(DefinitionResult::Stale);
     }
-    let evidence = PublicationEvidence { item: id, reference, commit, parent: parent.into(), blob };
+    let evidence = PublicationEvidence { item: id, reference, commit, parent: parent.into(), blob, actor: actor.label() };
     Ok(finish_publication(git, evidence, publish))
 }
 
