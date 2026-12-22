@@ -76,7 +76,7 @@ pub struct Check {
 }
 
 pub(super) const VOLUME_METHOD: &str = "intcad.engine.single_box_volume";
-const VOLUME_ENGINE: &str = "e8c576e144d40e69d2875eac7c4b4da5d28adede";
+const VOLUME_ENGINE: &str = "a8afbe1e4edaeecb3e6331c102b0e58996a3737a";
 /// The outer-envelope check method: one self-contained box's axis-aligned bounding box.
 pub const ENVELOPE_METHOD: &str = "intcad.engine.single_box_envelope";
 /// A manual requirement has no measurable method; this names only that fact.
