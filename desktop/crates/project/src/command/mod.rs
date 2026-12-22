@@ -207,6 +207,8 @@ pub fn window_create_refusal(host: &Host, params: &Value, enclosing: &str) -> Op
 pub enum WindowWriteRefusal {
     /// A check was given reported `inputs` together with repository `paths` or `requirements`.
     CheckInputsAndFiles { field: String },
+    /// A Decision option has no `review`, so a person could never choose it in the window.
+    DecisionOptionWithoutReview { field: String },
     /// Any other parameter the write rejects before it opens the project.
     Invalid { field: String },
 }
@@ -215,7 +217,9 @@ impl WindowWriteRefusal {
     /// The parameter field that was refused, for `errorDetails.details.field`.
     pub fn field(&self) -> &str {
         match self {
-            Self::CheckInputsAndFiles { field } | Self::Invalid { field } => field,
+            Self::CheckInputsAndFiles { field }
+            | Self::DecisionOptionWithoutReview { field }
+            | Self::Invalid { field } => field,
         }
     }
 }
