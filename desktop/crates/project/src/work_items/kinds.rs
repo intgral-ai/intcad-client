@@ -5,7 +5,7 @@
 //! unknown members. A member that is present but cannot be interpreted is malformed, never
 //! silently absent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
@@ -23,7 +23,7 @@ const MAX_ALTERNATIVES: usize = 16;
 
 const REQUIREMENT_MEMBERS: [&str; 6] = ["state", "volume_limit", "envelope", "source", "proposed_by", "confirmed_by"];
 const DECISION_MEMBERS: [&str; 2] = ["alternatives", "choice"];
-const GOAL_MEMBERS: [&str; 2] = ["delivery_target", "design_path"];
+const GOAL_MEMBERS: [&str; 3] = ["delivery_target", "design_path", "removed_requirements"];
 
 /// Whether a requirement still waits for a person or already limits the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +147,8 @@ pub struct GoalSpec {
     pub delivery_target: Option<String>,
     /// The design selected from the project inventory, relative to the project.
     pub design_path: Option<String>,
+    /// Requirement ids a person removed from this goal. Each is a safe id and appears once.
+    pub removed_requirements: Vec<String>,
 }
 
 /// Why a kind's typed members could not be read.
@@ -285,7 +287,23 @@ pub fn goal(bytes: &[u8]) -> Result<GoalSpec, KindError> {
     if let Some(path) = &design_path {
         validate_path(path, "design_path")?;
     }
-    Ok(GoalSpec { delivery_target, design_path })
+    let removed_requirements = decode::<Vec<String>>(&document, "removed_requirements")?.unwrap_or_default();
+    let mut removed_seen = BTreeSet::new();
+    for id in &removed_requirements {
+        if super::format::safe_id(id).is_err() {
+            return Err(KindError::Malformed {
+                member: "removed_requirements",
+                reason: format!("`{id}` must be a safe Work Item id"),
+            });
+        }
+        if !removed_seen.insert(id.as_str()) {
+            return Err(KindError::Malformed {
+                member: "removed_requirements",
+                reason: format!("`{id}` appears more than once"),
+            });
+        }
+    }
+    Ok(GoalSpec { delivery_target, design_path, removed_requirements })
 }
 
 /// Write a requirement's typed members, removing the ones whose value is the default.
@@ -331,6 +349,20 @@ pub fn set_decision(item: &mut Item, spec: &DecisionSpec) {
 pub fn set_goal(item: &mut Item, spec: &GoalSpec) {
     write_string(&mut item.extra, "delivery_target", spec.delivery_target.as_deref());
     write_string(&mut item.extra, "design_path", spec.design_path.as_deref());
+    set_goal_removed_requirements(item, &spec.removed_requirements);
+}
+
+/// Write only a goal's removed requirements, leaving its other members as they are. An empty
+/// list removes the member.
+pub fn set_goal_removed_requirements(item: &mut Item, removed: &[String]) {
+    if removed.is_empty() {
+        item.extra.remove("removed_requirements");
+    } else {
+        item.extra.insert(
+            "removed_requirements".into(),
+            serde_json::to_value(removed).expect("a goal's removed requirements serialize"),
+        );
+    }
 }
 
 #[derive(Deserialize)]
@@ -741,6 +773,62 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_without_removed_requirements_reads_as_empty() {
+        let bytes = definition("goal", json!({"delivery_target": "refs/heads/main"}));
+        assert_eq!(
+            goal(&bytes).unwrap(),
+            GoalSpec {
+                delivery_target: Some("refs/heads/main".into()),
+                design_path: None,
+                removed_requirements: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_goal_remembers_removed_requirements_and_omits_an_empty_list() {
+        let spec = GoalSpec {
+            delivery_target: Some("refs/heads/main".into()),
+            design_path: Some("designs/Bracket.sc".into()),
+            removed_requirements: vec!["reqa".into(), "reqb".into()],
+        };
+        let mut item = Item::new(ID.into(), "goal", "Ship the bracket".into());
+        set_goal(&mut item, &spec);
+        let bytes = format::item_bytes(&item).unwrap();
+        assert_eq!(goal(&bytes).unwrap(), spec);
+        let parsed = format::parse_item(&bytes).unwrap();
+        assert_eq!(parsed.extra["removed_requirements"], json!(["reqa", "reqb"]));
+
+        let empty = GoalSpec { removed_requirements: Vec::new(), ..spec };
+        set_goal(&mut item, &empty);
+        let bytes = format::item_bytes(&item).unwrap();
+        assert_eq!(goal(&bytes).unwrap(), empty);
+        assert!(format::parse_item(&bytes).unwrap().extra.get("removed_requirements").is_none());
+    }
+
+    #[test]
+    fn a_malformed_removed_requirements_member_is_reported() {
+        for (value, needle) in [
+            (json!("reqa"), "invalid type"),
+            (json!(3), "invalid type"),
+            (json!([3]), "invalid type"),
+            (json!(["../escape"]), "safe Work Item id"),
+            (json!(["reqa", "reqa"]), "more than once"),
+            (Value::Null, "null"),
+        ] {
+            let bytes = definition("goal", json!({"removed_requirements": value}));
+            let (member, reason) = malformed(goal(&bytes).unwrap_err());
+            assert_eq!(member, "removed_requirements", "{value}");
+            assert!(reason.contains(needle), "{value}: {reason}");
+        }
+        let duplicate = raw_definition(
+            "goal",
+            r#","removed_requirements": ["reqa"], "removed_requirements": ["reqb"]"#,
+        );
+        assert_eq!(malformed(goal(&duplicate).unwrap_err()).0, "removed_requirements");
+    }
+
+    #[test]
     fn a_goal_target_under_task_is_malformed() {
         for target in ["refs/heads/task/aa9994ea", "refs/heads/work/aa9994ea"] {
             let bytes = definition("goal", json!({"delivery_target": target}));
@@ -756,6 +844,7 @@ mod tests {
             GoalSpec {
                 delivery_target: Some("refs/heads/main".into()),
                 design_path: None,
+                removed_requirements: Vec::new(),
             }
         );
     }
