@@ -2,8 +2,10 @@
 //! always (`app.session`, `app.cam`…); the others wait here with their own session (undo,
 //! selection), camera, agent conversation and per-design view state, and are swapped in when
 //! their tab is picked.
-//! Closing a design with unsaved changes asks first, and so does quitting: one "save changes?"
-//! per design with unsaved changes ([`request_quit`]).
+//! Switching tabs or opening another design keeps every unsaved edit and its tab marker, without
+//! asking: the design waits in its tab until it is saved, closed or the app quits. Closing a
+//! design with unsaved changes asks first, and so does quitting: one "save changes?" per design
+//! with unsaved changes ([`request_quit`]).
 
 use crate::ui_kit::BackingTooltipExt as _;
 use crate::ui_kit::{Container, Surface};
@@ -55,6 +57,25 @@ pub(crate) fn fresh_session(host: &Session) -> Session {
     inherit_render_provider(host, Session::default())
 }
 
+/// What a tab's name needs beyond the design's own name: whether its saved path is in a Work
+/// Items copy checkout. Checked only when the saved path changes, never per frame; a branch
+/// switch inside an already-open checkout keeps the previous answer until the path changes.
+#[derive(Default)]
+struct TabCopy {
+    path: Option<String>,
+    copy: bool,
+}
+
+impl TabCopy {
+    fn is_copy(&mut self, path: Option<&str>) -> bool {
+        if self.path.as_deref() != path {
+            self.path = path.map(str::to_owned);
+            self.copy = path.is_some_and(|path| crate::work_items_session::is_copy_checkout(std::path::Path::new(path)));
+        }
+        self.copy
+    }
+}
+
 /// A design that is not the active one: everything that belongs to it alone.
 pub struct DocSlot {
     pub(crate) session: Session,
@@ -75,6 +96,8 @@ pub struct DocSlot {
     work: DocWork,
     /// What it has computing off the window thread or waiting its turn.
     jobs: crate::deferred::DocJobs,
+    /// Cached copy-checkout answer for this design's saved path.
+    tab_copy: std::cell::RefCell<TabCopy>,
 }
 
 /// What a design was doing when its tab was left, with the "Keep dialogs and tools open when
@@ -168,6 +191,7 @@ impl DocSlot {
             edit_in_place: None,
             work: DocWork::default(),
             jobs: Default::default(),
+            tab_copy: std::cell::RefCell::new(TabCopy::default()),
         }
     }
 }
@@ -194,6 +218,8 @@ pub struct Documents {
     /// the link (opened, adopted in place, the link just made).
     /// Coming back to its tab reads again those that differ (`linked_source::update_changed`).
     pub(crate) link_stamps: Vec<(u64, crate::linked_source::Stamp)>,
+    /// Cached copy-checkout answer for the active design's saved path.
+    tab_copy: std::cell::RefCell<TabCopy>,
 }
 
 impl Documents {
@@ -268,6 +294,7 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
     let out_rev = app.session.revision;
     // A click's point means nothing in the other design.
     app.edit_anchor_hint = None;
+    let outgoing_copy = std::mem::replace(&mut app.docs.tab_copy, slot.tab_copy);
     let mut out = DocSlot {
         session: std::mem::replace(&mut app.session, slot.session),
         autosave: app.autosave.as_mut().and_then(|a| std::mem::replace(&mut a.active, slot.autosave)),
@@ -284,6 +311,7 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
         edit_in_place: std::mem::replace(&mut app.edit_in_place.active, slot.edit_in_place),
         work,
         jobs: app.swap_jobs(slot.jobs),
+        tab_copy: outgoing_copy,
     };
     crate::browser::restore_reveals(app, slot.reveals);
     // Only the displayed design owns the process-wide crash replay journal.
@@ -1012,19 +1040,47 @@ fn dirty(app: &SolveApp, i: usize) -> bool {
     app.docs.slots.get(i).and_then(Option::as_ref).is_some_and(|s| s.session.is_dirty())
 }
 
-/// Tab names (with an unsaved-changes flag), in order.
+/// Tab names (with an unsaved-changes flag), in order. The copy-checkout lookup is cached per
+/// design by saved path, so drawing the tab strip reads no files each frame.
 pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     if app.docs.slots.is_empty() {
-        return vec![(app.session.doc.name.clone(), app.session.is_dirty())];
+        let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
+        return vec![(tab_name(locale, &app.session, copy), app.session.is_dirty())];
     }
     app.docs
         .slots
         .iter()
         .map(|s| match s {
-            Some(d) => (d.session.doc.name.clone(), d.session.is_dirty()),
-            None => (app.session.doc.name.clone(), app.session.is_dirty()),
+            Some(d) => {
+                let copy = d.tab_copy.borrow_mut().is_copy(d.session.path.as_deref());
+                (tab_name(locale, &d.session, copy), d.session.is_dirty())
+            }
+            None => {
+                let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
+                (tab_name(locale, &app.session, copy), app.session.is_dirty())
+            }
         })
         .collect()
+}
+
+/// A tab's name: the saved file's stem, so an ordinary copied file shows its own name, and for a
+/// Work Items copy checkout the copy wording (`document.copy_name`) so it differs from the
+/// destination's tab of the same design. An unsaved design keeps its design name.
+fn tab_name(locale: crate::i18n::Locale, session: &Session, copy: bool) -> String {
+    let base = session
+        .path
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_stem())
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&session.doc.name);
+    if copy {
+        // Reading order: the title bar turns names into display order itself.
+        return locale.format_reading("document.copy_name", &[("name", base)]);
+    }
+    base.to_owned()
 }
 
 /// A design open in another tab, as Insert Design offers it (#8570): its name, its file (`None`:

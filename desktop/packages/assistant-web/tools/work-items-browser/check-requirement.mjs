@@ -459,3 +459,50 @@ await fixture(async function partialConfirmationUpdatesBothSurfaces(page, push, 
   assert.equal(await cards.count(), 0);
   console.log(`partialConfirmationUpdatesBothSurfaces (${language}): passed`);
 });
+
+await fixture(async function aPersonRemovesARequirementFromTheGoal(page, push, language, strings) {
+  const zh = language === 'zh';
+  const name = `aPersonRemovesARequirementFromTheGoal (${language})`;
+  const row = (item, title) => ({ item, seen: `${item}-tip`, title, verdict: 'pending', constraint: { kind: 'manual' } });
+  const goal = { goal: 'goal', seen: 'goal-tip', title: 'Bracket', description: '', tasks: [],
+    requirements: [row('holes', 'Keep the mounting holes'), row('finish', 'Inspect the finish')] };
+  const editTarget = { reference: 'refs/heads/task/goal', tip: 'goal-tip' };
+  const words = { edit: strings.workItemsRequirementEdit, unlink: strings.workItemsRequirementUnlink,
+    unlinkConfirm: strings.workItemsRequirementUnlinkConfirm, manual: strings.workItemsInboxManual,
+    title: strings.workItemsRequirementTitle, type: strings.workItemsInboxCheckType, save: strings.workItemsSave,
+    cancel: strings.workItemsCancel, recorded: strings.workItemsInboxRecorded, changed: 'changed' };
+  const inbox = { loaded: true, humanControlsReady: true, generation: 2, goals: [goal], requests: [],
+    designs: [{ path: 'Box.sc', name: 'Box' }], words };
+  const state = { workItemsInbox: inbox, workItems: { context: '1', items: [], error: null,
+    detail: { id: 'goal', definition: { kind: 'goal', title: goal.title }, editTarget, locations: [editTarget], events: [] } } };
+  await push(state);
+  await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
+  await page.getByRole('button', { name: `${words.edit}: ${goal.requirements[0].title}`, exact: true }).click();
+  const responses = () => page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_request_respond'));
+  const remove = page.getByRole('button', { name: words.unlink, exact: true });
+  await remove.click();
+  assert.equal((await responses()).length, 0, `${name}: the first press only asks`);
+  assert.equal(await page.getByText(words.unlinkConfirm, { exact: true }).count(), 1, `${name}: the question says what is kept`);
+  await page.getByRole('group', { name: words.unlink }).getByRole('button', { name: words.cancel, exact: true }).click();
+  assert.equal(await page.getByText(words.unlinkConfirm, { exact: true }).count(), 0, `${name}: Cancel withdraws the question`);
+  await remove.click();
+  await page.getByRole('group', { name: words.unlink }).getByRole('button', { name: words.unlink, exact: true }).click();
+  const sent = await responses();
+  assert.equal(sent.length, 1, `${name}: one removal is sent`);
+  assert.deepEqual(sent[0].response, { kind: 'unlink', goalSeen: 'goal-tip' });
+  assert.equal(sent[0].item, 'holes');
+  assert.equal(sent[0].seen, 'holes-tip');
+  const pending = page.getByRole('group', { name: words.unlink }).getByRole('button', { name: words.unlink, exact: true });
+  assert.equal(await pending.getAttribute('aria-disabled'), 'true', `${name}: the button is held while it records`);
+  await pending.click({ force: true });
+  assert.equal((await responses()).length, 1, `${name}: a second press while it is recording sends nothing`);
+  const after = { ...goal, seen: 'goal-next', requirements: [goal.requirements[1]] };
+  await push({ ...state, workItemsInbox: { ...inbox, generation: 3, goals: [after],
+    lastResponse: { item: 'holes', goal: 'goal', operation: 'unlink', submission: sent[0].submission } } });
+  await page.getByText(zh ? '自己动手' : 'Do it myself', { exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: `${words.edit}: ${goal.requirements[0].title}`, exact: true }).count(), 0,
+    `${name}: the removed requirement is no longer offered`);
+  assert.equal(await page.getByRole('button', { name: `${words.edit}: ${goal.requirements[1].title}`, exact: true }).count(), 1,
+    `${name}: the other requirement stays`);
+  console.log(`${name}: passed`);
+});

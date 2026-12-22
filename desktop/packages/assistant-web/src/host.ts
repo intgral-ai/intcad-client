@@ -645,6 +645,8 @@ export type WorkItemsRecord = {
   versionOutcome?: 'notAttempted';
   fileSummary?: string;
   versionSummary?: string;
+  /** Who recorded this result: the account id, or `agent … for …` for the Assistant. */
+  actor?: string | null;
 } & (
   | { status: 'recording'; path?: string | null }
   | { status: 'recorded'; path?: string | null; commit: string; shortCommit: string; warning?: WorkItemsError | null }
@@ -728,7 +730,7 @@ export interface WorkItemsInbox {
 }
 
 export type WorkItemsRequestWords = Record<
-  'confirm' | 'edit' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
+  'confirm' | 'edit' | 'unlink' | 'unlinkConfirm' | 'carry' | 'review' | 'target' | 'open' | 'edited' | 'automatic' | 'manual' |
   'save' | 'cancel' | 'title' | 'description' | 'type' | 'design' | 'volume' | 'envelope' | 'units' |
   'axisX' | 'axisY' | 'axisZ' | 'recorded' | 'partial' | 'changed' | 'signIn' | 'busy' | 'unavailable' | 'refused' | 'uncertain' |
   'workItemsAcceptMain' | 'workItemsAcceptRedirected' | 'workItemsAcceptDestinationAmbiguous', string>;
@@ -772,6 +774,7 @@ export interface WorkItemsDecision {
 export type WorkItemsHumanAnswer =
   | { kind: 'confirm' | 'carry' }
   | { kind: 'edit'; title: string; constraint: RequestConstraint }
+  | { kind: 'unlink'; goalSeen: string }
   | { kind: 'choose'; alternative: string; reason: string }
   | { kind: 'setTarget'; name: string };
 
@@ -1005,7 +1008,7 @@ export type WorkItemsHistory = WorkItemsHistoryRequest & { target: string; tip: 
 );
 export type WorkItemDefinitionKind = 'goal' | 'ticket' | 'requirement' | 'decision';
 interface WorkItemDefinitionText { title: string; description: string }
-interface WorkItemPublication { item: string; reference: string; commit: string }
+interface WorkItemPublication { item: string; reference: string; commit: string; actor?: string | null }
 export type WorkItemDefinitionReceipt = { request: string; operation: 'create' | 'edit' } & (
   | { status: 'unverified'; error: WorkItemsError }
   | { status: 'absent' }

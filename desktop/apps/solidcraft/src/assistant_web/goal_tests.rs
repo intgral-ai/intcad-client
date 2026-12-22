@@ -667,6 +667,54 @@ fn panel_partial_confirmation_and_stale_card() {
     assert!(ui::agent_chat::web::act(&mut fixture.app, &fixture.ctx, &edit.to_string()).is_err());
 }
 
+#[test]
+fn a_person_removes_a_requirement_from_the_goal_and_only_that_link_changes() {
+    use intcad_project::work_items::{Actor, CreateDraft, WorkItems};
+
+    let mut fixture = Goal::bare();
+    let store = WorkItems::open(&fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let ideas: Vec<_> = ["Keep the mounting holes", "Inspect the finish"].into_iter().map(|title| {
+        store.create_as(&person, CreateDraft {
+            kind: "requirement".into(), title: title.into(),
+            extra: serde_json::from_value(json!({"state":"pending","source":{"kind":"person","quote":title}})).unwrap(),
+            ..Default::default()
+        }).unwrap().item.id
+    }).collect();
+    let goal = store.create_as(&person, CreateDraft {
+        kind: "goal".into(), title: "Bracket".into(), links: ideas.iter().map(|id| Link {
+            rel: "requires".into(), id: id.clone(), extra: Default::default(),
+        }).collect(), ..Default::default()
+    }).unwrap();
+    let id = &goal.item.id;
+    ui::work_items_session::bind(&mut fixture.app, id).unwrap();
+    let goal_row = |inbox: &Value| inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == *id).cloned();
+    let first = fixture.inbox(|inbox| goal_row(inbox).is_some_and(|row| row["requirements"].as_array().unwrap().len() == 2));
+    let row = goal_row(&first).unwrap();
+    let removed = row["requirements"].as_array().unwrap().iter().find(|row| row["item"] == ideas[0]).unwrap().clone();
+    let context = fixture.state()["workItemsContext"].clone();
+    let unlink = |goal_seen: &Value| json!({
+        "type":"ticket_work_items_request_respond","context":context,"generation":first["generation"],"goal":id,
+        "item":ideas[0],"seen":removed["seen"],"response":{"kind":"unlink","goalSeen":goal_seen},
+    });
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let _ = fixture.send(unlink(&json!("an-older-goal-tip")));
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "a removal pinned to an older goal writes nothing");
+
+    let requirement_tips: Vec<_> = ideas.iter().map(|idea| store.load(idea).unwrap().tip).collect();
+    fixture.send(unlink(&row["seen"])).unwrap();
+    let after = fixture.inbox(|inbox| inbox["lastResponse"]["operation"] == "unlink"
+        && goal_row(inbox).is_some_and(|row| row["requirements"].as_array().unwrap().len() == 1));
+    assert!(after["lastResponse"]["error"].is_null(), "{after}");
+    let left = goal_row(&after).unwrap();
+    assert_eq!(left["requirements"][0]["item"], ideas[1]);
+    assert_ne!(left["seen"], row["seen"], "the goal moved, so its review is read again");
+    let definition = store.load(id).unwrap();
+    assert_eq!(definition.item.as_ref().unwrap().links.iter().filter(|link| link.rel == "requires").map(|link| &link.id).collect::<Vec<_>>(), vec![&ideas[1]]);
+    let now: Vec<_> = ideas.iter().map(|idea| store.load(idea).unwrap().tip).collect();
+    assert_eq!(now, requirement_tips, "the requirements themselves are kept unchanged");
+}
+
 fn delegate(fixture: &mut Goal) -> Value {
     let state = fixture.state();
     let context = &state["workItemsContext"];
@@ -738,6 +786,8 @@ fn panel_delegate_records_two_requirements_before_chat() {
     let mut fixture = Goal::bare();
     let receipt = delegate(&mut fixture);
     assert_eq!(receipt["status"], "recorded", "{receipt}");
+    assert_eq!(receipt["actor"], fixture.state()["workItemsSelfActor"]["human"],
+        "a person's own create names the signed-in account: {receipt}");
     let id = receipt["item"].as_str().unwrap();
     let store = WorkItems::open(&fixture.root).unwrap();
     let found = store.load(id).unwrap();
@@ -1781,6 +1831,317 @@ fn goal_with_extra_requirement(id: &str, constraint: Option<Value>) -> Goal {
 }
 
 #[test]
+fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
+    let host = intcad_project::project::tickets::Host {
+        enabled: true,
+        account: Some(intcad_project::project::tickets::Person {
+            account: "alice".into(),
+            name: String::new(),
+        }),
+        agent: Some("fixture-agent".into()),
+        limit: Default::default(),
+    };
+    let catalog = ui::work_items_session::dispatch::test_tool_catalog();
+    let tool = |name: &str| {
+        catalog.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let description = tool("work_item.open_decision")["description"].as_str().unwrap();
+    assert!(
+        description.contains("resolves")
+            && description.contains("item ids")
+            && description.contains("list")
+            && description.contains("inspect")
+            && description.contains("not the keys a person sees"),
+        "the decision tool says resolves takes item ids, not display keys: {description}"
+    );
+    for (name, field) in [
+        ("work_item.open_decision", "alternatives"),
+        ("work_item.open_decision", "resolves"),
+        ("work_item.create", "links"),
+        ("work_item.create", "requirement"),
+        ("work_item.create", "decision"),
+        ("work_item.edit", "requirement"),
+        ("work_item.edit", "decision"),
+        ("work_item.check", "inputs"),
+    ] {
+        let schema = &tool(name)["inputSchema"]["properties"][field];
+        assert_ne!(schema, &json!({"type":"object"}), "{name}.{field} is still a bare object");
+        assert_ne!(
+            schema,
+            &json!({"type":"array","items":{"type":"object"}}),
+            "{name}.{field} is still a bare object array"
+        );
+    }
+    let open = &tool("work_item.open_decision")["inputSchema"];
+    assert_eq!(open["properties"]["resolves"]["minItems"], 1, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["minItems"], 1, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["maxItems"], 16, "{open}");
+    assert_eq!(open["properties"]["alternatives"]["items"]["required"], json!(["id", "title", "note"]));
+    assert_eq!(open["properties"]["alternatives"]["items"]["additionalProperties"], false);
+    let requirement = &tool("work_item.create")["inputSchema"]["properties"]["requirement"];
+    assert_eq!(requirement["additionalProperties"], false, "{requirement}");
+    assert_eq!(requirement["properties"]["constraint"]["additionalProperties"], false, "{requirement}");
+    assert!(
+        requirement["properties"]["constraint"]["description"].as_str().is_some_and(|text|
+            text.contains("at most one") && text.contains("volume_limit") && text.contains("envelope") && text.contains("never both")),
+        "the constraint description keeps volume_limit and envelope exclusive: {requirement}"
+    );
+    assert!(
+        requirement["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `requirement`") && text.contains("never with a decision")),
+        "the create requirement description names its kind: {requirement}"
+    );
+    let decision = &tool("work_item.create")["inputSchema"]["properties"]["decision"];
+    assert!(
+        decision["description"].as_str().is_some_and(|text|
+            text.contains("only when `kind` is `decision`") && text.contains("never with a requirement")),
+        "the create decision description names its kind: {decision}"
+    );
+    assert_eq!(
+        requirement["properties"]["source"]["properties"]["kind"]["enum"],
+        json!(["person", "project_file"])
+    );
+    assert_eq!(requirement["properties"]["source"]["additionalProperties"], false);
+    let check = &tool("work_item.check")["inputSchema"];
+    let inputs = &check["properties"]["inputs"];
+    assert!(
+        inputs["description"].as_str().is_some_and(|text|
+            text.contains("either") && text.contains("inputs") && text.contains("paths") && text.contains("not both")),
+        "the check inputs description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["paths"]["description"].as_str().is_some_and(|text|
+            text.contains("not together with `inputs`")),
+        "the check paths description keeps inputs and paths exclusive: {check}"
+    );
+    assert!(
+        check["properties"]["requirements"]["description"].as_str().is_some_and(|text|
+            text.contains("with `paths`") && text.contains("not together with `inputs`")),
+        "the check requirements description keeps inputs and paths exclusive: {check}"
+    );
+    assert_eq!(inputs["properties"]["paths"]["items"]["required"], json!(["path", "blob"]));
+    assert_eq!(inputs["properties"]["requirements"]["items"]["required"], json!(["id", "blob"]));
+    assert_eq!(inputs["additionalProperties"], false);
+    let create_description = tool("work_item.create")["description"].as_str().unwrap();
+    assert!(
+        create_description.contains("kind `requirement` only")
+            && create_description.contains("kind `decision` only")
+            && create_description.contains("do not combine"),
+        "the create description keeps kind-specific members apart: {create_description}"
+    );
+    let check_description = tool("work_item.check")["description"].as_str().unwrap();
+    assert!(
+        check_description.contains("either") && check_description.contains("not both"),
+        "the check description keeps inputs and paths apart: {check_description}"
+    );
+
+    let long = "a".repeat(40);
+    let seventeen: Vec<Value> = (0..17)
+        .map(|index| json!({"id":format!("a{index}"), "title":"An option", "note":"It does something"}))
+        .collect();
+    let accepts = |command: &str, arguments: &Value| -> (bool, bool) {
+        let schema = ui::work_items_session::dispatch::test_tool_schema_accepts(command, arguments);
+        let parser = match command {
+            "work_item.create" => {
+                intcad_project::command::window_create_refusal(&host, arguments, "goal").is_none()
+            }
+            "work_item.check" | "work_item.open_decision" => {
+                intcad_project::command::window_write_refusal(&host, command, arguments).is_none()
+            }
+            _ => schema,
+        };
+        (schema, parser)
+    };
+    let cases = [
+        ("work_item.create", json!({"kind":"ticket","title":"Fix"}), true),
+        ("work_item.create", json!({"kind":"ticket","title":"Fix","links":[{"rel":"parent","id":"goal"}]}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Volume",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":20000.0}},
+                "source":{"kind":"project_file","path":"brief.md","locator":"Limits","quote":"At most 20 cm3"}}}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Envelope",
+            "requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[20.0,30.0,35.0]}}}}), true),
+        ("work_item.create", json!({"kind":"requirement","title":"Manual","requirement":{}}), true),
+        ("work_item.create", json!({"kind":"decision","title":"Choose",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}}), true),
+        ("work_item.create", json!({"kind":"decision","title":"Choose",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design",
+                "candidate":long.clone(),"review":"review-1"}]}}), true),
+        ("work_item.create", json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}), false),
+        ("work_item.create", json!({"kind":"ticket","title":"Extra link key",
+            "links":[{"rel":"parent","id":"goal","extra":true}]}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Unknown requirement member",
+            "requirement":{"unknown":true}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Unknown constraint member",
+            "requirement":{"constraint":{"max_mm3":10.0}}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Short envelope",
+            "requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[1.0,2.0]}}}}), false),
+        ("work_item.create", json!({"kind":"requirement","title":"Bad source",
+            "requirement":{"source":{"kind":"person","extra":1}}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"No options","decision":{"alternatives":[]}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"Too many","decision":{"alternatives":seventeen.clone()}}), false),
+        ("work_item.create", json!({"kind":"decision","title":"Half an option",
+            "decision":{"alternatives":[{"id":"a1","title":"Ship"}]}}), false),
+        ("work_item.create", json!({"kind":"epic","title":"Not a Work Item kind"}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}), true),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"},
+                {"id":"a2","title":"Revise","note":"Make it smaller","candidate":long.clone(),"review":"review-1"}]}), true),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":[],"alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":[]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship"}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n","extra":1}]}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":seventeen.clone()}), false),
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n"}],"extra":1}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{
+            "paths":[{"path":"Box.sc","blob":"abc"}],
+            "requirements":[{"id":"limit","blob":"def"}],
+            "selection":{},"method":"measure","version":"1","units":"mm3"}}), true),
+        ("work_item.check", json!({"item":"goal","result":"manual","paths":["Box.sc"],"requirements":["limit"]}), true),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[],"requirements":[]}}), true),
+        ("work_item.check", json!({"item":"goal","result":"pass","paths":[]}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"paths":[{"path":"Box.sc"}]}}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{"requirements":[{"id":"limit"}]}}), false),
+        ("work_item.check", json!({"item":"goal","result":"maybe","inputs":{}}), false),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"unexpected":true}), false),
+    ];
+    for (command, arguments, expected) in cases {
+        let (schema, parser) = accepts(command, &arguments);
+        assert_eq!(schema, parser, "{command} {arguments}: the advertised schema and parser disagree");
+        assert_eq!(parser, expected, "{command} {arguments}: parser expectation");
+    }
+    // These rules cannot be expressed portably in the advertised schema (provider tool
+    // schemas reject combinators), so the property descriptions state them and the project
+    // parser enforces them; the refusal names the parameter field.
+    for (command, arguments, field) in [
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("work_item.create", json!({"kind":"ticket","title":"Wrong member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}},"source":{"kind":"person"}}}), "requirement"),
+        ("work_item.create", json!({"kind":"requirement","title":"Both",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("work_item.check", json!({"item":"goal","result":"pass"}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
+        ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), "inputs"),
+    ] {
+        assert!(ui::work_items_session::dispatch::test_tool_schema_accepts(command, &arguments),
+            "{command} {arguments}: the shape itself is portable; the exclusivity rule is parser-owned");
+        let refused_field = if command == "work_item.create" {
+            intcad_project::command::window_create_refusal(&host, &arguments, "goal")
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        } else {
+            intcad_project::command::window_write_refusal(&host, command, &arguments)
+                .unwrap_or_else(|| panic!("{command} {arguments}: the parser accepted an exclusive call"))
+                .field()
+                .to_owned()
+        };
+        assert_eq!(refused_field, field, "{command} {arguments}: wrong field");
+    }
+    for (arguments, expected) in [
+        (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}},
+            "source":{"kind":"person","quote":"Keep it small"}}}), true),
+        (json!({"id":"goal","seen":"seen","requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+            "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), true),
+        (json!({"id":"goal","seen":"seen","links":[{"rel":"parent","id":"goal"}]}), true),
+        (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), true),
+        (json!({"id":"goal","seen":"seen","decision":{"alternatives":[{"id":"a1","title":"t"}]}}), false),
+    ] {
+        assert_eq!(
+            ui::work_items_session::dispatch::test_tool_schema_accepts("work_item.edit", &arguments),
+            expected,
+            "work_item.edit {arguments}"
+        );
+    }
+}
+
+#[test]
+fn work_item_tool_schemas_use_only_plain_portable_keywords() {
+    /// The keywords model tool input schemas accept everywhere; provider adapters reject top-level
+    /// or nested combinators, refs and pattern properties, which can refuse the whole request.
+    const ALLOWED: &[&str] = &[
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "enum",
+        "minItems",
+        "maxItems",
+        "description",
+    ];
+    fn walk(value: &Value, path: &str, bad: &mut Vec<String>) {
+        let Some(object) = value.as_object() else { return };
+        for (key, child) in object {
+            if !ALLOWED.contains(&key.as_str()) {
+                bad.push(format!("{path}.{key}"));
+                continue;
+            }
+            match key.as_str() {
+                "properties" => {
+                    if let Some(properties) = child.as_object() {
+                        for (name, property) in properties {
+                            walk(property, &format!("{path}.properties.{name}"), bad);
+                        }
+                    }
+                }
+                "items" => walk(child, &format!("{path}.items"), bad),
+                "additionalProperties" if child.is_object() => {
+                    walk(child, &format!("{path}.additionalProperties"), bad);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    let catalog = ui::work_items_session::dispatch::test_tool_catalog();
+    for tool in &catalog {
+        let name = tool["name"].as_str().unwrap_or("unknown");
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["type"], "object", "{name}: the root is a plain object: {schema}");
+        assert!(schema["properties"].is_object(), "{name}: the root has properties: {schema}");
+        assert!(schema["required"].is_array(), "{name}: the root lists required fields: {schema}");
+        assert_eq!(schema["additionalProperties"], false, "{name}: the root refuses extras: {schema}");
+        walk(schema, name, &mut bad);
+    }
+    assert!(
+        bad.is_empty(),
+        "advertised work-item tool schemas use provider-restricted or unsupported keywords: {bad:?}"
+    );
+}
+
+#[test]
+fn window_work_names_the_refused_field_in_error_details() {
+    let mut journey = WindowJourney::new(Goal::new());
+    for (tool, arguments, field) in [
+        ("open_decision", json!({"title":"Choose","resolves":["goal"],
+            "alternatives":[{"id":"a1","title":"Ship"}]}), "alternatives"),
+        ("open_decision", json!({"title":"Choose","resolves":[],
+            "alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), "resolves"),
+        ("check", json!({"item":"goal","result":"pass","inputs":{},"paths":["Box.sc"]}), "inputs"),
+        ("create", json!({"kind":"ticket","title":"Half a link","links":[{"rel":"parent"}]}), "links"),
+        ("create", json!({"kind":"requirement","title":"Both",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0},
+                "envelope":{"path":"Box.sc","max_mm":[1.0,2.0,3.0]}}}}), "requirement"),
+        ("create", json!({"kind":"ticket","title":"Wrong decision member",
+            "decision":{"alternatives":[{"id":"a1","title":"t","note":"n"}]}}), "decision"),
+        ("create", json!({"kind":"ticket","title":"Wrong requirement member",
+            "requirement":{"constraint":{"volume_limit":{"path":"Box.sc","max_mm3":1.0}}}}), "requirement"),
+        ("create", json!({"kind":"ticket","title":"Unknown","bogus":1}), "bogus"),
+    ] {
+        let refused = journey.write(tool, arguments.clone());
+        assert_eq!(refused["ok"], false, "{tool} {arguments}: {refused}");
+        assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{tool} {arguments}: {refused}");
+        assert_eq!(refused["errorDetails"]["details"]["field"], field, "{tool} {arguments}: {refused}");
+    }
+}
+
+#[test]
 fn window_work_end_to_end_measured_pass() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement(
         "envelope", Some(json!({"path":"Box.sc","max_mm":[5,5,5]})),
@@ -1920,6 +2281,134 @@ fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() 
 }
 
 #[test]
+fn switching_tabs_keeps_unsaved_changes_and_their_marker_without_asking() {
+    let mut goal = Goal::bare();
+    goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap();
+    assert!(goal.app.session.is_dirty());
+    let first_uid = goal.app.session.uid;
+    // Files ▸ Switch folder ▸ double-click another design adds a tab and leaves the first tab,
+    // its edit and its unsaved marker as they were, without a prompt.
+    let mut other = Session::default();
+    other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    other.path = Some(goal.root.join("Other.sc").to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    assert_ne!(goal.app.session.uid, first_uid, "the other design is shown in its own tab");
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert_eq!(sheets["documents"].as_array().map(Vec::len), Some(2), "{sheets}");
+    assert!(sheets["closing"].is_null() && sheets["quitting"] == false, "switching never opens a save prompt: {sheets}");
+    let first_index = ui::documents::open_sessions(&goal.app).iter()
+        .position(|session| session.uid == first_uid).expect("the first tab stays open");
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert_eq!(tabs[first_index].1, true, "the waiting tab keeps its unsaved marker: {tabs:?}");
+    assert!(ui::documents::open_sessions(&goal.app)[first_index].is_dirty(), "the waiting tab keeps its edits");
+    // Switching by tab also keeps them and asks nothing.
+    ui::documents::switch(&mut goal.app, first_index);
+    assert_eq!(goal.app.session.uid, first_uid);
+    assert!(goal.app.session.is_dirty());
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert!(sheets["closing"].is_null() && sheets["quitting"] == false, "switching tabs asks nothing: {sheets}");
+    // Closing that design still asks first.
+    ui::documents::close(&mut goal.app, first_index, false);
+    let sheets = ui::documents::control(&mut goal.app, &json!({}));
+    assert_eq!(sheets["closing"], json!(first_index), "closing the unsaved design asks first: {sheets}");
+}
+
+#[test]
+fn a_copied_files_tab_shows_its_own_file_name() {
+    let owner = Temp::new("goal-copy-tab");
+    let dir = owner.to_path_buf();
+    let mut design = Session::default();
+    design.execute("solid.box", &json!({"length": 19, "width": 28, "height": 37})).unwrap();
+    design.doc_mut().name = "R2v2 Block".into();
+    let bytes = solidcraft_engine::io::write_design(&design.doc);
+    let original = dir.join("R2v2 Block.sc");
+    let copy = dir.join("R2v2 Block (copy).sc");
+    std::fs::write(&original, &bytes).unwrap();
+    std::fs::copy(&original, &copy).unwrap();
+    let mut goal = Goal::bare();
+    goal.app.open_path(original.to_str().unwrap()).unwrap();
+    goal.app.open_path(copy.to_str().unwrap()).unwrap();
+    assert_eq!(goal.app.session.doc.name, "R2v2 Block", "the copied file still carries the design's own name");
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert!(tabs.iter().any(|(name, _)| name == "R2v2 Block"), "{tabs:?}");
+    assert!(tabs.iter().any(|(name, _)| name == "R2v2 Block (copy)"), "the copied file's tab shows its own name: {tabs:?}");
+}
+
+#[test]
+fn tab_copy_name_follows_save_as_between_a_copy_and_a_non_copy_path() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    goal.app.session.doc_mut().name = "R2v2 Block".into();
+    let plain_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    // Save As into the contribution copy checkout: the tab gets the copy wording.
+    let into_copy = copy_root.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": into_copy.to_string_lossy()})).unwrap();
+    let copy_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_ne!(copy_name, plain_name);
+    assert!(copy_name.to_lowercase().contains("copy"), "the copied checkout names the copy: {copy_name}");
+    // The same saved path keeps the cached answer without another lookup.
+    assert_eq!(ui::documents::tabs_info(&goal.app)[0].0, copy_name);
+    // Save As outside the copy checkout: the cache notices the new path and drops the copy wording.
+    let owner = Temp::new("goal-save-as-tab");
+    let outside = owner.join("R2v2 Block.sc");
+    goal.app.run("file.save_as", json!({"path": outside.to_string_lossy()})).unwrap();
+    let outside_name = ui::documents::tabs_info(&goal.app)[0].0.clone();
+    assert_eq!(outside_name, "R2v2 Block", "a non-copy path drops the copy wording: {outside_name}");
+    assert!(!outside_name.to_lowercase().contains("copy"), "{outside_name}");
+}
+
+#[test]
+#[cfg(unix)]
+fn main_and_contribution_copy_tabs_show_which_design_is_the_copy() {
+    let mut goal = Goal::bare();
+    let (copy_root, _, _) = goal.contribution("Alice");
+    goal.app.session.doc_mut().name = "R2v2 Block".into();
+    let mut copy_session = Session::opened(
+        solidcraft_engine::io::read_design(&std::fs::read(copy_root.join("Box.sc")).unwrap()).unwrap(), None,
+    );
+    copy_session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
+    copy_session.doc_mut().name = "R2v2 Block".into();
+    ui::documents::open_tab(&mut goal.app, copy_session).unwrap();
+    let tabs = ui::documents::tabs_info(&goal.app);
+    assert_eq!(tabs.len(), 2, "{tabs:?}");
+    let main_name = &tabs[0].0;
+    assert!(!main_name.is_empty(), "{tabs:?}");
+    assert_ne!(tabs[1].0, *main_name, "the contribution copy's tab differs from the main design's: {tabs:?}");
+    assert!(tabs[1].0.to_lowercase().contains("copy"), "the copy's tab says it is a copy: {tabs:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn delivering_from_a_copy_tab_says_to_switch_to_the_main_design_tab() {
+    let mut fixture = acceptance_goal();
+    let (copy_root, _, _) = fixture.contribution("Alice");
+    fixture.app.session.path = Some(copy_root.join("Box.sc").to_string_lossy().into_owned());
+    open_goal_page(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsCanReturnToMain"], true, "{state}");
+    let review = fixture.request("accept_review", "acceptance-in-copy");
+    fixture.post(review);
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let main = fixture.git.resolve("refs/heads/main").unwrap();
+    let mut accept = fixture.request("accept_deliver", "deliver-from-copy");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    let error = &reply["result"]["error"];
+    assert_eq!(error["situation"], "delivery_target_open", "{reply}");
+    assert_eq!(error["summary"], "The main design is open in another tab or window.", "{reply}");
+    assert_eq!(error["next"], "Switch to the main design's tab, then deliver again.", "{reply}");
+    assert_eq!(error["action"], "none", "no generic Retry button: {reply}");
+    assert!(error["details"].as_str().unwrap_or_default().contains("`main` is open in"), "{reply}");
+    assert_eq!(fixture.git.resolve("refs/heads/main").unwrap(), main, "the refused delivery changed nothing");
+}
+
+#[test]
 fn panel_goal_projection_reads_goal_activity_in_history_order() {
     use intcad_project::work_items::{Actor, WorkItems};
     let mut goal = Goal::bare();
@@ -2012,6 +2501,108 @@ fn window_work_end_to_end_miss_human_waiver_and_changed_tree() {
     let refused = journey.write("deliver_goal", json!({}));
     assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
     assert_eq!(journey.fixture.git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_miss_decision_delivers_as_is_after_waiver() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let before = journey.fixture.git.resolve("HEAD").unwrap();
+    for tool in ["close_goal", "deliver_goal"] {
+        let refused = journey.write(tool, json!({}));
+        assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
+    }
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    let reviewed_tree = journey.review_tree(&review);
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let refreshed = journey.review(json!({}));
+    assert_eq!(journey.review_tree(&refreshed), reviewed_tree);
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "waived" && row["decision"] == id), "{gate}");
+
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    let delivered = journey.write("deliver_goal", json!({}));
+    assert_eq!(delivered["ok"], true, "{delivered}");
+    let git = &journey.fixture.git;
+    let tip = git.resolve("refs/heads/main").unwrap();
+    let paths = git.text(&["diff", "--name-only", &reviewed_tree, &tip]).unwrap();
+    assert_eq!(paths.lines().count(), 1, "{paths}");
+    let receipt = format::parse_event(&git.blob(&tip, &paths).unwrap().unwrap()).unwrap();
+    assert_eq!(receipt.kind, "delivery");
+    assert_eq!(receipt.extra["decision"], "evidence");
+    assert!(receipt.extra["waiver_versions"][id].is_string(),
+        "the delivery receipt keeps the waived decision's version: {}", receipt.extra["waiver_versions"]);
+    let delivered_tree = git.tree_from(Some(&tip), &[(paths, None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree, "the waived design is delivered as reviewed");
+    assert_ne!(git.resolve("HEAD").unwrap(), before);
+}
+
+#[test]
+fn window_work_end_to_end_miss_decision_person_delivers_as_is_after_waiver() {
+    use intcad_project::work_items::kinds::Waiver;
+    use ui::tickets::work_items_inbox::HumanAction;
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let reviewed_tree = journey.review_tree(&review);
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","review":review["review"],"note":"The box is wider than requested."}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision");
+    journey.respond(id, HumanAction::Choose {
+        alternative:"accept".into(), reason:"Accept just this measured result.".into(),
+        waive: Some(Waiver { candidate_tree:reviewed_tree.clone(), requirements:vec!["envelope".into()] }),
+    });
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let fixture = &mut journey.fixture;
+    open_goal_page(fixture);
+    let main = fixture.git.resolve("refs/heads/main").unwrap();
+    let request = fixture.request("accept_review", "acceptance");
+    let result = fixture.send(request);
+    assert!(result.is_ok(), "a waived miss opens the person's acceptance review: {result:?}");
+    fixture.settle();
+    let shown = fixture.state();
+    let reply = &shown["workItemsGoal"];
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    assert_eq!(reply["review"]["canAccept"], true, "a waived miss is ready for acceptance: {reply}");
+    assert_eq!(fixture.git.resolve("refs/heads/main").unwrap(), main, "review alone must not publish");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["result"]["status"], "recorded", "{reply}");
+    let after = fixture.git.resolve("refs/heads/main").unwrap();
+    assert_ne!(after, main, "the person's delivery published the reviewed design");
+    let receipts = intcad_project::work_items::deliver::history(fixture.root.as_path(), "goal", "refs/heads/main", &after)
+        .unwrap().receipts;
+    assert_eq!(receipts.len(), 1);
+    assert!(receipts[0].present && !receipts[0].undone);
+    assert_eq!(receipts[0].event.extra["acceptance"]["reviewer"], "alice");
+    let delivered_tree = fixture.git.tree_from(Some(&after), &[(receipts[0].path.clone(), None)]).unwrap();
+    assert_eq!(delivered_tree, reviewed_tree, "the waived design is delivered as reviewed");
 }
 
 #[test]
@@ -8307,6 +8898,138 @@ fn tickets_restore_notice_survives_the_reload_and_replaces_the_delivery_notice()
     assert_eq!(notice["file"], "Box.sc", "{state}");
 }
 
+/// Sign the window in as an account whose id differs from the computer user's display name —
+/// the name `Person::shown` gives people. The override is test-support and thread-local.
+fn sign_in_as(fixture: &mut Goal, account: &'static str, display_name: &str) {
+    ui::tickets::test_set_computer_user_name(Some(display_name));
+    fixture.app.account = ui::account::State::with_port(Box::new(Account::signed_in(account)));
+    ui::tickets::pass_host(&mut fixture.app);
+    // The account change opens a new window generation; the page must acknowledge it before any
+    // goal or delivery command from this page is admitted.
+    fixture.report_page_ready();
+    assert_eq!(ui::tickets::test_computer_user_name().as_deref(), Some(display_name));
+    assert_ne!(Some(display_name), Some(account), "the fixture must sign in with an id unlike its display name");
+}
+
+/// The page classifies a notice actor as self only when it equals `workItemsSelfActor.human`.
+/// Assert that relation between the two values the host sends in one state, never a literal id.
+fn assert_notice_actor_is_self(state: &Value, operation: &str) {
+    let notice = &state["workItemsNotice"];
+    assert_eq!(notice["operation"], operation, "the write left its notice: {state}");
+    let self_actor = state["workItemsSelfActor"]["human"].as_str()
+        .unwrap_or_else(|| panic!("signed in, the state carries the self actor: {state}"));
+    let actor = notice["actor"].as_str()
+        .unwrap_or_else(|| panic!("{operation}: the notice carries its actor: {state}"));
+    assert_eq!(actor, self_actor,
+        "{operation}: a notice for the signed-in person must carry the account id the page classifies as self: {state}");
+}
+
+#[test]
+fn a_persons_own_delivery_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (commit, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsSelfActor"]["human"], "acct_123", "{state}");
+    assert_eq!(state["workItemsNotice"]["commit"], commit, "{state}");
+    assert_notice_actor_is_self(&state, "delivered");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_acceptance_delivery_notice_carries_their_account_id() {
+    let mut fixture = acceptance_goal();
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    assert_eq!(fixture.state()["workItemsSelfActor"]["human"], "acct_123");
+    // Signing in opens a new window generation and retires the goal view; the person returns to
+    // the goal before accepting it.
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.post(json!({"type":"ticket_work_items_open","context":context,"id":"goal"}));
+    fixture.settle_read();
+    let request = fixture.request("accept_review", "acceptance");
+    fixture.send(request).unwrap();
+    fixture.settle();
+    let reply = fixture.state()["workItemsGoal"].clone();
+    assert_eq!(reply["status"], "acceptance_ready", "{reply}");
+    let mut accept = fixture.request("accept_deliver", "deliver");
+    accept["type"] = json!("ticket_work_items_accept_deliver");
+    accept["review"] = reply["review"]["id"].clone();
+    accept["checked"] = json!([]);
+    fixture.send(accept).unwrap();
+    fixture.settle_publication();
+    let state = fixture.state();
+    assert_eq!(state["workItemsGoal"]["result"]["status"], "recorded", "{state}");
+    assert_notice_actor_is_self(&state, "delivered");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_undo_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    assert_notice_actor_is_self(&fixture.state(), "delivered");
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = delivery_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "{state}");
+    assert_notice_actor_is_self(&state, "delivery_undone");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn a_persons_own_restore_notice_carries_their_account_id() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    let (delivery, _, _, _) = deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let history = open_goal_history(&mut fixture, &delivery);
+    let preview = restore_preview(&mut fixture, &history);
+    confirm_delivery_change(&mut fixture, preview);
+    settle_delivery_reload(&mut fixture);
+    let state = fixture.state();
+    assert_eq!(state["workItemsNotice"]["outcome"], "recorded", "{state}");
+    assert_eq!(state["workItemsNotice"]["file"], "Box.sc", "{state}");
+    assert_notice_actor_is_self(&state, "file_restored");
+    ui::tickets::test_set_computer_user_name(None);
+}
+
+#[test]
+fn another_accounts_notice_is_not_self_and_keeps_ids_out_of_plain_text() {
+    let mut fixture = Goal::with_branches(&[]);
+    sign_in_as(&mut fixture, "acct_123", "Alice");
+    deliver_checked_out_change(&mut fixture);
+    settle_delivery_reload(&mut fixture);
+    let under_a = fixture.state();
+    let a_self = under_a["workItemsSelfActor"]["human"].as_str().expect("A is signed in").to_owned();
+    assert_eq!(under_a["workItemsNotice"]["actor"].as_str(), Some(a_self.as_str()),
+        "A's own notice carries A's account id: {under_a}");
+
+    sign_in_as(&mut fixture, "acct_456", "Bob");
+    ui::tickets::test_account_changed(&mut fixture.app);
+    let under_b = fixture.state();
+    let b_self = under_b["workItemsSelfActor"]["human"].as_str().expect("B is signed in").to_owned();
+    assert_ne!(b_self, a_self, "the fixture switched account: {under_b}");
+    let notice = &under_b["workItemsNotice"];
+    assert_eq!(notice["operation"], "delivered", "{under_b}");
+    assert_eq!(notice["actor"].as_str(), Some(a_self.as_str()),
+        "another account's notice keeps the account that wrote it: {under_b}");
+    assert_ne!(notice["actor"].as_str(), Some(b_self.as_str()),
+        "A's change is not self for B: {under_b}");
+    // The page names an unknown account "Another account"; the raw id belongs to its technical
+    // details only. The host's own plain text must never embed the id.
+    for field in ["headline", "summary", "title", "itemName"] {
+        let text = notice[field].as_str().unwrap_or_default();
+        assert!(!text.contains(&a_self) && !text.contains(&b_self),
+            "{field} carries no raw account id: {text:?}");
+    }
+    ui::tickets::test_set_computer_user_name(None);
+}
+
 #[test]
 fn forced_uncertain_and_needs_recovery_notices_keep_the_hold_and_survive_the_project() {
     for (force_uncertain, expected) in [(true, "uncertain"), (false, "needs_recovery")] {
@@ -10820,6 +11543,10 @@ fn a_create_held_for_approval_is_recorded_once_after_the_person_views_the_goal()
         std::thread::yield_now();
     };
     assert_ne!(created["result"]["isError"], true, "the approval the person gave is honoured: {created}");
+    let self_actor = usable.state()["workItemsSelfActor"]["agent"].clone();
+    assert!(self_actor.is_string(), "the fixture names the Assistant: {}", usable.state()["workItemsSelfActor"]);
+    assert_eq!(created["result"]["structuredContent"]["actor"], self_actor,
+        "the Assistant's create result names the agent acting for the account: {created}");
     let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("a created ticket").to_owned();
     let new_refs: Vec<String> = usable.git.text(&["show-ref"]).unwrap().lines()
         .filter(|line| !before.lines().any(|old| old == *line)).map(str::to_owned).collect();
@@ -12240,6 +12967,207 @@ fn a_natural_handoff_admits_the_first_work_items_calls_in_its_turn() {
 
 #[test]
 #[cfg(unix)]
+fn a_goal_bound_assistant_cannot_edit_the_main_design_but_still_reads_it() {
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    bind_window_goal(&mut usable);
+    let (billing, scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    settle_ready_window(&mut usable);
+    let param = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .find(|name| !name.is_empty()).cloned().expect("the fixture box has a parameter");
+    let document = usable.app.session.document_stamp();
+    let bytes = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    let bodies = usable.app.session.doc.features.len();
+    let undo = usable.app.session.undo.len();
+    let dirty = usable.app.session.is_dirty();
+    let attempts = [
+        ("execute", json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}})),
+        ("batch", json!({"commands":[{"command":"solid.box","params":{"length":4,"width":5,"height":6}}]})),
+        ("set_parameter", json!({"name": param, "expression": "9"})),
+    ];
+    for (name, arguments) in attempts {
+        let request = ui::agent_chat::test_packaged_cad_tool(
+            &mut usable.app, scope.clone(), document.clone(), name, arguments,
+        );
+        let reply = settle_bridge_tool(&mut usable.app, &mut usable.ctx, request, None);
+        assert_eq!(reply["result"]["isError"], true, "{name} is refused: {reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("not run: "), "{name} says nothing ran: {reply}");
+        assert!(text.contains("goal's own copy") || text.contains("contribution copy"),
+            "{name} names the copy the assistant works in: {reply}");
+        assert!(!usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::Approval { .. })),
+            "{name} asked for approval instead of refusing");
+        assert_eq!(solidcraft_engine::io::write_design(&usable.app.session.doc), bytes,
+            "{name} left the design bytes unchanged");
+        assert_eq!(usable.app.session.doc.features.len(), bodies, "{name} left the body count unchanged");
+        assert_eq!(usable.app.session.is_dirty(), dirty, "{name} left the saved state unchanged");
+        assert_eq!(usable.app.session.undo.len(), undo, "{name} left the undo depth unchanged");
+    }
+    assert_eq!(billing.began(), 0, "the refused design writes opened no billing operation");
+    // A read on the main design is still answered.
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope.clone(), document, "measure", json!({}),
+    );
+    let measured = settle_bridge_tool(&mut usable.app, &mut usable.ctx, request, None);
+    assert_ne!(measured["result"]["isError"], true, "the main design is still readable: {measured}");
+    // An unbound chat may still create a box on its design.
+    let mut unbound = Goal::new();
+    unbound.app.preferences.ai_features = true;
+    unbound.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, scope) = SaveBridgeAccount::install_in(&mut unbound.app, &unbound.root, "alice");
+    settle_ready_window(&mut unbound);
+    let before = unbound.app.session.doc.features.len();
+    let document = unbound.app.session.document_stamp();
+    let request = ui::agent_chat::test_packaged_cad_tool(
+        &mut unbound.app, scope, document, "execute",
+        json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}}),
+    );
+    let created = settle_bridge_tool(&mut unbound.app, &mut unbound.ctx, request, None);
+    assert_ne!(created["result"]["isError"], true, "an unbound chat creates a box: {created}");
+    assert_eq!(unbound.app.session.doc.features.len(), before + 1,
+        "the box was added to the unbound chat's design");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_natural_handoff_keeps_the_main_design_and_records_the_first_create() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::bare_box([19, 28, 37]);
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let param = usable.app.session.doc.features.iter()
+        .flat_map(|feature| feature.param_names.iter())
+        .find(|name| !name.is_empty()).cloned().expect("the fixture box has a parameter");
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (200, "execute", json!({"command":"solid.box","params":{"length":4,"width":5,"height":6}})),
+        (100, "batch", json!({"commands":[{"command":"solid.box","params":{"length":4,"width":5,"height":6}}]})),
+        (100, "set_parameter", json!({"name": param, "expression": "9"})),
+        (100, "work_item_create", json!({"kind":"ticket","title":"Fit the size limit"})),
+        (100, "work_item_list", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    // Acceptance A02: one 19 x 28 x 37 mm box, a volume limit of 20,000 mm3 and a 20 x 30 x 35 mm envelope.
+    let draft = json!({"description":"Make this block fit the size limit","design":"Box.sc","extract":false,"requirements":[
+        {"text":"Maximum volume 20,000 mm3","constraint":{"kind":"volume","design":"Box.sc","max_mm3":20000.0}},
+        {"text":"Maximum dimensions 20 x 30 x 35 mm","constraint":{"kind":"envelope","design":"Box.sc","max_mm":[20.0,30.0,35.0]}},
+    ]});
+    let receipt = delegate_draft(&mut usable, draft);
+    assert_eq!(receipt["status"], "recorded", "{receipt}");
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let inbox = usable.inbox(|inbox| inbox["goals"].as_array().unwrap().iter()
+        .any(|row| row["goal"] == goal.as_str() && row["requirements"].as_array().is_some_and(|rows| rows.len() == 2)));
+    let row = inbox["goals"].as_array().unwrap().iter().find(|row| row["goal"] == goal.as_str()).unwrap();
+    let requirements = row["requirements"].as_array().unwrap();
+    let volume = requirements.iter().find(|row| row["constraint"]["kind"] == "volume").unwrap();
+    assert_eq!(volume["verdict"], "pass", "the app measured the volume: {volume}");
+    assert_eq!(volume["measured"], 19684.0, "{volume}");
+    let envelope = requirements.iter().find(|row| row["constraint"]["kind"] == "envelope").unwrap();
+    assert_eq!(envelope["verdict"], "miss", "the app measured the dimensions: {envelope}");
+    assert_eq!(envelope["extentsMm"], json!([19.0, 28.0, 37.0]), "{envelope}");
+    let action = auto_open_assistant_action(&mut usable, &goal, None);
+    usable.send(action).unwrap();
+    await_preset(&mut usable);
+    let turn = plan_turn(&mut usable, &record, 0);
+    let bytes = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    let bodies = usable.app.session.doc.features.len();
+    let undo = usable.app.session.undo.len();
+    let dirty = usable.app.session.is_dirty();
+    let refs_before = usable.git.text(&["show-ref"]).unwrap();
+    for (offset, name) in ["execute", "batch", "set_parameter"].iter().enumerate() {
+        let reply = settle_plan_call(&mut usable, &record, 901 + offset as u64, &turn);
+        assert_eq!(reply["result"]["isError"], true, "{name} was not refused: {reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("not run: "), "{name}: {text}");
+        assert!(text.contains("goal's own copy") || text.contains("contribution copy"), "{name}: {text}");
+    }
+    assert_eq!(solidcraft_engine::io::write_design(&usable.app.session.doc), bytes,
+        "the natural hand-off left the main design unchanged");
+    assert_eq!(usable.app.session.doc.features.len(), bodies, "no body was added to the main design");
+    assert_eq!(usable.app.session.is_dirty(), dirty, "the main design stayed as saved");
+    assert_eq!(usable.app.session.undo.len(), undo, "the refused edits added no undo step");
+    // The first valid create is admitted and records exactly one ticket under the goal.
+    let created = settle_plan_call(&mut usable, &record, 904, &turn);
+    assert_ne!(created["result"]["isError"], true, "the first valid create is admitted: {created}");
+    let item = &created["result"]["structuredContent"]["item"];
+    assert_eq!(item["kind"], "ticket", "{created}");
+    let ticket = item["id"].as_str().expect("the created ticket id");
+    assert!(item["links"].as_array().unwrap().iter().any(|link| link["rel"] == "parent" && link["id"] == goal),
+        "the ticket hangs under the bound goal: {created}");
+    let new_refs: Vec<String> = usable.git.text(&["show-ref"]).unwrap().lines()
+        .filter(|line| !refs_before.lines().any(|old| old == *line)).map(str::to_owned).collect();
+    assert_eq!(new_refs.len(), 1, "exactly one ticket was written: {new_refs:?}");
+    assert!(new_refs[0].ends_with(&format!("refs/heads/task/{ticket}")), "{new_refs:?}");
+    let listed = settle_plan_call(&mut usable, &record, 905, &turn);
+    assert_ne!(listed["result"]["isError"], true, "the later read is admitted: {listed}");
+    assert_eq!(billing.began(), 2, "only the admitted create and read opened billing operations");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_bound_assistant_starts_a_copy_from_the_main_design_then_edits_and_saves_it() {
+    use intcad_entitlement::{AccountId, AuthenticatedHostScope, HostSessionBinding, InstallationId};
+    use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let binding = bind_window_goal(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let document = usable.app.session.document_stamp();
+    let scope = AuthenticatedHostScope::new(
+        AccountId::new("alice"), InstallationId::new("fixture"), HostSessionBinding::new("save-session"),
+    );
+    let created = ui::agent_chat::test_packaged_cad_tool(
+        &mut usable.app, scope, document, "work_item_create",
+        json!({"kind":"ticket","title":"Resize in a copy"}),
+    );
+    let created = settle_bridge_tool(&mut usable.app, &mut usable.ctx, created, Some(true));
+    assert_ne!(created["result"]["isError"], true, "{created}");
+    let ticket = created["result"]["structuredContent"]["item"]["id"].as_str().expect("the ticket").to_owned();
+    ui::work_items_session::end(&mut usable.app, &binding).unwrap();
+    let record = ui::agent_chat::test_install_packaged_chat_plan(&mut usable.app, &usable.ctx, &[
+        (100, "work_item_start_contribution", json!({"item": ticket})),
+        (1500, "execute", json!({"command":"solid.sphere","params":{"diameter":2}})),
+        (3000, "work_item_save", json!({})),
+    ]);
+    ui::agent_chat::new_chat(&mut usable.app);
+    drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    // The conversation starts on the delivery destination (main), as a natural hand-off does.
+    ui::work_items_session::bind(&mut usable.app, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    let destination = usable.git.resolve("refs/heads/main").unwrap();
+    let edited_main = solidcraft_engine::io::write_design(&usable.app.session.doc);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Work the ticket in its copy".into());
+    let turn = plan_turn(&mut usable, &record, 0);
+    let started = settle_plan_call(&mut usable, &record, 901, &turn);
+    assert_ne!(started["result"]["isError"], true, "the copy starts: {started}");
+    let edited = settle_plan_call(&mut usable, &record, 902, &turn);
+    assert_ne!(edited["result"]["isError"], true, "the assistant edits its copy after starting it: {edited}");
+    let saved = settle_plan_call(&mut usable, &record, 903, &turn);
+    assert_ne!(saved["result"]["isError"], true, "the save in its copy is admitted: {saved}");
+    assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let branches = usable.git.text(&["for-each-ref", "--format=%(refname)", "refs/heads/work/"]).unwrap();
+    assert!(branches.lines().any(|branch| branch.starts_with(&format!("refs/heads/work/{ticket}/"))),
+        "the copy branch exists: {branches}");
+    assert_eq!(usable.git.resolve("refs/heads/main").unwrap(), destination,
+        "the destination was not written");
+    assert_ne!(solidcraft_engine::io::write_design(&usable.app.session.doc), edited_main,
+        "the edit happened in the copy, not on the main design");
+}
+
+#[test]
+#[cfg(unix)]
 fn a_mapped_write_that_arrives_while_the_window_is_unready_never_runs() {
     use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
     let mut usable = Goal::bare();
@@ -12476,6 +13404,16 @@ fn the_assistants_own_edit_then_its_save_are_recorded_as_the_agent() {
     let saved = packaged_reply_for(&lines, save).expect("the save's reply");
     assert_ne!(saved["result"]["isError"], true, "the agent's own save is admitted: {saved}");
     assert_eq!(saved["result"]["structuredContent"]["result"]["status"], "recorded", "{saved}");
+    let self_actor = usable.state()["workItemsSelfActor"]["agent"].clone();
+    assert!(self_actor.is_string(), "the fixture names the Assistant: {}", usable.state()["workItemsSelfActor"]);
+    assert_eq!(saved["result"]["structuredContent"]["result"]["actor"], self_actor,
+        "the Assistant's save result names the agent acting for the account: {saved}");
+    let page = usable.state();
+    assert_eq!(page["workItemsRecord"]["status"], "recorded", "{page}");
+    assert_eq!(page["workItemsRecord"]["actor"], self_actor,
+        "the Tickets record line names the agent acting for the account: {page}");
+    assert_ne!(page["workItemsRecord"]["actor"], page["workItemsSelfActor"]["human"],
+        "the Assistant's save is not the person's own: {page}");
     assert_ne!(usable.git.resolve("refs/heads/task/goal").unwrap(), before, "the save recorded the agent's design");
     assert_eq!(billing.began(), 2, "the agent's own edit and its save each opened one billing operation");
     let tip = usable.git.resolve("refs/heads/task/goal").unwrap();

@@ -873,7 +873,7 @@ impl WorkItems {
         }
         let item = self.record_delegated_goal(actor, request, draft, true)?;
         let commit = self.load(&item)?.tip;
-        Ok(super::panel::DefinitionResult::Recorded { item, reference, commit })
+        Ok(super::panel::DefinitionResult::Recorded { item, reference, commit, actor: actor.label() })
     }
 
     /// Read the current goal and its exact carries before opening an Assistant.
@@ -1773,6 +1773,26 @@ impl WorkItems {
         why: Option<&str>,
     ) -> Result<Edited, StoreError> {
         self.edit_as_pinned(actor, item, seen, why, &[])
+    }
+
+    /// Remove just this goal's link. Keep the requirement and its history intact.
+    pub fn unlink_requirement_pinned(
+        &self, actor: &Actor, goal: &str, seen_goal: &str, requirement: &str, seen_requirement: &str,
+    ) -> Result<Edited, StoreError> {
+        format::safe_id(requirement)?;
+        let (_, _, mut item) = self.local_definition(goal)?
+            .ok_or_else(|| StoreError::Missing(goal.into()))?;
+        if item.kind != "goal" {
+            return Err(StoreError::Refused("this Work Item is not a goal".into()));
+        }
+        let count = item.links.len();
+        item.links.retain(|link| link.rel != "requires" || link.id != requirement);
+        if item.links.len() == count {
+            return Err(StoreError::Missing(requirement.into()));
+        }
+        self.edit_as_pinned(actor, &item, Some(seen_goal), None, &[
+            (&task_ref(requirement), seen_requirement),
+        ])
     }
 
     fn edit_as_pinned(

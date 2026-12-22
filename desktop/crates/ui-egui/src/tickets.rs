@@ -2505,6 +2505,14 @@ pub fn pass_host(app: &mut SolveApp) {
     }
 }
 
+/// The signed-in account id the host records as an actor, when the host is enabled and the id is
+/// not empty. Both `workItemsSelfActor.human` and every notice's actor come from here, so the
+/// page's exact self comparison cannot drift from what the host writes.
+pub(crate) fn self_account(state: &State) -> Option<&str> {
+    state.host.account.as_ref().filter(|_| state.host.enabled)
+        .map(|person| person.account.as_str()).filter(|account| !account.is_empty())
+}
+
 /// The agent the host records Work Items as, when an agent rather than the person acts. Set by
 /// native host composition; no page message, control method or tool parameter names it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2512,10 +2520,33 @@ pub fn set_host_agent(app: &mut SolveApp, agent: Option<&str>) {
     app.tickets.host.agent = agent.map(str::to_owned);
 }
 
+/// Host tests: the value [`computer_user_name`] returns on this thread, so a fixture can set an
+/// account id and a different display name without depending on the machine's user record.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_COMPUTER_USER_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Host tests: set or clear the display name [`computer_user_name`] returns on this thread.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_set_computer_user_name(name: Option<&str>) {
+    TEST_COMPUTER_USER_NAME.with(|slot| *slot.borrow_mut() = name.map(str::to_owned));
+}
+
+/// Host tests: the computer user name the host would already be using for people.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+pub fn test_computer_user_name() -> Option<String> {
+    computer_user_name()
+}
+
 /// The computer user's full name, read once: the account record's full name on macOS (the source
 /// `NSFullUserName` reads) and Linux (its first field), else the login name; the login name on
 /// Windows (its full name is not read yet). None in the browser.
 pub(crate) fn computer_user_name() -> Option<String> {
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    if let Some(name) = TEST_COMPUTER_USER_NAME.with(|slot| slot.borrow().clone()) {
+        return Some(name);
+    }
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         #[cfg(unix)]
@@ -3274,9 +3305,9 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "ticketWriteRefusals": app.tickets.write_refusals,
             "workItemsCanComment": !read_only && app.tickets.host.enabled && work_items_record::readable_checkout(app).is_some(),
             "workItemsReady": work_items_ready(app),
-            "workItemsSelfActor": app.tickets.host.account.as_ref().filter(|_| app.tickets.host.enabled).map(|person| serde_json::json!({
-                "human": person.account,
-                "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {}", person.account)),
+            "workItemsSelfActor": self_account(&app.tickets).map(|account| serde_json::json!({
+                "human": account,
+                "agent": app.tickets.host.agent.as_ref().map(|agent| format!("agent {agent} for {account}")),
             })),
             "workItemsCanReturnToMain": app.tickets.work_items_inbox.has_separate_main(),
             "workItemsMainDeliveryTarget": snapshot.main_delivery_target(),
