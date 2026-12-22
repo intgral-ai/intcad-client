@@ -18,7 +18,7 @@ have not been verified.
 | Item | Value |
 | --- | --- |
 | Frozen desktop source | `70e6855475aa55906128f8b7fd022259fbf062a4` (tree `5c2a915b6ee47e796a4cbea62aa9178c3d11725f`) |
-| Platform Engine pin | PR #32 merged into Platform `main`: `https://github.com/intgral-ai/intcad-platform` rev `e8c576e144d40e69d2875eac7c4b4da5d28adede` (tree `2efa85c766d2f8210b43e6c76f1912c423da881c`), the revision the protected release admits; previously PR #9 at `bf8988db47105666e33d29a5fad32d4d95d857db` |
+| Platform Engine pin | `https://github.com/intgral-ai/intcad-platform` rev `02b4f5166895589d9044d491fc6679d352a60ac9` (Platform `main` after BOM PRs #29, #56 and #57, with #36, #37 and #38); previously PR #32 merged into Platform `main` at `e8c576e144d40e69d2875eac7c4b4da5d28adede` (tree `2efa85c766d2f8210b43e6c76f1912c423da881c`), the revision the protected release admits; previously PR #9 at `bf8988db47105666e33d29a5fad32d4d95d857db` |
 | Client base | `0fd2dfc188e8dce024f98d79d246835469ff87a6` |
 | Workspace members | `apps/solidcraft`, `apps/solidcraft-cli`, `crates/agent-setup`, `crates/agent-task`, `crates/agent-task-engine`, `crates/entitlement`, `crates/account-native`, `crates/client-dfm`, `crates/dfm-rules`, `crates/gpu`, `crates/mcp`, `crates/project`, `crates/render-provider`, `crates/render-resources`, `crates/space-mouse`, `crates/suspend-clock`, `crates/threedx-client`, `crates/ui-egui` |
 | App package | `solidcraft` v0.1.4, `publish = false`, `[[bin]] intcad` at `src/main.rs` |
