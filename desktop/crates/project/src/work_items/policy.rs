@@ -26,6 +26,12 @@ const CONFIRMED_TO_PENDING: &str =
     "a confirmed requirement cannot become pending; remove it from the goal instead";
 /// The refusal for an agent removing a requirement from a goal.
 const REMOVE_GOAL_REQUIREMENT: &str = "only a person can remove a goal's requirement";
+/// The refusal for an agent adding back a requirement a person removed from a goal.
+const REMOVED_GOAL_REQUIREMENT: &str =
+    "a person removed this requirement from the goal; only a person can add it back";
+/// The refusal for an agent changing which requirements a person removed from a goal.
+const CHANGE_REMOVED_GOAL_REQUIREMENTS: &str =
+    "only a person can change a goal's removed requirements";
 /// The refusal for an agent detaching a ticket from its goal.
 const DETACH_TICKET: &str = "only a person can detach a ticket from its goal";
 /// The refusal for editing a decision that already has a choice.
@@ -306,6 +312,15 @@ fn authorize_agent_edit(before: &[u8], after: &[u8]) -> Result<(), Refusal> {
             if before_requires.difference(&after_requires).next().is_some() {
                 return Err(refusal(REMOVE_GOAL_REQUIREMENT));
             }
+            if after_requires
+                .difference(&before_requires)
+                .any(|id| before_spec.removed_requirements.iter().any(|removed| removed == id))
+            {
+                return Err(refusal(REMOVED_GOAL_REQUIREMENT));
+            }
+            if before_spec.removed_requirements != after_spec.removed_requirements {
+                return Err(refusal(CHANGE_REMOVED_GOAL_REQUIREMENTS));
+            }
         }
         _ => {}
     }
@@ -504,6 +519,7 @@ mod tests {
                 &GoalSpec {
                     delivery_target: target.map(str::to_owned),
                     design_path: None,
+                    removed_requirements: Vec::new(),
                 },
             );
             item.links = requires
@@ -515,6 +531,15 @@ mod tests {
                 })
                 .collect();
         })
+    }
+
+    fn goal_removing(target: Option<&str>, requires: &[&str], removed: &[&str]) -> Vec<u8> {
+        let bytes = goal(target, requires);
+        let mut item = format::parse_item(&bytes).unwrap();
+        let mut spec = kinds::goal(&bytes).unwrap();
+        spec.removed_requirements = removed.iter().map(|id| (*id).into()).collect();
+        kinds::set_goal(&mut item, &spec);
+        format::item_bytes(&item).unwrap()
     }
 
     fn malformed_requirement() -> Vec<u8> {
@@ -812,6 +837,114 @@ mod tests {
             &agent(),
             &Change::Edit {
                 before: &one,
+                after: &two,
+            },
+        ));
+        allowed(authorize(
+            &human(),
+            &Change::Edit {
+                before: &one,
+                after: &none,
+            },
+        ));
+    }
+
+    #[test]
+    fn an_agent_cannot_add_back_a_requirement_a_person_removed() {
+        let text = "a person removed this requirement from the goal; only a person can add it back";
+        let removed = goal_removing(None, &[THIRD_ID], &[OTHER_ID]);
+        let readded = goal_removing(None, &[THIRD_ID, OTHER_ID], &[OTHER_ID]);
+        let readded_while_clearing = goal_removing(None, &[THIRD_ID, OTHER_ID], &[]);
+
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &removed,
+                    after: &readded
+                }
+            )),
+            text
+        );
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &removed,
+                    after: &readded_while_clearing
+                }
+            )),
+            text,
+            "the removed list is read before the edit"
+        );
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &goal_removing(None, &[THIRD_ID], &[]),
+                    after: &readded
+                }
+            )),
+            "only a person can change a goal's removed requirements",
+            "an agent cannot change the removed list to add a link"
+        );
+        allowed(authorize(
+            &agent(),
+            &Change::Edit {
+                before: &removed,
+                after: &goal_removing(None, &[THIRD_ID, "reqc"], &[OTHER_ID]),
+            },
+        ));
+        allowed(authorize(
+            &human(),
+            &Change::Edit {
+                before: &removed,
+                after: &goal_removing(None, &[THIRD_ID, OTHER_ID], &[]),
+            },
+        ));
+    }
+
+    #[test]
+    fn an_agent_cannot_change_a_goals_removed_requirements() {
+        let text = "only a person can change a goal's removed requirements";
+        let none = goal(None, &[]);
+        let one = goal_removing(None, &[], &[OTHER_ID]);
+        let two = goal_removing(None, &[], &[OTHER_ID, THIRD_ID]);
+
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &none,
+                    after: &one
+                }
+            )),
+            text
+        );
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &one,
+                    after: &none
+                }
+            )),
+            text
+        );
+        assert_eq!(
+            refused(authorize(
+                &agent(),
+                &Change::Edit {
+                    before: &one,
+                    after: &two
+                }
+            )),
+            text
+        );
+        allowed(authorize(
+            &agent(),
+            &Change::Edit {
+                before: &two,
                 after: &two,
             },
         ));

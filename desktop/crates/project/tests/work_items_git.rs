@@ -1052,6 +1052,150 @@ fn unlink_requirement_checks_both_tips_and_only_changes_the_selected_goal() {
 }
 
 #[test]
+fn a_requirement_removed_by_a_person_stays_removed_until_a_person_adds_it_back() {
+    let (_repo, git) = project("removal-stands");
+    let store = open_store(&git);
+    let removed = pending_requirement(&store, "Keep the bracket light");
+    let other = pending_requirement(&store, "Keep the holes");
+    let third = pending_requirement(&store, "Keep the corners");
+    let goal = goal_requiring(&store, "Ship the bracket", &removed.item.id);
+    let linked = store.link_requirement(&human(), &goal.item.id, &other.item.id, &goal.commit).unwrap();
+    let goal_ref = WorkItems::task_ref_for(&goal.item.id);
+    let tip = |id: &str| git.ref_target(&WorkItems::task_ref_for(id)).unwrap().unwrap();
+    let removed_tip = store
+        .unlink_requirement_pinned(&human(), &goal.item.id, &linked.commit, &removed.item.id, &removed.commit)
+        .unwrap()
+        .commit
+        .commit;
+    assert_eq!(tip(&goal.item.id), removed_tip);
+    let bytes = git.blob(&removed_tip, &Item::path(&goal.item.id)).unwrap().unwrap();
+    assert_eq!(
+        kinds::goal(&bytes).unwrap().removed_requirements,
+        vec![removed.item.id.clone()],
+        "the goal remembers the person's removal"
+    );
+    let refusal = "a person removed this requirement from the goal; only a person can add it back";
+
+    // (a) An agent's link_requirement of the removed id is refused and no ref moves.
+    let error = store
+        .link_requirement(&agent(), &goal.item.id, &removed.item.id, &removed_tip)
+        .unwrap_err();
+    assert_eq!(error.to_string(), refusal);
+    assert_eq!(tip(&goal.item.id), removed_tip);
+    assert_eq!(tip(&removed.item.id), removed.commit);
+
+    // (b) An agent edit that adds the requires link is refused, and so is changing the list.
+    let mut edited = store.load_at(&goal.item.id, &removed_tip).unwrap();
+    edited.links.push(Link {
+        rel: "requires".into(),
+        id: removed.item.id.clone(),
+        extra: Default::default(),
+    });
+    let error = store.edit_as(&agent(), &edited, Some(&removed_tip), Some("restore the link")).unwrap_err();
+    assert_eq!(error.to_string(), refusal);
+    assert_eq!(tip(&goal.item.id), removed_tip);
+    let mut cleared = store.load_at(&goal.item.id, &removed_tip).unwrap();
+    let mut spec = kinds::goal(&format::item_bytes(&cleared).unwrap()).unwrap();
+    spec.removed_requirements.clear();
+    kinds::set_goal(&mut cleared, &spec);
+    let error = store.edit_as(&agent(), &cleared, Some(&removed_tip), Some("forget the removal")).unwrap_err();
+    assert_eq!(error.to_string(), "only a person can change a goal's removed requirements");
+    assert_eq!(tip(&goal.item.id), removed_tip);
+
+    // (c) The agent can still link a requirement the person did not remove.
+    let linked_third = store
+        .link_requirement(&agent(), &goal.item.id, &third.item.id, &removed_tip)
+        .unwrap();
+    let bytes = git.blob(&linked_third.commit, &Item::path(&goal.item.id)).unwrap().unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert_eq!(spec.removed_requirements, vec![removed.item.id.clone()]);
+    assert!(format::parse_item(&bytes).unwrap().links.iter().any(|link| link.rel == "requires" && link.id == third.item.id));
+
+    // (d) A person links it back; the removed list no longer names it and the agent is unaffected.
+    let restored = store
+        .link_requirement(&human(), &goal.item.id, &removed.item.id, &linked_third.commit)
+        .unwrap();
+    let bytes = git.blob(&restored.commit, &Item::path(&goal.item.id)).unwrap().unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert!(spec.removed_requirements.is_empty(), "{:?}", spec.removed_requirements);
+    assert!(format::parse_item(&bytes).unwrap().extra.get("removed_requirements").is_none());
+    assert!(format::parse_item(&bytes).unwrap().links.iter().any(|link| link.rel == "requires" && link.id == removed.item.id));
+    let mut later = store.load_at(&goal.item.id, &restored.commit).unwrap();
+    later.title = "Ship it".into();
+    let after = store.edit_as(&agent(), &later, Some(&restored.commit), None).unwrap();
+    assert!(after.recorded);
+
+    // (e) A goal file without the member still loads, and an old goal reads an empty list.
+    let plain = store.create_as(&human(), item_draft("goal", "An older goal")).unwrap();
+    let plain_bytes = git.blob(&plain.commit, &Item::path(&plain.item.id)).unwrap().unwrap();
+    assert!(format::parse_item(&plain_bytes).unwrap().extra.get("removed_requirements").is_none());
+    assert_eq!(kinds::goal(&plain_bytes).unwrap().removed_requirements, Vec::<String>::new());
+    assert_eq!(store.load(&plain.item.id).unwrap().item.unwrap().id, plain.item.id);
+    assert_eq!(git.ref_target(&goal_ref).unwrap().unwrap(), after.commit.commit);
+}
+
+#[test]
+fn a_human_edit_adding_a_removed_requirement_back_clears_it() {
+    let (_repo, git) = project("removal-edit-back");
+    let store = open_store(&git);
+    let removed = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &removed.item.id);
+    let gone = store
+        .unlink_requirement_pinned(&human(), &goal.item.id, &goal.commit, &removed.item.id, &removed.commit)
+        .unwrap()
+        .commit
+        .commit;
+    let mut edited = store.load_at(&goal.item.id, &gone).unwrap();
+    edited.links.push(Link {
+        rel: "requires".into(),
+        id: removed.item.id.clone(),
+        extra: Default::default(),
+    });
+    let restored = store
+        .edit_as(&human(), &edited, Some(&gone), Some("put it back"))
+        .unwrap();
+    let bytes = git.blob(&restored.commit.commit, &Item::path(&goal.item.id)).unwrap().unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert!(spec.removed_requirements.is_empty(), "{:?}", spec.removed_requirements);
+    assert!(format::parse_item(&bytes).unwrap().extra.get("removed_requirements").is_none());
+    let mut later = store.load_at(&goal.item.id, &restored.commit.commit).unwrap();
+    later.title = "Ship it".into();
+    assert!(store.edit_as(&agent(), &later, Some(&restored.commit.commit), None).unwrap().recorded);
+}
+
+#[test]
+fn an_assistant_integration_keeps_the_goals_removed_requirements() {
+    let (repo, git) = project("removal-integration");
+    let store = open_store(&git);
+    let removed = pending_requirement(&store, "Keep the bracket light");
+    let goal = goal_requiring(&store, "Ship the bracket", &removed.item.id);
+    let branch = format!("work/{}/alice", goal.item.id);
+    repo.run(&["switch", "-q", "-c", &branch, &goal.commit]);
+    repo.write("notes.txt", b"from the assistant\n");
+    repo.run(&["add", "notes.txt"]);
+    repo.run(&["commit", "-q", "-m", "assistant work"]);
+    repo.run(&["switch", "-q", "main"]);
+    store
+        .unlink_requirement_pinned(&human(), &goal.item.id, &goal.commit, &removed.item.id, &removed.commit)
+        .unwrap();
+    let goal_ref = WorkItems::task_ref_for(&goal.item.id);
+    let source = format!("refs/heads/{branch}");
+    let mut integration = integrate::Integration::start(&repo.path, &source, &goal_ref).unwrap();
+    let candidate = integration
+        .finish_review(Some(&goal.item.id), &agent(), "review the assistant's work\n")
+        .unwrap();
+    let bytes = git.blob(&candidate.commit, &Item::path(&goal.item.id)).unwrap().unwrap();
+    let spec = kinds::goal(&bytes).unwrap();
+    assert_eq!(spec.removed_requirements, vec![removed.item.id.clone()]);
+    assert!(format::parse_item(&bytes)
+        .unwrap()
+        .links
+        .iter()
+        .all(|link| !(link.rel == "requires" && link.id == removed.item.id)));
+    assert_eq!(git.blob(&candidate.commit, "notes.txt").unwrap().unwrap(), b"from the assistant\n");
+}
+
+#[test]
 fn a_pending_requirement_is_linked_but_not_carried() {
     let (_repo, git) = project("link-pending");
     let store = open_store(&git);

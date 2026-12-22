@@ -309,6 +309,7 @@ fn create_typed(p: &Value, kind: &str, actor: &Actor, command: &str) -> Result<M
             let spec = GoalSpec {
                 delivery_target: input.delivery_target,
                 design_path: input.design_path,
+                removed_requirements: Vec::new(),
             };
             typed_extra("goal", command, |item| kinds::set_goal(item, &spec))
         }
