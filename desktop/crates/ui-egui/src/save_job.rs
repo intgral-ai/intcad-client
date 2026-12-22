@@ -166,6 +166,9 @@ pub struct RecordStatus {
     pub root: PathBuf,
     pub path: Option<String>,
     pub view: RecordStateView,
+    /// Who wrote this record, in the page's actor form (an account id, or the agent acting for
+    /// it), when the job knows. `None` for a check that adopted an earlier write.
+    pub actor: Option<String>,
 }
 
 /// A save being written on a worker thread.
@@ -713,7 +716,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
         {
             let checkout = crate::tickets::WorkItemsRootKey::new(&root);
             app.save_record.last_checkout = Some(checkout);
-            app.save_record.last = Some(RecordStatus { root, path: Some(path), view: RecordStateView::SaveFailed(error) });
+            app.save_record.last = Some(RecordStatus { root, path: Some(path), view: RecordStateView::SaveFailed(error), actor: None });
         }
         Err(format!("{summary} {next}"))
     } else { r };
@@ -805,6 +808,7 @@ pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
                     ActionError::Path(_) => RecordStateView::Refused(PageError::refused(RefusalReason::SavedDesignName, error.to_string())),
                     _ => record_outcome_view(&capture_failure(&error)),
                 },
+                actor: None,
             };
             report(app, status);
         }
@@ -867,7 +871,9 @@ impl WorkSave {
             let root = self.target.checkout.as_path().to_owned();
             let path = self.target.path.to_string_lossy().into_owned();
             app.save_record.last_checkout = Some(self.target.checkout.clone());
-            app.save_record.last = Some(RecordStatus { root, path: Some(path), view });
+            app.save_record.last = Some(RecordStatus {
+                root, path: Some(path), view, actor: Some(self.actor.label()),
+            });
         }
     }
 
@@ -906,6 +912,7 @@ fn start_record(app: &mut SolveApp, task: RecordTask) {
         root: task.root(),
         path: task.path(),
         view: RecordStateView::Recording,
+        actor: None,
     };
     #[cfg(target_arch = "wasm32")]
     report(app, status);
@@ -949,6 +956,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
                 retryable: true,
                 identity: false,
             },
+            actor: None,
         }, captured);
         return;
     }
@@ -960,6 +968,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
                 retryable: true,
                 identity: false,
             },
+            actor: None,
         }, captured);
         return;
     }
@@ -1010,6 +1019,7 @@ fn spawn_record(app: &mut SolveApp, task: RecordTask, captured: crate::tickets::
                         retryable: true,
                         identity: false,
                     },
+                    actor: None,
                 },
             );
         }
@@ -1111,6 +1121,7 @@ fn tick_record_until(app: &mut SolveApp, wait: bool, deadline: Option<std::time:
                     view: RecordStateView::Unverified {
                         reason: "the record worker stopped".into(),
                     },
+                    actor: None,
                 },
                 root,
             );
@@ -1257,6 +1268,7 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
             report_for_checkout(app, RecordStatus {
                 root: reply.root, path: reply.path,
                 view: RecordStateView::Refused(error),
+                actor: None,
             }, root);
             return;
         }
@@ -1266,7 +1278,10 @@ fn complete_record(app: &mut SolveApp, reply: RecordReply, root: crate::tickets:
         app.save_record.identity_retry = Some(reply.task.clone());
     }
     let write = crate::tickets::WriteReport::record(root.clone(), Ok(&outcome), account);
-    let status = RecordStatus { root: reply.root.clone(), path: reply.path, view };
+    let status = RecordStatus {
+        root: reply.root.clone(), path: reply.path, view,
+        actor: crate::tickets::self_account(&app.tickets).map(str::to_owned),
+    };
     report_for_checkout(app, status, root);
     crate::tickets::work_items_record_write_finished(app, write);
     if let Some((task, checkout)) = app.save_record.queued.take() {
@@ -1677,6 +1692,9 @@ pub fn record_page(app: &SolveApp) -> Option<serde_json::Value> {
             "reason": notice.as_ref().map(|error| localized_record_error(app, error)),
         }),
     };
+    if let Some(actor) = &status.actor {
+        page["actor"] = actor.clone().into();
+    }
     let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     if let RecordStateView::SaveFailed(error) = &status.view {
         page["fileOutcome"] = if error.refusal() == Some(intcad_project::work_items::RefusalReason::SaveUnverified) { "unverified" } else { "notSaved" }.into();
@@ -1725,7 +1743,7 @@ pub fn record_status(app: &SolveApp) -> Option<&RecordStatus> {
 /// Replace the last record status, for host tests of the page's control choices.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 pub fn test_set_record_status(app: &mut SolveApp, root: PathBuf, path: Option<String>, view: RecordStateView) {
-    report(app, RecordStatus { root, path, view });
+    report(app, RecordStatus { root, path, view, actor: None });
 }
 
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
