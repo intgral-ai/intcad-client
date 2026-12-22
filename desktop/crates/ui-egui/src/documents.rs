@@ -232,6 +232,16 @@ impl Documents {
         self.slots.iter().filter_map(Option::as_ref).map(|slot| &slot.session)
     }
 
+    /// Whether the chat of a background tab has this conversation is idle; `None` when no open
+    /// tab's chat has it (the active tab's chat is checked by its caller).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn background_chat_idle(&self, conversation: &std::sync::Arc<()>) -> Option<bool> {
+        self.slots.iter().flatten().find_map(|slot| {
+            std::sync::Arc::ptr_eq(&slot.agent_chat.conversation, conversation)
+                .then(|| crate::agent_chat::handoff_idle(&slot.agent_chat))
+        })
+    }
+
     /// Number of open designs (at least the active one).
     pub fn count(&self) -> usize {
         self.slots.len().max(1)

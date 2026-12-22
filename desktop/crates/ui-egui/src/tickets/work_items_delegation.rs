@@ -385,7 +385,7 @@ fn open_goal(app: &mut SolveApp, ctx: &egui::Context, owner: Owner, action: &Val
         }
         app.tickets.work_items_delegation.begin_attempt()
     };
-    if app.work_items_session.session_active() {
+    if !crate::work_items_session::make_room_for_handoff(app) {
         handoff_notice(app, &owner, "ui.work_items_handoff_conversation");
         crate::tickets::cancel_handoff_attempt(app, None);
         return Err(crate::i18n::tr_reading("ui.work_items_handoff_conversation").into());
@@ -534,7 +534,7 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
         }
         OpenStage::Connect { path, extract } => {
             if !app.agent_chat.open || !displays(app, path) { return false }
-            if !agent_chat::can_start_goal_handoff(app) {
+            if !crate::work_items_session::make_room_for_handoff(app) || !agent_chat::can_start_goal_handoff(app) {
                 handoff_notice(app, &opening.owner, "ui.work_items_handoff_conversation");
                 return false;
             }
@@ -564,7 +564,7 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
 }
 
 fn begin_connection(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Opening) -> bool {
-    if !agent_chat::can_start_goal_handoff(app) {
+    if !crate::work_items_session::make_room_for_handoff(app) || !agent_chat::can_start_goal_handoff(app) {
         handoff_notice(app, &opening.owner, "ui.work_items_handoff_conversation");
         return false;
     }
