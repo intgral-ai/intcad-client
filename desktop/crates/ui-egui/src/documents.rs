@@ -277,6 +277,9 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
     app.params = None;
     app.design_properties = None;
     app.bom = None;
+    // A part's material or declared-mass window names a component by id only; ids repeat across
+    // designs (the root is 0 in each), so an open one must not follow the person to another tab.
+    app.part_record = crate::part_record::State::default();
     // A package still being written was for the design left; dropping it stops it.
     app.release = None;
     app.cancel_view_animation();

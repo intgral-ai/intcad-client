@@ -69,12 +69,20 @@ pub fn start(app: &mut SolveApp) {
 }
 
 /// Write the release package into `folder` and open the window on it.
-pub(crate) fn export(app: &mut SolveApp, folder: String) {
+pub fn export(app: &mut SolveApp, folder: String) {
     let params = json!({ "path": folder });
     // A package still being written for an earlier pick is no longer wanted.
     app.release = None;
-    let working = if app.apply_off_thread.is_some() { beside(app, params.clone()) } else { None };
-    let outcome = if working.is_some() { None } else { Some(app.run(COMMAND, params)) };
+    // The worker runs the engine on a copy and so never passes `SolveApp::run`'s destination
+    // check: refuse a folder inside the project's own records here, before it starts.
+    let refused = crate::save_job::destination_refusal(&app.session, COMMAND, &params)
+        .map(|reason| crate::i18n::format(reason, &[]));
+    let working = if refused.is_none() && app.apply_off_thread.is_some() { beside(app, params.clone()) } else { None };
+    let outcome = match refused {
+        Some(reason) => Some(Err(reason)),
+        None if working.is_some() => None,
+        None => Some(app.run(COMMAND, params)),
+    };
     if matches!(outcome, Some(Err(_))) {
         // The window says why, in words; the status line would say it again in the engine's.
         app.status = None;
