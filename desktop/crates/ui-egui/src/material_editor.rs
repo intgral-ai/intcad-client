@@ -1,12 +1,90 @@
 //! Design-owned physical materials, edited inside the existing assignment panel.
 //! Drafts never mutate the document; Save is one ordinary material command.
+//! The picker offers the built-in materials, the design's own, then the grade library's stock
+//! grades the design does not have yet (BM-7): picking one of those shows its reference data, and
+//! it is added only once the person confirms (`acknowledge_reference`).
 use serde_json::{Value, json};
+use solidcraft_engine::doc::material_grades::{self, LibraryGrade};
 use solidcraft_engine::doc::physical_material::{
     Conditions, Elasticity, Family, MaterialAxes, MaterialCard, Property, PropertyData, Source, SourceKind,
 };
-use solidcraft_engine::doc::{Document, UserMaterial, appearance::Look};
+use solidcraft_engine::doc::{Document, GradeSource, UserMaterial, appearance::Look};
 
+use crate::ui_kit::BackingTooltipExt as _;
 use crate::{SolveApp, i18n::tr, ui_kit};
+
+/// One entry of the material picker: a built-in or design material by name, or a stock grade of
+/// the grade library the design does not have yet (`grade`), named by its short grade.
+#[derive(Clone, Debug)]
+pub(crate) struct Choice {
+    pub(crate) name: String,
+    pub(crate) grade: Option<&'static LibraryGrade>,
+}
+
+/// The picker's entries: the built-in materials, the design's own, then the grade library's
+/// grades no material of the design already names (any case). A damaged grade library offers
+/// none of its grades.
+pub(crate) fn choices(doc: &Document) -> Vec<Choice> {
+    let mut out: Vec<Choice> = doc.material_names().into_iter().map(|name| Choice { name, grade: None }).collect();
+    let grades = material_grades::grades().unwrap_or_default();
+    out.extend(grades.iter().filter(|g| doc.material_name(&g.grade).is_none()).map(|g| Choice { name: g.grade.clone(), grade: Some(g) }));
+    out
+}
+
+/// What the picker shows for an entry: its name, and for a grade made by one process only, which
+/// (PA12: "PA12 (SLS only)").
+pub(crate) fn picker_label(choice: &Choice) -> String {
+    match choice.grade.and_then(only_for) {
+        Some(only) => format!("{} ({only})", choice.name),
+        None => choice.name.clone(),
+    }
+}
+
+/// "SLS only" for a grade the library ties to one process (its first name for it).
+fn only_for(grade: &LibraryGrade) -> Option<String> {
+    grade.processes.first().map(|process| crate::i18n::format("material.grade.only_for", &[("process", process)]))
+}
+
+/// The picker's rows, in a dropdown already open: each entry, a heading before the library's
+/// grades, each grade's designation on hover. Returns the entry clicked. `key` names the rows
+/// (`<key>_<index>`), `handle` their scenario handles (`<handle>:<name>`).
+pub(crate) fn choice_rows(ui: &mut egui::Ui, key: &str, handle: &str, choices: &[Choice], selected: Option<usize>) -> Option<usize> {
+    let mut clicked = None;
+    let mut heading = false;
+    for (i, choice) in choices.iter().enumerate() {
+        if choice.grade.is_some() && !heading {
+            heading = true;
+            ui.separator();
+            ui_kit::text(ui, tr("material.grade.library"), ui_kit::Text::Hint("grade_library"));
+        }
+        let mut option = ui_kit::list_picker(ui, &format!("{key}_{i}"), &picker_label(choice), selected == Some(i));
+        if let Some(grade) = choice.grade {
+            option = option.backing_on_hover_text(grade.designation.as_str());
+        }
+        crate::scenario::publish_handle(&format!("{handle}:{}", choice.name), option.rect.center());
+        if option.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// Under a picked library grade the design does not have yet: what it is, that its values are
+/// reference data, the one process it is for (PA12: SLS), and the confirmation that adds it.
+/// Until it is ticked OK is off, and a plain line under it says why, as a dialog says what is
+/// still missing.
+pub(crate) fn grade_rows(ui: &mut egui::Ui, handle: &str, grade: &LibraryGrade, acknowledged: &mut bool) {
+    ui_kit::text(ui, &grade.designation, ui_kit::Text::Note("grade_designation"));
+    ui_kit::text(ui, &crate::i18n::format("material.grade.reference", &[("grade", &grade.grade)]), ui_kit::Text::Note("grade_reference"));
+    if let Some(process) = grade.processes.first() {
+        ui_kit::text(ui, &crate::i18n::format("material.grade.only_for_note", &[("process", process)]), ui_kit::Text::Report("grade_only_for", false));
+    }
+    let check = ui_kit::checkbox(ui, tr("material.grade.acknowledge"), acknowledged);
+    crate::scenario::publish_handle(&format!("{handle}:acknowledge"), check.rect.center());
+    if !*acknowledged {
+        ui_kit::text(ui, tr("material.grade.acknowledge_first"), ui_kit::Text::Hint("grade_acknowledge_first"));
+    }
+}
 
 const KINDS: [&str; 9] = [
     "density",
@@ -30,6 +108,9 @@ pub struct Editor {
     chosen_material: Option<String>,
     observed_index: Option<usize>,
     mixed_materials: bool,
+    /// The person confirmed the picked library grade's reference data (BM-7); a new pick asks
+    /// again.
+    pub(crate) acknowledged: bool,
 }
 
 impl Editor {
@@ -40,9 +121,10 @@ impl Editor {
         if self.editing() {
             return;
         }
-        let names = doc.material_names();
+        let names: Vec<String> = choices(doc).into_iter().map(|c| c.name).collect();
         if self.observed_index.is_some_and(|previous| previous != *index) {
             self.chosen_material = names.get(*index).cloned();
+            self.acknowledged = false;
         }
         let materials: Vec<_> = bodies
             .iter()
@@ -74,7 +156,7 @@ impl Editor {
         if let Some((command, params)) = draft.command(&app.session.doc)? {
             app.run(command, params)?;
         }
-        *index = app.session.doc.material_names().iter().position(|n| n == &name).unwrap_or(*index);
+        *index = choices(&app.session.doc).iter().position(|c| c.name == name).unwrap_or(*index);
         self.chosen_material = Some(name);
         self.observed_index = Some(*index);
         self.draft = None;
@@ -90,6 +172,8 @@ pub(crate) struct Draft {
     copied_appearance: Option<Look>,
     pub(crate) name: String,
     pub(crate) density: String,
+    /// The stock grade (BM-7), empty for none.
+    pub(crate) grade: String,
     pub(crate) card_enabled: bool,
     pub(crate) card: CardDraft,
 }
@@ -108,6 +192,7 @@ impl Draft {
             original,
             copied_appearance: source.and_then(|name| doc.material_look(name)),
             density: source.and_then(|name| doc.material_density(name)).map(|n| n.to_string()).unwrap_or_default(),
+            grade: user.as_ref().and_then(|m| m.grade.clone()).unwrap_or_default(),
             card_enabled: saved.is_some(),
             card: saved.map(CardDraft::from_card).unwrap_or_else(|| CardDraft::empty(&name)),
             name,
@@ -125,6 +210,7 @@ impl Draft {
             return Err(tr("material.editor.density_range").to_string());
         }
         let card = if self.card_enabled { Some(self.card.build()?) } else { None };
+        let grade = self.grade.trim();
         if let Some(original) = &self.original {
             if doc.user_material(&original.name) != Some(original) {
                 return Err(tr("material.editor.stale").to_string());
@@ -139,12 +225,19 @@ impl Draft {
             if card.as_ref() != original.physical_card.as_ref().map(|c| c.card()) {
                 params["physical_card"] = json!(card);
             }
+            // An emptied grade removes it (and where it came from).
+            if grade != original.grade.as_deref().unwrap_or("") {
+                params["grade"] = if grade.is_empty() { Value::Null } else { json!(grade) };
+            }
             if params.as_object().is_some_and(|p| p.len() == 1) {
                 return Ok(None);
             }
             Ok(Some(("material.edit", params)))
         } else {
             let mut params = json!({"name":name,"density_g_cm3":density});
+            if !grade.is_empty() {
+                params["grade"] = json!(grade);
+            }
             if let Some(card) = card {
                 params["physical_card"] = json!(card);
             }
@@ -306,6 +399,25 @@ fn field(ui: &mut egui::Ui, label: &str, id: &str, value: &mut String, unit: &st
     crate::scenario::publish_handle(&format!("material:field:{id}"), response.rect.center());
 }
 
+/// The optional stock grade (BM-7), and under it where it comes from once saved: the grade
+/// library while a library material keeps its grade and density, else typed in and not reviewed.
+fn grade_field(ui: &mut egui::Ui, draft: &mut Draft) {
+    let label = tr("material.editor.grade");
+    let response = ui_kit::row(ui, label, |ui| {
+        ui_kit::cell_editor(ui, egui::Id::new(("physical_editor", "grade")), &mut draft.grade, tr("material.editor.grade_hint"), false)
+    });
+    crate::scenario::publish_handle("material:field:grade", response.rect.center());
+    let grade = draft.grade.trim();
+    if grade.is_empty() {
+        return;
+    }
+    let library = draft.original.as_ref().is_some_and(|m| {
+        matches!(m.graded(), Some((g, GradeSource::Library)) if g == grade)
+            && crate::prefs::parse_number(&draft.density).is_some_and(|d| material_grades::same_density(d, m.density))
+    });
+    ui_kit::caption(ui, label, tr(if library { "material.editor.grade_library" } else { "material.editor.grade_user" }));
+}
+
 fn optional_text(ui: &mut egui::Ui, label: &str, id: &str, value: &mut Option<String>) {
     let mut text = value.clone().unwrap_or_default();
     field(ui, label, id, &mut text, "");
@@ -434,25 +546,29 @@ fn card_rows(ui: &mut egui::Ui, card: &mut CardDraft) {
 }
 
 pub(crate) fn rows(app: &mut SolveApp, ui: &mut egui::Ui, index: &mut usize, editor: &mut Editor) {
-    let names = app.session.doc.material_names();
+    let choices = choices(&app.session.doc);
     if editor.draft.is_none() {
         let placeholder = if editor.mixed_materials { "material.selection.mixed" } else { "material.selection.choose" };
-        let current = names.get(*index).map(String::as_str).unwrap_or_else(|| tr(placeholder));
+        let current = choices.get(*index).map_or_else(|| tr(placeholder).to_string(), picker_label);
         ui_kit::row(ui, "Material", |ui| {
-            ui_kit::dropdown_menu(ui, "mat", current, |ui| {
-                for (i, name) in names.iter().enumerate() {
-                    let option = ui_kit::list_picker(ui, &format!("physical_material_{i}"), name, *index == i);
-                    crate::scenario::publish_handle(&format!("dialog:Material:{name}"), option.rect.center());
-                    if option.clicked() {
-                        *index = i;
-                        editor.chosen_material = Some(name.clone());
-                        editor.observed_index = Some(i);
-                        ui.close();
+            ui_kit::dropdown_menu(ui, "mat", &current, |ui| {
+                if let Some(i) = choice_rows(ui, "physical_material", "dialog:Material", &choices, Some(*index)) {
+                    if *index != i {
+                        editor.acknowledged = false;
                     }
+                    *index = i;
+                    editor.chosen_material = choices.get(i).map(|c| c.name.clone());
+                    editor.observed_index = Some(i);
+                    ui.close();
                 }
             });
         });
-        let selected = names.get(*index).map(String::as_str);
+        let picked = choices.get(*index);
+        // A stock grade the design does not have yet: no design material to duplicate or edit.
+        let selected = picked.filter(|c| c.grade.is_none()).map(|c| c.name.as_str());
+        if let Some(grade) = picked.and_then(|c| c.grade) {
+            grade_rows(ui, "material", grade, &mut editor.acknowledged);
+        }
         ui.horizontal_wrapped(|ui| {
             let new = ui_kit::button(ui, tr("New"), ui_kit::Button::Normal);
             crate::scenario::publish_handle("material:new", new.rect.center());
@@ -483,6 +599,7 @@ pub(crate) fn rows(app: &mut SolveApp, ui: &mut egui::Ui, index: &mut usize, edi
         ui_kit::text(ui, tr("material.editor.scope"), ui_kit::Text::Hint("physical_edit"));
         field(ui, tr("Name"), "name", &mut draft.name, "");
         field(ui, tr("material.editor.assigned_density"), "density", &mut draft.density, "g/cm³");
+        grade_field(ui, draft);
         if let Some(look) = &draft.copied_appearance {
             ui_kit::text(ui, &format!("{}: {}", tr("material.editor.preserved_appearance"), look.name), ui_kit::Text::Note("physical_appearance"));
         }
@@ -523,5 +640,79 @@ pub(crate) fn rows(app: &mut SolveApp, ui: &mut egui::Ui, index: &mut usize, edi
     }
     if let Some(note) = &editor.note {
         ui_kit::text(ui, note, ui_kit::Text::Report("physical_saved", false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use crate::scenario::Harness;
+
+    /// The material dialog's index and editor.
+    fn material(h: &mut Harness) -> (&mut usize, &mut super::Editor) {
+        match h.app.dialog.as_mut().map(|d| &mut d.kind) {
+            Some(crate::dialogs::Kind::Material { index, editor }) => (index, editor),
+            _ => panic!("the material dialog is open"),
+        }
+    }
+
+    /// BM-7: the picker keeps every built-in and design material first, then offers the grade
+    /// library's stock grades the design does not have yet (PA12 says it is for SLS only). A grade
+    /// is assigned only once its reference data is confirmed; then it is the design's own.
+    #[test]
+    fn the_picker_offers_library_grades_after_the_designs_and_assigns_one_once_confirmed() {
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "Block"})).unwrap();
+        let choices = super::choices(&h.app.session.doc);
+        let names = h.app.session.doc.material_names();
+        assert!(choices.iter().zip(&names).all(|(c, n)| &c.name == n && c.grade.is_none()), "built-in and design materials first, none lost");
+        let grades = &choices[names.len()..];
+        assert_eq!(grades.len(), 26, "{:?}", grades.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(grades.iter().all(|c| c.grade.is_some()));
+        let pa12 = choices.iter().find(|c| c.name == "PA12").unwrap();
+        assert_eq!(super::picker_label(pa12), "PA12 (SLS only)");
+        let at = choices.iter().position(|c| c.name == "6061-T6").unwrap();
+        h.app.run("select.set", json!({"items": [{"type": "body", "name": "Block"}]})).unwrap();
+        h.step(&json!({"start": "material.assign"})).unwrap();
+        h.frames(2);
+        *material(&mut h).0 = at;
+        h.frames(2);
+        assert!(h.widget("Add it to this design as reference data").is_some(), "the reference data asks to be confirmed");
+        assert!(h.widget("Confirm the stock grade's reference data first.").is_some(), "the disabled OK says why");
+        assert!(crate::dialogs::apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).is_err(), "not before it is confirmed");
+        material(&mut h).1.acknowledged = true;
+        h.frames(2);
+        assert!(h.widget("Confirm the stock grade's reference data first.").is_none(), "confirmed: the reason goes");
+        let commands = crate::dialogs::apply_commands(&h.app, h.app.dialog.as_ref().unwrap()).unwrap();
+        let expected = json!({"bodies": ["Block"], "material": "6061-T6", "acknowledge_reference": true});
+        assert_eq!(commands, vec![("material.assign".to_string(), expected)]);
+        h.app.run(&commands[0].0, commands[0].1.clone()).unwrap();
+        let after = super::choices(&h.app.session.doc);
+        let named: Vec<_> = after.iter().filter(|c| c.name.eq_ignore_ascii_case("6061-T6")).collect();
+        assert!(matches!(named.as_slice(), [c] if c.grade.is_none()), "offered once, as the design's own");
+    }
+
+    /// A design material's grade is typed in the editor: created with it, and removed when emptied.
+    #[test]
+    fn a_typed_grade_is_saved_with_the_material_and_an_emptied_one_removed() {
+        let mut h = Harness::new();
+        let mut editor = super::Editor::default();
+        editor.begin(&h.app.session.doc, None, false);
+        let draft = editor.draft.as_mut().unwrap();
+        draft.name = "Plate alloy".into();
+        draft.density = "2.68".into();
+        draft.grade = " 5754-H22 ".into();
+        let (command, params) = draft.command(&h.app.session.doc).unwrap().unwrap();
+        assert_eq!((command, &params["grade"]), ("material.create", &json!("5754-H22")));
+        h.app.run(command, params).unwrap();
+        editor.begin(&h.app.session.doc, Some("Plate alloy"), false);
+        let draft = editor.draft.as_mut().unwrap();
+        assert_eq!(draft.grade, "5754-H22");
+        draft.grade.clear();
+        let (command, params) = draft.command(&h.app.session.doc).unwrap().unwrap();
+        assert_eq!((command, params.get("grade")), ("material.edit", Some(&Value::Null)));
+        h.app.run(command, params).unwrap();
+        assert!(h.app.session.doc.user_material("Plate alloy").is_some_and(|m| m.grade.is_none()));
     }
 }

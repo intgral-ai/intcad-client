@@ -2281,6 +2281,33 @@ fn panel_goal_projection_returns_to_the_main_design_without_losing_copy_edits() 
 }
 
 #[test]
+fn a_part_material_or_mass_window_does_not_follow_the_person_to_another_tab() {
+    let mut goal = Goal::bare();
+    goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap();
+    ui::part_record::open_material(&mut goal.app, 0);
+    ui::part_record::open_mass(&mut goal.app, 0);
+    assert!(goal.app.part_record.material.is_some() && goal.app.part_record.mass.is_some());
+    let mut other = Session::default();
+    other.execute("solid.sphere", &json!({"diameter": 4})).unwrap();
+    other.path = Some(goal.root.join("Other.sc").to_string_lossy().into_owned());
+    ui::documents::open_tab(&mut goal.app, other).unwrap();
+    assert!(goal.app.part_record.material.is_none() && goal.app.part_record.mass.is_none(),
+        "the other design's root has the same id; a draft for the first design must not apply to it");
+}
+
+#[test]
+fn a_release_package_is_refused_inside_the_projects_own_records_before_a_worker_starts() {
+    let mut goal = Goal::bare();
+    goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap();
+    goal.app.apply_off_thread = Some(Duration::ZERO);
+    let inside = goal.root.join(".intcad").join("package");
+    ui::release_package::export(&mut goal.app, inside.to_string_lossy().into_owned());
+    let window = goal.app.release.as_ref().expect("the window opens on the refusal");
+    assert!(matches!(window.outcome, Some(Err(_))), "the export is refused at once, not started beside the window");
+    assert!(!inside.exists(), "nothing was written into the project's records");
+}
+
+#[test]
 fn switching_tabs_keeps_unsaved_changes_and_their_marker_without_asking() {
     let mut goal = Goal::bare();
     goal.app.run("solid.box", json!({"length": 1, "width": 1, "height": 1})).unwrap();

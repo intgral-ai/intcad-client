@@ -1,0 +1,42 @@
+{
+  "de": {
+    "bom.conflict_notice": "Von verschiedenen Teilen verwendete Teilenummern: {numbers}. Jedes Teil hat eine eigene Zeile.",
+    "bom.conflict_row": "Teilenummer auch in Zeile {rows}; unterschiedlich: {differs}",
+    "bom.differs.bom_type": "Stücklistentyp",
+    "bom.differs.contents": "Enthaltene Teile",
+    "bom.differs.geometry": "Form",
+    "bom.differs.properties": "Weitere Eigenschaften"
+  },
+  "en": {
+    "bom.conflict_notice": "Part numbers used by different parts: {numbers}. Each part has a row of its own.",
+    "bom.conflict_row": "Part number also on row {rows}; differs in: {differs}",
+    "bom.differs.bom_type": "BOM type",
+    "bom.differs.contents": "Parts inside",
+    "bom.differs.geometry": "Shape",
+    "bom.differs.properties": "Other properties"
+  },
+  "ja": {
+    "bom.conflict_notice": "異なる部品で使われている部品番号: {numbers}。部品ごとに別の行になっています。",
+    "bom.conflict_row": "同じ部品番号の行: {rows}。異なる項目: {differs}",
+    "bom.differs.bom_type": "部品表タイプ",
+    "bom.differs.contents": "含まれる部品",
+    "bom.differs.geometry": "形状",
+    "bom.differs.properties": "その他のプロパティ"
+  },
+  "ko": {
+    "bom.conflict_notice": "서로 다른 부품이 사용하는 부품 번호: {numbers}. 부품마다 별도의 행으로 표시됩니다.",
+    "bom.conflict_row": "같은 부품 번호의 행: {rows}. 다른 항목: {differs}",
+    "bom.differs.bom_type": "자재 명세서 유형",
+    "bom.differs.contents": "포함된 부품",
+    "bom.differs.geometry": "모양",
+    "bom.differs.properties": "기타 속성"
+  },
+  "zh": {
+    "bom.conflict_notice": "以下零件号被不同的零件共用：{numbers}。每个零件各占一行。",
+    "bom.conflict_row": "零件号与第 {rows} 行相同；不同之处：{differs}",
+    "bom.differs.bom_type": "物料清单类型",
+    "bom.differs.contents": "内含零件",
+    "bom.differs.geometry": "形状",
+    "bom.differs.properties": "其他属性"
+  }
+}
