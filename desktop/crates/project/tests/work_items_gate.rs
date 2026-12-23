@@ -300,7 +300,7 @@ fn decision(resolves: &[&str], choice: Option<kinds::Choice>) -> Item {
 
 fn waiver(tree: &str, requirements: &[&str]) -> kinds::Choice {
     kinds::Choice {
-        alternative: "a1".into(),
+        alternative: Some("a1".into()),
         by: "alice".into(),
         reason: "the goal only needs stiffness".into(),
         waiver: Some(kinds::Waiver {
@@ -517,6 +517,41 @@ fn an_open_decision_blocks() {
             .contains(&format!("decision {DECISION} is open")),
         "{:?}",
         report.reasons()
+    );
+}
+
+/// A person who takes none of a decision's alternatives has answered it. The decision no longer
+/// holds the goal, and nothing is excused: the miss it was about still counts.
+#[test]
+fn a_declined_decision_is_answered_and_excuses_nothing() {
+    let project = Project::new("declined-decision");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let (candidate, _) = project.candidate(
+        &goal_tip,
+        &[
+            item_change(&requirement),
+            ("Bracket.sc".into(), Some(box_design(20, 30, 41))),
+        ],
+    );
+    let declined = kinds::Choice {
+        alternative: None,
+        by: "alice".into(),
+        reason: "keep the limit".into(),
+        waiver: None,
+    };
+    project.task(DECISION, &project.base, &decision(&[REQUIREMENT], Some(declined)), human());
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert!(report.open_decisions.is_empty(), "the decision is answered: {:?}", report.open_decisions);
+    assert_eq!(report.requirements[0].1, gate::RequirementVerdict::Miss, "nothing is excused");
+    assert!(!report.satisfied);
+    assert_eq!(
+        report.reasons(),
+        vec![format!("requirement {REQUIREMENT} misses its limit")],
+        "the miss is the only thing left"
     );
 }
 

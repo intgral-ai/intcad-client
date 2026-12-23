@@ -116,12 +116,14 @@ pub struct Waiver {
     pub requirements: Vec<String>,
 }
 
-/// The choice a person made in a decision.
+/// The answer a person gave in a decision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Choice {
-    /// The chosen alternative's id.
-    pub alternative: String,
+    /// The chosen alternative's id. Absent when the person declined every alternative: the
+    /// decision is answered, nothing is excused, and the work goes on without any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<String>,
     /// Who chose.
     pub by: String,
     /// Why they chose it.
@@ -265,6 +267,12 @@ pub fn decision(bytes: &[u8]) -> Result<DecisionSpec, KindError> {
                 "`candidate_tree` must be 40 or 64 lowercase hexadecimal characters, not `{}`",
                 waiver.candidate_tree
             ),
+        });
+    }
+    if choice.as_ref().is_some_and(|choice| choice.alternative.is_none() && choice.waiver.is_some()) {
+        return Err(KindError::Malformed {
+            member: "choice",
+            reason: "an answer that takes no alternative cannot excuse a requirement".into(),
         });
     }
     Ok(DecisionSpec { alternatives, choice })
@@ -671,7 +679,7 @@ mod tests {
                 },
             ],
             choice: Some(Choice {
-                alternative: "a1".into(),
+                alternative: Some("a1".into()),
                 by: "alice".into(),
                 reason: "the goal only needs stiffness".into(),
                 waiver: Some(Waiver {
@@ -999,6 +1007,34 @@ mod tests {
             }}),
         );
         assert_eq!(malformed(decision(&bytes).unwrap_err()).0, "choice");
+    }
+
+    #[test]
+    fn an_answer_that_takes_no_alternative_has_no_alternative_member() {
+        let bytes = definition("decision", json!({"choice": {"by": "alice", "reason": ""}}));
+        let spec = decision(&bytes).unwrap();
+        let choice = spec.choice.clone().expect("the answer is read");
+        assert_eq!(choice.alternative, None);
+        assert_eq!(choice.waiver, None);
+
+        let mut item = format::parse_item(&bytes).unwrap();
+        set_decision(&mut item, &spec);
+        assert_eq!(item.extra["choice"], json!({"by": "alice", "reason": ""}));
+    }
+
+    #[test]
+    fn an_answer_that_takes_no_alternative_cannot_excuse_a_requirement() {
+        let bytes = definition(
+            "decision",
+            json!({"choice": {
+                "by": "alice",
+                "reason": "none of them",
+                "waiver": {"candidate_tree": CANDIDATE.repeat(40), "requirements": ["r1"]}
+            }}),
+        );
+        let (member, reason) = malformed(decision(&bytes).unwrap_err());
+        assert_eq!(member, "choice");
+        assert_eq!(reason, "an answer that takes no alternative cannot excuse a requirement");
     }
 
     #[test]

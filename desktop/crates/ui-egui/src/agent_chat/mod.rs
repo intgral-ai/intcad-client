@@ -448,7 +448,14 @@ struct ModelRevert {
 #[derive(Clone)]
 pub(crate) struct PendingGoalHandoff {
     binding: crate::work_items_session::Binding,
+    /// What the turn says after its first line, one line each: the request to find requirements
+    /// in documents, answers kept for the goal, continuations that joined the wait.
     text: String,
+    /// A first turn's goal: its first line is chosen when the turn starts, from the goal as the
+    /// ready inbox of this session reads it. Earlier, a released conversation's inbox may have
+    /// been cleared for a rescan, and a finished goal would be handed over as work. None for a
+    /// continuation, whose text is whole.
+    preset_for: Option<String>,
     deadline: std::time::Instant,
     /// The hand-off attempt this first turn belongs to; none for a continuation.
     attempt: Option<String>,
@@ -2419,9 +2426,9 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
     if !agents::builtin_running(app) {
         return Err(Phrase::id("ui.work_items_handoff_not_ready"));
     }
-    let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
+    // The first line is chosen when the turn starts (see `handoff_text`); these lines follow it.
+    let mut text = String::new();
     if extract {
-        text.push('\n');
         text.push_str(crate::i18n::tr_reading("ui.work_items_handoff_extract_preset"));
     }
     let binding = crate::work_items_session::bind(app, goal)
@@ -2436,6 +2443,7 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
         attempt: Some(attempt.to_owned()),
         continuation: false,
+        preset_for: Some(goal.to_owned()),
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(50));
     Ok(())
@@ -2480,6 +2488,7 @@ pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) -> 
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         attempt: None,
         continuation: true,
+        preset_for: None,
     });
     crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
     true
@@ -2535,6 +2544,29 @@ fn conversation_turn_live(app: &SolveApp) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The text a waiting hand-off sends. A first turn starts with the line for its goal as it is
+/// now: a goal whose work is all included and ready for the person's review is not worked on
+/// again, so its hand-off says so instead of asking for the work.
+fn handoff_text(app: &SolveApp, pending: &PendingGoalHandoff) -> String {
+    let Some(goal) = &pending.preset_for else { return pending.text.clone() };
+    let _language = crate::i18n::scope(&app.preferences.language);
+    let preset = if crate::tickets::work_items_inbox::goal_work_awaits_review(app, goal) {
+        "ui.work_items_handoff_ready_preset"
+    } else {
+        "ui.work_items_handoff_preset"
+    };
+    let mut text = crate::i18n::tr_reading(preset).to_owned();
+    // Answers the person recorded while no conversation was open for the goal are told with the
+    // first turn. They stay kept until that turn is sent: a hand-off that times out or is
+    // stopped first leaves them for the next one.
+    let answers = crate::tickets::work_items_inbox::unannounced_answers(app, goal);
+    for line in pending.text.split('\n').chain(answers.into_iter().flat_map(|text| text.split('\n'))).filter(|line| !line.is_empty()) {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
+
 fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
     let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
     // A first turn whose attempt ended (Stop, New chat, sign-out, the bound) never starts.
@@ -2593,8 +2625,9 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
-        let mut pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
-        let text = std::mem::take(&mut pending.text);
+        // This session's inbox is ready, so the goal is read as it is now.
+        let text = handoff_text(app, app.agent_chat.goal_handoff.as_ref().expect("a waiting handoff"));
+        let pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
         let sent = send_with(app, ctx, text, Some(Context::default())).is_ok();
         if !sent {
             release_handoff_binding(app, &pending);
@@ -2607,7 +2640,11 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         } else if pending.continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
         } else {
-            // The first turn started: the attempt is over and its bound conversation stays.
+            // The first turn started: the attempt is over and its bound conversation stays. The
+            // answers it told are no longer kept.
+            if let Some(goal) = &pending.preset_for {
+                let _ = crate::tickets::work_items_inbox::take_unannounced_answers(app, goal);
+            }
             crate::tickets::handoff_attempt_started(app);
         }
         return;
@@ -3679,7 +3716,7 @@ pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_handoff_text(app: &SolveApp) -> Option<String> {
-    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.text.clone())
+    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff_text(app, handoff))
 }
 
 /// Host tests: queue a continuation and report whether it was accepted.
