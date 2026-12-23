@@ -27,10 +27,6 @@ Work Items is a preview: its workflow and wording may change in later releases.
   restore it.
 - The built-in agent reads pictures and PDF files attached to a message, and
   says so when the selected model can't.
-- Optional autocomplete: when you pause after an edit, the agent draws a
-  suggested next step over the design. Press `Tab` to apply it as one undo
-  step, or `Esc` to dismiss it. Turn it on with **Suggest the next step after
-  a pause** in Preferences; suggestions use your agent's plan or credits.
 - Slash commands picked from the `/` menu work in every mode. Tool calls that
   the agent sends together run in turn instead of being refused.
 - A failed ChatGPT plan sign-in says which step failed, and an unfinished one
