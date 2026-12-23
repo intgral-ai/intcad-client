@@ -305,8 +305,10 @@ pub(super) struct State {
     decision: Option<super::decision::Review>,
     retired_decision_read: Option<super::decision::ReviewRead>,
     /// Answers to decisions recorded while no Assistant conversation was open for their goal, by
-    /// goal: what the Assistant is to be told. Each goal's next hand-off carries its own, once.
-    unannounced: std::collections::BTreeMap<String, String>,
+    /// project and goal: what the Assistant is to be told. Each goal's next hand-off carries its
+    /// own, once. The project is the main checkout, the same from a contribution copy, so a copy
+    /// of the repository elsewhere with the same goal ids keeps nothing of this one's.
+    unannounced: std::collections::BTreeMap<(std::path::PathBuf, String), String>,
     #[cfg(feature = "test-support")]
     fail_next_read_arg: Option<String>,
 }
@@ -536,18 +538,28 @@ pub fn goal_work_awaits_review(app: &SolveApp, goal: &str) -> bool {
 /// Take what the Assistant was not yet told about this goal: the answers a person recorded while
 /// no conversation was open for it. The hand-off that takes them tells the Assistant.
 pub fn take_unannounced_answers(app: &mut SolveApp, goal: &str) -> Option<String> {
-    app.tickets.work_items_inbox.unannounced.remove(goal)
+    let key = unannounced_key(&app.tickets.work_items_inbox, goal)?;
+    app.tickets.work_items_inbox.unannounced.remove(&key)
 }
 
 /// The answers kept for this goal's next hand-off, still kept.
 pub fn unannounced_answers<'a>(app: &'a SolveApp, goal: &str) -> Option<&'a str> {
-    app.tickets.work_items_inbox.unannounced.get(goal).map(String::as_str)
+    let state = &app.tickets.work_items_inbox;
+    state.unannounced.get(&unannounced_key(state, goal)?).map(String::as_str)
+}
+
+/// The goal in the project this window's inbox reads. No project, no key: nothing is kept.
+fn unannounced_key(state: &State, goal: &str) -> Option<(std::path::PathBuf, String)> {
+    let project = state.scope.as_ref()?.live.project()?.to_path_buf();
+    Some((project, goal.to_owned()))
 }
 
 /// Keep an answer for its goal's next hand-off, after any the goal already holds. Each goal keeps
 /// its own: answering another goal's decision meanwhile loses nothing.
 fn keep_unannounced_answer(app: &mut SolveApp, goal: String, answer: String) {
-    app.tickets.work_items_inbox.unannounced.entry(goal)
+    let state = &mut app.tickets.work_items_inbox;
+    let Some(key) = unannounced_key(state, &goal) else { return };
+    state.unannounced.entry(key)
         .and_modify(|text| { text.push('\n'); text.push_str(&answer); })
         .or_insert(answer);
 }

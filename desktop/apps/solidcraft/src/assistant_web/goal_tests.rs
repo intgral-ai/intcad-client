@@ -12670,6 +12670,37 @@ fn an_answer_recorded_without_a_conversation_is_kept_until_a_handoff_tells_it() 
         "an answer an unsent hand-off carried is kept for the next one: {second}");
 }
 
+/// INT-1640. A kept answer belongs to its project. Another project in the same window with a goal
+/// of the same id (a copy of the repository elsewhere) neither sees nor takes it; back in its own
+/// project, the answer is still kept.
+#[test]
+fn a_kept_answer_stays_with_its_own_project() {
+    let mut fixture = Goal::new();
+    fixture.inbox(|inbox| inbox["goals"].as_array().is_some_and(|goals| goals.iter().any(|row| row["goal"] == "goal")));
+    let told = "While no conversation was open for this goal, the person chose Wide feet.";
+    ui::tickets::work_items_inbox::test_keep_unannounced_answer(&mut fixture.app, "goal", told);
+    assert_eq!(ui::tickets::work_items_inbox::unannounced_answers(&fixture.app, "goal"), Some(told));
+    let (root_b, _, _owner_b) = open_second_project(&mut fixture.app);
+    let b = Git::open(&root_b).unwrap();
+    let head = b.resolve("HEAD").unwrap();
+    let item = Item::new("goal".into(), "goal", "The other project".into());
+    let tree = b.tree_from(Some(&head), &[(Item::path("goal"), Some(format::item_bytes(&item).unwrap()))]).unwrap();
+    let tip = b.commit_object(&tree, &[head], "other project's goal\n").unwrap();
+    b.text(&["update-ref", GOAL_REF, &tip]).unwrap();
+    let _ = fixture.state();
+    assert_eq!(ui::tickets::work_items_inbox::unannounced_answers(&fixture.app, "goal"), None,
+        "the other project's goal of the same id is told nothing");
+    assert_eq!(ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, "goal"), None,
+        "and takes nothing");
+    let index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref().is_some_and(|path| std::path::Path::new(path).starts_with(&fixture.root)))
+        .unwrap();
+    ui::documents::switch(&mut fixture.app, index);
+    let _ = fixture.state();
+    assert_eq!(ui::tickets::work_items_inbox::unannounced_answers(&fixture.app, "goal"), Some(told),
+        "back in its own project the answer is still kept");
+}
+
 /// INT-1640. A kept answer is told with the first turn that is sent, and then no longer kept.
 #[test]
 fn a_kept_answer_is_let_go_once_the_first_turn_is_sent() {
