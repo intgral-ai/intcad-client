@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Dogbone</title>
+  <path d="M7.00 26.73L32.00 41.16L32.00 51.71L7.00 37.27Z" fill="#b8c3cf"/>
+  <path d="M57.00 26.73L32.00 41.16L32.00 51.71L57.00 37.27Z" fill="#8e9faf"/>
+  <path d="M32.00 12.29L57.00 26.73L32.00 41.16L7.00 26.73Z" fill="#e2e8ef"/>
+  <path d="M32.00 12.29L57.00 26.73L57.00 37.27L32.00 51.71L7.00 37.27L7.00 26.73Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7.00 26.73L32.00 41.16L57.00 26.73" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32.00 17.82L47.43 26.73L32.00 35.64L16.57 26.73Z" fill="#8e9faf"/>
+  <path d="M32.00 17.82L16.57 26.73L16.57 31.25L32.00 22.34Z" fill="#b8c3cf"/>
+  <path d="M32.00 17.82L47.43 26.73L47.43 31.25L32.00 22.34Z" fill="#b8c3cf"/>
+  <path d="M32.00 17.82L47.43 26.73L32.00 35.64L16.57 26.73Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M16.57 31.25L32.00 22.34L47.43 31.25" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27.39 17.82A4.61 2.66 0 1 0 36.61 17.82A4.61 2.66 0 1 0 27.39 17.82Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M11.95 26.73A4.61 2.66 0 1 0 21.18 26.73A4.61 2.66 0 1 0 11.95 26.73Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42.82 26.73A4.61 2.66 0 1 0 52.05 26.73A4.61 2.66 0 1 0 42.82 26.73Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27.39 35.64A4.61 2.66 0 1 0 36.61 35.64A4.61 2.66 0 1 0 27.39 35.64Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

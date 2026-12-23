@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Dome</title>
+  <path d="M7.00 24.78L32.00 39.22L32.00 53.65L7.00 39.22Z" fill="#b8c3cf"/>
+  <path d="M57.00 24.78L32.00 39.22L32.00 53.65L57.00 39.22Z" fill="#8e9faf"/>
+  <path d="M32.00 10.35L57.00 24.78L32.00 39.22L7.00 24.78Z" fill="#e2e8ef"/>
+  <path d="M32.00 10.35L57.00 24.78L57.00 39.22L32.00 53.65L7.00 39.22L7.00 24.78Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7.00 24.78L32.00 39.22L57.00 24.78" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M17.15 24.78A14.85 14.85 0 0 1 46.85 24.78A14.85 8.57 0 0 1 17.15 24.78Z" fill="#328bd3" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.50 20.33A6.53 6.53 0 0 1 35.56 20.33A6.53 3.77 0 0 1 22.50 20.33Z" fill="#b9ddf8"/>
+</svg>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Living hinge</title>
+  <path d="M7.00 29.11L33.74 44.55L33.74 48.31L7.00 32.87Z" fill="#b8c3cf"/>
+  <path d="M57.00 31.13L33.74 44.55L33.74 48.31L57.00 34.89Z" fill="#8e9faf"/>
+  <path d="M30.26 15.69L57.00 31.13L33.74 44.55L7.00 29.11Z" fill="#e2e8ef"/>
+  <path d="M30.26 15.69L57.00 31.13L57.00 34.89L33.74 48.31L7.00 32.87L7.00 29.11Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7.00 29.11L33.74 44.55L57.00 31.13" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M40.02 23.47L42.07 24.66L34.63 28.95L32.58 27.77Z" fill="#328bd3"/>
+  <path d="M30.26 29.11L32.30 30.29L22.53 35.93L20.49 34.75Z" fill="#328bd3"/>
+  <path d="M43.16 25.29L45.21 26.47L41.02 28.88L38.98 27.70Z" fill="#328bd3"/>
+  <path d="M37.12 28.78L39.16 29.96L31.72 34.26L29.67 33.07Z" fill="#328bd3"/>
+  <path d="M27.81 34.15L29.86 35.33L25.67 37.75L23.63 36.57Z" fill="#328bd3"/>
+  <path d="M46.30 27.10L48.35 28.28L40.91 32.58L38.86 31.40Z" fill="#328bd3"/>
+  <path d="M36.53 32.74L38.58 33.92L28.81 39.56L26.77 38.38Z" fill="#328bd3"/>
+</svg>
