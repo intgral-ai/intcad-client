@@ -384,9 +384,10 @@ mod tests {
     /// planned command only says "not supported yet"; it gets its help when it is built.
     fn toolbar_commands() -> BTreeSet<&'static str> {
         let specs = solidcraft_engine::command_specs();
+        let app = crate::SolveApp::new(Default::default(), Default::default());
         let mut ids = BTreeSet::new();
         for section in crate::workspace::SECTIONS {
-            if let Some((commands, _)) = crate::workspace::layout(section.tab, section.panel, &specs) {
+            if let Some((commands, _)) = crate::workspace::layout(&app, section.tab, section.panel, &specs) {
                 ids.extend(commands.iter().filter(|c| c.planned.is_none() && !crate::workspace::AGENT_ONLY.contains(&c.id)).map(|c| c.id));
             }
         }

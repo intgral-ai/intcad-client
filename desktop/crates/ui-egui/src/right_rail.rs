@@ -1,12 +1,14 @@
 //! The right rail (Preferences › Interface › Right rail; on by default): a narrow strip along the
 //! window's right edge. The Assistant's entry stands first, over a rule: it opens and closes the
 //! Assistant, which stays a panel of its own. Then come the items. Files and Tickets are for what
-//! is in the design's project; under a rule come Review, Simulation and Autocomplete. The Tickets
-//! panel is a web page (the tickets view of the Assistant's page) laid over the whole panel by the
-//! host; the panel itself draws only what shows where no web view can be made (experiment
-//! `experiment/part-tickets`). An item opens its
-//! panel beside the rail, one panel at a time; the same item closes it again. The panel can be
-//! dragged wider, and its width and the open item are remembered.
+//! is in the design's project; when `unreleased_features` is on, Review, Simulation and Autocomplete
+//! follow under a rule. While that switch is off those three are hidden (a stored
+//! `right_rail_open` naming one opens nothing) and the rail keeps only the accepted items. The
+//! Tickets panel is a web page (the tickets view of the Assistant's page) laid over the whole
+//! panel by the host; the panel itself draws only what shows where no web view can be made
+//! (experiment `experiment/part-tickets`). An item opens its panel beside the rail, one panel at a
+//! time; the same item closes it again. The panel can be dragged wider, and its width and the
+//! open item are remembered.
 //!
 //! The rail is window chrome like the application bar and the status bar: it is allocated before
 //! the workspace in either layout, so the view, the ribbon and every panel and overlay anchored to
@@ -18,7 +20,9 @@
 //! the selection colour. A panel is a title over a rule and, while it has nothing to list, one
 //! centred block: the item's drawing, what is missing, and a sentence on what will be listed.
 //!
-//! Nothing fills the panels yet. They hold no sample data.
+//! Each accepted item fills its own panel: Files lists the project's files, Tickets shows the
+//! project's tickets page, and the held-back panels (Review, Simulation, Autocomplete) keep their
+//! own contents for when the switch is on. Simulation still shows only its empty block.
 
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
@@ -139,9 +143,14 @@ pub(crate) fn holds_assistant(app: &SolveApp) -> bool {
     app.preferences.right_rail && !crate::render_workspace::active(app)
 }
 
-/// Whether the rail has `item`: Tickets only with the `part_tickets` preference on.
+/// Whether the rail has `item`: Tickets with the `part_tickets` preference on; Review, Simulation
+/// and Autocomplete only while unreleased features are shown.
 pub(crate) fn has(app: &SolveApp, item: Item) -> bool {
-    item != Item::Tickets || app.preferences.part_tickets
+    match item {
+        Item::Tickets => app.preferences.part_tickets,
+        Item::Files => true,
+        Item::Review | Item::Simulation | Item::Autocomplete => crate::unreleased::shown(app),
+    }
 }
 
 /// The item whose panel is open.

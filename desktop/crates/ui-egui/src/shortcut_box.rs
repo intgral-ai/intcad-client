@@ -205,6 +205,7 @@ pub fn search(app: &SolveApp, q: &str) -> Vec<Row> {
     let mut v: Vec<(u32, Row)> = command_specs()
         .into_iter()
         .filter(|c| !crate::workspace::AGENT_ONLY.contains(&c.id))
+        .filter(|c| c.planned.is_none() || crate::unreleased::shown(app))
         .filter_map(|c| {
             let (home_tab, home_panel) = crate::workspace::destination(c).unwrap_or(("", ""));
             let info = crate::render_workspace::interactive_command_info(app, c);
@@ -313,10 +314,11 @@ fn typed(line: &str) -> Option<(&str, Result<Value, String>)> {
 }
 
 /// Bounded Levenshtein distance also handles transposed/missing letters in a no-match query.
-fn closest(query: &str) -> Option<&'static str> {
+fn closest(app: &SolveApp, query: &str) -> Option<&'static str> {
     let q: Vec<_> = query.trim().to_lowercase().chars().take(128).collect();
     command_specs()
         .into_iter()
+        .filter(|c| c.planned.is_none() || crate::unreleased::shown(app))
         .map(|c| {
             let label = crate::i18n::tr_label(c.label);
             let mut prev: Vec<_> = (0..=q.len()).collect();
@@ -609,7 +611,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                                                 &crate::i18n::format("search.no_match", &[("query", &query)]),
                                                 ui_kit::Text::Heading("search_no_match"),
                                             );
-                                            if let Some(label) = closest(&query) {
+                                            if let Some(label) = closest(app, &query) {
                                                 ui_kit::text(
                                                     ui,
                                                     &crate::i18n::format("search.suggest", &[("label", label)]),
@@ -1053,7 +1055,7 @@ mod tests {
         assert_eq!(h.app.sbox.text.chars().count(), MAX_QUERY);
         assert!(crate::scenario::rect_of("ribbon:search_popup").unwrap().is_finite());
         assert!(crate::scenario::handles("menu:").len() <= MAX_RESULTS);
-        assert_eq!(closest("fliet"), Some("Fillet"));
+        assert_eq!(closest(&h.app, "fliet"), Some("Fillet"));
         h.call("ui.palette", json!({"open":false}));
         assert!(!h.app.ui.palette_open);
     }
