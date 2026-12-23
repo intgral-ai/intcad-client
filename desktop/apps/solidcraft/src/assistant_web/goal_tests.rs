@@ -11892,6 +11892,10 @@ const DISPATCHED_VIEWS: &[&str] = &[
     "ticket_work_items_open", "ticket_work_items_close",
     "ticket_work_items_history_targets", "ticket_work_items_history_read", "ticket_work_items_history_close",
     "ticket_work_items_compare_preview", "ticket_work_items_read_retry",
+    // Its handler returns before the shared dispatch, like the sign-in entry's. It is sent here
+    // all the same, because it shows and unfolds the Assistant, and that must not end the
+    // running turn's Work Items tools either.
+    "ticket_work_items_open_connections",
 ];
 
 /// The other rows the window's table marks as views. Their handlers return before the shared
@@ -11944,6 +11948,8 @@ fn dispatched_view_message(usable: &mut Goal, kind: &str) -> Value {
             let state = wait(usable, "the comparison", &|state| state["workItems"]["comparison"]["id"].is_string());
             json!({"comparison":state["workItems"]["comparison"]["id"],"path":"Box.sc","stage":2})
         }
+        // The no-model notice's button: it needs no page state of its own.
+        "ticket_work_items_open_connections" => json!({}),
         other => panic!("no page state is prepared for the view {other}"),
     };
     message["type"] = kind.into();
@@ -16054,6 +16060,51 @@ fn a_typed_draft_refuses_the_handoff_and_stays_in_the_box() {
         "the earlier conversation was not replaced");
     assert_eq!(ui::work_items_session::test_active_binding(&usable.app), None,
         "no conversation was bound");
+}
+
+/// A chat that is not the Assistant this package ships can never take a goal, so a hand-off gives
+/// up nothing of it: its earlier messages stay, it is not restarted, and the refusal is the plain
+/// one from before room could be made. (Making room first replaced its idle conversation and
+/// then refused the hand-off anyway.)
+#[test]
+fn a_handoff_gives_up_nothing_of_a_chat_that_is_not_the_builtin_assistant() {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    struct Other;
+    impl ChatBackend for Other {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+    let mut usable = Goal::bare();
+    usable.app.preferences.ai_features = true;
+    ui::agent_chat::install_test_backend_other(&mut usable.app, Box::new(Other));
+    earlier_message(&mut usable.app, "A question for another agent");
+    let receipt = delegate_request_as(&mut usable, "other-chat-goal", "Improve the bracket", "Box.sc");
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let auto = auto_open_assistant_action(&mut usable, &goal, None);
+    let _ = usable.send(auto);
+    pump_until(&mut usable, |fixture| fixture.state()["workItemsHandoffNotice"].is_string());
+    let texts = |fixture: &Goal| -> Vec<String> {
+        fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+            ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect()
+    };
+    assert_eq!(texts(&usable), ["A question for another agent"], "the other agent's conversation is untouched");
+    assert_eq!(usable.app.agent_chat.state(), ui::agent_chat::State::Ready, "and it was not restarted");
+    assert!(ui::agent_chat::test_handoff_pending(&usable.app).is_none(), "it gets no hand-off");
+    assert!(ui::work_items_session::test_active_binding(&usable.app).is_none(), "and no goal is bound to it");
+    // A person's own press on the goal is answered the same way, and gives up nothing either.
+    pump_until(&mut usable, |fixture| ui::tickets::test_handoff_attempt_id(&fixture.app).is_none());
+    let press = open_assistant_action(&mut usable, &goal, None);
+    let _ = usable.send(press);
+    pump_until(&mut usable, |fixture| ui::tickets::test_handoff_attempt_id(&fixture.app).is_none());
+    assert_eq!(texts(&usable), ["A question for another agent"], "a person's press leaves it untouched too");
+    assert_eq!(usable.app.agent_chat.state(), ui::agent_chat::State::Ready);
 }
 
 /// (e) The owning conversation was replaced in place (the reset path without a release): the
