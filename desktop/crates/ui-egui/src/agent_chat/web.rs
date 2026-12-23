@@ -741,6 +741,8 @@ pub fn state(app: &mut SolveApp) -> String {
         "dark": crate::theme::is_dark(),
         "strings": strings,
         "dfm": dfm,
+        // One-shot counter: the page opens the built-in agent's Connections view when it moves.
+        "openConnections": chat.open_connections,
     });
     // Apart: the object above is as long as `json!` expands.
     if let Some(fields) = page.as_object_mut() {
