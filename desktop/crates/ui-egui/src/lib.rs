@@ -333,6 +333,7 @@ pub mod ui_kit;
 #[cfg(test)]
 mod ui_kit_guard_tests;
 pub mod update;
+pub(crate) mod unreleased;
 mod value_step;
 pub(crate) mod view_angles;
 mod view_confirm;

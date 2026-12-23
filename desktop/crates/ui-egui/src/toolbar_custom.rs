@@ -185,7 +185,7 @@ impl ToolbarCustom {
             let mut ids = pins.remove(&k).unwrap_or_default();
             let parts: Vec<_> = k.split('/').collect();
             if let [_, tab, panel] = parts.as_slice()
-                && let Some((cmds, n)) = crate::workspace::layout(tab, panel, &specs)
+                && let Some((cmds, n)) = crate::workspace::layout_all(tab, panel, &specs)
             {
                 for c in cmds.iter().take(n) {
                     if !ids.iter().any(|id| id == c.id) && !removals.get(&k).is_some_and(|r| r.contains(c.id)) {
@@ -203,10 +203,12 @@ fn key(tab: &str, panel: &str) -> String {
 }
 
 /// The buttons a panel shows: the user's list, or the first `promoted` commands of the panel.
+/// Planned commands are left out while unreleased features are off, even from a stored list.
 pub fn buttons(app: &SolveApp, tab: &str, panel: &str, cmds: &[&'static CommandSpec], promoted: usize) -> Vec<&'static CommandSpec> {
+    let listed = |c: &CommandSpec| c.planned.is_none() || crate::unreleased::shown(app);
     match app.toolbar_custom.panels.get(&key(tab, panel)) {
-        Some(ids) => ids.iter().filter_map(|id| solidcraft_engine::find_command(id)).collect(),
-        None => cmds.iter().take(promoted).copied().collect(),
+        Some(ids) => ids.iter().filter_map(|id| solidcraft_engine::find_command(id)).filter(|c| listed(c)).collect(),
+        None => cmds.iter().take(promoted).copied().filter(|c| listed(c)).collect(),
     }
 }
 
@@ -215,21 +217,23 @@ pub type PanelLists = Vec<(&'static str, Vec<&'static CommandSpec>, usize)>;
 
 /// The panels of a tab with their commands and default button counts (what the toolbar draws).
 /// Made from the command registry and the ribbon's layout, which never change while the app
-/// runs, so each tab's lists are worked out once: the toolbar asks for them every frame, and
-/// working them out matches every command against every section (about a millisecond a frame).
-pub fn panel_lists(tab: &str) -> PanelLists {
-    static LISTS: std::sync::Mutex<BTreeMap<String, PanelLists>> = std::sync::Mutex::new(BTreeMap::new());
-    let Ok(mut lists) = LISTS.lock() else { return panel_lists_of(tab) };
-    lists.entry(tab.to_string()).or_insert_with(|| panel_lists_of(tab)).clone()
+/// runs, so each tab's lists are worked out once per unreleased-features switch state: the
+/// toolbar asks for them every frame, and working them out matches every command against every
+/// section (about a millisecond a frame).
+pub fn panel_lists(app: &SolveApp, tab: &str) -> PanelLists {
+    static LISTS: std::sync::Mutex<BTreeMap<(String, bool), PanelLists>> = std::sync::Mutex::new(BTreeMap::new());
+    let key = (tab.to_string(), crate::unreleased::shown(app));
+    let Ok(mut lists) = LISTS.lock() else { return panel_lists_of(app, tab) };
+    lists.entry(key).or_insert_with(|| panel_lists_of(app, tab)).clone()
 }
 
 /// [`panel_lists`] worked out from the registry.
-fn panel_lists_of(tab: &str) -> PanelLists {
+fn panel_lists_of(app: &SolveApp, tab: &str) -> PanelLists {
     let specs = command_specs();
     crate::toolbar::panels(tab)
         .iter()
         .filter_map(|panel| {
-            let (cmds, n) = crate::workspace::layout(tab, panel, &specs)?;
+            let (cmds, n) = crate::workspace::layout(app, tab, panel, &specs)?;
             (!cmds.is_empty() || *panel == "SELECT").then_some((*panel, cmds, n))
         })
         .collect()
@@ -241,7 +245,7 @@ fn own(app: &mut SolveApp, tab: &str, panel: &str) -> Vec<String> {
     if let Some(v) = app.toolbar_custom.panels.get(&k) {
         return v.clone();
     }
-    let lists = panel_lists(tab);
+    let lists = panel_lists(app, tab);
     let ids: Vec<String> =
         lists.iter().find(|(p, ..)| *p == panel).map(|(_, cmds, n)| cmds.iter().take(*n).map(|c| c.id.to_string()).collect()).unwrap_or_default();
     ids
@@ -249,12 +253,12 @@ fn own(app: &mut SolveApp, tab: &str, panel: &str) -> Vec<String> {
 
 /// Where a command is a button on a tab now: its panel.
 pub fn pinned_on(app: &SolveApp, tab: &str, id: &str) -> Option<&'static str> {
-    panel_lists(tab).into_iter().find(|(panel, cmds, n)| buttons(app, tab, panel, cmds, *n).iter().any(|c| c.id == id)).map(|(p, ..)| p)
+    panel_lists(app, tab).into_iter().find(|(panel, cmds, n)| buttons(app, tab, panel, cmds, *n).iter().any(|c| c.id == id)).map(|(p, ..)| p)
 }
 
 /// The panel a command belongs to on a tab (its drop-down), or the tab's first panel.
-fn home_panel(tab: &str, id: &str) -> Option<&'static str> {
-    let lists = panel_lists(tab);
+fn home_panel(app: &SolveApp, tab: &str, id: &str) -> Option<&'static str> {
+    let lists = panel_lists(app, tab);
     lists.iter().find(|(_, cmds, _)| cmds.iter().any(|c| c.id == id)).or(lists.first()).map(|(p, ..)| *p)
 }
 
@@ -272,7 +276,7 @@ pub fn pin(app: &mut SolveApp, tab: &str, id: &str) -> Result<(), String> {
     if pinned_on(app, tab, id).is_some() || fixed(tab, "", id) {
         return Ok(());
     }
-    let panel = home_panel(tab, id).ok_or_else(|| format!("the {tab} tab has no panels"))?;
+    let panel = home_panel(app, tab, id).ok_or_else(|| format!("the {tab} tab has no panels"))?;
     let mut ids = own(app, tab, panel);
     ids.push(id.to_string());
     app.toolbar_custom.panels.insert(key(tab, panel), ids);
@@ -494,7 +498,7 @@ pub fn window(app: &mut SolveApp, ctx: &egui::Context) {
                         .min(crate::theme::Tokens::get().control_height * 20.0),
                 )
                 .show(ui, |ui| {
-                    for (panel, cmds, n) in panel_lists(&tab) {
+                    for (panel, cmds, n) in panel_lists(app, &tab) {
                         if cmds.is_empty() {
                             continue;
                         }
@@ -538,12 +542,13 @@ mod migration_tests {
     /// for every tab the ribbon has (and an unknown one).
     #[test]
     fn panel_lists_are_kept_and_match_the_registry() {
+        let app = SolveApp::new(Default::default(), Default::default());
         let tabs: std::collections::BTreeSet<&str> = crate::workspace::SECTIONS.iter().map(|s| s.tab).chain(["NO SUCH TAB"]).collect();
         let ids = |l: &PanelLists| l.iter().map(|(p, cmds, n)| (*p, cmds.iter().map(|c| c.id).collect::<Vec<_>>(), *n)).collect::<Vec<_>>();
         for tab in tabs {
-            let fresh = panel_lists_of(tab);
-            assert_eq!(ids(&panel_lists(tab)), ids(&fresh), "{tab}");
-            assert_eq!(ids(&panel_lists(tab)), ids(&fresh), "{tab}, kept");
+            let fresh = panel_lists_of(&app, tab);
+            assert_eq!(ids(&panel_lists(&app, tab)), ids(&fresh), "{tab}");
+            assert_eq!(ids(&panel_lists(&app, tab)), ids(&fresh), "{tab}, kept");
         }
     }
 

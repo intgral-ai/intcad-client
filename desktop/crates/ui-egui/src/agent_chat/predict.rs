@@ -596,7 +596,7 @@ fn in_page(app: &SolveApp) -> bool {
 /// What the page shows over its message box (`web.rs`): the step in full with what was guessed in
 /// it and its reason, or why there is none; null for nothing.
 pub fn page(app: &SolveApp) -> Value {
-    if !app.preferences.agent_next_step || app.home.open || crate::render_workspace::active(app) {
+    if !enabled(app) || app.home.open || crate::render_workspace::active(app) {
         return Value::Null;
     }
     let p = &app.agent_chat.predict;
@@ -664,7 +664,7 @@ fn blocked(app: &SolveApp) -> Option<&'static str> {
 /// nothing. `true` with a guess.
 pub fn chip(app: &SolveApp) -> Option<(String, Option<String>, bool)> {
     // The page says it where it is shown.
-    if !app.preferences.agent_next_step || !strip_shown(app) || in_page(app) || app.home.open {
+    if !enabled(app) || !strip_shown(app) || in_page(app) || app.home.open {
         return None;
     }
     let p = &app.agent_chat.predict;
@@ -780,7 +780,7 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     }
     let acted = !handled && ctx.input(|i| user_acted(i, free));
     app.agent_chat.predict.now = now;
-    if app.preferences.agent_next_step
+    if enabled(app)
         && let Some(why) = blocked(app)
     {
         app.agent_chat.predict.said.entry(why).or_insert(now);
@@ -862,9 +862,16 @@ fn keys_belong_to_model(app: &SolveApp) -> bool {
     !app.prefs_window.open && app.dialog.is_none() && !app.agent_chat.ask_box.open && !crate::render_workspace::active(app)
 }
 
+/// Whether next-step suggestions are enabled: the stored setting inside the unreleased-features
+/// switch. While the switch is off this is false even when `agent_next_step` is stored `true`, and
+/// the stored choice itself is not changed.
+pub fn enabled(app: &SolveApp) -> bool {
+    crate::unreleased::shown(app) && app.preferences.agent_next_step
+}
+
 pub(super) fn available(app: &SolveApp) -> bool {
     let chat = &app.agent_chat;
-    app.preferences.agent_next_step
+    enabled(app)
         && supported(app)
         && credentials_current(app)
         && !chat_holds_view(app)
@@ -899,7 +906,7 @@ fn retry_wait(failures: u32) -> f64 {
 /// next try of a failed session.
 fn wake_in(app: &SolveApp, now: f64) -> Option<f64> {
     let p = &app.agent_chat.predict;
-    if !app.preferences.agent_next_step {
+    if !enabled(app) {
         return None;
     }
     if let Link::Failed { at, .. } = p.link {
@@ -929,7 +936,7 @@ fn wake_in(app: &SolveApp, now: f64) -> Option<f64> {
 /// The pause, the question and the answer, at input time `now` (`acted`: the user pressed a key or
 /// typed).
 pub(crate) fn step(app: &mut SolveApp, ctx: &egui::Context, now: f64, acted: bool) {
-    if !app.preferences.agent_next_step || !app.agent_chat.state().running() || app.home.open || !supported(app) {
+    if !enabled(app) || !app.agent_chat.state().running() || app.home.open || !supported(app) {
         if app.agent_chat.predict.link != Link::None || app.agent_chat.predict.active() || app.agent_chat.predict.work.is_some() {
             app.agent_chat.predict.stop();
         }
@@ -1991,7 +1998,7 @@ fn build_prompt(app: &mut SolveApp, context: &Context, brief: Option<&super::pro
 /// cost.
 pub fn status(app: &SolveApp) -> Value {
     let p = &app.agent_chat.predict;
-    let state = if !app.preferences.agent_next_step {
+    let state = if !enabled(app) {
         "off"
     } else if p.ghost.is_some() {
         "ghost"
@@ -2017,7 +2024,7 @@ pub fn status(app: &SolveApp) -> Value {
     let mean_ms = (!done.is_empty()).then(|| done.iter().filter_map(|l| l.ms).sum::<u64>() / done.len() as u64);
     let (billed, cost) = p.billed();
     json!({
-        "enabled": app.preferences.agent_next_step,
+        "enabled": enabled(app),
         "pauseS": pause(app),
         "state": state,
         "chip": chip(app).map(|(text, _, guess)| json!({"text": text, "guess": guess})),

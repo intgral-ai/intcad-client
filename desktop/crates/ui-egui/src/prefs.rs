@@ -322,7 +322,8 @@ pub fn choose_nav_preset(prefs: &mut Prefs, preset: &NavPreset) {
         prefs.right_drag_orbits = orbits;
     }
 }
-/// Stable control-channel names; presentation labels may be shorter.
+/// Every Preferences page name, in stable index order. The Plugins page (`PAGE_PLUGINS`) is only
+/// listed while the unreleased-features switch is on; see `visible_window_pages`.
 pub const PAGES: &[&str] =
     &["General", "Appearance", "Layout", "Graphics", "Design", "Sketch", "Tools", "Navigation", "3D mouse", "Shortcuts", "Assistant", "Plugins"];
 pub const PAGE_GENERAL: usize = 0;
@@ -449,6 +450,25 @@ const PAGE_ALIASES: &[(&str, usize)] = &[
     ("Sketch and selection", PAGE_SKETCH),
 ];
 
+/// Whether page `index` is listed now: Plugins waits for the unreleased-features switch.
+fn page_visible(app: &SolveApp, index: usize) -> bool {
+    index < PAGES.len() && (index != PAGE_PLUGINS || crate::unreleased::shown(app))
+}
+
+/// The pages listed now. Plugins is last, so hiding it keeps every other page's index
+/// (`PAGE_ASSISTANT` stays 10) and an old Plugins index clamps to Assistant.
+fn visible_window_pages(app: &SolveApp) -> &'static [ui_kit::WindowPage<SolveApp>] {
+    if page_visible(app, PAGE_PLUGINS) { WINDOW_PAGES } else { &WINDOW_PAGES[..PAGE_PLUGINS] }
+}
+
+fn visible_page_names(app: &SolveApp) -> Vec<&'static str> {
+    PAGES.iter().copied().enumerate().filter(|(index, _)| page_visible(app, *index)).map(|(_, name)| name).collect()
+}
+
+fn page_name(app: &SolveApp, index: usize) -> &'static str {
+    if page_visible(app, index) { PAGES.get(index).copied().unwrap_or_default() } else { "" }
+}
+
 fn page_path(index: usize) -> String {
     let Some(page) = WINDOW_PAGES.get(index) else { return String::new() };
     let group = WINDOW_PAGES.get(..=index).and_then(|pages| pages.iter().rev().find_map(|page| page.group));
@@ -543,7 +563,7 @@ fn open_result(app: &mut SolveApp, page: usize, label: &str) {
     if page == PAGE_SHORTCUTS {
         crate::keymap::reveal(app);
     }
-    if page == PAGE_PLUGINS {
+    if page == PAGE_PLUGINS && page_visible(app, page) {
         app.prefs_window.plugin_query.clear();
     }
     app.prefs_window.filter.clear();
@@ -1353,6 +1373,14 @@ preference_settings! {
     right_rail_open: String = String::new();
     /// That panel's width, which the user drags at its left edge.
     right_rail_width: f32 = crate::right_rail::DEFAULT_PANEL;
+    /// Internal switch for entries held back from the v0.1.4 trial build until they are accepted
+    /// or built: the right rail's Review, Simulation and Autocomplete items and their panels (a
+    /// stored `right_rail_open` of one opens nothing while off), the planned workspace menu rows,
+    /// next-step suggestions and their Preferences row (even when `agent_next_step` is stored on),
+    /// planned commands in the ribbon, search, shortcuts and toolbar customization, and
+    /// Preferences › Plugins. Off by default, stored with no Preferences control; turning it on
+    /// restores them. The hidden entries' own stored values are not changed.
+    unreleased_features: bool = false;
     /// The selection's length, area or distance in the view's bottom right corner (#7000). Off by
     /// default.
     quick_measure: bool = false, PAGE_GRAPHICS;
@@ -1869,10 +1897,11 @@ fn set_theme_follow(app: &mut SolveApp, value: &serde_json::Value, available: bo
     Ok(())
 }
 
-/// Open the dialog at a page.
+/// Open the dialog at a page. A hidden page clamps to the last visible one.
 pub fn open_at(app: &mut SolveApp, page: usize) {
     app.prefs_window.open = true;
-    app.prefs_window.section = page.min(PAGES.len() - 1);
+    let last = visible_window_pages(app).len().saturating_sub(1);
+    app.prefs_window.section = page.min(last);
 }
 
 /// The sidebar is drawn before the selected page: defer its Profiles action until that page
@@ -2883,12 +2912,16 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         .fields()
         .actions("OK", "Cancel", Some("Apply"))
         .apply_enabled(pending);
+    if !page_visible(app, app.prefs_window.section) {
+        app.prefs_window.section = visible_window_pages(app).len().saturating_sub(1);
+    }
     let window = if capturing { window.keep_open_on_escape() } else { window };
     let mut selected = app.prefs_window.section;
+    let pages = visible_window_pages(app);
     let (closed, action) = window.show_pages_with_header(
         ctx,
         &mut selected,
-        WINDOW_PAGES,
+        pages,
         app,
         search_header,
         clear_search,
@@ -2978,11 +3011,12 @@ fn up_axis_changed(app: &mut SolveApp) {
 /// A search draws every page and keeps the controls that match.
 fn page(app: &mut SolveApp, ui: &mut egui::Ui, t: &Tokens) {
     let _search = crate::prefs_search::begin(ui, &app.prefs_window.filter);
+    let pages = visible_window_pages(app);
     if crate::prefs_search::querying(ui) {
         // Paint only the pages that match. A first pass is invisible, so the 3D mouse rows and the
         // agent list cannot draw on top of the setting that did match.
-        let mut keep = vec![false; WINDOW_PAGES.len()];
-        for (index, _) in WINDOW_PAGES.iter().enumerate() {
+        let mut keep = vec![false; pages.len()];
+        for (index, _) in pages.iter().enumerate() {
             crate::prefs_search::begin_page(ui, index, &page_path(index));
             let before = crate::prefs_search::hits(ui);
             let mut probe = crate::prefs_search::detached_child(ui, ("prefs-search-probe", index), true);
@@ -2990,7 +3024,7 @@ fn page(app: &mut SolveApp, ui: &mut egui::Ui, t: &Tokens) {
             keep[index] = crate::prefs_search::hits(ui) > before;
         }
         crate::prefs_search::rewind_search_layout(ui);
-        for (index, _) in WINDOW_PAGES.iter().enumerate() {
+        for (index, _) in pages.iter().enumerate() {
             if !keep.get(index).copied().unwrap_or(false) {
                 continue;
             }
@@ -3031,7 +3065,7 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
             }
         }
         PAGE_ASSISTANT => crate::agent_chat::settings::page(app, ui),
-        PAGE_PLUGINS => crate::plugins::page(app, ui),
+        PAGE_PLUGINS if crate::unreleased::shown(app) => crate::plugins::page(app, ui),
         PAGE_GENERAL => general::show(app, ui),
         PAGE_APPEARANCE => interface::appearance(app, ui, t),
         PAGE_LAYOUT => interface::layout(app, ui),
@@ -3281,7 +3315,10 @@ fn button_job_picker(
     use crate::space_mouse::{ButtonJob, ButtonKey};
     let views = ["home", "fit", "top", "front", "right", "left", "back", "bottom"].map(|view| ButtonJob::View(view.into()));
     let keys = [ButtonKey::Esc, ButtonKey::Shift, ButtonKey::Ctrl, ButtonKey::Alt].map(ButtonJob::Key);
-    let commands = solidcraft_engine::command_specs().into_iter().map(|spec| ButtonJob::Command(spec.id.into()));
+    let commands = solidcraft_engine::command_specs()
+        .into_iter()
+        .filter(|spec| spec.planned.is_none() || crate::unreleased::shown(app))
+        .map(|spec| ButtonJob::Command(spec.id.into()));
     let jobs: Vec<Option<ButtonJob>> =
         [None, Some(ButtonJob::Settings)].into_iter().chain(views.into_iter().chain(keys).chain(commands).map(Some)).collect();
     let entries: Vec<(String, String)> = jobs.iter().map(|job| (button_job_value(job.as_ref()), button_job_label(app, job.as_ref()))).collect();
@@ -3312,8 +3349,9 @@ pub fn control(app: &mut SolveApp, p: &serde_json::Value) -> Result<serde_json::
         .map(|page| {
             let name = page.as_str().unwrap_or("General");
             page_index(name)
+                .filter(|index| page_visible(app, *index))
                 .map(|i| (i, name.eq_ignore_ascii_case("Interface/Navigation bar")))
-                .ok_or_else(|| format!("no page `{name}` ({})", PAGES.join(", ")))
+                .ok_or_else(|| format!("no page `{name}` ({})", visible_page_names(app).join(", ")))
         })
         .transpose()?;
     let button = rest.remove("button");
@@ -3404,7 +3442,7 @@ pub fn control(app: &mut SolveApp, p: &serde_json::Value) -> Result<serde_json::
         if let serde_json::Value::Object(options) = serde_json::to_value(theme_options_reply(app)).map_err(|e| e.to_string())? {
             o.extend(options);
         }
-        o.insert("dialog".into(), json!(app.prefs_window.open.then(|| PAGES.get(app.prefs_window.section).copied().unwrap_or_default())));
+        o.insert("dialog".into(), json!(app.prefs_window.open.then(|| page_name(app, app.prefs_window.section))));
         o.insert("apply_enabled".into(), json!(apply_pending(app)));
         o.insert("stand_up_offer".into(), json!(app.stand_up));
         o.insert("stand_up_note".into(), json!(app.stand_up.is_some() && app.stand_up_note));
@@ -6398,6 +6436,7 @@ mod tests {
     #[test]
     fn preferences_all_canonical_and_legacy_pages_open_and_publish_real_alias_handles() {
         let mut h = crate::scenario::Harness::new();
+        h.app.preferences.unreleased_features = true;
         h.app.home.open = false;
         h.call("ui.resize", json!({"width":1600,"height":1200}));
         for (name, index) in PAGES.iter().enumerate().map(|(i, n)| (*n, i)).chain(PAGE_ALIASES.iter().copied()) {

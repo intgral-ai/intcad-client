@@ -1696,7 +1696,7 @@ pub fn toolbar(app: &mut SolveApp, ui: &mut egui::Ui) {
         // Every panel with all its buttons (the user's pins have no cap); a toolbar too narrow
         // for them narrows the buttons, then trims panels into their drop-down and the » menu.
         let editing_in_place = app.edit_in_place.active.is_some();
-        let lists: Vec<_> = crate::toolbar_custom::panel_lists(&tab)
+        let lists: Vec<_> = crate::toolbar_custom::panel_lists(app, &tab)
             .into_iter()
             .filter(|(panel, _, _)| editing_in_place || !(tab == "MODEL" && *panel == "FINISH EDITING"))
             .map(|(panel, mut cmds, promote)| {
@@ -2367,8 +2367,13 @@ struct QuickAccessDrag(String);
 /// reorders the buttons. Draws nothing while it is empty. Returns where the next control goes.
 fn quick_access_bar(app: &mut SolveApp, ui: &mut egui::Ui, bar: Rect, mut x: f32, step: f32, shown: bool) -> f32 {
     let t = Tokens::get();
-    let ids: Vec<&'static solidcraft_engine::CommandSpec> =
-        app.toolbar_custom.quick_access.iter().filter_map(|id| solidcraft_engine::find_command(id)).collect();
+    let ids: Vec<&'static solidcraft_engine::CommandSpec> = app
+        .toolbar_custom
+        .quick_access
+        .iter()
+        .filter_map(|id| solidcraft_engine::find_command(id))
+        .filter(|c| c.planned.is_none() || crate::unreleased::shown(app))
+        .collect();
     if ids.is_empty() {
         return x;
     }
@@ -4965,7 +4970,8 @@ mod dropdown_tests {
     #[test]
     fn a_command_in_no_group_stays_apart_when_a_group_is_left_out() {
         let specs = solidcraft_engine::command_specs();
-        let (cmds, _) = crate::workspace::layout("MODEL", "MODIFY", &specs).unwrap();
+        let app = crate::SolveApp::new(Default::default(), Default::default());
+        let (cmds, _) = crate::workspace::layout(&app, "MODEL", "MODIFY", &specs).unwrap();
         let loose = crate::workspace::ungrouped("MODEL", "MODIFY", &cmds);
         assert_eq!(loose, ["timeline.delete"]);
         let column_of = |cmds: &[&'static solidcraft_engine::CommandSpec], id: &str| {
@@ -4999,8 +5005,9 @@ mod dropdown_tests {
     fn every_grid_menu_is_at_most_three_rows_high() {
         let rows = |l: &GridLayout| l.cells.iter().map(|(r, _)| r.top().round() as i32).collect::<std::collections::BTreeSet<_>>().len();
         let tabs: std::collections::BTreeSet<&str> = crate::workspace::SECTIONS.iter().map(|s| s.tab).collect();
+        let app = crate::SolveApp::new(Default::default(), Default::default());
         for tab in tabs {
-            for (panel, cmds, _) in crate::toolbar_custom::panel_lists(tab) {
+            for (panel, cmds, _) in crate::toolbar_custom::panel_lists(&app, tab) {
                 let grouped = crate::workspace::grouped_commands(tab, panel, &cmds);
                 let layout = grid_layout(&grouped, &crate::workspace::ungrouped(tab, panel, &cmds), 4000.0);
                 assert!(rows(&layout) <= GRID_ROWS, "{tab} {panel}: {} rows", rows(&layout));
@@ -5635,8 +5642,9 @@ mod ribbon_label_tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             let specs = solidcraft_engine::command_specs();
+            let app = crate::SolveApp::new(Default::default(), Default::default());
             for section in crate::workspace::SECTIONS {
-                let (commands, count) = crate::workspace::layout(section.tab, section.panel, &specs).unwrap();
+                let (commands, count) = crate::workspace::layout(&app, section.tab, section.panel, &specs).unwrap();
                 for command in commands.iter().take(count) {
                     for catalog in crate::i18n::LOCALES {
                         let locale = crate::i18n::Locale::for_language(catalog.id);
@@ -5667,8 +5675,9 @@ mod ribbon_label_tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             let specs = solidcraft_engine::command_specs();
+            let app = crate::SolveApp::new(Default::default(), Default::default());
             for section in crate::workspace::SECTIONS {
-                let (commands, count) = crate::workspace::layout(section.tab, section.panel, &specs).unwrap();
+                let (commands, count) = crate::workspace::layout(&app, section.tab, section.panel, &specs).unwrap();
                 for command in commands.iter().take(count) {
                     for catalog in crate::i18n::LOCALES {
                         let locale = crate::i18n::Locale::for_language(catalog.id);
@@ -5902,7 +5911,10 @@ mod fill_width_tests {
                 let count = |name: &str| crate::scenario::count_of(name).unwrap_or(-1.0);
                 let (collapsed, trimmed, more) = (count("toolbar_collapsed"), count("toolbar_trimmed"), count("toolbar_more"));
                 // FINISH EDITING is shown only while a linked design is edited in place.
-                let lists: Vec<_> = crate::toolbar_custom::panel_lists(tab).into_iter().filter(|(panel, _, _)| *panel != "FINISH EDITING").collect();
+                let lists: Vec<_> = crate::toolbar_custom::panel_lists(&h.app, tab)
+                    .into_iter()
+                    .filter(|(panel, _, _)| *panel != "FINISH EDITING")
+                    .collect();
                 let mut end = bar.left();
                 let mut on_bar = 0;
                 for (panel, cmds, promote) in &lists {

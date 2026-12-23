@@ -372,9 +372,14 @@ pub fn display_for(app: &SolveApp, id: &str) -> Option<String> {
     effective(app, id).map(|key| display(&key))
 }
 
-/// Commands bound to `key` now.
+/// Commands bound to `key` now. Planned commands are left out while unreleased features are off.
 pub fn commands_for(app: &SolveApp, key: &str) -> Vec<&'static str> {
-    command_specs().into_iter().filter(|c| keys_for_spec(app, c).contains(&key)).map(|c| c.id).collect()
+    command_specs()
+        .into_iter()
+        .filter(|c| c.planned.is_none() || crate::unreleased::shown(app))
+        .filter(|c| keys_for_spec(app, c).contains(&key))
+        .map(|c| c.id)
+        .collect()
 }
 
 /// Where a command's shortcut works: in a sketch (the SKETCH tab's tools), in the model (the
@@ -685,6 +690,7 @@ pub fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         let q = if filtering { app.prefs_window.filter.trim().to_lowercase() } else { app.keymap.filter.to_lowercase() };
         let commands: Vec<_> = command_specs()
             .into_iter()
+            .filter(|c| c.planned.is_none() || crate::unreleased::shown(app))
             .filter_map(|c| {
                 let keys = keys_for_spec(app, c);
                 let displayed: Vec<_> = keys.iter().map(|key| display(key)).collect();
