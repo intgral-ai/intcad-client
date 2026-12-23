@@ -1120,11 +1120,13 @@ pub(crate) struct WindowDeliveryNotice {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WindowDeliveryNotice {
-    pub(crate) fn new(app: &SolveApp, item: &str, target: &str) -> Self {
+    /// `actor` is who the delivery records as: the Assistant acting for the person
+    /// (`agent <name> for <account>`), so its notice reads "The assistant, for you", not "You".
+    pub(crate) fn new(app: &SolveApp, item: &str, target: &str, actor: String) -> Self {
         Self {
             subject: work_items_record::NoticeSubject::capture(
                 &app.tickets, work_items_record::NoticeOperation::Delivered, item.into(), None,
-            ),
+            ).recorded_as(actor),
             target: target.into(),
         }
     }

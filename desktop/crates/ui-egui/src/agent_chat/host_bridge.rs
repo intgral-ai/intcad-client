@@ -241,7 +241,11 @@ impl ChatBackend {
                 stamped = true;
                 precondition = Some((stamp.document_id.clone(), stamp.revision));
             }
-            if let Some(scope) = solidcraft_engine::io::vfs::current_scope() {
+            // A view change names no file (INT-1651): the screenshot helper's `ui.view` must stay
+            // exactly `{view}` to be a free helper, and the folders would only make it refused.
+            if method != "ui.view"
+                && let Some(scope) = solidcraft_engine::io::vfs::current_scope()
+            {
                 envelope.insert("allow_paths".into(), json!(scope.roots().iter().map(|root| root.to_string_lossy()).collect::<Vec<_>>()));
                 envelope.insert("design_folders".into(), json!(scope.design_roots().iter().map(|root| root.to_string_lossy()).collect::<Vec<_>>()));
             }

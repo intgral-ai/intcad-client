@@ -615,6 +615,12 @@ impl AcpBackend {
             // whose later steps the app refuses (`edit.checkpoint` is outside the guarded
             // commands, and a signed-in call with several steps is refused before work).
             tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "check_parameters")));
+            // INT-1651: nor the calls this session's account-charged bridge refuses every time,
+            // until one charged call can carry its admission into several steps (`account.rs`
+            // `forwarded_substeps_unsupported`, and a batch's bound): `body_topology`, `batch`,
+            // any `expect` check, and the sketch and joint reads of `inspect_design`, which
+            // here reads the document alone.
+            acp::offer_single_step_tools(&mut tools);
             if offered {
                 work_tool_names = tools
                     .iter()

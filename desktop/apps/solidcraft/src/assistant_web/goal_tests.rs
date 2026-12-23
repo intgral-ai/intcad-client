@@ -1509,6 +1509,12 @@ fn window_work_delivery_reconciles() {
     assert_eq!(result["ok"], true, "{result}");
     assert!(result.get("paths").is_none() && !result.to_string().contains("Box.sc"), "{result}");
     settle_delivery_reload(&mut fixture);
+    // INT-1654: the Assistant delivered, and its notice says so. The page reads `agent <name> for
+    // <account>` as "The assistant, for you"; the bare account would read as the person's "You".
+    let notice = fixture.state()["workItemsNotice"].clone();
+    assert_eq!(notice["operation"], "delivered", "{notice}");
+    assert!(notice["actor"].as_str().is_some_and(|actor| actor.starts_with("agent ") && actor.contains(" for ")),
+        "the Assistant's delivery notice names the Assistant: {notice}");
     assert_ne!(fixture.git.resolve("HEAD").unwrap(), original);
     assert_eq!(head_design_bytes(&fixture), delivered);
     assert_design_matches(&fixture, &delivered);
@@ -13196,6 +13202,61 @@ fn settle_packaged_call(usable: &mut Goal, record: &std::path::Path, name: &str)
         assert!(Instant::now() < deadline, "the packaged call did not answer");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// INT-1651. Through the built-in Assistant's real, account-charged bridge: its session is not
+/// offered the calls the bridge refuses every time, `inspect_design` with no arguments reads the
+/// document, and a model screenshot turned to a standard view is answered. Both used to be
+/// refused (`… Task 9 adds; nothing was sent` and `this method is not an exact published free
+/// helper`), and the Assistant spent the person's model on getting round them.
+#[test]
+#[cfg(unix)]
+fn a_packaged_session_is_offered_only_calls_its_bridge_runs() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    usable.app.preferences.ai_permissions = ui::agent_chat::agents::Mode::All;
+    let (_billing, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let record = ui::agent_chat::test_install_packaged_chat_pair(
+        &mut usable.app, &usable.ctx,
+        "inspect_design", &json!({}),
+        "screenshot", &json!({"source":"model","view":"iso","width":320,"height":200}),
+    );
+    ui::agent_chat::new_chat(&mut usable.app);
+    let lines = drive_packaged_chat(&mut usable, &record, |lines, app| {
+        !packaged_results(lines, "session/new").is_empty() && app.agent_chat.state() == ui::agent_chat::State::Ready
+    });
+    let session = packaged_session_new(&lines, 0);
+    let names = packaged_tool_names(&session);
+    for refused in ["body_topology", "batch", "check_parameters", "save"] {
+        assert!(!names.iter().any(|name| name == refused), "{refused} is not offered: {names:?}");
+    }
+    for offered in ["inspect_design", "execute", "screenshot", "set_parameter"] {
+        assert!(names.iter().any(|name| name == offered), "{offered} is offered: {names:?}");
+    }
+    let tools = session["params"]["_meta"]["intcad"]["cadBridge"]["tools"].as_array().unwrap();
+    assert!(tools.iter().all(|tool| tool.pointer("/inputSchema/properties/expect").is_none()), "no `expect` check is offered");
+    let inspect = tools.iter().find(|tool| tool["name"] == "inspect_design").unwrap();
+    let properties = inspect.pointer("/inputSchema/properties").and_then(Value::as_object).unwrap();
+    assert!(!properties.contains_key("sketches") && !properties.contains_key("joints"), "{inspect}");
+    assert!(properties.contains_key("measure"), "the document read keeps its own options: {inspect}");
+    assert!(inspect["description"].as_str().unwrap().contains("reads the document alone"), "{inspect}");
+    let note = session.to_string();
+    assert!(!note.contains("Prefer one `batch`"), "the note does not steer to a refused batch");
+    bind_window_goal_on_copy(&mut usable);
+    settle_ready_window(&mut usable);
+    ui::tickets::pin_readiness_generation(&mut usable.app);
+    ui::agent_chat::send(&mut usable.app, &usable.ctx, "Look at the design".into());
+    let inspected = settle_packaged_call(&mut usable, &record, "inspect_design");
+    let text = inspected.to_string();
+    assert!(!text.contains("Task 9") && !text.contains("OP_REFUSED"), "inspect_design with no arguments runs: {inspected}");
+    assert_ne!(inspected["result"]["isError"], true, "{inspected}");
+    let shot = settle_packaged_call(&mut usable, &record, "screenshot");
+    let text = shot.to_string();
+    assert!(!text.contains("not an exact published free helper"), "a standard-view model render is not refused: {shot}");
+    // The call reaches the render. This test process installs no renderer, so the render itself
+    // may say so; in the app it draws the picture.
+    assert!(shot["result"]["isError"] != true || text.contains("no renderer is installed"), "{shot}");
 }
 
 #[test]

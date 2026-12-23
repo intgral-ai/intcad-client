@@ -593,6 +593,13 @@ impl NoticeSubject {
         }
     }
 
+    /// The actor the change records as, when it is not the person: the Assistant's window work
+    /// writes as `agent <name> for <account>`, and its notice says so (INT-1654).
+    pub(super) fn recorded_as(mut self, actor: String) -> Self {
+        self.actor = Some(actor);
+        self
+    }
+
     pub(super) fn finish(
         self, outcome: NoticeOutcome, target: String, commit: String, receipt_path: String,
         paths: Vec<String>, error: Option<PageError>,
