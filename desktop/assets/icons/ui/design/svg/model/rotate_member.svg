@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Rotate Member</title>
+  <path d="M21.92 8.38L57.5 28.92L42.08 37.82L6.5 17.28Z" fill="#e2e8ef"/>
+  <path d="M6.5 35.08L42.08 55.62L42.08 37.82L6.5 17.28Z" fill="#b8c3cf"/>
+  <path d="M57.5 46.72L42.08 55.62L42.08 37.82L57.5 28.92Z" fill="#8e9faf"/>
+  <path d="M21.92 8.38L57.5 28.92L57.5 46.72L42.08 55.62L6.5 35.08L6.5 17.28L21.92 8.38" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M57.5 28.92L42.08 37.82" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42.08 55.62L42.08 37.82" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M6.5 17.28L42.08 37.82" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25.18 49.58L24.01 49.38L22.93 49L21.93 48.44L21.05 47.71L20.28 46.82L19.63 45.77L19.11 44.58L18.72 43.26L18.47 41.82L18.36 40.28L18.4 38.65L18.58 36.95L18.89 35.2L19.35 33.42L19.93 31.62L20.65 29.83L21.48 28.06L22.41 26.33L23.45 24.66L24.58 23.06L25.79 21.56L27.06 20.17L28.38 18.9L29.74 17.77L31.13 16.79L32.52 15.96L33.91 15.3L35.27 14.82L36.61 14.52L37.89 14.39L39.11 14.46L40.26 14.7L41.33 15.12L42.29 15.72" fill="none" stroke="#236ead" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44.04 17.65L38.63 19.42L44.88 10.84Z" fill="#236ead"/>
+  <path d="M44.04 17.65L38.63 19.42L44.88 10.84L44.04 17.65" fill="none" stroke="#236ead" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
