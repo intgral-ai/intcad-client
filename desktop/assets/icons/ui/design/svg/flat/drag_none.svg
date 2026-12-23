@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Drag moves nothing</title>
+  <path d="M7.5 37.5L18.5 37.5L18.5 48.5L7.5 48.5Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="4"/>
+  <path d="M26.5 37.5L37.5 37.5L37.5 48.5L26.5 48.5Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="4"/>
+  <path d="M45.5 37.5L56.5 37.5L56.5 48.5L45.5 48.5Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="4"/>
+  <path d="M22.5 15A9.5 9.5 0 1 0 41.5 15A9.5 9.5 0 1 0 22.5 15Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="5"/>
+  <path d="M25.5 21.5L38.5 8.5" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="5"/>
+</svg>
