@@ -251,6 +251,7 @@ fn goal(requires: &[&str], target: Option<&str>) -> Item {
         &kinds::GoalSpec {
             delivery_target: target.map(str::to_owned),
             design_path: None,
+            removed_requirements: Vec::new(),
         },
     );
     item.links = requires

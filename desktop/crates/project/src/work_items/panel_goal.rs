@@ -2311,6 +2311,7 @@ mod tests {
         kinds::set_goal(&mut goal, &kinds::GoalSpec {
             delivery_target: Some("refs/heads/main".into()),
             design_path: Some("Box.sc".into()),
+            removed_requirements: Vec::new(),
         });
         let tree = git.tree_from(Some(&base), &[
             (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
