@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Offset curve</title>
+  <path d="M6 31 Q17.9 21.6 32 16 Q46.1 21.6 58 31 Q46.1 40.4 32 46 Q17.9 40.4 6 31 Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20 29.5C28 24.5 40 27.5 48 32.5" fill="none" stroke="#8e9faf" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M11 34.69C19 29.69 31 32.69 39 37.69" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

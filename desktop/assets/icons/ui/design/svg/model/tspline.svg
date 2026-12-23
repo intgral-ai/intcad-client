@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>T-spline surface</title>
+  <path d="M12 46 Q21.2 37.86 32 32.5 Q42.8 37.86 52 46 Q42.8 54.14 32 59.5 Q21.2 54.14 12 46 Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 6.22L43.5 12.86" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 6.22L20.5 12.86" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.5 12.86L32 19.5" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.5 12.86L9 19.5" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 19.5L20.5 26.14" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M43.5 12.86L55 19.5" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M43.5 12.86L32 19.5" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 19.5L43.5 26.14" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 19.5L20.5 26.14" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.5 26.14L32 32.78" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M55 19.5L43.5 26.14" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M43.5 26.14L32 32.78" fill="none" stroke="#8e9faf" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="32" cy="6.22" r="4" fill="#ffffff"/>
+  <circle cx="32" cy="6.22" r="2.4" fill="#236ead"/>
+  <circle cx="20.5" cy="12.86" r="4" fill="#ffffff"/>
+  <circle cx="20.5" cy="12.86" r="2.4" fill="#236ead"/>
+  <circle cx="9" cy="19.5" r="4" fill="#ffffff"/>
+  <circle cx="9" cy="19.5" r="2.4" fill="#236ead"/>
+  <circle cx="43.5" cy="12.86" r="4" fill="#ffffff"/>
+  <circle cx="43.5" cy="12.86" r="2.4" fill="#236ead"/>
+  <circle cx="32" cy="19.5" r="4" fill="#ffffff"/>
+  <circle cx="32" cy="19.5" r="2.4" fill="#236ead"/>
+  <circle cx="20.5" cy="26.14" r="4" fill="#ffffff"/>
+  <circle cx="20.5" cy="26.14" r="2.4" fill="#236ead"/>
+  <circle cx="55" cy="19.5" r="4" fill="#ffffff"/>
+  <circle cx="55" cy="19.5" r="2.4" fill="#236ead"/>
+  <circle cx="43.5" cy="26.14" r="4" fill="#ffffff"/>
+  <circle cx="43.5" cy="26.14" r="2.4" fill="#236ead"/>
+  <circle cx="32" cy="32.78" r="4" fill="#ffffff"/>
+  <circle cx="32" cy="32.78" r="2.4" fill="#236ead"/>
+</svg>

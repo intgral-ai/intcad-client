@@ -38,6 +38,11 @@ sketch_move = { master = "move", accent = "sketch" }
 sketch_scale = { master = "scale", accent = "sketch" }
 sketch_text = { master = "text", accent = "sketch" }
 surface_fair = { master = "spline_cv", accent = "surface" }
+surface_midsurface = { master = "midsurface", accent = "surface" }
+surface_offset_curve = { master = "face_offset_curve", accent = "surface" }
+surface_tspline = { master = "tspline", accent = "surface" }
+surface_tspline_merge = { master = "tspline_merge", accent = "surface" }
+surface_tspline_split = { master = "tspline_split", accent = "surface" }
 mesh_export = { master = "export", accent = "mesh" }
 
 # Legacy feature-history id for the same Split Body operation.
