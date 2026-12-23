@@ -64,3 +64,4 @@ mesh_import = { master = "import", accent = "mesh" }
 insert_step = "import"
 drawing_detail_circle = "circle"
 drawing_detail_rect = "rect"
+surface_morph = { master = "morph", accent = "surface" }
