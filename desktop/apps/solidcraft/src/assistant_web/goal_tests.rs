@@ -1530,8 +1530,8 @@ fn window_work_stops_for_decision() {
     assert_eq!(refused["errorDetails"]["code"], "DECISION_REQUIRED", "{refused}");
     let decision = run(&mut fixture.app, &fixture.ctx, "work_item.open_decision", json!({
         "title":"Review the measured volume", "resolves":["goal","limit"],
-        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."},
-            {"id":"revise","title":"Revise the design","review":review["review"],"note":"Reduce the volume."}]
+        // One reviewed design, one option; "revise" is the person's None of these (INT-1640).
+        "alternatives":[{"id":"accept","title":"Accept this version","review":review["review"],"note":"The measured volume is above the limit."}]
     }));
     assert_eq!(decision["ok"], true, "{decision}");
     let id = decision["item"]["id"].as_str().expect("a real recorded Decision");
@@ -1859,8 +1859,10 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             && description.contains("ticket")
             && description.contains("`review`")
             && description.contains("`candidate`")
-            && description.contains("cannot be chosen"),
-        "the decision tool says resolves takes item ids and what a choosable option needs: {description}"
+            && description.contains("cannot be chosen")
+            && description.contains("same `review`")
+            && description.contains("None of these"),
+        "the decision tool says resolves takes item ids, what a choosable option needs, and that one review gets one option: {description}"
     );
     for (name, field) in [
         ("work_item.open_decision", "alternatives"),
@@ -2015,7 +2017,7 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
             "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design","review":"review-1"}]}), true),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
             "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design","review":"review-1"},
-                {"id":"a2","title":"Revise","note":"Make it smaller","candidate":long.clone(),"review":"review-1"}]}), true),
+                {"id":"a2","title":"Revise","note":"Make it smaller","candidate":long.clone(),"review":"review-2"}]}), true),
         ("work_item.open_decision", json!({"title":"Choose","resolves":[],"alternatives":[{"id":"a1","title":"Ship","note":"n"}]}), false),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],"alternatives":[]}), false),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal"],
@@ -2058,6 +2060,10 @@ fn every_advertised_work_item_argument_has_the_shape_its_parser_accepts() {
         ("work_item.check", json!({"item":"goal","result":"pass","inputs":{},"requirements":["limit"]}), "inputs"),
         ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
             "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design"}]}), "alternatives"),
+        // One reviewed design, one option: uniqueness across options is not a portable schema rule.
+        ("work_item.open_decision", json!({"title":"Choose","resolves":["goal","limit"],
+            "alternatives":[{"id":"a1","title":"Ship as is","note":"Accept the measured design","review":"review-1"},
+                {"id":"a2","title":"Keep the limit","note":"Do not ship it","review":"review-1"}]}), "alternatives"),
     ] {
         assert!(ui::work_items_session::dispatch::test_tool_schema_accepts(command, &arguments),
             "{command} {arguments}: the shape itself is portable; the exclusivity rule is parser-owned");
@@ -2192,6 +2198,40 @@ fn window_work_decision_option_without_a_review_is_refused_before_anything_is_re
     assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "the refused decision moved no ref");
 }
 
+/// INT-1640. Each option accepts the design its review froze. Two options on one review would do
+/// the same thing whatever their titles say (the real case offered "Deliver it as it is" and
+/// "Keep the size limit" on one review), so the Decision is refused and the Assistant is told
+/// what a person does instead of picking a "no" option.
+#[test]
+fn window_work_decision_two_options_on_one_review_are_refused_before_anything_is_recorded() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let refused = journey.write("open_decision", json!({
+        "title":"Deliver the wider box", "resolves":["goal","envelope"],
+        "alternatives":[
+            {"id":"deliver_as_is","title":"Deliver it as it is","note":"Accept the wider box.","review":review["review"]},
+            {"id":"keep_the_limit","title":"Keep the size limit","note":"Do not deliver the wider box.","review":review["review"]}
+        ]
+    }));
+    let sentence = "Two options in a Decision name the same `review`, so choosing either would do the same thing. Offer one option for each reviewed design. Do not add an option for saying no: the person can answer None of these, which answers the Decision with nothing excused, and you are then told to continue. Nothing was recorded.";
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "INVALID_REQUEST", "{refused}");
+    assert_eq!(refused["errorDetails"]["details"]["field"], "alternatives", "{refused}");
+    assert_eq!(refused["error"], sentence, "{refused}");
+    assert_eq!(refused["errorDetails"]["message"], sentence, "{refused}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "the refused decision moved no ref");
+    let listed = journey.call("open_decisions", json!({}), None);
+    assert_eq!(listed["decisions"], json!([]), "nothing was recorded: {listed}");
+    let opened = journey.write("open_decision", json!({
+        "title":"Deliver the wider box", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"deliver_as_is","title":"Deliver it as it is","note":"Accept the wider box.","review":review["review"]}]
+    }));
+    assert_eq!(opened["ok"], true, "one option for the reviewed design is a Decision: {opened}");
+}
+
 #[test]
 fn window_work_decision_review_from_a_ticket_is_refused_where_the_option_is_named() {
     let mut journey = WindowJourney::new(Goal::new());
@@ -2260,7 +2300,55 @@ fn window_work_decision_review_reaches_the_page_and_chooses_through_it() {
     let store = WorkItems::open(&journey.fixture.root).unwrap();
     let selected = store.load(&id).unwrap().item.unwrap();
     let chosen = kinds::decision(&format::item_bytes(&selected).unwrap()).unwrap().choice.unwrap();
-    assert_eq!(chosen.alternative, "accept", "the person's choice was recorded");
+    assert_eq!(chosen.alternative.as_deref(), Some("accept"), "the person's choice was recorded");
+}
+
+/// INT-1640. "None of these" answers the Decision without accepting a design: it is recorded with
+/// no option, the miss it was about still counts, and nothing waits for the person any more.
+#[test]
+fn window_work_decision_none_of_these_is_an_answer_that_excuses_nothing() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,9,9]})),
+    ));
+    let review = journey.review(json!({}));
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","note":"The box is wider than requested.",
+            "review":review["review"]}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision").to_owned();
+    let seen = decision["version"].as_str().expect("the decision's version").to_owned();
+    let waiting = journey.gate();
+    assert_eq!(waiting["openDecisions"].as_array().map(Vec::len), Some(1), "the Decision waits for the person: {waiting}");
+    let page = open_decision_review(&mut journey.fixture, "goal", &id, &seen);
+    let context = journey.fixture.state()["workItemsContext"].clone();
+    journey.fixture.send(json!({
+        "type":"ticket_work_items_decision_choose", "context":context, "review":page["id"],
+        "none":true, "reason":"  Keep the box inside the envelope.  "
+    })).unwrap();
+    let saved = journey.inbox(|inbox| inbox["lastResponse"]["item"] == id.as_str() && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "decline", "{saved}");
+    assert!(saved["lastResponse"]["option"].is_null(), "no option was taken: {saved}");
+    use intcad_project::work_items::{WorkItems, kinds};
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let answered = store.load(&id).unwrap().item.unwrap();
+    let choice = kinds::decision(&format::item_bytes(&answered).unwrap()).unwrap().choice.expect("the answer is recorded");
+    assert_eq!(choice.alternative, None, "no option was taken");
+    assert_eq!(choice.waiver, None, "nothing is excused");
+    assert_eq!(choice.reason, "Keep the box inside the envelope.");
+    let gate = journey.gate();
+    assert_eq!(gate["openDecisions"], json!([]), "the Decision is answered: {gate}");
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"),
+        "the miss still counts: {gate}");
+    assert_eq!(gate["satisfied"], false, "{gate}");
+    let listed = journey.call("open_decisions", json!({}), None);
+    assert_eq!(listed["decisions"], json!([]), "{listed}");
+    // A second answer to the same request has nothing to answer.
+    assert!(journey.fixture.send(json!({
+        "type":"ticket_work_items_decision_choose", "context":context, "review":page["id"],
+        "option":"accept", "reason":"After all."
+    })).is_err(), "an answered Decision takes no second answer");
 }
 
 /// INT-1639. The Assistant works in its contribution copy, so that copy's design is the open one
@@ -2321,7 +2409,7 @@ fn window_work_decision_is_reviewed_and_chosen_from_the_contribution_copy() {
     let store = WorkItems::open(&journey.fixture.root).unwrap();
     let selected = store.load(&id).unwrap().item.unwrap();
     let chosen = kinds::decision(&format::item_bytes(&selected).unwrap()).unwrap().choice.unwrap();
-    assert_eq!(chosen.alternative, "accept", "the person's choice was recorded from the copy");
+    assert_eq!(chosen.alternative.as_deref(), Some("accept"), "the person's choice was recorded from the copy");
 }
 
 #[test]
@@ -12490,6 +12578,231 @@ fn opening_a_request_while_tickets_is_shown_keeps_the_running_turns_work_items_t
         assert_eq!(turn.usable.app.preferences.right_rail_open, "tickets", "{when}");
         assert_turn_keeps_its_tools(&mut turn.usable, &scope, pinned, when);
     }
+}
+
+/// INT-1640. The bound Assistant is told about "None of these" once, in a sentence that says
+/// which Decision, that nothing is excused, and the person's reason.
+#[test]
+fn none_of_these_made_while_a_turn_runs_queues_one_continuation_that_says_so() {
+    let mut turn = bound_turn_with_a_decision();
+    ready_assistant_offering(&mut turn.usable, Some(true));
+    let (goal, decision, seen) = (turn.goal.clone(), turn.decision.clone(), turn.seen.clone());
+    let review = open_decision_review(&mut turn.usable, &goal, &decision, &seen);
+    let context = turn.usable.state()["workItemsContext"].clone();
+    turn.usable.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "none":true,"reason":"Keep the bracket light.\nThe wide feet add mass."})).unwrap();
+    let saved = turn.usable.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "decline", "{saved}");
+    let recorded = intcad_project::work_items::WorkItems::open(&turn.usable.root).unwrap().load(&decision).unwrap().item.unwrap();
+    let choice = intcad_project::work_items::kinds::decision(&format::item_bytes(&recorded).unwrap()).unwrap().choice.expect("the answer is recorded");
+    assert_eq!((choice.alternative, choice.waiver), (None, None), "no option was taken and nothing is excused");
+    assert_eq!(choice.reason, "Keep the bracket light.\nThe wide feet add mass.", "the record keeps the reason as written");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&turn.usable.app), Some(true), "a continuation is queued");
+    let told = "The person took none of the options in “Choose the shape”, so nothing is excused and that Decision is closed. Do not open it again. Look at what the goal still needs: change the work to meet it, or ask the person what they want instead. Their reason: Keep the bracket light. The wide feet add mass.";
+    assert_eq!(ui::agent_chat::test_handoff_text(&turn.usable.app).as_deref(), Some(told));
+    assert!(!turn.usable.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no new turn started while this one runs");
+    // A retried continuation says the same thing again, once.
+    let context = turn.usable.state()["workItemsContext"].clone();
+    turn.usable.send(json!({"type":"ticket_work_items_continue_goal","context":context,"goal":goal})).unwrap();
+    assert_eq!(ui::agent_chat::test_handoff_text(&turn.usable.app).as_deref(), Some(told), "the answer is told once");
+}
+
+/// INT-1640. A "None of these" that could not be recorded says so on the Decision page, as a
+/// choice that could not be recorded does, and records nothing.
+#[test]
+fn none_of_these_that_cannot_be_recorded_says_so_on_the_page() {
+    use intcad_project::work_items::WorkItems;
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    // The reviewed destination moves after the page was shown, so what the person saw is stale.
+    fixture.git.text(&["commit", "--allow-empty", "-qm", "Move the reviewed destination"]).unwrap();
+    let answer = json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "none":true,"reason":"None of them."});
+    if fixture.send(answer).is_ok() {
+        let result = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision);
+        assert_eq!(result["lastResponse"]["operation"], "decline", "{result}");
+        assert_eq!(result["lastResponse"]["error"], "changed", "{result}");
+        let page = fixture.state()["workItemsDecision"].clone();
+        assert!(page["error"].is_string(), "the page says the answer was not recorded: {page}");
+        assert_eq!(page["choosing"], false, "the page can be answered again: {page}");
+    }
+    assert_eq!(WorkItems::open(&fixture.root).unwrap().load(&decision).unwrap().tip, seen, "nothing was recorded");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "nothing was told to the Assistant");
+}
+
+/// INT-1640. An answer recorded while no Assistant conversation is open for the goal starts
+/// nothing by itself. The goal's next hand-off tells the Assistant, and only that one does.
+#[test]
+fn an_answer_recorded_without_a_conversation_is_kept_until_a_handoff_tells_it() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    assert!(ui::work_items_session::test_end_active_binding(&mut fixture.app), "no conversation holds the goal");
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "none":true,"reason":""})).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "decline", "{saved}");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "nothing continues by itself");
+    assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+        "no turn started");
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_start_goal_handoff(&mut fixture.app, &fixture.ctx, &goal).unwrap();
+    let first = ui::agent_chat::test_handoff_text(&fixture.app).expect("the hand-off waits for its first turn");
+    let told = "The person took none of the options in “Choose the shape”, so nothing is excused and that Decision is closed. Do not open it again. Look at what the goal still needs: change the work to meet it, or ask the person what they want instead.";
+    let lines: Vec<&str> = first.split('\n').collect();
+    assert!(lines[0].starts_with("The goal and your requirements are saved."), "the hand-off starts as it always does: {first}");
+    assert_eq!(lines.last().copied(), Some(told), "the hand-off tells the Assistant the person's answer: {first}");
+    assert_eq!(lines.iter().filter(|line| **line == told).count(), 1, "{first}");
+    // That hand-off ends before its first turn is sent: nothing was told, so the answer stays
+    // kept and the next hand-off of the same goal tells it, once.
+    ui::agent_chat::test_expire_handoff(&mut fixture.app);
+    ui::agent_chat::test_poll_goal_handoff(&mut fixture.app, &fixture.ctx);
+    assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "the first hand-off ended");
+    let _ = ui::work_items_session::test_end_active_binding(&mut fixture.app);
+    ui::agent_chat::test_start_goal_handoff(&mut fixture.app, &fixture.ctx, &goal).unwrap();
+    let second = ui::agent_chat::test_handoff_text(&fixture.app).expect("the second hand-off waits");
+    assert_eq!(second.split('\n').filter(|line| *line == told).count(), 1,
+        "an answer an unsent hand-off carried is kept for the next one: {second}");
+}
+
+/// INT-1640. A kept answer is told with the first turn that is sent, and then no longer kept.
+#[test]
+fn a_kept_answer_is_let_go_once_the_first_turn_is_sent() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let told = "While no conversation was open for this goal, the person chose Wide feet.";
+    ui::tickets::work_items_inbox::test_keep_unannounced_answer(&mut usable.app, "goal", told);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.len(), 1, "the first turn was sent: {prompts:?}");
+    assert_eq!(prompts[0].split('\n').last(), Some(told), "it told the kept answer: {prompts:?}");
+    assert_eq!(ui::tickets::work_items_inbox::unannounced_answers(&usable.app, "goal"), None,
+        "the told answer is no longer kept");
+}
+
+/// INT-1640. Answers kept for two goals stay apart: answering a second goal's decision before the
+/// first goal is handed over loses nothing, and each hand-off carries only its own goal's answers.
+#[test]
+fn answers_kept_for_two_goals_are_each_told_at_their_own_handoff() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    assert!(ui::work_items_session::test_end_active_binding(&mut fixture.app), "no conversation holds the goal");
+    // The real path keeps this goal's answer; another goal's answer is kept after it.
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "none":true,"reason":""})).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "decline", "{saved}");
+    ui::tickets::work_items_inbox::test_keep_unannounced_answer(&mut fixture.app, "other-goal", "Another goal's answer.");
+    assert_eq!(ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, "other-goal").as_deref(),
+        Some("Another goal's answer."), "the other goal keeps only its own answer");
+    let first = ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, &goal)
+        .expect("the first goal's answer was not overwritten");
+    assert!(first.starts_with("The person took none of the options in “Choose the shape”"), "{first}");
+    assert!(!first.contains("Another goal's answer."), "{first}");
+    assert_eq!(ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, &goal), None, "told once");
+}
+
+/// INT-1640. A choice recorded while no conversation is open is told at the next hand-off as a
+/// fact. The hand-off itself says what to do; "Continue." belongs to a conversation that waits.
+#[test]
+fn a_choice_recorded_without_a_conversation_is_told_at_the_next_handoff_as_a_fact() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    assert!(ui::work_items_session::test_end_active_binding(&mut fixture.app), "no conversation holds the goal");
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "option":"reviewed","reason":"The reviewed bracket is acceptable."})).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose", "{saved}");
+    assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "nothing continues by itself");
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_start_goal_handoff(&mut fixture.app, &fixture.ctx, &goal).unwrap();
+    let text = ui::agent_chat::test_handoff_text(&fixture.app).expect("the hand-off waits for its first turn");
+    assert_eq!(text.split('\n').last(),
+        Some("While no conversation was open for this goal, the person chose Reviewed shape."), "{text}");
+    // The choice excused a requirement for the goal's reviewed version, which needed no ticket:
+    // the goal is handed over as ready, not as work to do again.
+    assert!(text.starts_with("This goal already has its work included and is ready for the person's review"),
+        "a goal a person excused as it is is not handed over as work: {text}");
+    assert!(!text.contains("Continue."), "the hand-off does not borrow the waiting conversation's words: {text}");
+}
+
+/// INT-1641. The goal's work is all included and the person can review it as it stands. Opening
+/// the Assistant on it again must not ask for that work a second time: a new save makes a version
+/// the person has not reviewed, and what they excused for the reviewed one does not cover it. In
+/// the real case the Assistant saved the finished design again, the person's waiver stopped
+/// applying, and the turn went round for 26 minutes.
+#[test]
+fn a_goal_ready_for_review_is_handed_over_without_asking_for_its_work_again() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[5,5,5]})),
+    ));
+    let created = journey.write("create", json!({"kind":"ticket","title":"Adjust the box"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap().to_owned();
+    let copy = journey.write("start_contribution", json!({"item":ticket}));
+    assert_eq!(copy, json!({"ok":true}), "{copy}");
+    let design = PathBuf::from(journey.fixture.app.session.path.as_ref().unwrap());
+    journey.fixture.worktrees.push(design.parent().unwrap().to_path_buf());
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length":1,"width":3,"height":4})).unwrap();
+    journey.fixture.app.session.doc = changed.doc;
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    for _ in 0..2 {
+        journey.review(json!({"item":ticket}));
+        let published = journey.write("integrate_publish", json!({}));
+        assert_eq!(published["ok"], true, "{published}");
+    }
+    journey.review(json!({}));
+    let gate = journey.gate();
+    assert_eq!(gate["satisfied"], true, "{gate}");
+    let context = journey.fixture.state()["workItemsContext"].clone();
+    journey.fixture.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
+    let ready = journey.inbox(|inbox| inbox["goals"].as_array().is_some_and(|goals| goals.iter().any(|row| {
+        row["goal"] == "goal" && row["acceptanceReady"] == true
+            && row["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty() && tasks.iter().all(|task| task["integrated"] == true))
+    })));
+    assert_eq!(ready["loaded"], true, "the goal page shows the goal as ready for review: {ready}");
+    // The conversation that held the goal is released as the person opens the Assistant again,
+    // and the inbox is read again for the new session. The hand-off starts before that read
+    // ends, while the inbox shows no goal: its first line must still be the finished goal's.
+    assert!(ui::work_items_session::test_end_active_binding(&mut journey.fixture.app), "the conversation was released");
+    let cleared = journey.fixture.state()["workItemsInbox"].clone();
+    assert_eq!(cleared["goals"], json!([]), "the hand-off starts while the inbox is read again: {cleared}");
+    let refs = journey.fixture.git.text(&["show-ref"]).unwrap();
+    journey.fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut journey.fixture);
+    ui::agent_chat::test_start_goal_handoff(&mut journey.fixture.app, &journey.fixture.ctx, "goal").unwrap();
+    settle_ready_window(&mut journey.fixture);
+    ui::agent_chat::test_poll_goal_handoff(&mut journey.fixture.app, &journey.fixture.ctx);
+    let prompts: Vec<String> = journey.fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.last().map(String::as_str),
+        Some("This goal already has its work included and is ready for the person's review as it stands. Changing, saving or integrating anything now would make a new version the person has not reviewed, and what they excused for the current version would no longer be excused. Change nothing unless the person asks for a change in this conversation. Tell them the goal is ready for their review."),
+        "a finished goal is not handed over as work to do: {prompts:?}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), refs, "the hand-off itself records nothing");
 }
 
 #[test]

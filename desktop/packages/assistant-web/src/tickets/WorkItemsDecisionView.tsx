@@ -35,7 +35,19 @@ export function WorkItemsDecisionView({ decision, context, words, refreshing }: 
   return <WorkItemsReview title={preview?.title ?? decision.title}
     back={preview ? { label: words.workItemsDecisionBack, run: closePreview }
       : { label: words.workItemsDecisionLater, run: close, disabled: decision.choosing }}
-    decline={preview ? undefined : { label: words.workItemsDecisionNone, run: close, disabled: decision.choosing }}
+    decline={preview ? undefined : {
+      // A real answer, unlike Later: the Decision is answered with no option and nothing excused.
+      label: words.workItemsDecisionNone,
+      disabled: !canChoose || decision.choosing,
+      run: () => {
+        setSending(true);
+        setRefused(false);
+        ask({ type: 'ticket_work_items_decision_choose', ...pin, none: true, reason: reason.trim() }, ok => {
+          setSending(false);
+          setRefused(!ok);
+        });
+      },
+    }}
     primary={preview ? undefined : {
       label: words.workItemsDecisionChoose,
       disabled: !canChoose || !selected?.ready || !reason.trim(),
