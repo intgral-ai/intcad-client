@@ -2419,13 +2419,25 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
     if !agents::builtin_running(app) {
         return Err(Phrase::id("ui.work_items_handoff_not_ready"));
     }
-    let mut text = crate::i18n::tr_reading("ui.work_items_handoff_preset").to_owned();
+    // A goal whose work is all included and ready for the person's review is not worked on
+    // again: the hand-off says so instead of asking for the work.
+    let preset = if crate::tickets::work_items_inbox::goal_work_awaits_review(app, goal) {
+        "ui.work_items_handoff_ready_preset"
+    } else {
+        "ui.work_items_handoff_preset"
+    };
+    let mut text = crate::i18n::tr_reading(preset).to_owned();
     if extract {
         text.push('\n');
         text.push_str(crate::i18n::tr_reading("ui.work_items_handoff_extract_preset"));
     }
     let binding = crate::work_items_session::bind(app, goal)
         .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
+    // An answer the person recorded while no conversation was open for the goal is told now.
+    if let Some(answers) = crate::tickets::work_items_inbox::take_unannounced_answers(app, goal) {
+        text.push('\n');
+        text.push_str(&answers);
+    }
     app.agent_chat.open = true;
     // Keep the Tickets page loaded behind the conversation: the person can answer from the chat
     // card, and the admitted handoff needs the same human entry to stay usable. The turn starts

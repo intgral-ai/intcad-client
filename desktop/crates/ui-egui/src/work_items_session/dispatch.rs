@@ -139,7 +139,11 @@ impl Kind {
                 the id `work_item.integrate` returned when it was called for the goal (not for a \
                 ticket): call `work_item.integrate` for the goal first, then pass the id it returned. \
                 `candidate` is filled by the app. An option without a `review` cannot be chosen by the \
-                person, and `open_decision` refuses it."
+                person, and `open_decision` refuses it. Each option is one reviewed design the person \
+                can accept; choosing it excuses what that design misses among `resolves`. Do not add \
+                an option that means no or keep the requirement, and do not give two options the \
+                same `review`: the person can answer None of these, which answers the Decision with \
+                nothing excused, and you are then told to continue."
                 .into(),
             Self::Create => "Create a Work Item. `requirement` is for kind `requirement` only; `decision` \
                 is for kind `decision` only; do not combine the typed members a kind does not take."
@@ -285,7 +289,7 @@ fn links_schema() -> Value {
 fn alternatives_schema() -> Value {
     json!({
         "type":"array",
-        "description":"Options the person can choose. Every option must carry `review`, the id `work_item.integrate` returned when called for the goal; an option without a review cannot be chosen by the person.",
+        "description":"Options the person can choose, one for each reviewed design. Every option must carry `review`, the id `work_item.integrate` returned when called for the goal; an option without a review cannot be chosen by the person, and two options cannot share a review. Do not add an option for saying no: the person has None of these.",
         "items":{
             "type":"object",
             "properties":{
@@ -639,6 +643,9 @@ impl WorkFailure {
             }
             command::WindowWriteRefusal::DecisionOptionWithoutReview { field } => {
                 (Some("ui.window_work_action_decision_option_without_review"), field)
+            }
+            command::WindowWriteRefusal::DecisionOptionsShareReview { field } => {
+                (Some("ui.window_work_action_decision_options_share_review"), field)
             }
             command::WindowWriteRefusal::Invalid { field } => (None, field),
         };
@@ -1948,6 +1955,16 @@ fn execute(
         {
             return WorkFailure {
                 words: Some("ui.window_work_action_decision_option_without_review"),
+                ..WorkFailure::new(Reason::Invalid).with_field("alternatives")
+            };
+        }
+        // The store's own refusal of two options on one review, should a caller reach it past
+        // the parameter check: the same plain sentence, and nothing was recorded.
+        if let (Kind::OpenDecision, solidcraft_engine::EngineError::BadParams { msg, .. }) = (&kind, &error)
+            && msg.starts_with("two alternatives name the same frozen review")
+        {
+            return WorkFailure {
+                words: Some("ui.window_work_action_decision_options_share_review"),
                 ..WorkFailure::new(Reason::Invalid).with_field("alternatives")
             };
         }

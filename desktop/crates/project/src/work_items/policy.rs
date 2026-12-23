@@ -487,7 +487,7 @@ mod tests {
 
     fn choice() -> Choice {
         Choice {
-            alternative: "a1".into(),
+            alternative: Some("a1".into()),
             by: "alice".into(),
             reason: "it is enough".into(),
             waiver: None,

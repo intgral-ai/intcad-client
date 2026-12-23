@@ -24,6 +24,9 @@ const MAX_DECISION_ALTERNATIVES: usize = 16;
 const MAX_DECISION_PROPOSAL_HISTORY: usize = 64;
 /// The longest accepted reason in a decision choice, in bytes.
 const MAX_CHOICE_REASON_BYTES: usize = 2000;
+/// The refusal for two alternatives of one decision that name the same frozen review.
+pub(crate) const SHARED_REVIEW: &str =
+    "two alternatives name the same frozen review; offer one alternative for each reviewed design";
 /// The most local task and contribution refs checked for one alternative's candidate.
 const MAX_CANDIDATE_REFS: usize = 1024;
 
@@ -1242,6 +1245,17 @@ impl WorkItems {
             ));
         }
         let resolved_ids: BTreeSet<String> = links.iter().map(|link| link.id.clone()).collect();
+        // Choosing an alternative accepts its reviewed design, excusing what that design misses.
+        // Two alternatives on one review would do the same thing whatever their titles say; a
+        // person who wants none of them declines the decision instead.
+        let mut reviews = BTreeSet::new();
+        for alternative in &alternatives {
+            if let Some(review) = &alternative.review
+                && !reviews.insert(review.as_str())
+            {
+                return Err(StoreError::Refused(SHARED_REVIEW.into()));
+            }
+        }
         let mut alternative_ids = BTreeSet::new();
         for alternative in &mut alternatives {
             if format::safe_id(&alternative.id).is_err() {
@@ -2009,10 +2023,36 @@ impl WorkItems {
         self.choose_decision_pinned(actor, id, seen, alternative, reason, waive, None)
     }
 
+    /// Record that a person takes none of an open decision's alternatives. See
+    /// [`Self::decline_decision_pinned`].
+    pub fn decline_decision(&self, actor: &Actor, id: &str, seen: &str, reason: &str) -> Result<Commit, StoreError> {
+        self.decline_decision_pinned(actor, id, seen, reason, None)
+    }
+
     /// Record a native reviewed response, atomically checking context and frozen review refs.
     #[allow(clippy::too_many_arguments)]
     pub fn choose_decision_pinned(
         &self, actor: &Actor, id: &str, seen: &str, alternative: &str, reason: &str,
+        waive: Option<kinds::Waiver>, reviewed: Option<&[(&str, &str)]>,
+    ) -> Result<Commit, StoreError> {
+        self.answer_decision_pinned(actor, id, seen, Some(alternative), reason, waive, reviewed)
+    }
+
+    /// Record that a person takes none of an open decision's alternatives.
+    ///
+    /// The decision is answered: it no longer holds its goal, and nothing is excused, so a
+    /// requirement the decision was about is judged as before. A reason is welcome but not
+    /// required. Like a choice, only a person declines, and an answered decision is read-only.
+    pub fn decline_decision_pinned(
+        &self, actor: &Actor, id: &str, seen: &str, reason: &str, reviewed: Option<&[(&str, &str)]>,
+    ) -> Result<Commit, StoreError> {
+        self.answer_decision_pinned(actor, id, seen, None, reason, None, reviewed)
+    }
+
+    /// A person's answer to one open decision: one of its alternatives, or none of them.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_decision_pinned(
+        &self, actor: &Actor, id: &str, seen: &str, alternative: Option<&str>, reason: &str,
         waive: Option<kinds::Waiver>, reviewed: Option<&[(&str, &str)]>,
     ) -> Result<Commit, StoreError> {
         format::safe_id(id)?;
@@ -2048,157 +2088,174 @@ impl WorkItems {
         policy::authorize(actor, &Change::ChooseDecision { before: &before_bytes })?;
 
         let reason = reason.trim();
-        if reason.is_empty()
+        if (reason.is_empty() && alternative.is_some())
             || reason.len() > MAX_CHOICE_REASON_BYTES
             || reason
                 .chars()
                 .any(|character| character.is_control() && character != '\n')
         {
+            return Err(StoreError::Refused(if alternative.is_some() {
+                "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines".into()
+            } else {
+                "a reason must be at most 2000 bytes and have no control characters other than newlines".into()
+            }));
+        }
+        let mut pins: Vec<(String, String)> = reviewed.unwrap_or_default().iter()
+            .map(|(reference, tip)| ((*reference).into(), (*tip).into())).collect();
+        if waive.is_some() && alternative.is_none() {
             return Err(StoreError::Refused(
-                "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines".into(),
+                "an answer that takes no alternative cannot excuse a requirement".into(),
             ));
         }
-        let Some(chosen) = spec
-            .alternatives
-            .iter()
-            .find(|candidate| candidate.id == alternative)
-        else {
-            return Err(StoreError::Refused(
-                "that alternative is not in this decision".into(),
-            ));
-        };
-        // The caller displays the replace-affected view. The exact object view above decides
-        // what is recorded; a different candidate/review identity means the person did not see
-        // the alternative that would be written, so fail closed and record nothing.
-        let displayed_bytes = self
-            .git
-            .blob(&tip, &path)?
-            .ok_or_else(|| {
-                StoreError::Refused(
-                    "the decision cannot be read consistently; reload it before recording".into(),
-                )
-            })?;
-        if displayed_bytes != before_bytes {
-            let displayed = kinds::decision(&displayed_bytes).map_err(|_| {
-                StoreError::Refused(
-                    "the decision cannot be read consistently; reload it before recording".into(),
-                )
-            })?;
-            let Some(displayed) = displayed
+        if let Some(alternative) = alternative {
+            let Some(chosen) = spec
                 .alternatives
                 .iter()
                 .find(|candidate| candidate.id == alternative)
             else {
                 return Err(StoreError::Refused(
-                    "the decision's alternative changed; reload it before recording".into(),
+                    "that alternative is not in this decision".into(),
                 ));
             };
-            if (displayed.candidate.clone(), displayed.review.clone())
-                != (chosen.candidate.clone(), chosen.review.clone())
-            {
-                return Err(StoreError::Refused(
-                    "the decision's alternative changed; reload it before recording".into(),
-                ));
-            }
-        }
-        let mut pins: Vec<(String, String)> = reviewed.unwrap_or_default().iter()
-            .map(|(reference, tip)| ((*reference).into(), (*tip).into())).collect();
-        if let Some(review_id) = &chosen.review {
-            format::safe_id(review_id)?;
-            let review = super::deliver::read_review_record(&exact_git, review_id)
-                .map_err(|error| StoreError::Refused(error.to_string()))?;
-            if chosen.candidate.as_deref() != Some(review.commit.as_str())
-                || review.tree != exact_git.commit_tree(&review.commit)?
-            {
-                return Err(StoreError::Refused(
-                    "the frozen review alternative no longer matches its candidate".into(),
-                ));
-            }
-            let Some(review_item) = review.item.as_deref() else {
-                return Err(StoreError::Refused(
-                    "a frozen review alternative must belong to one of the decision's work items"
-                        .into(),
-                ));
-            };
-            if !item
-                .links
-                .iter()
-                .any(|link| link.rel == "resolves" && link.id == review_item)
-            {
-                return Err(StoreError::Refused(
-                    "a frozen review alternative must belong to one of the decision's work items"
-                        .into(),
-                ));
-            }
-            if reviewed.is_some() {
-                pins.extend([
-                    (review.source_ref, review.source),
-                    (review.target_ref, review.target),
-                    (format!("refs/intcad/candidates/{review_id}"), review.commit),
-                ]);
-            }
-        }
-        if waive.is_some()
-            && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
-        {
-            return Err(StoreError::Refused(
-                "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
-            ));
-        }
-        if let Some(waiver) = &waive {
-            let tree = if let Some(review_id) = &chosen.review {
-                super::deliver::read_review_record(&exact_git, review_id)
-                    .map_err(|error| StoreError::Refused(error.to_string()))?
-                    .tree
-            } else {
-                let Some(candidate) = &chosen.candidate else {
+            // The caller displays the replace-affected view. The exact object view above decides
+            // what is recorded; a different candidate/review identity means the person did not see
+            // the alternative that would be written, so fail closed and record nothing.
+            let displayed_bytes = self
+                .git
+                .blob(&tip, &path)?
+                .ok_or_else(|| {
+                    StoreError::Refused(
+                        "the decision cannot be read consistently; reload it before recording".into(),
+                    )
+                })?;
+            if displayed_bytes != before_bytes {
+                let displayed = kinds::decision(&displayed_bytes).map_err(|_| {
+                    StoreError::Refused(
+                        "the decision cannot be read consistently; reload it before recording".into(),
+                    )
+                })?;
+                let Some(displayed) = displayed
+                    .alternatives
+                    .iter()
+                    .find(|candidate| candidate.id == alternative)
+                else {
                     return Err(StoreError::Refused(
-                        "a waiver needs an alternative with a candidate".into(),
+                        "the decision's alternative changed; reload it before recording".into(),
                     ));
                 };
-                match exact_git.object_kind(candidate)?.as_deref() {
-                    Some("commit") => exact_git.commit_tree(candidate)?,
-                    _ => {
-                        return Err(StoreError::Refused(
-                            "the waiver must name the chosen candidate's tree".into(),
-                        ));
-                    }
-                }
-            };
-            if waiver.candidate_tree != tree {
-                return Err(StoreError::Refused(
-                    "the waiver must name the chosen candidate's tree".into(),
-                ));
-            }
-            if waiver.requirements.is_empty() {
-                return Err(StoreError::Refused(
-                    "a waiver needs at least one requirement".into(),
-                ));
-            }
-            let mut unique = BTreeSet::new();
-            for requirement in &waiver.requirements {
-                if !unique.insert(requirement.as_str()) {
-                    return Err(StoreError::Refused(
-                        "a waiver names each requirement once".into(),
-                    ));
-                }
-                let resolved = item
-                    .links
-                    .iter()
-                    .any(|link| link.rel == "resolves" && link.id == *requirement);
-                if !resolved
-                    || self.local_item_kind_with(&exact_git, requirement)?.as_deref()
-                        != Some("requirement")
+                if (displayed.candidate.clone(), displayed.review.clone())
+                    != (chosen.candidate.clone(), chosen.review.clone())
                 {
                     return Err(StoreError::Refused(
-                        "a waiver can only name a requirement this decision resolves".into(),
+                        "the decision's alternative changed; reload it before recording".into(),
                     ));
+                }
+            }
+            // One reviewed design, one option. Two alternatives on one frozen review would excuse
+            // the same thing whatever they are called, so neither can be chosen and the person
+            // takes none of them. `open_decision` writes no such decision; an edit still can.
+            if let Some(review_id) = &chosen.review
+                && spec.alternatives.iter().filter(|other| other.review.as_ref() == Some(review_id)).count() > 1
+            {
+                return Err(StoreError::Refused(SHARED_REVIEW.into()));
+            }
+            if let Some(review_id) = &chosen.review {
+                format::safe_id(review_id)?;
+                let review = super::deliver::read_review_record(&exact_git, review_id)
+                    .map_err(|error| StoreError::Refused(error.to_string()))?;
+                if chosen.candidate.as_deref() != Some(review.commit.as_str())
+                    || review.tree != exact_git.commit_tree(&review.commit)?
+                {
+                    return Err(StoreError::Refused(
+                        "the frozen review alternative no longer matches its candidate".into(),
+                    ));
+                }
+                let Some(review_item) = review.item.as_deref() else {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                };
+                if !item
+                    .links
+                    .iter()
+                    .any(|link| link.rel == "resolves" && link.id == review_item)
+                {
+                    return Err(StoreError::Refused(
+                        "a frozen review alternative must belong to one of the decision's work items"
+                            .into(),
+                    ));
+                }
+                if reviewed.is_some() {
+                    pins.extend([
+                        (review.source_ref, review.source),
+                        (review.target_ref, review.target),
+                        (format!("refs/intcad/candidates/{review_id}"), review.commit),
+                    ]);
+                }
+            }
+            if waive.is_some()
+                && self.alternative_needs_review_for_waiver(&tip, &path, chosen)?
+            {
+                return Err(StoreError::Refused(
+                    "a waiver needs the app-reviewed alternative when an agent supplied or changed the chosen alternative".into(),
+                ));
+            }
+            if let Some(waiver) = &waive {
+                let tree = if let Some(review_id) = &chosen.review {
+                    super::deliver::read_review_record(&exact_git, review_id)
+                        .map_err(|error| StoreError::Refused(error.to_string()))?
+                        .tree
+                } else {
+                    let Some(candidate) = &chosen.candidate else {
+                        return Err(StoreError::Refused(
+                            "a waiver needs an alternative with a candidate".into(),
+                        ));
+                    };
+                    match exact_git.object_kind(candidate)?.as_deref() {
+                        Some("commit") => exact_git.commit_tree(candidate)?,
+                        _ => {
+                            return Err(StoreError::Refused(
+                                "the waiver must name the chosen candidate's tree".into(),
+                            ));
+                        }
+                    }
+                };
+                if waiver.candidate_tree != tree {
+                    return Err(StoreError::Refused(
+                        "the waiver must name the chosen candidate's tree".into(),
+                    ));
+                }
+                if waiver.requirements.is_empty() {
+                    return Err(StoreError::Refused(
+                        "a waiver needs at least one requirement".into(),
+                    ));
+                }
+                let mut unique = BTreeSet::new();
+                for requirement in &waiver.requirements {
+                    if !unique.insert(requirement.as_str()) {
+                        return Err(StoreError::Refused(
+                            "a waiver names each requirement once".into(),
+                        ));
+                    }
+                    let resolved = item
+                        .links
+                        .iter()
+                        .any(|link| link.rel == "resolves" && link.id == *requirement);
+                    if !resolved
+                        || self.local_item_kind_with(&exact_git, requirement)?.as_deref()
+                            != Some("requirement")
+                    {
+                        return Err(StoreError::Refused(
+                            "a waiver can only name a requirement this decision resolves".into(),
+                        ));
+                    }
                 }
             }
         }
 
         spec.choice = Some(kinds::Choice {
-            alternative: alternative.into(),
+            alternative: alternative.map(str::to_owned),
             by: actor.account.clone(),
             reason: reason.into(),
             waiver: waive,
@@ -2217,7 +2274,8 @@ impl WorkItems {
             ));
         }
         kinds::decision(&after_bytes).map_err(|error| StoreError::Refused(error.to_string()))?;
-        let message = format!("Work Items: choose in decision\n\n{}", actor.trailers());
+        let subject = if alternative.is_some() { "choose in decision" } else { "decline decision" };
+        let message = format!("Work Items: {subject}\n\n{}", actor.trailers());
         #[cfg(test)]
         test_hooks::before_checked_commit();
         let pins: Vec<_> = pins.iter().map(|(reference, tip)| (reference.as_str(), tip.as_str())).collect();
