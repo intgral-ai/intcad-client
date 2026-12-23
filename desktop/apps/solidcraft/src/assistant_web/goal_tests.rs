@@ -15535,12 +15535,14 @@ fn the_model_only_chain_names_only_the_offered_model_tools() {
         assert!(offered.contains(name), "{name} is offered in session/new under that spelling: {offered:?}");
     }
     for wanted in [
-        "intcad-app_measure", "intcad-app_inspect_design", "intcad-app_execute", "intcad-app_batch",
+        "intcad-app_measure", "intcad-app_inspect_design", "intcad-app_execute",
         "intcad-app_set_parameter", "intcad-app_work_item_save", "intcad-app_work_item_integrate",
         "intcad-app_work_item_integrate_publish", "intcad-app_work_item_gate",
     ] {
         assert!(named.iter().any(|name| name == wanted), "the chain names {wanted}: {named:?}");
     }
+    // INT-1651: `batch` is not offered to this session, so the chain does not name it.
+    assert!(!named.iter().any(|name| name == "intcad-app_batch"), "{named:?}");
 }
 
 #[test]
