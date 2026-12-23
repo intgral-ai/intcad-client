@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Managed by organisation</title>
+  <path d="M11 24L53 24Q56 24 56 27L56 49Q56 52 53 52L11 52Q8 52 8 49L8 27Q8 24 11 24Z" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22 24L22 18Q22 14 26 14L38 14Q42 14 42 18L42 24" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 34L56 34" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

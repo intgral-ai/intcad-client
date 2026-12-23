@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Clean window</title>
+  <path d="M28 24L28 12Q28 8 32 8L52 8Q56 8 56 12L56 34Q56 38 52 38L38 38" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 24L34 24Q38 24 38 28L38 50Q38 54 34 54L12 54Q8 54 8 50L8 28Q8 24 12 24Z" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 33L38 33" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

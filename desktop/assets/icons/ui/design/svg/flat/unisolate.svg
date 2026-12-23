@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Exit isolation</title>
+  <defs>
+    <mask id="unisolate-slash" maskUnits="userSpaceOnUse" x="-32" y="-32" width="128" height="128">
+      <path d="M-32 -32L96 -32L96 96L-32 96Z" fill="white"/>
+      <path d="M13 51L51 13" fill="none" stroke="black" stroke-width="13" stroke-linejoin="round" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <path d="M22 9L9 9L9 22M42 9L55 9L55 22M9 42L9 55L22 55M42 55L55 55L55 42" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" mask="url(#unisolate-slash)"/>
+  <path d="M25 25L39 25L39 39L25 39Z" fill="currentColor" mask="url(#unisolate-slash)"/>
+  <path d="M13 51L51 13" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

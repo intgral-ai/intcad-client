@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Another window</title>
+  <path d="M25 25L25 14Q25 9 30 9L50 9Q55 9 55 14L55 34Q55 39 50 39L39 39" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M25 17L25 14Q25 9 30 9L50 9Q55 9 55 14L55 17Z" fill="currentColor"/>
+  <path d="M14 25L34 25Q39 25 39 30L39 50Q39 55 34 55L14 55Q9 55 9 50L9 30Q9 25 14 25Z" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9 34L9 30Q9 25 14 25L34 25Q39 25 39 30L39 34Z" fill="currentColor"/>
+</svg>
