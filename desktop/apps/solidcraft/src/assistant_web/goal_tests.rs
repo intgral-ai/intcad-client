@@ -12668,6 +12668,30 @@ fn an_answer_recorded_without_a_conversation_is_told_at_the_next_handoff_once() 
     assert!(!second.contains("took none of the options"), "the answer is told once: {second}");
 }
 
+/// INT-1640. Answers kept for two goals stay apart: answering a second goal's decision before the
+/// first goal is handed over loses nothing, and each hand-off carries only its own goal's answers.
+#[test]
+fn answers_kept_for_two_goals_are_each_told_at_their_own_handoff() {
+    let mut fixture = Goal::bare();
+    let (goal, decision, seen) = decision_review_fixture(&mut fixture);
+    assert!(ui::work_items_session::test_end_active_binding(&mut fixture.app), "no conversation holds the goal");
+    // The real path keeps this goal's answer; another goal's answer is kept after it.
+    let review = open_decision_review(&mut fixture, &goal, &decision, &seen);
+    let context = fixture.state()["workItemsContext"].clone();
+    fixture.send(json!({"type":"ticket_work_items_decision_choose","context":context,"review":review["id"],
+        "none":true,"reason":""})).unwrap();
+    let saved = fixture.inbox(|inbox| inbox["lastResponse"]["item"] == decision && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "decline", "{saved}");
+    ui::tickets::work_items_inbox::test_keep_unannounced_answer(&mut fixture.app, "other-goal", "Another goal's answer.");
+    assert_eq!(ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, "other-goal").as_deref(),
+        Some("Another goal's answer."), "the other goal keeps only its own answer");
+    let first = ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, &goal)
+        .expect("the first goal's answer was not overwritten");
+    assert!(first.starts_with("The person took none of the options in “Choose the shape”"), "{first}");
+    assert!(!first.contains("Another goal's answer."), "{first}");
+    assert_eq!(ui::tickets::work_items_inbox::take_unannounced_answers(&mut fixture.app, &goal), None, "told once");
+}
+
 /// INT-1640. A choice recorded while no conversation is open is told at the next hand-off as a
 /// fact. The hand-off itself says what to do; "Continue." belongs to a conversation that waits.
 #[test]

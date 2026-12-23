@@ -304,9 +304,9 @@ pub(super) struct State {
     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
     decision: Option<super::decision::Review>,
     retired_decision_read: Option<super::decision::ReviewRead>,
-    /// Answers to decisions recorded while no Assistant conversation was open for their goal:
-    /// the goal and what the Assistant is to be told. The goal's next hand-off carries it, once.
-    unannounced: Option<(String, String)>,
+    /// Answers to decisions recorded while no Assistant conversation was open for their goal, by
+    /// goal: what the Assistant is to be told. Each goal's next hand-off carries its own, once.
+    unannounced: std::collections::BTreeMap<String, String>,
     #[cfg(feature = "test-support")]
     fail_next_read_arg: Option<String>,
 }
@@ -529,12 +529,21 @@ pub fn goal_work_awaits_review(app: &SolveApp, goal: &str) -> bool {
 /// Take what the Assistant was not yet told about this goal: the answers a person recorded while
 /// no conversation was open for it. The hand-off that takes them tells the Assistant.
 pub fn take_unannounced_answers(app: &mut SolveApp, goal: &str) -> Option<String> {
-    let waiting = &mut app.tickets.work_items_inbox.unannounced;
-    if waiting.as_ref().is_some_and(|(answered, _)| answered == goal) {
-        waiting.take().map(|(_, text)| text)
-    } else {
-        None
-    }
+    app.tickets.work_items_inbox.unannounced.remove(goal)
+}
+
+/// Keep an answer for its goal's next hand-off, after any the goal already holds. Each goal keeps
+/// its own: answering another goal's decision meanwhile loses nothing.
+fn keep_unannounced_answer(app: &mut SolveApp, goal: String, answer: String) {
+    app.tickets.work_items_inbox.unannounced.entry(goal)
+        .and_modify(|text| { text.push('\n'); text.push_str(&answer); })
+        .or_insert(answer);
+}
+
+/// Host tests: keep an answer exactly as one recorded without a conversation is kept.
+#[cfg(feature = "test-support")]
+pub fn test_keep_unannounced_answer(app: &mut SolveApp, goal: &str, answer: &str) {
+    keep_unannounced_answer(app, goal.to_owned(), answer.to_owned());
 }
 
 /// Remember whether the last recorded choice's continuation started.
@@ -756,14 +765,7 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                             None => chose("ui.work_items_decision_chosen_earlier"),
                         };
                         if let (Some(goal), Some(answer)) = (answered_goal, answer) {
-                            let waiting = &mut app.tickets.work_items_inbox.unannounced;
-                            match waiting {
-                                Some((waiting_goal, text)) if *waiting_goal == goal => {
-                                    text.push('\n');
-                                    text.push_str(&answer);
-                                }
-                                _ => *waiting = Some((goal, answer)),
-                            }
+                            keep_unannounced_answer(app, goal, answer);
                         }
                         let words = if declined.is_some() { "ui.work_items_decision_declined" } else { "ui.work_items_decision_recorded" };
                         crate::agent_chat::notify(app, crate::i18n::Phrase::id(words), false);
