@@ -1001,8 +1001,19 @@ pub fn decision_option_evidence(
         })();
         Some(DecisionOptionEvidence { report, requirement_changed, requirements_current, waiver, pins, model })
     };
+    // One reviewed design, one option: alternatives that share a frozen review are not shown as
+    // choosable, whatever wrote them. The store refuses such a choice too.
+    let mut once = std::collections::BTreeSet::new();
+    let shared: std::collections::BTreeSet<String> = spec.alternatives.iter()
+        .filter_map(|alternative| alternative.review.clone())
+        .filter(|review| !once.insert(review.clone()))
+        .collect();
     let options = spec.alternatives.into_iter().map(|alternative| {
-        let evidence = read(&alternative);
+        let evidence = if alternative.review.as_ref().is_some_and(|review| shared.contains(review)) {
+            None
+        } else {
+            read(&alternative)
+        };
         ReviewedDecisionOption { alternative, evidence }
     }).collect();
     if git.final_probe().refs(&patterns).map_err(|error| error.to_string())? != refs {

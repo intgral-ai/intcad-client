@@ -164,6 +164,10 @@
     "ui.work_items_goal_refresh": "Use Refresh to reread the local goal separately.",
     "ui.work_items_goal_current_tip": "Now displayed goal commit",
     "ui.work_items_decision_continue": "The person chose {option}. Continue.",
+    "ui.work_items_decision_chosen_earlier": "While no conversation was open for this goal, the person chose {option}.",
+    "ui.work_items_decision_declined_continue": "The person took none of the options in “{decision}”, so nothing is excused and that Decision is closed. Do not open it again. Look at what the goal still needs: change the work to meet it, or ask the person what they want instead.",
+    "ui.work_items_decision_declined_continue_reason": "The person took none of the options in “{decision}”, so nothing is excused and that Decision is closed. Do not open it again. Look at what the goal still needs: change the work to meet it, or ask the person what they want instead. Their reason: {reason}",
+    "ui.work_items_decision_declined": "Your answer was recorded: none of the options. Start an Assistant conversation for this goal to continue.",
     "ui.work_items_accept_ask_assistant": "Ask the assistant to bring in the main design's changes"
   },
   "zh": {
@@ -331,6 +335,10 @@
     "ui.work_items_goal_refresh": "可用“刷新”单独重新读取本地目标。",
     "ui.work_items_goal_current_tip": "当前显示的目标提交",
     "ui.work_items_decision_continue": "用户选择了“{option}”。请继续。",
+    "ui.work_items_decision_chosen_earlier": "在没有为此目标打开对话期间，用户选择了“{option}”。",
+    "ui.work_items_decision_declined_continue": "用户没有选择“{decision}”里的任何方案，因此没有任何要求被豁免，这项决策已结束，不要再次提出。请查看目标还差什么：修改设计来满足，或询问用户想要什么。",
+    "ui.work_items_decision_declined_continue_reason": "用户没有选择“{decision}”里的任何方案，因此没有任何要求被豁免，这项决策已结束，不要再次提出。请查看目标还差什么：修改设计来满足，或询问用户想要什么。用户给出的理由：{reason}",
+    "ui.work_items_decision_declined": "你的答复已记录：都不选。请为此目标开始助手对话以继续。",
     "ui.work_items_accept_ask_assistant": "请助手引入主设计中的更改"
   }
 }

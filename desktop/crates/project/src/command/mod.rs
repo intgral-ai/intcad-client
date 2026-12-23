@@ -209,6 +209,8 @@ pub enum WindowWriteRefusal {
     CheckInputsAndFiles { field: String },
     /// A Decision option has no `review`, so a person could never choose it in the window.
     DecisionOptionWithoutReview { field: String },
+    /// Two Decision options name the same `review`, so choosing either would do the same thing.
+    DecisionOptionsShareReview { field: String },
     /// Any other parameter the write rejects before it opens the project.
     Invalid { field: String },
 }
@@ -219,6 +221,7 @@ impl WindowWriteRefusal {
         match self {
             Self::CheckInputsAndFiles { field }
             | Self::DecisionOptionWithoutReview { field }
+            | Self::DecisionOptionsShareReview { field }
             | Self::Invalid { field } => field,
         }
     }

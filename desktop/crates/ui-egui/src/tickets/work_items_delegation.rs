@@ -290,6 +290,8 @@ pub(super) fn receive(app: &mut SolveApp, ctx: &egui::Context, kind: &str, actio
         } else if let Some(title) = app.tickets.work_items_inbox.last_chosen_title(goal) {
             crate::i18n::Locale::for_language(&app.preferences.language)
                 .format("ui.work_items_decision_continue", &[("option", title.as_str())])
+        } else if let Some(declined) = app.tickets.work_items_inbox.last_declined(goal) {
+            super::work_items_inbox::declined_continuation(app, &declined)
         } else {
             crate::i18n::tr_reading("ui.work_items_continue_goal").to_owned()
         };
