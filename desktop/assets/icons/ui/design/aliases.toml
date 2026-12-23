@@ -57,3 +57,10 @@ bom = "list"
 # Render workspace drafts: shared meanings; owner review remains Open.
 # Removing a look override returns the body to its material look.
 render_remove_override = "render_from_material"
+# Names upstream's UI asks for whose artwork is a master the desktop already has.
+constraint_parallel = "c_parallel"
+constraint_perpendicular = "c_perpendicular"
+mesh_import = { master = "import", accent = "mesh" }
+insert_step = "import"
+drawing_detail_circle = "circle"
+drawing_detail_rect = "rect"
