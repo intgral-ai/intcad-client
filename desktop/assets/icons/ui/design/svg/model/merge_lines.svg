@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Merge collinear lines</title>
+  <path d="M12 26L27 26" fill="none" stroke="currentColor" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 26L52 26" fill="none" stroke="currentColor" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M12 44L52 44" fill="none" stroke="#236ead" stroke-width="4.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="12" cy="44" r="5.8" fill="#ffffff"/>
+  <circle cx="12" cy="44" r="3.4" fill="#236ead"/>
+  <circle cx="52" cy="44" r="5.8" fill="#ffffff"/>
+  <circle cx="52" cy="44" r="3.4" fill="#236ead"/>
+</svg>
