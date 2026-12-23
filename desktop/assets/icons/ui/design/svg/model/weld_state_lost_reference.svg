@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Weld warning: lost reference</title>
+  <path d="M7 50.51L24.17 50.51L24.17 16.18L7 16.18Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.17 50.51L29.54 47.82L29.54 13.49L24.17 16.18Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7 16.18L24.17 16.18L29.54 13.49L12.37 13.49Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.17 38.49L51.63 38.49L51.63 24.76L24.17 24.76Z" fill="none" stroke="#6f879c" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4.5 3.2"/>
+  <path d="M24.17 24.76L51.63 24.76L57 22.07L29.54 22.07Z" fill="none" stroke="#6f879c" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4.5 3.2"/>
+  <path d="M51.63 38.49L57 35.81L57 22.07L51.63 24.76Z" fill="none" stroke="#6f879c" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4.5 3.2"/>
+  <path d="M24.17 38.49L24.17 24.76" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20.65 40.47L20.65 22.79Q20.65 26.31 24.17 26.31L24.17 26.31Q27.68 26.31 27.68 22.79L27.68 40.47Q27.68 36.95 24.17 36.95L24.17 36.95Q20.65 36.95 20.65 40.47Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.15 34.82Q24.17 36.72 26.18 34.82" fill="none" stroke="#b9ddf8" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.15 32.69Q24.17 34.59 26.18 32.69" fill="none" stroke="#b9ddf8" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.15 30.56Q24.17 32.46 26.18 30.56" fill="none" stroke="#b9ddf8" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M22.15 28.43Q24.17 30.33 26.18 28.43" fill="none" stroke="#b9ddf8" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

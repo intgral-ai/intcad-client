@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Weld warning: gap too tight</title>
+  <path d="M7 50.51L24.17 50.51L24.17 16.18L7 16.18Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.17 50.51L29.54 47.82L29.54 13.49L24.17 16.18Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7 16.18L24.17 16.18L29.54 13.49L12.37 13.49Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32.75 38.49L51.63 38.49L51.63 24.76L32.75 24.76Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M51.63 38.49L57 35.81L57 22.07L51.63 24.76Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32.75 24.76L51.63 24.76L57 22.07L38.12 22.07Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M17.46 30.43L22.46 30.43L22.46 28.53L27.06 31.63L22.46 34.73L22.46 32.83L17.46 32.83Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.46 30.43L34.46 30.43L34.46 28.53L29.86 31.63L34.46 34.73L34.46 32.83L39.46 32.83Z" fill="#328bd3" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

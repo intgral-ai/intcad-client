@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Timeline, one row</title>
+  <path d="M9 25L17 25Q20 25 20 28L20 36Q20 39 17 39L9 39Q6 39 6 36L6 28Q6 25 9 25Z" fill="#b9ddf8" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M28 25L36 25Q39 25 39 28L39 36Q39 39 36 39L28 39Q25 39 25 36L25 28Q25 25 28 25Z" fill="#b9ddf8" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 25L55 25Q58 25 58 28L58 36Q58 39 55 39L47 39Q44 39 44 36L44 28Q44 25 47 25Z" fill="#b9ddf8" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M20 32L25 32" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39 32L44 32" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
