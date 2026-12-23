@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Distance constraint</title>
+  <path d="M17 9L27 14L17 19L7 14Z" fill="#e2e8ef"/>
+  <path d="M7 14L17 19L17 32L7 27Z" fill="#b8c3cf"/>
+  <path d="M27 14L17 19L17 32L27 27Z" fill="#8e9faf"/>
+  <path d="M17 9L27 14L27 27L17 32L7 27L7 14Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M7 14L17 19L27 14M17 19L17 32" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M47 24L57 29L47 34L37 29Z" fill="#e2e8ef"/>
+  <path d="M37 29L47 34L47 47L37 42Z" fill="#b8c3cf"/>
+  <path d="M57 29L47 34L47 47L57 42Z" fill="#8e9faf"/>
+  <path d="M47 24L57 29L57 42L47 47L37 42L37 29Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 29L47 34L57 29M47 34L47 47" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27 14L17 19" fill="none" stroke="#236ead" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M37 29L47 24" fill="none" stroke="#236ead" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M27.5 19.25L36.5 23.75" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23.5 17.25L32.27 16.49L28.15 24.72Z" fill="#236ead" stroke="#236ead" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M40.5 25.75L31.73 26.51L35.85 18.28Z" fill="#236ead" stroke="#236ead" stroke-width="1.2" stroke-linejoin="round"/>
+</svg>

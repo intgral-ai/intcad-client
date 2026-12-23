@@ -209,7 +209,16 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`. `icon_data()` reads `palette
 | assets/icons/ui/design/svg/model/cone.svg | SolidCraft contributors | original icon master (64 grid) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/configuration_table.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/conic.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constrain.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/constrainer.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_angle.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_concentric.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_distance.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_flush.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_insert.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_mate.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_point_on_axis.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/constraint_tangent.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/construction.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/construction_line.svg | SolidCraft contributors | original icon master (64 grid) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/construction_line_angle.svg | SolidCraft contributors | original icon master (64 grid) | MIT OR Apache-2.0 |

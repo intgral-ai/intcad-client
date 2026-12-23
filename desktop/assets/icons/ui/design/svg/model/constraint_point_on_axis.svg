@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Point on Axis</title>
+  <path d="M17.12 27.7L17.12 47.95C17.12 52.45 24.21 56.55 32 56.55C39.79 56.55 46.88 52.45 46.88 47.95L46.88 27.7Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42.52 33.78C37.01 36.96 26.99 36.96 21.48 33.78C15.97 30.6 15.97 24.81 21.48 21.63C26.99 18.45 37.01 18.45 42.52 21.63C48.03 24.81 48.03 30.6 42.52 33.78Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 7.45L32 50.65" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 4.5"/>
+  <circle cx="32" cy="13.93" r="5" fill="#ffffff"/>
+  <circle cx="32" cy="13.93" r="3" fill="#236ead"/>
+</svg>

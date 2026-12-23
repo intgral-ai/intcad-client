@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Tangent</title>
+  <path d="M29.08 19.76L54.8 34.61L34.92 46.09L9.2 31.24Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M9.2 33.94L34.92 48.79L34.92 46.09L9.2 31.24Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M54.8 37.31L34.92 48.79L34.92 46.09L54.8 34.61Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M19.13 27.82L37.83 38.62C35.93 37.52 35.93 33.51 37.83 30.22C39.74 26.92 43.2 24.92 45.11 26.01L26.4 15.21Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36.33 35.29C36.33 32.17 38.78 27.93 41.47 26.38C44.16 24.82 46.61 26.23 46.61 29.35C46.61 32.46 44.16 36.7 41.47 38.26C38.78 39.81 36.33 38.4 36.33 35.29Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M23.23 27.73L41 37.99" fill="none" stroke="#236ead" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

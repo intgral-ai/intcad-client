@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Angle</title>
+  <path d="M35.8 33.19L28.38 9.67L12.95 18.58L20.37 42.1Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M34.31 33.1L52.54 43.63L37.11 52.54L18.88 42.01Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M26.89 9.57L11.46 18.48L12.95 18.58L28.38 9.67Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M18.88 42.01L11.46 18.48L12.95 18.58L20.37 42.1Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M18.88 43.9L37.11 54.43L37.11 52.54L18.88 42.01Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M52.54 45.52L37.11 54.43L37.11 52.54L52.54 43.63Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32.67 48.89C32.67 43.97 30.39 37.8 26.81 33.06C23.24 28.31 18.48 25.13 14.58 24.88" fill="none" stroke="#236ead" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M14.58 24.88L22.23 21.16L21.7 29.54Z" fill="#236ead"/>
+</svg>

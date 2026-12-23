@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Concentric</title>
+  <path d="M18.11 40.14L18.11 46.08C18.11 50.28 24.73 54.1 32 54.1C39.27 54.1 45.89 50.28 45.89 46.08L45.89 40.14Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M41.82 45.81C36.68 48.78 27.32 48.78 22.18 45.81C17.04 42.84 17.04 37.44 22.18 34.47C27.32 31.5 36.68 31.5 41.82 34.47C46.96 37.44 46.96 42.84 41.82 45.81Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M39.01 44.19C35.34 46.31 28.66 46.31 24.99 44.19C21.31 42.07 21.31 38.21 24.99 36.09C28.66 33.97 35.34 33.97 39.01 36.09C42.69 38.21 42.69 42.07 39.01 44.19Z" fill="#6f879c" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M26.71 20.7L26.71 40.14C26.71 41.74 29.23 43.2 32 43.2C34.77 43.2 37.29 41.74 37.29 40.14L37.29 20.7Z" fill="#8e9faf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M35.74 22.86C33.78 23.99 30.22 23.99 28.26 22.86C26.3 21.73 26.3 19.67 28.26 18.54C30.22 17.41 33.78 17.41 35.74 18.54C37.7 19.67 37.7 21.73 35.74 22.86Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M32 9.9L32 48.24" fill="none" stroke="#236ead" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="4 4.5"/>
+</svg>
