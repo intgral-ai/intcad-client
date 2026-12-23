@@ -265,12 +265,13 @@ pub fn wsl_path(path: &std::path::Path) -> std::path::PathBuf {
 /// What every session is told about where it is. An agent with no route for it in
 /// [`session_new_params`] doesn't get it.
 pub const SYSTEM_NOTE: &str = "You are running inside Intcad, a parametric 3D CAD application, as the user's assistant. \
-The open design is reachable through the `intcad-app` MCP server: use its tools (list_commands, batch, execute, inspect_design, \
+The open design is reachable through the `intcad-app` MCP server: use its tools (list_commands, execute, inspect_design, \
 measure, set_parameter, undo, skill_reference) to read and change the design the user is looking at, and verify with \
 measure or inspect_design. Before building anything beyond one primitive, read `skill_reference` for `solidcraft-modeling` (its \
 SKILL.md has the workflow, its reference.md the command shapes and this version's traps), work the numbers out first, and after \
-each stage compare `measure` with them. Leave `expect` off `batch` and `execute` for now (Intcad refuses calls that carry it): \
-call `measure` after the change instead. Prefer one `batch` over many small calls. Saving, opening or exporting files waits for \
+each stage compare `measure` with them. Run one command per `execute` call and leave `expect` off it for now (Intcad refuses \
+calls that carry it or run several steps at once, even where a skill suggests a `batch`): call `measure` after the change \
+instead. Saving, opening or exporting files waits for \
 the user's approval in the chat. Don't use shell or file tools: work through the Intcad tools. \
 Keep answers short.";
 
@@ -337,6 +338,34 @@ pub fn ticket_tool(name: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn bridge_tools(tickets: bool) -> Vec<Value> {
     solidcraft_mcp::tool_definitions().into_iter().filter(|tool| tickets || !tool["name"].as_str().is_some_and(ticket_tool)).collect()
+}
+
+/// INT-1651: keep only what one account-charged bridge call can do. A charged call cannot yet
+/// carry its admission into several steps, so the app refuses these every time: `body_topology`,
+/// `batch` (its steps together outlast one call's authorization), an `expect` check after a
+/// command, and `inspect_design`'s per-sketch and per-joint reads. Offering them only made the
+/// Assistant spend the person's model on refusals.
+pub fn offer_single_step_tools(tools: &mut Vec<Value>) {
+    tools.retain(|tool| !matches!(tool["name"].as_str(), Some("body_topology" | "batch")));
+    for tool in tools.iter_mut() {
+        let inspect = tool["name"] == "inspect_design";
+        if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
+            properties.remove("expect");
+            if inspect {
+                properties.remove("sketches");
+                properties.remove("joints");
+            }
+        }
+        if let Some(required) = tool.pointer_mut("/inputSchema/required").and_then(Value::as_array_mut) {
+            required.retain(|name| !matches!(name.as_str(), Some("expect")) && !(inspect && matches!(name.as_str(), Some("sketches" | "joints"))));
+        }
+        if inspect && let Some(description) = tool.get_mut("description") {
+            *description = json!(format!(
+                "{} Here it reads the document alone: sketch curves and joint definitions are not included; use `execute` with                  `sketch.inspect` or `joint.inspect` for one of them.",
+                description.as_str().unwrap_or_default()
+            ));
+        }
+    }
 }
 
 /// The Claude Code adapter's own tools that reach the computer rather than the design: turned off
@@ -1086,6 +1115,7 @@ pub fn split_command(line: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -1135,7 +1165,8 @@ mod tests {
         assert!(!SYSTEM_NOTE.contains("screenshot"), "{SYSTEM_NOTE}");
         assert!(!SYSTEM_NOTE.contains("limited number of changes"), "{SYSTEM_NOTE}");
         assert_eq!(crate::agent_chat::gate::DEFAULT_TURN_LIMIT, 0, "the limit is off by default");
-        assert!(SYSTEM_NOTE.contains("Leave `expect` off `batch` and `execute`"), "{SYSTEM_NOTE}");
+        assert!(SYSTEM_NOTE.contains("Run one command per `execute` call and leave `expect` off it"), "{SYSTEM_NOTE}");
+        assert!(!SYSTEM_NOTE.contains("Prefer one `batch`"), "INT-1651: the note does not steer to a refused batch: {SYSTEM_NOTE}");
         assert!(SYSTEM_NOTE.contains(NO_FILE_TOOLS), "the sentence the project note replaces is in the note");
     }
 
