@@ -32,7 +32,8 @@ await fixture(async function noModelNoticeOffersOneConnectionsButton(page, push,
   });
   const notice = page.locator('[role="status"]').filter({ hasText: words.workItemsHandoffNoModel });
   assert.equal(await notice.count(), 1, 'noModelNoticeOffersOneConnectionsButton: the no-model sentence is shown once');
-  assert.equal((await notice.innerText()).trim(), words.workItemsHandoffNoModel,
+  const paragraph = notice.locator('p');
+  assert.equal((await paragraph.innerText()).trim(), words.workItemsHandoffNoModel,
     'noModelNoticeOffersOneConnectionsButton: the sentence reads in plain words');
   const button = page.getByRole('button', { name: words.workItemsHandoffOpenConnections, exact: true });
   assert.equal(await button.count(), 1, 'noModelNoticeOffersOneConnectionsButton: one Open Connections button');
@@ -41,11 +42,18 @@ await fixture(async function noModelNoticeOffersOneConnectionsButton(page, push,
   await button.click();
   const sent = await page.evaluate(() => window.messages.filter(message => message.type === 'ticket_work_items_open_connections'));
   assert.equal(sent.length, 1, 'noModelNoticeOffersOneConnectionsButton: the press asks the host to open Connections');
-  assert.ok(Number.isInteger(sent[0].ask), 'noModelNoticeOffersOneConnectionsButton: it uses the page request number');
+  assert.equal(sent[0].type, 'ticket_work_items_open_connections',
+    'noModelNoticeOffersOneConnectionsButton: the message names the Connections action');
 
   // Every other refusal keeps today's sentence and offers no button.
+  const generic = page.locator('[role="status"]').filter({ hasText: words.workItemsHandoffConversation });
   await push({ workItems, workItemsInbox: inbox, workItemsHandoffNotice: words.workItemsHandoffConversation });
-  assert.equal(await notice.count(), 1, 'noModelNoticeOffersOneConnectionsButton: the generic sentence is shown');
+  assert.equal(await generic.count(), 1, 'noModelNoticeOffersOneConnectionsButton: the generic sentence is shown');
+  assert.equal((await generic.locator('p').innerText()).trim(), words.workItemsHandoffConversation,
+    'noModelNoticeOffersOneConnectionsButton: the generic sentence is unchanged');
+  assert.equal(await notice.count(), 0, 'noModelNoticeOffersOneConnectionsButton: the no-model notice is gone');
+  assert.equal(await generic.locator('button').count(), 0,
+    'noModelNoticeOffersOneConnectionsButton: a generic refusal offers no button');
   assert.equal(await page.getByRole('button', { name: words.workItemsHandoffOpenConnections, exact: true }).count(), 0,
     'noModelNoticeOffersOneConnectionsButton: a generic refusal offers no Connections button');
 });

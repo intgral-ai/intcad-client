@@ -16259,3 +16259,36 @@ fn connecting_a_model_then_opening_the_assistant_starts_the_turn_and_clears_the_
     assert!(state["workItemsHandoffNotice"].is_null(), "the no-model notice is cleared: {state}");
     assert!(state["workItemsHandoffAction"].is_null(), "the no-model action is cleared: {state}");
 }
+
+/// The Connections request counter belongs to the window: a request in another design tab raises
+/// it, and switching back never lowers it under the count the page has seen.
+#[test]
+fn the_open_connections_signal_belongs_to_the_window_across_design_tabs() {
+    let mut fixture = Goal::bare();
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+    let signal = |fixture: &mut Goal| -> u64 {
+        serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap()
+            .get("openConnections").and_then(Value::as_u64).unwrap_or(0)
+    };
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    let first = signal(&mut fixture);
+    assert!(first > 0, "the first request raises the counter: {first}");
+    let first_path = fixture.app.session.path.clone().expect("the first design's path");
+    let other = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other).unwrap();
+    let mut second = Session::default();
+    second.path = Some(other.to_string_lossy().into_owned());
+    second.mark_saved();
+    ui::documents::open_tab(&mut fixture.app, second).unwrap();
+    assert_eq!(fixture.app.session.path.as_deref(), other.to_str(), "the second design tab is shown");
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    let second_signal = signal(&mut fixture);
+    assert!(second_signal > first, "a request on another design raises the window counter: {first} -> {second_signal}");
+    let first_index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref() == Some(first_path.as_str()))
+        .expect("the first design tab stays open");
+    ui::documents::test_switch(&mut fixture.app, first_index);
+    assert_eq!(signal(&mut fixture), second_signal, "switching back keeps the count the page has seen");
+}
