@@ -322,6 +322,7 @@ fn acceptance_goal() -> Goal {
     let mut goal = Item::new("goal".into(), "goal", "Finish the box".into());
     intcad_project::work_items::kinds::set_goal(&mut goal, &intcad_project::work_items::kinds::GoalSpec {
         delivery_target: Some("refs/heads/main".into()), design_path: Some("Box.sc".into()),
+        removed_requirements: Vec::new(),
     });
     let tree = fixture.git.tree_from(Some(&fixture.tip), &[(Item::path("goal"), Some(format::item_bytes(&goal).unwrap()))]).unwrap();
     let actor = intcad_project::work_items::Actor::human("alice").unwrap();
