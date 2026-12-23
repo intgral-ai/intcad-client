@@ -301,6 +301,8 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`. `icon_data()` reads `palette
 | assets/icons/ui/design/svg/model/ellipse.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/emboss.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/end_cap.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/end_cap_inward.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/end_cap_outward.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/end_plate.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/environment_map.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/equation_curve.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
@@ -308,7 +310,9 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`. `icon_data()` reads `palette
 | assets/icons/ui/design/svg/model/explode.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/export.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/extend.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/extend_law.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/extrude.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/extrude_cut.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/face_offset_curve.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/fastener.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/feature_group.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
@@ -329,6 +333,9 @@ Source: `70e6855475aa55906128f8b7fd022259fbf062a4`. `icon_data()` reads `palette
 | assets/icons/ui/design/svg/model/gear.svg | SolidCraft contributors | original icon master (64 grid) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/graph.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/gusset.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/gusset_side_center.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/gusset_side_negative.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
+| assets/icons/ui/design/svg/model/gusset_side_positive.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/helix.svg | Intcad | original icon master (64 grid), drawn by Intcad for the move to upstream's UI (INT-1647) | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/hem.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
 | assets/icons/ui/design/svg/model/hole.svg | SolidCraft contributors | two-tone modelling icon master (64 grid), original SolidCraft artwork | MIT OR Apache-2.0 |
