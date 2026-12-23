@@ -4101,6 +4101,8 @@ fn the_hand_off_hold_ends_when_the_open_is_refused() {
     let receipt = delegate(&mut fixture);
     assert!(handoff_under_way(&mut fixture), "the recorded goal still holds before its open");
     let _other = ui::work_items_session::bind(&mut fixture.app, "other").unwrap();
+    // A typed draft makes the active conversation non-replaceable, so the open is refused.
+    fixture.app.agent_chat.input = "An unsent draft".into();
     let action = auto_open_assistant_action(&mut fixture, receipt["item"].as_str().unwrap(), None);
     assert!(fixture.send(action).is_err(), "a bound conversation refuses the open");
     assert!(!handoff_under_way(&mut fixture), "a refusal ends the hold");
@@ -16114,4 +16116,179 @@ fn open_assistant_on_the_same_goal_after_stop_replaces_the_idle_chat() {
     }).collect();
     assert_eq!(messages.len(), 1, "the stopped conversation was replaced by the hand-off preset: {messages:?}");
     assert!(messages[0].contains("contribution copy"), "{messages:?}");
+}
+
+const NO_MODEL_NOTICE: &str = "The Assistant has no AI model connected yet. Open Connections, then sign in to a plan or add an API key. Your goal is saved: once a model is connected, press Open Assistant on the goal.";
+const GENERIC_NOT_READY_NOTICE: &str = "The goal could not be opened for the assistant. Retry from Tickets.";
+
+/// (a) A hand-off with no model connected says so, offers the Connections action, records the
+/// goal, starts no turn and ends the hold — for the form's auto-open and a person's Open Assistant.
+#[test]
+fn a_handoff_with_no_model_connected_says_where_to_connect_and_offers_its_action() {
+    for press in ["auto-open", "open assistant"] {
+        let mut fixture = Goal::bare();
+        fixture.app.preferences.ai_features = true;
+        ready_assistant(&mut fixture);
+        ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+        let receipt = delegate(&mut fixture);
+        assert_eq!(receipt["status"], "recorded", "{press}: {receipt}");
+        let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+        let action = if press == "auto-open" {
+            auto_open_assistant_action(&mut fixture, &goal, None)
+        } else {
+            // End the recording's auto-open attempt; the person presses Open Assistant itself.
+            ui::agent_chat::cancel(&mut fixture.app);
+            ready_assistant(&mut fixture);
+            ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+            open_assistant_action(&mut fixture, &goal, None)
+        };
+        fixture.send(action).unwrap_or_else(|error| panic!("{press}: the open is accepted for its refusal: {error}"));
+        pump_until(&mut fixture, |fixture| {
+            fixture.state()["workItemsHandoffNotice"] == NO_MODEL_NOTICE && !handoff_under_way(fixture)
+        });
+        let state = fixture.state();
+        assert_eq!(state["workItemsHandoffNotice"], NO_MODEL_NOTICE, "{press}: {state}");
+        assert_eq!(state["workItemsHandoffAction"], "open_connections", "{press}: {state}");
+        assert!(!fixture.app.agent_chat.items.iter().any(|item| matches!(item, ui::agent_chat::Item::User { .. })),
+            "{press}: no turn starts without a model");
+        assert_eq!(ui::work_items_session::test_active_binding(&fixture.app), None, "{press}: no session is bound");
+    }
+}
+
+/// (b) The page message opens the Assistant unfolded, raises the one-shot signal each time, and
+/// starts no sign-in or write by itself.
+#[test]
+fn the_tickets_open_connections_message_opens_the_assistant_and_raises_the_signal() {
+    let mut fixture = Goal::bare();
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+    fixture.app.agent_chat.open = false;
+    fixture.app.preferences.agent_chat_minimized = true;
+    let signal = |fixture: &mut Goal| -> u64 {
+        serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap()
+            .get("openConnections").and_then(Value::as_u64).unwrap_or(0)
+    };
+    let before = signal(&mut fixture);
+    let refs = fixture.git.text(&["show-ref"]).unwrap();
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    assert!(fixture.app.agent_chat.open, "the Assistant is opened");
+    assert!(!fixture.app.preferences.agent_chat_minimized, "the Assistant is not minimized");
+    let once = signal(&mut fixture);
+    assert!(once > before, "the one-shot signal changed: {before} -> {once}");
+    let page: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut fixture.app)).unwrap();
+    assert!(page["connect"]["login"].is_null(), "no sign-in was started: {page}");
+    assert_eq!(fixture.app.agent_chat.state(), ui::agent_chat::State::NeedsAuth, "the chat state is unchanged");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), refs, "nothing was recorded");
+    assert_eq!(ui::work_items_session::test_active_binding(&fixture.app), None, "no session was bound");
+    assert!(ui::agent_chat::test_turn_flag(&fixture.app).is_none(), "no turn was started");
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    assert_eq!(signal(&mut fixture), once + 1, "sending it twice raises the signal twice");
+}
+
+/// (c) Every other refusal cause keeps today's generic sentence and carries no action.
+#[test]
+fn a_handoff_refused_for_another_cause_keeps_the_generic_sentence_without_an_action() {
+    use ui::agent_chat::backend::{ChatBackend, Event, PromptPart};
+    struct Other;
+    impl ChatBackend for Other {
+        fn poll(&mut self) -> Vec<Event> { Vec::new() }
+        fn prompt(&mut self, _: &[PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _: u64, _: Option<&str>) {}
+        fn authenticate(&mut self, _: &str) {}
+        fn shutdown(&mut self, _: bool) {}
+    }
+    for cause in ["busy", "failed", "exited", "other agent"] {
+        let mut fixture = Goal::bare();
+        fixture.app.preferences.ai_features = true;
+        if cause == "other agent" {
+            ui::agent_chat::install_test_backend_other(&mut fixture.app, Box::new(Other));
+        } else {
+            ready_assistant(&mut fixture);
+            let state = match cause {
+                "busy" => ui::agent_chat::State::Busy,
+                "failed" => ui::agent_chat::State::Failed,
+                _ => ui::agent_chat::State::Exited,
+            };
+            ui::agent_chat::test_set_chat_state(&mut fixture.app, state);
+        }
+        let receipt = delegate(&mut fixture);
+        let goal = receipt["item"].as_str().expect("the recorded goal");
+        let action = auto_open_assistant_action(&mut fixture, goal, None);
+        let _ = fixture.send(action);
+        let expected = match cause {
+            // A busy chat is refused by the existing can_start check with the conversation sentence.
+            "busy" => "The Assistant already has a conversation in progress; start a new conversation there to continue with this goal.",
+            _ => GENERIC_NOT_READY_NOTICE,
+        };
+        pump_until(&mut fixture, |fixture| {
+            fixture.state()["workItemsHandoffNotice"] == expected
+        });
+        let state = fixture.state();
+        assert_eq!(state["workItemsHandoffNotice"], expected, "{cause}: {state}");
+        assert!(state["workItemsHandoffAction"].is_null(), "{cause}: no action is offered: {state}");
+        assert_eq!(ui::work_items_session::test_active_binding(&fixture.app), None, "{cause}: no session is bound");
+    }
+}
+
+/// (d) Once a model is connected, Open Assistant starts the turn and clears the no-model notice
+/// and its action.
+#[test]
+fn connecting_a_model_then_opening_the_assistant_starts_the_turn_and_clears_the_notice() {
+    let mut fixture = Goal::bare();
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+    let receipt = delegate(&mut fixture);
+    let goal = receipt["item"].as_str().expect("the recorded goal").to_owned();
+    let auto = auto_open_assistant_action(&mut fixture, &goal, None);
+    fixture.send(auto).unwrap();
+    pump_until(&mut fixture, |fixture| {
+        fixture.state()["workItemsHandoffAction"] == "open_connections" && !handoff_under_way(fixture)
+    });
+    // The person connects a model; the same goal's Open Assistant press now starts its turn.
+    ready_assistant(&mut fixture);
+    let press = open_assistant_action(&mut fixture, &goal, None);
+    fixture.send(press).unwrap();
+    await_preset(&mut fixture);
+    assert_eq!(ui::work_items_session::test_active_binding(&fixture.app).map(|(goal, _)| goal).as_deref(),
+        Some(goal.as_str()), "the goal is bound and its turn starts");
+    let state = fixture.state();
+    assert!(state["workItemsHandoffNotice"].is_null(), "the no-model notice is cleared: {state}");
+    assert!(state["workItemsHandoffAction"].is_null(), "the no-model action is cleared: {state}");
+}
+
+/// The Connections request counter belongs to the window: a request in another design tab raises
+/// it, and switching back never lowers it under the count the page has seen.
+#[test]
+fn the_open_connections_signal_belongs_to_the_window_across_design_tabs() {
+    let mut fixture = Goal::bare();
+    fixture.app.preferences.ai_features = true;
+    ready_assistant(&mut fixture);
+    ui::agent_chat::test_set_chat_state(&mut fixture.app, ui::agent_chat::State::NeedsAuth);
+    let signal = |fixture: &mut Goal| -> u64 {
+        serde_json::from_str::<Value>(&ui::agent_chat::web::state(&mut fixture.app)).unwrap()
+            .get("openConnections").and_then(Value::as_u64).unwrap_or(0)
+    };
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    let first = signal(&mut fixture);
+    assert!(first > 0, "the first request raises the counter: {first}");
+    let first_path = fixture.app.session.path.clone().expect("the first design's path");
+    let other = fixture.root.join("Other.sc");
+    std::fs::copy(fixture.root.join("Box.sc"), &other).unwrap();
+    let mut second = Session::default();
+    second.path = Some(other.to_string_lossy().into_owned());
+    second.mark_saved();
+    ui::documents::open_tab(&mut fixture.app, second).unwrap();
+    assert_eq!(fixture.app.session.path.as_deref(), other.to_str(), "the second design tab is shown");
+    fixture.send(json!({"type":"ticket_work_items_open_connections"})).unwrap();
+    let second_signal = signal(&mut fixture);
+    assert!(second_signal > first, "a request on another design raises the window counter: {first} -> {second_signal}");
+    let first_index = ui::documents::open_sessions(&fixture.app).iter()
+        .position(|session| session.path.as_deref() == Some(first_path.as_str()))
+        .expect("the first design tab stays open");
+    ui::documents::test_switch(&mut fixture.app, first_index);
+    assert_eq!(signal(&mut fixture), second_signal, "switching back keeps the count the page has seen");
 }

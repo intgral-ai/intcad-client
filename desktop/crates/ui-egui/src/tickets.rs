@@ -3314,6 +3314,7 @@ pub fn page_state(app: &mut SolveApp) -> String {
             "workItemsDelegationDesigns": designs,
             "workItemsRequirementWrite": app.tickets.work_items_delegation.requirement(app),
             "workItemsHandoffNotice": app.tickets.work_items_delegation.notice(app),
+            "workItemsHandoffAction": app.tickets.work_items_delegation.notice_action(app),
             "workItemsHandoffAttempt": app.tickets.work_items_delegation.attempt_id(),
             "workItemsDelegatedDefinitionPending": app.tickets.work_items_delegation.pending_handoff(app),
             "workItemsAccountEntry": account_entry,
@@ -3707,7 +3708,7 @@ enum PageMessageAccess { Read, Write }
 #[cfg(not(target_arch = "wasm32"))]
 fn page_message_access(kind: &str) -> Option<PageMessageAccess> {
     match kind {
-        "copy" | "ticket_work_items_sign_in" | "ticket_work_items_notice_dismiss"
+        "copy" | "ticket_work_items_sign_in" | "ticket_work_items_open_connections" | "ticket_work_items_notice_dismiss"
         | "ticket_open" | "ticket_goal_open" | "ticket_close" | "ticket_expand"
         | "ticket_collapse" | "ticket_filter_clear" | "ticket_attachment" | "ticket_show_parts"
         // These three only send chat prompts. Assistant execution has its own write guard.
@@ -3821,6 +3822,7 @@ const WORK_ITEMS_MESSAGES: &[(&str, PanelEffect)] = {
         ("ticket_work_items_lock_recover", Change),
         ("ticket_work_items_notice_dismiss", View),
         ("ticket_work_items_open", View),
+        ("ticket_work_items_open_connections", View),
         ("ticket_work_items_preview_close", View),
         ("ticket_work_items_preview_open", View),
         ("ticket_work_items_preview_orbit", View),
@@ -3968,6 +3970,13 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     // starts sign-in from a page-originated message; only the panel's own trusted press may.
     if kind == "ticket_work_items_sign_in" {
         crate::account::request_account_panel(ctx);
+        return Ok(());
+    }
+    // The no-model notice opens the Assistant's Connections view: it shows the Assistant, starts
+    // the built-in agent's connection listing if needed, and raises the page signal. It never
+    // starts a sign-in or touches a key.
+    if kind == "ticket_work_items_open_connections" {
+        crate::agent_chat::open_connections(app, ctx);
         return Ok(());
     }
     // The Tickets page's Copy control uses the same egui clipboard command as the Assistant.
@@ -5212,6 +5221,7 @@ fn page_strings() -> serde_json::Map<String, serde_json::Value> {
         ("workItemsHandoffRecording", "ui.work_items_handoff_recording"),
         ("workItemsHandoffRecorded", "ui.work_items_handoff_recorded"),
         ("workItemsHandoffOpen", "ui.work_items_handoff_open"),
+        ("workItemsHandoffOpenConnections", "ui.work_items_handoff_open_connections"),
         ("workItemsHandoffBound", "ui.work_items_handoff_bound"),
         ("workItemsHandoffUnverified", "ui.work_items_handoff_unverified"),
         ("workItemsHandoffUnlinked", "ui.work_items_handoff_unlinked"),
