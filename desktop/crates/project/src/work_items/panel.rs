@@ -4126,6 +4126,7 @@ mod tests {
         let mut goal = Item::new("goal".into(), "goal", "Goal".into());
         kinds::set_goal(&mut goal, &kinds::GoalSpec {
             delivery_target: Some(destination.into()), design_path: Some("Bracket.sc".into()),
+            removed_requirements: Vec::new(),
         });
         let tree = git.tree_from(Some(&task), &[
             (Item::path("goal"), Some(format::item_bytes(&goal).unwrap())),
