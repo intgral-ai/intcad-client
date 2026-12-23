@@ -528,9 +528,10 @@ pub(crate) fn legacy_render_destination(c: &CommandSpec) -> Option<(&'static str
         .or_else(|| PLACEMENTS.iter().find(|(t, p, ..)| *t == c.tab && *p == c.panel).map(|(_, _, t, p)| (*t, *p)))
 }
 
-/// Ordered menu commands, with the promoted commands first. Empty sections are omitted by
-/// panel_lists, except the selection filter, which has its own existing controls.
-pub fn layout<'a>(tab: &str, panel: &str, specs: &[&'a CommandSpec]) -> Option<(Vec<&'a CommandSpec>, usize)> {
+/// Ordered menu commands, with the promoted commands first, including planned commands.
+/// [`layout`] is the list shown to people; migration keeps this full list so stored preferences
+/// keep their defaults.
+pub(crate) fn layout_all<'a>(tab: &str, panel: &str, specs: &[&'a CommandSpec]) -> Option<(Vec<&'a CommandSpec>, usize)> {
     let section = SECTIONS.iter().find(|s| s.tab == tab && s.panel == panel)?;
     let mut out: Vec<_> = section.ids.iter().filter_map(|id| specs.iter().find(|c| c.id == *id).copied()).collect();
     for c in specs.iter().filter(|c| destination(c) == Some((section.tab, section.panel))) {
@@ -539,6 +540,17 @@ pub fn layout<'a>(tab: &str, panel: &str, specs: &[&'a CommandSpec]) -> Option<(
         }
     }
     Some((out, section.promoted))
+}
+
+/// Ordered menu commands shown to people, with the promoted commands first. Empty sections are
+/// omitted by panel_lists, except the selection filter, which has its own existing controls. A
+/// planned command is left out while unreleased features are off.
+pub fn layout<'a>(app: &crate::SolveApp, tab: &str, panel: &str, specs: &[&'a CommandSpec]) -> Option<(Vec<&'a CommandSpec>, usize)> {
+    let (mut out, promoted) = layout_all(tab, panel, specs)?;
+    if !crate::unreleased::shown(app) {
+        out.retain(|c| c.planned.is_none());
+    }
+    Some((out, promoted))
 }
 
 /// Old keys may be split across sections. Resolve each saved button by the same command map;
@@ -757,7 +769,7 @@ pub fn select_command_tab(app: &mut crate::SolveApp, id: &str) {
 pub fn command_tab(app: &crate::SolveApp, id: &str) -> Option<&'static str> {
     let c = solidcraft_engine::find_command(id)?;
     // Keep the tab a toolbar click came from when it already lists this shared command.
-    if crate::toolbar_custom::panel_lists(&app.ui.tab).iter().any(|(_, cmds, _)| cmds.iter().any(|c| c.id == id)) {
+    if crate::toolbar_custom::panel_lists(app, &app.ui.tab).iter().any(|(_, cmds, _)| cmds.iter().any(|c| c.id == id)) {
         return None;
     }
     let (tab, _) = destination(c)?;
@@ -811,6 +823,11 @@ pub fn legacy_buttons(tab: &str, panel: &str) -> Vec<&'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn layout<'a>(tab: &str, panel: &str, specs: &[&'a CommandSpec]) -> Option<(Vec<&'a CommandSpec>, usize)> {
+        let app = crate::SolveApp::new(Default::default(), Default::default());
+        super::layout(&app, tab, panel, specs)
+    }
 
     #[test]
     fn modify_groups_order_commands_and_keep_unlisted_commands_at_the_end() {
@@ -877,7 +894,7 @@ mod tests {
     fn every_placed_command_is_reachable_and_every_layout_id_exists() {
         let specs = solidcraft_engine::command_specs();
         let lists: Vec<_> = SECTIONS.iter().map(|s| (s, layout(s.tab, s.panel, &specs).unwrap())).collect();
-        for c in specs.iter().filter(|c| !c.tab.is_empty() && !c.tab.starts_with("RENDER")) {
+        for c in specs.iter().filter(|c| !c.tab.is_empty() && !c.tab.starts_with("RENDER") && c.planned.is_none()) {
             assert!(lists.iter().any(|(_, (cmds, _))| cmds.iter().any(|x| x.id == c.id)), "lost toolbar command {} ({}/{})", c.id, c.tab, c.panel);
         }
         for (s, (cmds, n)) in lists {

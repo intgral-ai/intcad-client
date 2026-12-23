@@ -2708,6 +2708,10 @@ mod msaa_tests {
 mod prefs_tickets_tests;
 
 #[cfg(test)]
+#[path = "unreleased_tests.rs"]
+mod unreleased_tests;
+
+#[cfg(test)]
 #[path = "assistant_ticket_writes_tests.rs"]
 mod assistant_ticket_writes_tests;
 
