@@ -2263,6 +2263,67 @@ fn window_work_decision_review_reaches_the_page_and_chooses_through_it() {
     assert_eq!(chosen.alternative, "accept", "the person's choice was recorded");
 }
 
+/// INT-1639. The Assistant works in its contribution copy, so that copy's design is the open one
+/// when its decision arrives. The review was frozen through the project's own checkout; the
+/// decision page and the choice must find it from the copy, which is a linked worktree with a
+/// private Git directory of its own.
+#[test]
+fn window_work_decision_is_reviewed_and_chosen_from_the_contribution_copy() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,2,9]})),
+    ));
+    let created = journey.write("create", json!({"kind":"ticket","title":"Adjust the box"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap().to_owned();
+    let copy = journey.write("start_contribution", json!({"item":ticket}));
+    assert_eq!(copy, json!({"ok":true}), "{copy}");
+    let design = PathBuf::from(journey.fixture.app.session.path.as_ref().unwrap());
+    let copy_root = design.parent().unwrap().to_path_buf();
+    journey.fixture.worktrees.push(copy_root.clone());
+    let project_root: &std::path::Path = journey.fixture.root.as_ref();
+    assert_ne!(copy_root.as_path(), project_root, "the window is in the contribution copy");
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length":1,"width":3,"height":4})).unwrap();
+    journey.fixture.app.session.doc = changed.doc;
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    for _ in 0..2 {
+        journey.review(json!({"item":ticket}));
+        let published = journey.write("integrate_publish", json!({}));
+        assert_eq!(published["ok"], true, "{published}");
+    }
+    let review = journey.review(json!({}));
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "miss"), "{gate}");
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","note":"The box is wider than requested.",
+            "review":review["review"]}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision").to_owned();
+    let seen = decision["version"].as_str().expect("the decision's version").to_owned();
+    assert_eq!(journey.fixture.app.session.path.as_deref(), design.to_str(), "the copy's design is still the open one");
+    let page = open_decision_review(&mut journey.fixture, "goal", &id, &seen);
+    let option = page["options"].as_array().unwrap().iter().find(|option| option["id"] == "accept")
+        .unwrap_or_else(|| panic!("the native page shows the reviewed option: {page}"));
+    assert_eq!(option["ready"], true, "the option is choosable from the contribution copy: {page}");
+    assert!(option["checks"].as_array().unwrap().iter().any(|row| row["verdict"] == "miss" && row["waiver"] == true),
+        "the option shows the missed requirement it may waive: {page}");
+    let context = journey.fixture.state()["workItemsContext"].clone();
+    journey.fixture.send(json!({
+        "type":"ticket_work_items_decision_choose", "context":context, "review":page["id"],
+        "option":"accept", "reason":"Accept this measured result."
+    })).unwrap();
+    let saved = journey.inbox(|inbox| inbox["lastResponse"]["item"] == id.as_str() && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose", "{saved}");
+    use intcad_project::work_items::{WorkItems, kinds};
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let selected = store.load(&id).unwrap().item.unwrap();
+    let chosen = kinds::decision(&format::item_bytes(&selected).unwrap()).unwrap().choice.unwrap();
+    assert_eq!(chosen.alternative, "accept", "the person's choice was recorded from the copy");
+}
+
 #[test]
 fn window_work_end_to_end_measured_pass() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement(

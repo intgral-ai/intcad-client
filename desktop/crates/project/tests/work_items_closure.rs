@@ -855,6 +855,113 @@ fn foundation_closure_evidence_keeps_the_classified_carried_merge() {
     assert!(evidence.iter().any(|row| row.commit == merged && matches!(row.status, ClosureEvidenceStatus::Malformed(_))), "{evidence:?}");
 }
 
+/// INT-1639. The Assistant's window work freezes its reviews through the project's own checkout.
+/// A person opens the decision from whichever design is open; an editing copy is a linked worktree
+/// with a private Git directory of its own, and must still show the reviewed option and record
+/// the choice.
+#[test]
+fn a_decision_reviewed_in_the_project_is_read_and_chosen_from_an_editing_copy() {
+    use intcad_project::work_items::panel::decision_option_evidence;
+
+    let project = Project::new("decision-from-copy");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Accept the miss",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![kinds::Alternative {
+                id: "a1".into(),
+                title: "Ship anyway".into(),
+                candidate: Some(candidate.commit.clone()),
+                review: Some(candidate.review.clone()),
+                note: "the goal only needs stiffness".into(),
+            }],
+        )
+        .unwrap();
+    let decision = opened.item.id.clone();
+
+    let copies = Temp::new("closure-decision-from-copy-copies");
+    let copy = copies.join("copy");
+    project
+        .git
+        .text(&["worktree", "add", "--detach", copy.to_str().unwrap(), "refs/heads/main"])
+        .unwrap();
+    let copy_git = Git::open(&copy).unwrap();
+    assert_ne!(
+        copy_git.git_dir(),
+        project.git.git_dir(),
+        "an editing copy has a Git directory of its own"
+    );
+    let record = format!("intcad-work-items/reviews/{}.json", candidate.review);
+    assert!(project.git.git_dir().join(&record).is_file(), "the review was frozen in the project");
+    assert!(!copy_git.git_dir().join(&record).exists(), "the copy holds no record of its own");
+
+    for root in [&*project.root, copy.as_path()] {
+        let options =
+            decision_option_evidence(root, (GOAL, &goal_tip), (&decision, &opened.commit)).unwrap();
+        assert_eq!(options.len(), 1, "one option from {}", root.display());
+        let evidence = options[0]
+            .evidence
+            .as_ref()
+            .unwrap_or_else(|| panic!("the reviewed option is verified from {}", root.display()));
+        assert!(evidence.requirements_current, "from {}", root.display());
+        assert_eq!(
+            evidence.waiver.as_ref().map(|waiver| waiver.requirements.clone()),
+            Some(vec![ENVELOPE.to_string()]),
+            "the option may excuse the missed requirement, from {}",
+            root.display()
+        );
+    }
+
+    let chosen = WorkItems::open(&copy)
+        .unwrap()
+        .choose_decision(
+            &human_actor(),
+            &decision,
+            &opened.commit,
+            "a1",
+            "the goal only needs stiffness",
+            Some(kinds::Waiver {
+                candidate_tree: candidate.tree.clone(),
+                requirements: vec![ENVELOPE.to_string()],
+            }),
+        )
+        .unwrap();
+    let chosen_bytes = project
+        .git
+        .blob(&chosen.commit, &Item::path(&decision))
+        .unwrap()
+        .unwrap();
+    let choice = kinds::decision(&chosen_bytes)
+        .unwrap()
+        .choice
+        .expect("the person chose from the copy");
+    assert_eq!(choice.alternative, "a1");
+    assert_eq!(
+        choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
+        Some(candidate.tree.as_str())
+    );
+    project
+        .git
+        .text(&["worktree", "remove", "--force", copy.to_str().unwrap()])
+        .unwrap();
+}
+
 #[test]
 fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiver() {
     let project = Project::new("miss-waiver");

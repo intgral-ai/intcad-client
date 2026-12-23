@@ -310,7 +310,7 @@ fn publish_task_with_review(
     }
     let _lock = Lock::acquire(&git)?;
     let candidate_ref = format!("refs/intcad/candidates/{review_id}");
-    let path = git.git_dir().join("intcad-work-items/reviews").join(format!("{review_id}.json"));
+    let path = super::deliver::review_record_path(&git, review_id)?;
     let review: FrozenReview = serde_json::from_slice(&read_regular(&path)?)
         .map_err(|error| IntegrationError::Invalid(format!("invalid frozen review: {error}")))?;
     if shown.is_some_and(|pins| pins != &review) {

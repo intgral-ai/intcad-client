@@ -1078,6 +1078,26 @@ pub(super) fn read_frozen_review(
     Ok(review)
 }
 
+/// Where a frozen review's record is kept.
+///
+/// A frozen review belongs to the repository, not to one checkout: its candidate is a shared ref,
+/// and the Assistant's window work freezes its reviews through the project's own checkout while a
+/// person reads them from whichever design is open. An editing copy is a linked worktree with a
+/// private Git directory of its own, so a record this checkout does not hold is looked for in the
+/// repository's shared Git directory. The caller still checks that the file is a bounded regular
+/// file and that its pins match.
+pub(super) fn review_record_path(git: &Git, review_id: &str) -> Result<PathBuf, GitError> {
+    let name = format!("{review_id}.json");
+    let own = git.git_dir().join("intcad-work-items/reviews").join(&name);
+    if std::fs::symlink_metadata(&own).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        let shared = git.common_dir()?.join("intcad-work-items/reviews").join(&name);
+        if shared != own {
+            return Ok(shared);
+        }
+    }
+    Ok(own)
+}
+
 /// Read and validate one app-issued frozen review record without binding it to an item.
 ///
 /// The record is a bounded regular file; its candidate ref, commit tree and parents must still
@@ -1087,10 +1107,7 @@ pub(super) fn read_review_record(
     review_id: &str,
 ) -> Result<FrozenReview, DeliveryError> {
     format::safe_id(review_id).map_err(|error| DeliveryError::Invalid(error.to_string()))?;
-    let record = git
-        .git_dir()
-        .join("intcad-work-items/reviews")
-        .join(format!("{review_id}.json"));
+    let record = review_record_path(git, review_id)?;
     let open_error = |error: std::io::Error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             DeliveryError::MissingCandidate(review_id.to_string())
