@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Automatic plane</title>
+  <path d="M11.32 38.03L31 49.51L31 55.25L11.32 43.77Z" fill="#b8c3cf"/>
+  <path d="M31 49.51L50.68 38.03L50.68 43.77L31 55.25Z" fill="#8e9faf"/>
+  <path d="M11.32 38.03L31 26.55L50.68 38.03L31 49.51Z" fill="#e2e8ef"/>
+  <path d="M11.32 38.03L31 26.55L50.68 38.03L50.68 43.77L31 55.25L11.32 43.77Z" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 49.51L11.32 38.03" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 49.51L50.68 38.03" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M31 49.51L31 55.25" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M11.32 28.19L31 16.71L50.68 28.19L31 39.67Z" fill="#b9ddf8" stroke="#236ead" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="0.1 5"/>
+  <path d="M47.5 6.5Q48.36 12.64 54.5 13.5Q48.36 14.36 47.5 20.5Q46.64 14.36 40.5 13.5Q46.64 12.64 47.5 6.5Z" fill="#236ead"/>
+</svg>
