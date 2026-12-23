@@ -1212,10 +1212,15 @@ pub(super) fn window_write_refusal(host: &Host, command: &str, p: &Value) -> Opt
                 Some(super::WindowWriteRefusal::Invalid { field })
             }
         },
-        OPEN_DECISION => open_decision_draft(p).err().map(|error| {
-            let field = parameter_field(&error);
-            super::WindowWriteRefusal::Invalid { field }
-        }),
+        OPEN_DECISION => match open_decision_draft(p) {
+            Ok((_, _, _, alternatives)) if alternatives.iter().any(|alternative| alternative.review.is_none()) => {
+                Some(super::WindowWriteRefusal::DecisionOptionWithoutReview { field: "alternatives".into() })
+            }
+            Ok(_) => None,
+            Err(error) => Some(super::WindowWriteRefusal::Invalid {
+                field: parameter_field(&error),
+            }),
+        },
         _ => None,
     }
 }
