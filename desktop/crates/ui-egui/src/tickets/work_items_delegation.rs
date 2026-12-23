@@ -114,6 +114,16 @@ struct Attempt {
 /// How long one attempt may run: the recording, the page's auto-open and the first-turn wait.
 const ATTEMPT_BOUND: Duration = Duration::from_secs(120);
 
+/// A hand-off notice and the one action the page may offer under it.
+#[derive(Clone, Copy)]
+struct HandoffNotice {
+    message: &'static str,
+    action: Option<&'static str>,
+}
+
+/// The action that opens the Assistant's Connections view from the no-model notice.
+const OPEN_CONNECTIONS: &str = "open_connections";
+
 #[derive(Default)]
 pub(super) struct State {
     attempt: Option<Attempt>,
@@ -122,7 +132,7 @@ pub(super) struct State {
     opening: Option<Opening>,
     pending: Vec<PendingDefinition>,
     absent: Vec<(WorkItemsRootKey, String)>,
-    notice: Option<(WorkItemsRootKey, &'static str)>,
+    notice: Option<(WorkItemsRootKey, HandoffNotice)>,
 }
 
 impl State {
@@ -191,9 +201,17 @@ impl State {
         })
     }
 
+    fn notice_entry(&self, app: &SolveApp) -> Option<(&'static str, Option<&'static str>)> {
+        let (checkout, notice) = self.notice.as_ref()?;
+        (work_items_record::readable_checkout(app) == Some(checkout)).then_some((notice.message, notice.action))
+    }
+
     pub(super) fn notice(&self, app: &SolveApp) -> Option<&'static str> {
-        let (checkout, key) = self.notice.as_ref()?;
-        (work_items_record::readable_checkout(app) == Some(checkout)).then(|| crate::i18n::tr_reading(key))
+        self.notice_entry(app).map(|(message, _)| crate::i18n::tr_reading(message))
+    }
+
+    pub(super) fn notice_action(&self, app: &SolveApp) -> Option<&'static str> {
+        self.notice_entry(app).and_then(|(_, action)| action)
     }
 }
 
@@ -206,7 +224,7 @@ fn unavailable() -> String {
 /// person can correct the limit and hand the goal over again.
 fn refuse_limit(app: &mut SolveApp, checkout: &WorkItemsRootKey, request: &str) -> String {
     const WORDS: &str = "ui.work_items_handoff_limit_refused";
-    app.tickets.work_items_delegation.notice = Some((checkout.clone(), WORDS));
+    app.tickets.work_items_delegation.notice = Some((checkout.clone(), HandoffNotice { message: WORDS, action: None }));
     let context = app.tickets.work_items.context();
     app.tickets.work_items.finish_delegated_definition(&context, request.to_owned(), DefinitionResult::Absent);
     crate::i18n::tr_reading(WORDS).to_owned()
@@ -492,7 +510,11 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 fn handoff_notice(app: &mut SolveApp, owner: &Owner, message: &'static str) {
-    app.tickets.work_items_delegation.notice = Some((owner.checkout.clone(), message));
+    app.tickets.work_items_delegation.notice = Some((owner.checkout.clone(), HandoffNotice { message, action: None }));
+}
+
+fn handoff_notice_with_action(app: &mut SolveApp, owner: &Owner, message: &'static str, action: &'static str) {
+    app.tickets.work_items_delegation.notice = Some((owner.checkout.clone(), HandoffNotice { message, action: Some(action) }));
 }
 
 fn displays(app: &SolveApp, path: &std::path::Path) -> bool {
@@ -551,6 +573,14 @@ fn advance_opening(app: &mut SolveApp, ctx: &egui::Context, opening: &mut Openin
                     false
                 }
                 agent_chat::State::Starting => true,
+                // The built-in Assistant has no model connected: say where to connect one and
+                // offer the one action that opens its Connections view.
+                agent_chat::State::NeedsAuth if agent_chat::builtin_model_missing(app) => {
+                    handoff_notice_with_action(
+                        app, &opening.owner, "ui.work_items_handoff_no_model", OPEN_CONNECTIONS,
+                    );
+                    false
+                }
                 // A sign-in the Assistant asks for, or a session that cannot take the hand-off,
                 // ends the attempt here instead of leaving every composer held until the bound.
                 agent_chat::State::NeedsAuth | agent_chat::State::Off | agent_chat::State::Busy

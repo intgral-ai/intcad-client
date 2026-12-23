@@ -98,13 +98,14 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
   goalPage, goalBusy, goalReply, goalUncertain, deliveryReply, deliveryHold, snapshotReply, snapshotRefusals, snapshotRefusalOverflow, snapshotBusy,
   contributionPage, contributionPlan, contribution, contributionOpenError, record, unrecorded,
   notice, additionalNotices, recordedNotice, language, writeRefusals, activation, inbox, canReturnToMain,
-  designs = [], requirementWrite, handoffNotice, handoffAttempt, pendingDefinition, mainDeliveryTarget }: {
+  designs = [], requirementWrite, handoffNotice, handoffAction, handoffAttempt, pendingDefinition, mainDeliveryTarget }: {
   inbox?: WorkItemsInbox;
   canReturnToMain?: boolean;
   mainDeliveryTarget?: string | null;
   designs?: TicketsState['workItemsDelegationDesigns'];
   requirementWrite?: TicketsState['workItemsRequirementWrite'];
   handoffNotice?: TicketsState['workItemsHandoffNotice'];
+  handoffAction?: TicketsState['workItemsHandoffAction'];
   handoffAttempt?: TicketsState['workItemsHandoffAttempt'];
   pendingDefinition?: TicketsState['workItemsDelegatedDefinitionPending'];
   view: WorkItemsSnapshot; words: TicketsState['strings']; canComment: boolean; setupError?: WorkItemsError | null;
@@ -760,7 +761,11 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         pending={view.checkoutPending} error={view.checkoutError} context={context}
         goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-        {handoffNotice && <p role="status" className="mb-3 text-sm">{handoffNotice}</p>}
+        {handoffNotice && <div role="status" className="mb-3 flex flex-wrap items-center gap-2">
+          <p className="min-w-0 flex-1 text-sm">{handoffNotice}</p>
+          {handoffAction === 'open_connections' && <Button size="sm" variant="primary"
+            onClick={() => post({ type: 'ticket_work_items_open_connections' })}>{words.workItemsHandoffOpenConnections}</Button>}
+        </div>}
         {openNotice && <p role="alert" data-work-items-open-notice className="mb-3 text-sm">{openNotice}</p>}
         {!editor && pendingHandoff && <div role="status" className="mb-3 space-y-2 text-sm">
           <p>{pendingHandoff.partial ? words.workItemsHandoffPartial : words.workItemsHandoffUnlinked}</p>
