@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Sort by</title>
+  <path d="M9 18.5L39 18.5M9 32.5L32 32.5M9 46.5L25 46.5" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M49 16.5L49 47.5M43 41.5L49 47.5L55 41.5" fill="none" stroke="currentColor" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
