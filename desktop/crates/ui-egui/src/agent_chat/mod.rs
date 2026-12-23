@@ -2375,6 +2375,15 @@ pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
 }
 
+/// Whether a goal hand-off could go to this window's chat at all: the chat runs the Assistant
+/// this package ships, or runs nothing yet and that Assistant is its agent. Another running chat
+/// (a Mastra connection, an agent found on the computer) can never take a goal, so nothing of its
+/// conversation is given up to make room for one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handoff_goes_to_builtin(app: &SolveApp) -> bool {
+    agents::builtin_running(app) || (!app.agent_chat.state().running() && agents::builtin_current(app))
+}
+
 /// Whether the built-in Assistant is the conversation's agent and has no model connected: its
 /// state is `NeedsAuth`, or its connection snapshot says nothing is connected.
 #[cfg(not(target_arch = "wasm32"))]
