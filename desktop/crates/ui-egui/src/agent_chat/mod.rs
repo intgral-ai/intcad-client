@@ -4322,8 +4322,11 @@ fn pump_tools(app: &mut SolveApp) {
         }
         let turn = app.agent_chat.turn.as_mut().expect("the guard does not replace the turn");
         turn.requests += 1;
-        // Requests without folders of their own stay inside the chat's working folder.
-        if let Some(o) = req.params.as_object_mut()
+        // Requests without folders of their own stay inside the chat's working folder. A view
+        // change names no file (INT-1651): the screenshot helper's `ui.view` must stay exactly
+        // `{view}` to be a free helper, and a folder added here only made it refused.
+        if req.method != "ui.view"
+            && let Some(o) = req.params.as_object_mut()
             && !o.contains_key("allow_paths")
         {
             o.insert("allow_paths".into(), json!([working_dir().to_string_lossy()]));

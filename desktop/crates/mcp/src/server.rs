@@ -345,6 +345,19 @@ impl Server {
                 // A tool that would make more than one controlled backend call cannot yet carry
                 // the parent's validated admission into its substeps. Refuse it before any work;
                 // Task 9 replaces this with safe parent-admission reuse.
+                // INT-1651: the bridge offers `inspect_design` without its sketch and joint reads,
+                // so a forwarded call that names neither reads the document alone instead of being
+                // refused for the defaults it was never offered.
+                let args = if forwarded && name == "inspect_design" {
+                    let mut args = args;
+                    if let Some(object) = args.as_object_mut() {
+                        object.entry("sketches").or_insert(Value::Bool(false));
+                        object.entry("joints").or_insert(Value::Bool(false));
+                    }
+                    args
+                } else {
+                    args
+                };
                 if forwarded && helper.is_none() && crate::account::forwarded_substeps_unsupported(name, &args) {
                     return Ok(crate::account::refusal_result(intcad_entitlement::Refusal::new(
                         intcad_entitlement::RefusalCode::UnsafeToStart,
