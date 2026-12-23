@@ -656,8 +656,16 @@ pub(crate) fn release_conversation(app: &mut SolveApp) -> bool {
 /// messages, is idle, has an empty message box, and nothing queued or waiting for the person.
 /// Returns false when the hold belongs to a working chat or the active chat cannot be replaced,
 /// leaving every hold and conversation exactly as it was.
+///
+/// Room is made only for a hand-off that can go ahead: a chat that is not the Assistant this
+/// package ships can never take a goal, so its conversation and any hold stay exactly as they
+/// are, and the answer is the one the hand-off gave before room could be made (free only while
+/// no session is held).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn make_room_for_handoff(app: &mut SolveApp) -> bool {
+    if !crate::agent_chat::handoff_goes_to_builtin(app) {
+        return !app.work_items_session.session_active();
+    }
     let active_conversation = app.agent_chat.conversation.clone();
     let session_active = app.work_items_session.session_active();
     let active_owns = app
