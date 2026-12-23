@@ -513,16 +513,23 @@ fn observe(app: &mut SolveApp) {
     }
 }
 
-/// Whether the goal's work is all included and the person can review it as it stands. Handing
-/// such a goal to the Assistant gives it nothing to do: a new save would make a version the
-/// person has not reviewed, and what they excused for the reviewed version would not cover it.
+/// Whether the goal's work is done and the person can review it as it stands. Handing such a
+/// goal to the Assistant gives it nothing to do: a new save would make a version the person has
+/// not reviewed, and what they excused for the reviewed version would not cover it.
+///
+/// The work is done when every ticket under the goal is included, or when a person excused a
+/// requirement for the version as it is (which needs no ticket). A requirement that merely
+/// passes does not count on its own: a new goal whose untouched design already meets a limit
+/// still asks for the change the person described.
 pub fn goal_work_awaits_review(app: &SolveApp, goal: &str) -> bool {
     app.tickets.work_items_inbox.snapshot.goals.iter().find(|row| row.goal == goal).is_some_and(|row| {
         // A goal the Assistant closed is as finished as one it left open; one that was delivered,
         // undone or returned for changes is not waiting for this review.
-        row.acceptance_ready && !row.unknown
-            && row.outcome.as_ref().is_none_or(|outcome| matches!(outcome.kind, OutcomeKind::Closed))
-            && !row.tasks.is_empty() && row.tasks.iter().all(|task| task.integrated)
+        let closed = row.outcome.as_ref().is_some_and(|outcome| matches!(outcome.kind, OutcomeKind::Closed));
+        let open = row.outcome.is_none() || closed;
+        let waived = row.requirements.iter().any(|requirement| requirement.confirmed == Some(true) && requirement.verdict == Verdict::Waived);
+        let included = !row.tasks.is_empty() && row.tasks.iter().all(|task| task.integrated);
+        (row.acceptance_ready || closed) && open && !row.unknown && (waived || included)
     })
 }
 
@@ -530,6 +537,11 @@ pub fn goal_work_awaits_review(app: &SolveApp, goal: &str) -> bool {
 /// no conversation was open for it. The hand-off that takes them tells the Assistant.
 pub fn take_unannounced_answers(app: &mut SolveApp, goal: &str) -> Option<String> {
     app.tickets.work_items_inbox.unannounced.remove(goal)
+}
+
+/// The answers kept for this goal's next hand-off, still kept.
+pub fn unannounced_answers<'a>(app: &'a SolveApp, goal: &str) -> Option<&'a str> {
+    app.tickets.work_items_inbox.unannounced.get(goal).map(String::as_str)
 }
 
 /// Keep an answer for its goal's next hand-off, after any the goal already holds. Each goal keeps

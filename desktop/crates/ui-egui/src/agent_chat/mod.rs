@@ -2433,11 +2433,6 @@ pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: 
     }
     let binding = crate::work_items_session::bind(app, goal)
         .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
-    // An answer the person recorded while no conversation was open for the goal is told now.
-    if let Some(answers) = crate::tickets::work_items_inbox::take_unannounced_answers(app, goal) {
-        if !text.is_empty() { text.push('\n'); }
-        text.push_str(&answers);
-    }
     app.agent_chat.open = true;
     // Keep the Tickets page loaded behind the conversation: the person can answer from the chat
     // card, and the admitted handoff needs the same human entry to stay usable. The turn starts
@@ -2561,7 +2556,11 @@ fn handoff_text(app: &SolveApp, pending: &PendingGoalHandoff) -> String {
         "ui.work_items_handoff_preset"
     };
     let mut text = crate::i18n::tr_reading(preset).to_owned();
-    for line in pending.text.split('\n').filter(|line| !line.is_empty()) {
+    // Answers the person recorded while no conversation was open for the goal are told with the
+    // first turn. They stay kept until that turn is sent: a hand-off that times out or is
+    // stopped first leaves them for the next one.
+    let answers = crate::tickets::work_items_inbox::unannounced_answers(app, goal);
+    for line in pending.text.split('\n').chain(answers.into_iter().flat_map(|text| text.split('\n'))).filter(|line| !line.is_empty()) {
         text.push('\n');
         text.push_str(line);
     }
@@ -2641,7 +2640,11 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
         } else if pending.continuation {
             crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
         } else {
-            // The first turn started: the attempt is over and its bound conversation stays.
+            // The first turn started: the attempt is over and its bound conversation stays. The
+            // answers it told are no longer kept.
+            if let Some(goal) = &pending.preset_for {
+                let _ = crate::tickets::work_items_inbox::take_unannounced_answers(app, goal);
+            }
             crate::tickets::handoff_attempt_started(app);
         }
         return;

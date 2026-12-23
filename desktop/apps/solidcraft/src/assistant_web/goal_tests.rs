@@ -12636,7 +12636,7 @@ fn none_of_these_that_cannot_be_recorded_says_so_on_the_page() {
 /// INT-1640. An answer recorded while no Assistant conversation is open for the goal starts
 /// nothing by itself. The goal's next hand-off tells the Assistant, and only that one does.
 #[test]
-fn an_answer_recorded_without_a_conversation_is_told_at_the_next_handoff_once() {
+fn an_answer_recorded_without_a_conversation_is_kept_until_a_handoff_tells_it() {
     let mut fixture = Goal::bare();
     let (goal, decision, seen) = decision_review_fixture(&mut fixture);
     assert!(ui::work_items_session::test_end_active_binding(&mut fixture.app), "no conversation holds the goal");
@@ -12658,14 +12658,41 @@ fn an_answer_recorded_without_a_conversation_is_told_at_the_next_handoff_once() 
     assert!(lines[0].starts_with("The goal and your requirements are saved."), "the hand-off starts as it always does: {first}");
     assert_eq!(lines.last().copied(), Some(told), "the hand-off tells the Assistant the person's answer: {first}");
     assert_eq!(lines.iter().filter(|line| **line == told).count(), 1, "{first}");
-    // The answer was told; a later hand-off of the same goal does not repeat it.
+    // That hand-off ends before its first turn is sent: nothing was told, so the answer stays
+    // kept and the next hand-off of the same goal tells it, once.
     ui::agent_chat::test_expire_handoff(&mut fixture.app);
     ui::agent_chat::test_poll_goal_handoff(&mut fixture.app, &fixture.ctx);
     assert_eq!(ui::agent_chat::test_handoff_pending(&fixture.app), None, "the first hand-off ended");
     let _ = ui::work_items_session::test_end_active_binding(&mut fixture.app);
     ui::agent_chat::test_start_goal_handoff(&mut fixture.app, &fixture.ctx, &goal).unwrap();
     let second = ui::agent_chat::test_handoff_text(&fixture.app).expect("the second hand-off waits");
-    assert!(!second.contains("took none of the options"), "the answer is told once: {second}");
+    assert_eq!(second.split('\n').filter(|line| *line == told).count(), 1,
+        "an answer an unsent hand-off carried is kept for the next one: {second}");
+}
+
+/// INT-1640. A kept answer is told with the first turn that is sent, and then no longer kept.
+#[test]
+fn a_kept_answer_is_let_go_once_the_first_turn_is_sent() {
+    use super::work_items_record_tests::save_bridge_fixture::SaveBridgeAccount;
+    let mut usable = Goal::new();
+    usable.app.preferences.ai_features = true;
+    ready_assistant(&mut usable);
+    let existing = bind_window_goal(&mut usable);
+    ui::work_items_session::end(&mut usable.app, &existing).unwrap();
+    let (_, _scope) = SaveBridgeAccount::install_in(&mut usable.app, &usable.root, "alice");
+    let told = "While no conversation was open for this goal, the person chose Wide feet.";
+    ui::tickets::work_items_inbox::test_keep_unannounced_answer(&mut usable.app, "goal", told);
+    ui::agent_chat::test_start_goal_handoff(&mut usable.app, &usable.ctx, "goal").unwrap();
+    settle_ready_window(&mut usable);
+    ui::agent_chat::test_poll_goal_handoff(&mut usable.app, &usable.ctx);
+    let prompts: Vec<String> = usable.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.len(), 1, "the first turn was sent: {prompts:?}");
+    assert_eq!(prompts[0].split('\n').last(), Some(told), "it told the kept answer: {prompts:?}");
+    assert_eq!(ui::tickets::work_items_inbox::unannounced_answers(&usable.app, "goal"), None,
+        "the told answer is no longer kept");
 }
 
 /// INT-1640. Answers kept for two goals stay apart: answering a second goal's decision before the
@@ -12712,6 +12739,10 @@ fn a_choice_recorded_without_a_conversation_is_told_at_the_next_handoff_as_a_fac
     let text = ui::agent_chat::test_handoff_text(&fixture.app).expect("the hand-off waits for its first turn");
     assert_eq!(text.split('\n').last(),
         Some("While no conversation was open for this goal, the person chose Reviewed shape."), "{text}");
+    // The choice excused a requirement for the goal's reviewed version, which needed no ticket:
+    // the goal is handed over as ready, not as work to do again.
+    assert!(text.starts_with("This goal already has its work included and is ready for the person's review"),
+        "a goal a person excused as it is is not handed over as work: {text}");
     assert!(!text.contains("Continue."), "the hand-off does not borrow the waiting conversation's words: {text}");
 }
 
