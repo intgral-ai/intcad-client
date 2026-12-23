@@ -462,6 +462,8 @@ pub struct AgentChat {
     /// A handoff (or its successor turn) waiting for readiness of its bound session.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) goal_handoff: Option<PendingGoalHandoff>,
+    /// One-shot counter the page reads to open the built-in agent's Connections view.
+    pub(crate) open_connections: u64,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -1842,6 +1844,20 @@ pub fn disconnect(app: &mut SolveApp) {
     app.agent_chat.disconnect_document(&mut app.session, false);
 }
 
+/// Open the Assistant's Connections view: show the Assistant unfolded, start the built-in
+/// agent's connection listing when it is not running, and raise the one-shot page signal. It
+/// never starts a sign-in or touches a key.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_connections(app: &mut SolveApp, ctx: &egui::Context) {
+    app.agent_chat.open = true;
+    app.preferences.agent_chat_minimized = false;
+    if agents::builtin_current(app) && !app.agent_chat.state().running() {
+        connect(app, ctx);
+    }
+    app.agent_chat.open_connections = app.agent_chat.open_connections.wrapping_add(1);
+    ctx.request_repaint();
+}
+
 /// Read the project's `ci.toml` automatic-check switch.
 #[allow(dead_code)]
 pub(crate) fn set_dfm_auto_enabled(app: &mut SolveApp, enabled: bool) {
@@ -2356,6 +2372,15 @@ pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
         && app.agent_chat.input.trim().is_empty()
         && app.agent_chat.queued.is_none()
         && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
+}
+
+/// Whether the built-in Assistant is the conversation's agent and has no model connected: its
+/// state is `NeedsAuth`, or its connection snapshot says nothing is connected.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn builtin_model_missing(app: &SolveApp) -> bool {
+    agents::builtin_current(app)
+        && (app.agent_chat.state() == State::NeedsAuth
+            || app.agent_chat.conn.snapshot.as_ref().is_some_and(|snapshot| !snapshot.connected()))
 }
 
 /// Whether a conversation is idle: no turn running, no approval or permission request waiting,

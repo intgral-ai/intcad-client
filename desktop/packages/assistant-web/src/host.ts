@@ -173,6 +173,8 @@ export interface AssistantState {
   ticketActivation?: string;
   /** A goal hand-off is preparing the Assistant conversation: the composer holds its own draft. */
   handoffUnderWay?: boolean;
+  /** One-shot counter: when it moves, the page opens the built-in agent's Connections view. */
+  openConnections?: number;
   items: Item[];
   /** A text file open from a file card: the start of its text; `markdown`: drawn as Markdown. */
   filePreview: { name: string; text: string; markdown: boolean } | null;
@@ -499,6 +501,7 @@ export type TicketStringKey =
   | 'workItemsFieldTitle' | 'workItemsActivity' | 'workItemsComment' | 'workItemsCancel'
   | 'workItemsHandoffIntent' | 'workItemsHandoffDesign' | 'workItemsHandoffRequirements' | 'workItemsHandoffExtract'
   | 'workItemsHandoffSubmit' | 'workItemsHandoffRecording' | 'workItemsHandoffRecorded' | 'workItemsHandoffOpen'
+  | 'workItemsHandoffOpenConnections'
   | 'workItemsHandoffBound' | 'workItemsHandoffUnverified' | 'workItemsHandoffUnlinked' | 'workItemsHandoffRecheck'
   | 'workItemsHandoffPartial' | 'workItemsHandoffFinish'
   | 'workItemsHandoffChecks' | 'workItemsHandoffChecksHint' | 'workItemsHandoffVolumeInvalid'
@@ -1211,6 +1214,7 @@ type WorkItemsReviewOpen = { type: 'ticket_work_items_review_open'; open: boolea
 type WorkItemsPanelAction = (
   | WorkItemsHistoryAsk | WorkItemsComparisonOpen | WorkItemsGoalAction | WorkItemsDeliveryChangeAction | WorkItemsNavigation
   | WorkItemsSetDestination | WorkItemsPanelRecord | WorkItemsOpenAssistant | WorkItemsContinueGoal | WorkItemsReviewOpen | WorkItemsRequestAction | WorkItemsDecisionAction
+  | { type: 'ticket_work_items_open_connections' }
   | DeliveredSnapshotAction | DeliveredResultAction
   | { type: 'ticket_work_items_history_close'; context: string }
   | { type: 'ticket_work_items_open'; context: string; id: string }
@@ -1242,6 +1246,8 @@ export interface TicketsState {
   workItemsDelegationDesigns?: WorkItemsDesignChoice[];
   workItemsRequirementWrite?: WorkItemsRequirementWriteReceipt | null;
   workItemsHandoffNotice?: string | null;
+  /** The one action the hand-off notice offers: opening the Assistant's Connections view. */
+  workItemsHandoffAction?: 'open_connections' | null;
   /** The live hand-off attempt the page's auto-open must name, if one is running. */
   workItemsHandoffAttempt?: string | null;
   workItemsDelegatedDefinitionPending?: WorkItemsPendingHandoff | null;

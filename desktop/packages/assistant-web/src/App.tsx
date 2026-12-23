@@ -2571,6 +2571,16 @@ export function App({ state }: { state: AssistantState | null }) {
     // At the bottom centre a row over the message box offers the connections instead.
     if (none && !centred(state)) setConnOpen(true);
   }, [none]);
+  // A host request from Tickets opens the Connections view in either layout. It is one-shot: the
+  // same count does not reopen it after the person closes it.
+  const openedConnections = useRef(0);
+  useEffect(() => {
+    const signal = state?.openConnections ?? 0;
+    if (signal <= openedConnections.current) return;
+    openedConnections.current = signal;
+    setConnOpen(true);
+    setCentreOpen(true);
+  }, [state?.openConnections]);
   if (!state) return null;
   const { strings } = state;
   const connect = state.connect;
