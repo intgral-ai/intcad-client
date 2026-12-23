@@ -1671,7 +1671,7 @@ fn a_person_chooses_and_the_decision_becomes_read_only() {
         .unwrap();
     let spec = kinds::decision(&bytes).unwrap();
     let choice = spec.choice.expect("the choice is recorded");
-    assert_eq!(choice.alternative, "a1");
+    assert_eq!(choice.alternative.as_deref(), Some("a1"));
     assert_eq!(choice.by, "alice");
     assert_eq!(choice.reason, "the goal only needs stiffness");
     assert_eq!(choice.waiver, None);
@@ -1735,6 +1735,182 @@ fn an_agent_cannot_choose() {
         .unwrap()
         .unwrap();
     assert!(kinds::decision(&bytes).unwrap().choice.is_none());
+}
+
+#[test]
+fn a_person_takes_none_of_the_alternatives_and_the_decision_is_answered() {
+    let (_repo, git) = project("decision-decline");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let goal = store
+        .create_as(&human(), item_draft("goal", "Ship the bracket"))
+        .unwrap();
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", Some(&goal.commit)), option("a2", None)],
+        )
+        .unwrap();
+
+    // Only a person answers, whether or not the answer takes an alternative.
+    let error = store
+        .decline_decision(&agent(), &opened.item.id, &opened.commit, "an agent must not answer")
+        .unwrap_err();
+    assert_eq!(error.to_string(), "only a person can do this");
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+
+    let declined = store
+        .decline_decision(&human(), &opened.item.id, &opened.commit, "  keep the bracket light  ")
+        .unwrap();
+
+    assert!(declined.recorded);
+    assert_eq!(declined.ref_name, opened.branch);
+    assert_eq!(git.parents(&declined.commit).unwrap(), vec![opened.commit.clone()]);
+    let text = message(&git, &declined.commit);
+    assert_eq!(
+        text,
+        format!("Work Items: decline decision\n\n{}", human().trailers().trim_end())
+    );
+    assert_eq!(actor_of_commit(&text), Some(human()));
+    let bytes = git
+        .blob(&declined.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    let spec = kinds::decision(&bytes).unwrap();
+    assert_eq!(spec.alternatives.len(), 2, "the alternatives stay as they were offered");
+    let choice = spec.choice.expect("the answer is recorded");
+    assert_eq!(choice.alternative, None);
+    assert_eq!(choice.by, "alice");
+    assert_eq!(choice.reason, "keep the bracket light");
+    assert_eq!(choice.waiver, None);
+    assert!(
+        store
+            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
+            .unwrap()
+            .is_empty(),
+        "an answered decision is no longer open"
+    );
+
+    // Answered is answered: nobody edits it, chooses in it or declines it again.
+    let mut edited = format::parse_item(&bytes).unwrap();
+    edited.title = "A later title".into();
+    for actor in [human(), agent()] {
+        let error = store
+            .edit_as(&actor, &edited, Some(&declined.commit), None)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+    }
+    let error = store
+        .choose_decision(&human(), &opened.item.id, &declined.commit, "a1", "after all", None)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+    let error = store
+        .decline_decision(&human(), &opened.item.id, &declined.commit, "")
+        .unwrap_err();
+    assert_eq!(error.to_string(), "this decision is resolved; open a new one");
+    assert_eq!(
+        git.ref_target(&opened.branch).unwrap().unwrap(),
+        declined.commit,
+        "an answered decision never moves again"
+    );
+}
+
+#[test]
+fn a_person_may_take_none_of_the_alternatives_without_a_reason() {
+    let (_repo, git) = project("decision-decline-no-reason");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let opened = store
+        .open_decision(
+            &agent(),
+            "Which bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+
+    // A reason that is given is held to the same limits as a choice's reason.
+    for reason in ["x".repeat(2001), "a\u{7}bell".to_owned()] {
+        let error = store
+            .decline_decision(&human(), &opened.item.id, &opened.commit, &reason)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a reason must be at most 2000 bytes and have no control characters other than newlines"
+        );
+    }
+    assert_eq!(git.ref_target(&opened.branch).unwrap().unwrap(), opened.commit);
+
+    let declined = store
+        .decline_decision(&human(), &opened.item.id, &opened.commit, "   ")
+        .unwrap();
+    let bytes = git
+        .blob(&declined.commit, &Item::path(&opened.item.id))
+        .unwrap()
+        .unwrap();
+    let choice = kinds::decision(&bytes).unwrap().choice.expect("the answer is recorded");
+    assert_eq!(choice.alternative, None);
+    assert_eq!(choice.reason, "");
+
+    // A choice still needs its reason.
+    let other = store
+        .open_decision(
+            &agent(),
+            "Which finish",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![option("a1", None)],
+        )
+        .unwrap();
+    let error = store
+        .choose_decision(&human(), &other.item.id, &other.commit, "a1", "  ", None)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a reason must be non-blank, at most 2000 bytes, and have no control characters other than newlines"
+    );
+}
+
+/// Choosing an alternative accepts the design its frozen review names. Two alternatives on one
+/// review would do the same thing whatever their titles say, so the decision is not opened.
+#[test]
+fn two_alternatives_cannot_name_the_same_frozen_review() {
+    let (_repo, git) = project("decision-shared-review");
+    let store = open_store(&git);
+    let requirement = pending_requirement(&store, "Keep the bracket light");
+    let on_review = |id: &str, review: &str| kinds::Alternative {
+        review: Some(review.into()),
+        ..option(id, None)
+    };
+
+    let error = store
+        .open_decision(
+            &agent(),
+            "Deliver the taller bracket",
+            "",
+            std::slice::from_ref(&requirement.item.id),
+            vec![
+                on_review("deliver_as_is", "f16b4909-c830-46c1-ab75-276c1101557a"),
+                on_review("keep_the_limit", "f16b4909-c830-46c1-ab75-276c1101557a"),
+            ],
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "two alternatives name the same frozen review; offer one alternative for each reviewed design"
+    );
+    assert!(
+        store
+            .open_decisions_for(std::slice::from_ref(&requirement.item.id))
+            .unwrap()
+            .is_empty(),
+        "nothing was recorded"
+    );
 }
 
 #[test]

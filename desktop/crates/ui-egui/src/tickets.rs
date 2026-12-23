@@ -4053,7 +4053,12 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
     }
     observe_work_items(app);
     if kind == "ticket_work_items_decision_choose" {
-        let result = work_items_inbox::choose_decision(app, &action)
+        // The same answer message carries a choice or, with `none`, the person's "None of these".
+        let result = if action["none"].as_bool() == Some(true) {
+            work_items_inbox::decline_decision(app, &action)
+        } else {
+            work_items_inbox::choose_decision(app, &action)
+        }
             .map_err(|error| crate::i18n::tr_reading(error.message_key()).to_owned());
         answer(app, (n, ask, result.is_ok()));
         ctx.request_repaint();

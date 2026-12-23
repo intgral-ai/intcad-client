@@ -951,7 +951,7 @@ fn a_decision_reviewed_in_the_project_is_read_and_chosen_from_an_editing_copy() 
         .unwrap()
         .choice
         .expect("the person chose from the copy");
-    assert_eq!(choice.alternative, "a1");
+    assert_eq!(choice.alternative.as_deref(), Some("a1"));
     assert_eq!(
         choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
         Some(candidate.tree.as_str())
@@ -960,6 +960,108 @@ fn a_decision_reviewed_in_the_project_is_read_and_chosen_from_an_editing_copy() 
         .git
         .text(&["worktree", "remove", "--force", copy.to_str().unwrap()])
         .unwrap();
+}
+
+/// INT-1640. One reviewed design, one option. `open_decision` writes no decision with two
+/// alternatives on one frozen review, but an edit of an open decision still can. Neither is then
+/// shown as choosable, and neither can be chosen: both would excuse the same thing whatever they
+/// are called. The person can still take none of them.
+#[test]
+fn alternatives_that_share_a_frozen_review_cannot_be_chosen() {
+    use intcad_project::work_items::panel::decision_option_evidence;
+
+    let project = Project::new("decision-shared-review");
+    let requirement_tip = project.task(
+        ENVELOPE,
+        &project.base,
+        &confirmed(ENVELOPE, envelope([20.0, 30.0, 39.0])),
+        human(),
+    );
+    let goal_tip = project.task(
+        GOAL,
+        &requirement_tip,
+        &goal(&[ENVELOPE], Some("refs/heads/main")),
+        human(),
+    );
+    let candidate = project.freeze(GOAL, "refs/heads/main");
+    let on_review = |id: &str, title: &str| kinds::Alternative {
+        id: id.into(),
+        title: title.into(),
+        candidate: Some(candidate.commit.clone()),
+        review: Some(candidate.review.clone()),
+        note: "the same reviewed design".into(),
+    };
+    let opened = project
+        .store
+        .open_decision(
+            &agent_actor(),
+            "Deliver the taller bracket",
+            "",
+            &[GOAL.to_string(), ENVELOPE.to_string()],
+            vec![on_review("deliver_as_is", "Deliver it as it is")],
+        )
+        .unwrap();
+    let decision = opened.item.id.clone();
+    let bytes = project
+        .git
+        .blob(&opened.commit, &Item::path(&decision))
+        .unwrap()
+        .unwrap();
+    let mut item = format::parse_item(&bytes).unwrap();
+    kinds::set_decision(
+        &mut item,
+        &kinds::DecisionSpec {
+            alternatives: vec![
+                on_review("deliver_as_is", "Deliver it as it is"),
+                on_review("keep_the_limit", "Keep the size limit"),
+            ],
+            choice: None,
+        },
+    );
+    let edited = project
+        .store
+        .edit_as(&agent_actor(), &item, Some(&opened.commit), None)
+        .unwrap();
+    let tip = edited.commit.commit.clone();
+
+    let options =
+        decision_option_evidence(&project.root, (GOAL, &goal_tip), (&decision, &tip)).unwrap();
+    assert_eq!(options.len(), 2);
+    assert!(
+        options.iter().all(|option| option.evidence.is_none()),
+        "neither alternative is shown as choosable"
+    );
+
+    for alternative in ["deliver_as_is", "keep_the_limit"] {
+        let error = project
+            .store
+            .choose_decision(
+                &human_actor(),
+                &decision,
+                &tip,
+                alternative,
+                "either would excuse it",
+                Some(kinds::Waiver {
+                    candidate_tree: candidate.tree.clone(),
+                    requirements: vec![ENVELOPE.to_string()],
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "two alternatives name the same frozen review; offer one alternative for each reviewed design"
+        );
+    }
+    assert_eq!(
+        project.git.ref_target(&opened.branch).unwrap().unwrap(),
+        tip,
+        "nothing was recorded"
+    );
+    let declined = project
+        .store
+        .decline_decision(&human_actor(), &decision, &tip, "one option for one design")
+        .unwrap();
+    assert!(declined.recorded, "the person can still take none of them");
 }
 
 #[test]
@@ -1060,7 +1162,7 @@ fn panel_delivery_result_an_agent_is_refused_on_a_miss_and_succeeds_after_a_waiv
         .unwrap();
     let spec = kinds::decision(&chosen_bytes).unwrap();
     let choice = spec.choice.expect("the person chose");
-    assert_eq!(choice.alternative, "a1");
+    assert_eq!(choice.alternative.as_deref(), Some("a1"));
     assert_eq!(
         choice.waiver.as_ref().map(|waiver| waiver.candidate_tree.as_str()),
         Some(candidate.tree.as_str()),

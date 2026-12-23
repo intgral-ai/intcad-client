@@ -221,6 +221,8 @@ pub enum HumanAction {
     Unlink { goal_seen: String },
     Carry,
     Choose { alternative: String, reason: String, waive: Option<kinds::Waiver> },
+    /// The person takes none of the decision's options. Nothing is excused.
+    Decline { reason: String },
     SetTarget { name: String },
     OpenItem,
 }
@@ -233,6 +235,7 @@ impl HumanAction {
             Self::Unlink { .. } => "unlink",
             Self::Carry => "carry",
             Self::Choose { .. } => "choose",
+            Self::Decline { .. } => "decline",
             Self::SetTarget { .. } => "setTarget",
             Self::OpenItem => "open",
         }
@@ -267,6 +270,10 @@ pub struct ResponseOutcome {
     pub option: Option<String>,
     /// The chosen alternative's title, for the continuation turn's plain sentence.
     pub option_title: Option<String>,
+    /// For a decline: the decision's title and the reason the person gave (which may be empty),
+    /// so the continuation turn can say what was turned down and why. The page does not need it.
+    #[serde(skip)]
+    pub declined: Option<(String, String)>,
     pub error: Option<ResponseError>,
     pub skipped_goals: Vec<String>,
 }
@@ -297,6 +304,9 @@ pub(super) struct State {
     writing: Option<(Scope, super::WorkItemsRootKey, mpsc::Receiver<ResponseOutcome>)>,
     decision: Option<super::decision::Review>,
     retired_decision_read: Option<super::decision::ReviewRead>,
+    /// Answers to decisions recorded while no Assistant conversation was open for their goal:
+    /// the goal and what the Assistant is to be told. The goal's next hand-off carries it, once.
+    unannounced: Option<(String, String)>,
     #[cfg(feature = "test-support")]
     fail_next_read_arg: Option<String>,
 }
@@ -307,6 +317,14 @@ impl State {
         self.snapshot.last_response.as_ref()
             .filter(|response| response.goal == goal && response.operation == "choose" && response.error.is_none())
             .and_then(|response| response.option_title.clone())
+    }
+
+    /// The decision title and reason of the latest recorded decline for this goal, while its
+    /// continuation is retried.
+    pub(super) fn last_declined(&self, goal: &str) -> Option<(String, String)> {
+        self.snapshot.last_response.as_ref()
+            .filter(|response| response.goal == goal && response.operation == "decline" && response.error.is_none())
+            .and_then(|response| response.declined.clone())
     }
 
     /// Whether this window's human controls can answer a request right now.
@@ -495,6 +513,30 @@ fn observe(app: &mut SolveApp) {
     }
 }
 
+/// Whether the goal's work is all included and the person can review it as it stands. Handing
+/// such a goal to the Assistant gives it nothing to do: a new save would make a version the
+/// person has not reviewed, and what they excused for the reviewed version would not cover it.
+pub fn goal_work_awaits_review(app: &SolveApp, goal: &str) -> bool {
+    app.tickets.work_items_inbox.snapshot.goals.iter().find(|row| row.goal == goal).is_some_and(|row| {
+        // A goal the Assistant closed is as finished as one it left open; one that was delivered,
+        // undone or returned for changes is not waiting for this review.
+        row.acceptance_ready && !row.unknown
+            && row.outcome.as_ref().is_none_or(|outcome| matches!(outcome.kind, OutcomeKind::Closed))
+            && !row.tasks.is_empty() && row.tasks.iter().all(|task| task.integrated)
+    })
+}
+
+/// Take what the Assistant was not yet told about this goal: the answers a person recorded while
+/// no conversation was open for it. The hand-off that takes them tells the Assistant.
+pub fn take_unannounced_answers(app: &mut SolveApp, goal: &str) -> Option<String> {
+    let waiting = &mut app.tickets.work_items_inbox.unannounced;
+    if waiting.as_ref().is_some_and(|(answered, _)| answered == goal) {
+        waiting.take().map(|(_, text)| text)
+    } else {
+        None
+    }
+}
+
 /// Remember whether the last recorded choice's continuation started.
 pub fn note_continuation_stalled(app: &mut SolveApp, stalled: bool) {
     app.tickets.work_items_inbox.continuation_stalled = stalled;
@@ -667,11 +709,12 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                         submission: abandoned_review.map(|review| review.id.clone()),
                         option: None,
                         option_title: None,
+                        declined: None,
                         error: Some(if abandoned_review.is_some() { ResponseError::Uncertain } else { ResponseError::Unavailable }),
                         skipped_goals: Vec::new(),
                     });
                     if let Some(review) = &mut state.decision
-                        && review.choosing && response.operation == "choose"
+                        && review.choosing && matches!(response.operation, "choose" | "decline")
                         && response.goal == review.goal.goal && response.item == review.request.item
                         && response.submission.as_deref() == Some(&review.id)
                     {
@@ -684,22 +727,46 @@ pub(super) fn poll(app: &mut SolveApp, ctx: &egui::Context) {
                     state.snapshot.last_response = Some(response);
                 }
                 let chosen_title = state.snapshot.last_response.as_ref().and_then(|response| response.option_title.clone());
+                let declined = state.snapshot.last_response.as_ref()
+                    .filter(|response| response.operation == "decline" && response.error.is_none())
+                    .and_then(|response| response.declined.clone());
+                let answered_goal = state.snapshot.last_response.as_ref().map(|response| response.goal.clone());
                 state.writing = None;
                 state.refs = None;
                 state.next = None;
                 super::work_items_record::read_again(app);
                 if recorded_decision || dismissed_decision {
                     close_decision(app);
+                    // Name the choice by its title; the id is not a person's word.
+                    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+                    let chose = |words: &str| chosen_title.as_ref().map(|title| locale.format(words, &[("option", title.as_str())]));
                     if bound_decision {
-                        // Name the choice by its title; the id is not a person's word.
-                        let prompt = chosen_title.map_or_else(
-                            || crate::i18n::tr_reading("ui.work_items_continue_goal").to_owned(),
-                            |title| crate::i18n::Locale::for_language(&app.preferences.language)
-                                .format("ui.work_items_decision_continue", &[("option", title.as_str())]),
-                        );
+                        let prompt = match &declined {
+                            Some(declined) => declined_continuation(app, declined),
+                            None => chose("ui.work_items_decision_continue")
+                                .unwrap_or_else(|| crate::i18n::tr_reading("ui.work_items_continue_goal").to_owned()),
+                        };
                         crate::agent_chat::queue_goal_continuation_with(app, prompt);
                     } else if recorded_decision {
-                        crate::agent_chat::notify(app, crate::i18n::Phrase::id("ui.work_items_decision_recorded"), false);
+                        // No conversation is open for this goal, so nothing continues by itself.
+                        // The answer waits for the goal's next hand-off, which tells the Assistant:
+                        // a choice as a fact (that hand-off says what to do), a decline as it is.
+                        let answer = match &declined {
+                            Some(declined) => Some(declined_continuation(app, declined)),
+                            None => chose("ui.work_items_decision_chosen_earlier"),
+                        };
+                        if let (Some(goal), Some(answer)) = (answered_goal, answer) {
+                            let waiting = &mut app.tickets.work_items_inbox.unannounced;
+                            match waiting {
+                                Some((waiting_goal, text)) if *waiting_goal == goal => {
+                                    text.push('\n');
+                                    text.push_str(&answer);
+                                }
+                                _ => *waiting = Some((goal, answer)),
+                            }
+                        }
+                        let words = if declined.is_some() { "ui.work_items_decision_declined" } else { "ui.work_items_decision_recorded" };
+                        crate::agent_chat::notify(app, crate::i18n::Phrase::id(words), false);
                     }
                 }
                 ctx.request_repaint();
@@ -1210,6 +1277,7 @@ fn apply_human_with_submission(
             if waive.is_some() && choice.review.is_none() { return Err(ResponseError::Refused) }
             goal.target.clone()
         }
+        (HumanAction::Decline { .. }, Some(request)) if request.kind == RequestKind::Choose => goal.target.clone(),
         (HumanAction::SetTarget { name }, _) if response.item == goal.goal && response.seen == goal.seen =>
             Some(goal.target_choices.iter().find(|target| &target.name == name).ok_or(ResponseError::Changed)?.clone()),
         _ => return Err(ResponseError::Changed),
@@ -1231,6 +1299,10 @@ fn apply_human_with_submission(
             .find(|choice| &choice.id == alternative).map(|choice| choice.title.clone()),
         _ => None,
     };
+    let declined = match (&response.action, request.as_ref()) {
+        (HumanAction::Decline { reason }, Some(request)) => Some((request.title.clone(), reason.trim().to_owned())),
+        _ => None,
+    };
     std::thread::Builder::new().name("work-items-human-response".into()).spawn(move || {
         let operation = response.action.operation();
         let admit_writer = writer.clone();
@@ -1240,7 +1312,7 @@ fn apply_human_with_submission(
             write(&root, &worker_checkout, &writer, &actor, &response, &goal, selected.as_ref(), &reviewed_pins)
         });
         let (error, skipped_goals) = match result { Ok(skipped) => (None, skipped), Err(error) => (Some(error), Vec::new()) };
-        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, option, option_title, error, skipped_goals });
+        let _ = send.send(ResponseOutcome { item: response.item, goal: response.goal, operation, submission, option, option_title, declined, error, skipped_goals });
     }).map_err(|_| ResponseError::Unavailable)?;
     let state = &mut app.tickets.work_items_inbox;
     state.writing = Some((scope, checkout, receive));
@@ -1261,7 +1333,8 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
     let submission = action["submission"].as_str().filter(|value| value.len() <= 128).map(str::to_owned);
     let action = if open { HumanAction::OpenItem } else {
         let response = serde_json::from_value(action["response"].clone()).map_err(|_| ResponseError::Refused)?;
-        if matches!(response, HumanAction::OpenItem | HumanAction::Choose { .. }) { return Err(ResponseError::Refused) }
+        // An answer to a decision, a choice or none of them, comes only from its review page.
+        if matches!(response, HumanAction::OpenItem | HumanAction::Choose { .. } | HumanAction::Decline { .. }) { return Err(ResponseError::Refused) }
         response
     };
     if !super::work_items_record::verify_shown_checkout(app) { return Err(ResponseError::Unavailable) }
@@ -1281,7 +1354,7 @@ pub(super) fn receive_panel(app: &mut SolveApp, action: &serde_json::Value, from
         let state = &mut app.tickets.work_items_inbox;
         if submission.is_some() && state.writing.is_none() {
             state.snapshot.last_response = Some(ResponseOutcome {
-                goal, item, operation, submission, option: None, option_title: None, error: Some(error), skipped_goals: Vec::new(),
+                goal, item, operation, submission, option: None, option_title: None, declined: None, error: Some(error), skipped_goals: Vec::new(),
             });
         }
         return Err(error);
@@ -1346,7 +1419,7 @@ pub(super) fn decision_page(app: &SolveApp) -> Option<serde_json::Value> {
     let state = &app.tickets.work_items_inbox;
     let review = state.decision.as_ref().filter(|review| review.visible)?;
     let error = state.snapshot.last_response.as_ref().filter(|reply| {
-        reply.operation == "choose" && reply.goal == review.goal.goal && reply.item == review.request.item
+        matches!(reply.operation, "choose" | "decline") && reply.goal == review.goal.goal && reply.item == review.request.item
             && reply.submission.as_deref() == Some(&review.id)
     }).and_then(|reply| reply.error);
     Some(review.page(decision_current(&state.snapshot, review),
@@ -1404,6 +1477,46 @@ pub(super) fn choose_decision(app: &mut SolveApp, action: &serde_json::Value) ->
     apply_human_with_submission(app, response, Some(id), pins)?;
     if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
     Ok(())
+}
+
+/// The person takes none of the open decision's options: recorded like a choice, with no option
+/// and nothing excused. It needs no verified option, so it also answers a decision whose options
+/// can no longer be verified.
+pub(super) fn decline_decision(app: &mut SolveApp, action: &serde_json::Value) -> Result<(), ResponseError> {
+    if action["context"].as_str() != Some(app.tickets.work_items.context().as_str())
+        || !super::work_items_record::verify_shown_checkout(app)
+    {
+        return Err(ResponseError::Changed);
+    }
+    observe(app);
+    let state = &app.tickets.work_items_inbox;
+    let review = state.decision.as_ref().filter(|review| review.visible && action["review"].as_str() == Some(&review.id))
+        .ok_or(ResponseError::Changed)?;
+    if !decision_current(&state.snapshot, review) { return Err(ResponseError::Changed); }
+    if !review.idle() { return Err(ResponseError::Busy); }
+    let id = review.id.clone();
+    let reason = action["reason"].as_str().unwrap_or_default().trim().to_owned();
+    let response = HumanResponse {
+        generation: state.snapshot.generation, goal: review.goal.goal.clone(), item: review.request.item.clone(),
+        seen: review.request.seen.clone(), action: HumanAction::Decline { reason },
+    };
+    apply_human_with_submission(app, response, Some(id), Vec::new())?;
+    if let Some(review) = &mut app.tickets.work_items_inbox.decision { review.choosing = true; }
+    Ok(())
+}
+
+/// What the Assistant is told after a decline: which decision, that nothing is excused, and the
+/// person's reason when they gave one. It is one line, as a waiting continuation holds one line
+/// for each answer; the record keeps the reason as the person wrote it.
+pub(super) fn declined_continuation(app: &SolveApp, (decision, reason): &(String, String)) -> String {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (decision, reason) = (one_line(decision), one_line(reason));
+    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
+    if reason.is_empty() {
+        locale.format("ui.work_items_decision_declined_continue", &[("decision", decision.as_str())])
+    } else {
+        locale.format("ui.work_items_decision_declined_continue_reason", &[("decision", decision.as_str()), ("reason", reason.as_str())])
+    }
 }
 
 /// Set a destination through the human response writer, pinned to the current goal.
@@ -1474,13 +1587,15 @@ fn write(
             .map(|edited| edited.skipped.into_iter().map(|(goal, _)| goal).collect()),
         HumanAction::Choose { alternative, reason, waive } =>
             store.choose_decision_pinned(actor, &response.item, &response.seen, alternative, reason, waive.clone(), Some(&pins)).map(|_| Vec::new()),
+        HumanAction::Decline { reason } =>
+            store.decline_decision_pinned(actor, &response.item, &response.seen, reason, Some(&pins)).map(|_| Vec::new()),
         HumanAction::SetTarget { .. } =>
             store.set_delivery_target_pinned(actor, &response.goal, &response.seen, &target.expect("target was selected").reference, &pins).map(|_| Vec::new()),
         HumanAction::OpenItem => unreachable!("read handled on the owner"),
     };
     result.map_err(|error| match error {
         StoreError::Conflict { .. } | StoreError::Missing(_) => ResponseError::Changed,
-        StoreError::Git(_) | StoreError::Action(_) if matches!(response.action, HumanAction::Choose { .. }) => ResponseError::Uncertain,
+        StoreError::Git(_) | StoreError::Action(_) if matches!(response.action, HumanAction::Choose { .. } | HumanAction::Decline { .. }) => ResponseError::Uncertain,
         StoreError::Git(_) | StoreError::Action(_) => ResponseError::Unavailable,
         _ => ResponseError::Refused,
     })
