@@ -12745,8 +12745,6 @@ fn a_goal_ready_for_review_is_handed_over_without_asking_for_its_work_again() {
     journey.review(json!({}));
     let gate = journey.gate();
     assert_eq!(gate["satisfied"], true, "{gate}");
-    // That conversation ends. Later the person opens the Assistant on the same goal.
-    assert!(ui::work_items_session::test_end_active_binding(&mut journey.fixture.app), "the conversation ended");
     let context = journey.fixture.state()["workItemsContext"].clone();
     journey.fixture.send(json!({"type":"ticket_work_items_refresh","context":context})).unwrap();
     let ready = journey.inbox(|inbox| inbox["goals"].as_array().is_some_and(|goals| goals.iter().any(|row| {
@@ -12754,13 +12752,25 @@ fn a_goal_ready_for_review_is_handed_over_without_asking_for_its_work_again() {
             && row["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty() && tasks.iter().all(|task| task["integrated"] == true))
     })));
     assert_eq!(ready["loaded"], true, "the goal page shows the goal as ready for review: {ready}");
+    // The conversation that held the goal is released as the person opens the Assistant again,
+    // and the inbox is read again for the new session. The hand-off starts before that read
+    // ends, while the inbox shows no goal: its first line must still be the finished goal's.
+    assert!(ui::work_items_session::test_end_active_binding(&mut journey.fixture.app), "the conversation was released");
+    let cleared = journey.fixture.state()["workItemsInbox"].clone();
+    assert_eq!(cleared["goals"], json!([]), "the hand-off starts while the inbox is read again: {cleared}");
     let refs = journey.fixture.git.text(&["show-ref"]).unwrap();
     journey.fixture.app.preferences.ai_features = true;
     ready_assistant(&mut journey.fixture);
     ui::agent_chat::test_start_goal_handoff(&mut journey.fixture.app, &journey.fixture.ctx, "goal").unwrap();
-    assert_eq!(ui::agent_chat::test_handoff_text(&journey.fixture.app).as_deref(),
+    settle_ready_window(&mut journey.fixture);
+    ui::agent_chat::test_poll_goal_handoff(&mut journey.fixture.app, &journey.fixture.ctx);
+    let prompts: Vec<String> = journey.fixture.app.agent_chat.items.iter().filter_map(|item| match item {
+        ui::agent_chat::Item::User { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(prompts.last().map(String::as_str),
         Some("This goal already has its work included and is ready for the person's review as it stands. Changing, saving or integrating anything now would make a new version the person has not reviewed, and what they excused for the current version would no longer be excused. Change nothing unless the person asks for a change in this conversation. Tell them the goal is ready for their review."),
-        "a finished goal is not handed over as work to do");
+        "a finished goal is not handed over as work to do: {prompts:?}");
     assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), refs, "the hand-off itself records nothing");
 }
 
