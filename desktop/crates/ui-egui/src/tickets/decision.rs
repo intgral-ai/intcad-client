@@ -116,6 +116,11 @@ impl Review {
         }
     }
 
+    /// Neither previewing an option nor recording an answer.
+    pub(super) fn idle(&self) -> bool {
+        self.preview.is_none() && !self.choosing
+    }
+
     pub(super) fn release_read(&mut self) -> Option<ReviewRead> {
         self.read.take()
     }
@@ -165,7 +170,7 @@ impl Review {
     }
 
     pub(super) fn evidence(&self, option: &str) -> Result<&intcad_project::work_items::panel::DecisionOptionEvidence, ResponseError> {
-        if self.preview.is_some() || self.choosing { return Err(ResponseError::Busy); }
+        if !self.idle() { return Err(ResponseError::Busy); }
         self.options.iter().find(|view| view.checked.alternative.id == option)
             .and_then(|view| view.checked.evidence.as_ref()).filter(|evidence| evidence.requirements_current)
             .ok_or(ResponseError::Changed)

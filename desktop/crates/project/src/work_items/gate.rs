@@ -663,7 +663,7 @@ fn waiver_reads_at<'a>(
         if requirements.is_empty() {
             return None;
         }
-        let alternative = spec.alternatives.iter().find(|alternative| alternative.id == choice.alternative);
+        let alternative = spec.alternatives.iter().find(|alternative| Some(alternative.id.as_str()) == choice.alternative.as_deref());
         Some((item, Ok(ReviewedWaiver {
             decision: task.id.clone(),
             version: task.tip.clone(),
@@ -1065,7 +1065,7 @@ mod tests {
         let base = git.resolve("HEAD").unwrap();
         let tree = git.commit_tree(&base).unwrap();
         let choice = Choice {
-            alternative: "a1".into(),
+            alternative: Some("a1".into()),
             by: "alice".into(),
             reason: "it is enough".into(),
             waiver: Some(Waiver {

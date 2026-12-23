@@ -29,6 +29,17 @@ await fixture(async function decisionReviewSettlesAndKeepsMotion(page, push, lan
     assert.equal(await later.isDisabled(), false);
     assert.equal(await none.isDisabled(), false);
   }
+  // "None of these" is an answer of its own: it carries the reason and does not just close the
+  // page, and it needs no verified option (the only option here cannot be chosen).
+  await push(initial);
+  await page.evaluate(() => { window.messages.length = 0; });
+  await page.getByRole('textbox').fill('  Keep the width limit.  ');
+  await none.click();
+  const answered = await page.evaluate(() => window.messages
+    .filter(message => message.type.startsWith('ticket_work_items_decision_'))
+    .map(message => [message.type, message.none, message.option ?? null, message.reason, message.review]));
+  assert.deepEqual(answered, [['ticket_work_items_decision_choose', true, null, 'Keep the width limit.', 'review']],
+    'None of these answers the Decision with no option');
   await push({ ...initial, workItemsDecision: { ...initial.workItemsDecision, preview: { option: 'updated', title: 'Option' } } });
   const surface = page.getByRole('region', { name: words.workItemsDecisionCamera });
   const box = await surface.boundingBox();

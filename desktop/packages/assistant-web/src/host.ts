@@ -1205,6 +1205,7 @@ type WorkItemsRequestAction = (
 type WorkItemsDecisionAction = (
   | { type: 'ticket_work_items_decision_close' }
   | { type: 'ticket_work_items_decision_choose'; option: string; reason: string }
+  | { type: 'ticket_work_items_decision_choose'; none: true; reason: string }
   | { type: 'ticket_work_items_preview_open' | 'ticket_work_items_preview_close' | 'ticket_work_items_preview_reset'; option: string }
   | { type: 'ticket_work_items_preview_orbit' | 'ticket_work_items_preview_pan'; option: string; dx: number; dy: number }
   | { type: 'ticket_work_items_preview_zoom'; option: string; dy: number }
