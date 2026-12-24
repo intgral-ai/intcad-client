@@ -614,6 +614,7 @@ fn panel_partial_confirmation_and_stale_card() {
     let mut reopened = SolveApp::new(reopened_session, Default::default());
     reopened.account = ui::account::State::with_port(Box::new(Account::signed_in("alice")));
     reopened.preferences.part_tickets = true;
+    reopened.preferences.unreleased_features = true;
     ui::tickets::set_host(&mut reopened, true);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -1281,6 +1282,7 @@ impl Goal {
         app.home.open = false;
         app.preferences.right_rail = true;
         app.preferences.part_tickets = true;
+        app.preferences.unreleased_features = true;
         app.preferences.right_rail_open = "tickets".into();
         ui::tickets::set_host(&mut app, true);
         let mut web = AssistantWeb::tickets();

@@ -321,6 +321,7 @@ pub fn set_host(app: &mut SolveApp, available: bool) {
 /// the picture viewer, and comes back where it was when the ticket closes or goes back to the rail.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn open_large(app: &SolveApp) -> bool {
+    if !enabled(app) { return false; }
     #[cfg(not(target_arch = "wasm32"))]
     if (app.tickets.review_open || app.tickets.work_items.has_open_comparison() || app.tickets.work_items_inbox.decision_open()
         || app.tickets.work_items_goal.acceptance_open())
@@ -341,7 +342,7 @@ pub(crate) fn open_large(app: &SolveApp) -> bool {
 /// the rest), and only a menu, a popup or a dialog of the app hides it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> {
-    let shown = placement_rect(app, ctx);
+    let shown = if enabled(app) { placement_rect(app, ctx) } else { None };
     // The page is "shown" only while the rail is actually placing it this frame; closing the
     // rail or hiding the page withdraws the human entry.
     app.tickets.page_shown = shown.is_some();
@@ -485,7 +486,7 @@ static NEXT_ADMISSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
     let signed_in = app.tickets.host.enabled
         && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty());
-    if !signed_in || !app.preferences.part_tickets
+    if !signed_in || !enabled(app)
         || app.tickets.work_items.snapshot().is_none()
         || app.tickets.page_activation.0 == 0
     {
@@ -510,7 +511,7 @@ pub(crate) fn readiness_key(app: &SolveApp) -> Option<ReadinessKey> {
 pub(crate) fn panel_signed_in(app: &SolveApp) -> bool {
     app.tickets.host.enabled
         && app.tickets.host.account.as_ref().is_some_and(|person| !person.account.trim().is_empty())
-        && app.preferences.part_tickets
+        && enabled(app)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1648,6 +1649,9 @@ pub(crate) fn inbox_page(app: &mut SolveApp) -> work_items_inbox::InboxSnapshot 
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn receive_work_items_request(app: &mut SolveApp, action: &serde_json::Value, from_chat: bool, open: bool) -> Result<(), String> {
+    if !enabled(app) {
+        return Err(STALE_PAGE.into());
+    }
     if from_chat && PageActivation::read(action) != Some(app.tickets.assistant_page_activation.0) {
         return Err(crate::i18n::tr_reading("ui.work_items_inbox_changed").into());
     }
@@ -1874,7 +1878,7 @@ pub fn pictures(app: &SolveApp) -> Vec<(String, Arc<Vec<u8>>)> {
 /// any other call, a ticket deleted since, or with the `part_tickets` preference off.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn drafted_card(app: &SolveApp, input: Option<&serde_json::Value>, output: Option<&str>) -> Option<serde_json::Value> {
-    if !app.preferences.part_tickets || !input?.to_string().contains("ticket.draft") {
+    if !enabled(app) || !input?.to_string().contains("ticket.draft") {
         return None;
     }
     // The reply names the ticket before anything else that could name one (`{"ticket": {"schemaVersion": 2,
@@ -2095,6 +2099,7 @@ pub fn start(app: &mut SolveApp, ctx: &egui::Context, id: &str, seen: u64) {
 /// The conversation's card of a ticket the agent drafted: the right rail's Tickets panel opens on
 /// that ticket through the same reactivation as the rail's row and a chat request.
 pub fn show(app: &mut SolveApp, id: &str) {
+    if !enabled(app) { return; }
     #[cfg(not(target_arch = "wasm32"))]
     show_page(app);
     #[cfg(target_arch = "wasm32")]
@@ -2181,11 +2186,16 @@ fn summary(ticket: &Ticket) -> String {
     out
 }
 
+/// A stored layout choice (including an upgrade from a preview) is not a release opt-in.
+pub(crate) fn enabled(app: &SolveApp) -> bool {
+    crate::unreleased::shown(app) && app.preferences.part_tickets
+}
+
 /// The Tickets block of the system note, while part tickets are on (INT-1514's prompt study, its words):
 /// the rules, which stay the same for the whole chat. `{DONE_RULE}` follows the project's setting
 /// (`.intcad/tickets.toml`, `after_finished`). Off: none.
 pub fn session_block(app: &mut SolveApp) -> Option<String> {
-    if !app.preferences.part_tickets {
+    if !enabled(app) {
         return None;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -2264,7 +2274,7 @@ pub fn note(app: &mut SolveApp) -> Option<String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !app.preferences.part_tickets {
+        if !enabled(app) {
             return None;
         }
         let root = root(app)?;
@@ -2453,6 +2463,7 @@ fn ask_assistant(app: &mut SolveApp, ctx: &egui::Context, text: String) {
 /// from requirements.md are the page's own `ticket_start` and `ticket_ask_draft`.)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &serde_json::Value) -> Result<(), String> {
+    if !enabled(app) { return Err("Tickets are not enabled".into()); }
     use serde_json::Value;
     let _language = crate::i18n::scope(&app.preferences.language);
     app.tickets.error = None;
@@ -2475,8 +2486,8 @@ pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &serde_json::Value) -
 /// with this one's (the recent designs' projects and the open one's). With no account port
 /// installed (the browser, tests) the account stays as the host set it.
 pub fn pass_host(app: &mut SolveApp) {
-    app.tickets.host.enabled = app.preferences.part_tickets;
-    tickets::note_switch(app.preferences.part_tickets);
+    app.tickets.host.enabled = enabled(app);
+    tickets::note_switch(app.tickets.host.enabled);
     if app.account.is_installed() {
         let view = app.account.view();
         app.tickets.host.account = view
@@ -2487,6 +2498,7 @@ pub fn pass_host(app: &mut SolveApp) {
             .map(|label| tickets::Person { account: label.to_string(), name: computer_user_name().unwrap_or_default() });
     }
     app.tickets.host.limit.plan = tickets::Plan::Free;
+    if !app.tickets.host.enabled { return; }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let open = root(app);
@@ -3186,6 +3198,7 @@ fn tick_with_picture(app: &mut SolveApp, mut picture: impl FnMut(&mut SolveApp, 
     // A change of account, project or checkout moves the window generation while a session
     // waits, so the next admission sees it.
     crate::work_items_session::tick(app);
+    if !enabled(app) { return; }
     pump_current_pending_reload(app);
     observe_work_items(app);
     if app.tickets.work_items.snapshot().is_some() {
@@ -3261,6 +3274,7 @@ fn notice_history_available(app: &SolveApp, item: &str) -> bool {
 /// it is pushed this.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn page_state(app: &mut SolveApp) -> String {
+    if !enabled(app) { return "{}".into(); }
     let _language = crate::i18n::scope(&app.preferences.language);
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
     let _words = crate::i18n::reading_order();
@@ -3935,6 +3949,7 @@ fn reread_work_items(app: &mut SolveApp, context: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result<(), String> {
+    if !enabled(app) { return Err(STALE_PAGE.into()); }
     // For the Tickets page, a web view: reading order, for whatever this words on the way (#122).
     let _words = crate::i18n::reading_order();
     let _language = crate::i18n::scope(&app.preferences.language);
@@ -4461,7 +4476,7 @@ pub fn receive(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> Result
             Ok(())
         }
         "ticket_work_items_create_project" => {
-            if !app.preferences.part_tickets || root(app).is_some() {
+            if !enabled(app) || root(app).is_some() {
                 return Err(STALE_PAGE.into());
             }
             if let Some(path) = app.session.path.clone() {

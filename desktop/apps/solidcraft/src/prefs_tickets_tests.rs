@@ -1,4 +1,4 @@
-//! #98 Decision 7 and the v0.1.4 Tickets entry: Tickets is reachable from Preferences and shown by
+//! In internal builds with unreleased features enabled, Tickets is reachable from Preferences and shown by
 //! default. A fresh install, or saved preferences without the `part_tickets` key (v0.1.3 never
 //! wrote it), show the rail item; an explicit saved choice, on or off, is kept. Unreleased builds
 //! from 28 November 2026 on saved `part_tickets: false` by default, chosen or not; it reads as a
@@ -25,6 +25,7 @@ use solidcraft_ui_egui::{
 /// (the suite's harness turns the rail off), past Home.
 fn fresh() -> Harness {
     let mut h = Harness::new();
+    h.app.preferences.unreleased_features = true;
     h.app.preferences.right_rail = ui::prefs::Prefs::default().right_rail;
     h.app.home.open = false;
     h.frames(3);
@@ -35,6 +36,7 @@ fn fresh() -> Harness {
 fn loaded(saved: &serde_json::Value) -> Harness {
     let mut h = Harness::new();
     h.app.load_prefs(&saved.to_string());
+    h.app.preferences.unreleased_features = true;
     h.app.home.open = false;
     h.frames(3);
     h
@@ -293,6 +295,7 @@ fn signed_out_panel_writes_are_refused_and_the_project_is_unchanged() {
     let mut h = Harness::new();
     h.app.session.path = Some(project.design.to_string_lossy().into_owned());
     h.app.preferences.part_tickets = true;
+    h.app.preferences.unreleased_features = true;
     h.app.preferences.right_rail = true;
     h.app.preferences.right_rail_open = "tickets".into();
     h.app.home.open = false;

@@ -184,6 +184,8 @@ impl BridgeState {
 /// A backend over the chat's existing control queue. Every request carries the turn's trusted
 /// cancellation flag; the control gate repeats the check at actual application.
 struct ChatBackend {
+    /// The owning session's catalog, never another window's process-wide MCP switch.
+    tickets: bool,
     tools: Sender<ControlRequest>,
     state: Arc<BridgeState>,
     events: Arc<Mutex<VecDeque<Event>>>,
@@ -385,6 +387,10 @@ fn refused_before_work(raw: &Value, error: &str) -> Option<String> {
 }
 
 impl Backend for ChatBackend {
+    fn part_tickets(&mut self) -> bool {
+        self.tickets
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let raw = self.raw_call(method, params, None)?;
         self.legacy(&raw)
@@ -431,7 +437,7 @@ impl Backend for ChatBackend {
         // goal in that same session without starting a new one, so a bridge with host provenance
         // offers the catalog up front. A call is judged when it arrives: one the window cannot
         // take is answered with its plain refusal, never captured or billed.
-        if self.provenance.is_some() {
+        if self.provenance.is_some() && self.tickets {
             crate::work_items_session::dispatch::tool_catalog().collect()
         } else {
             Vec::new()
@@ -441,7 +447,7 @@ impl Backend for ChatBackend {
     fn call_host_tool(&mut self, name: &str, args: &Value) -> Option<Value> {
         // Only a bridge with host provenance carries the desktop's authority. A call from a lane
         // without it is not this tool at all: the generic path refuses the unknown name.
-        if self.provenance.is_none() {
+        if !self.tickets || self.provenance.is_none() {
             return None;
         }
         // The packaged agent is offered `work_item_list`, its names allow no dot; from here it is
@@ -491,6 +497,7 @@ pub(super) fn test_in_app_server(
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
+        tickets: true,
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
         turn_document: document,
@@ -514,6 +521,7 @@ pub(super) fn test_in_app_server_at_turn(
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
+        tickets: true,
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
         turn_document: document,
@@ -536,6 +544,7 @@ pub(super) fn test_in_app_server_without_provenance(
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     Server::new(Box::new(ChatBackend {
+        tickets: false,
         tools, state, events: Arc::default(), next_call: Arc::default(),
         provenance: None, forwarded: None, helper: None, acp_document: None, turn_document: document,
         turn_pin: None,
@@ -550,6 +559,7 @@ pub(super) fn test_in_app_server_without_provenance(
 /// such a turn must not be replayed automatically after a provider sign-in.
 pub(crate) fn serve_acp_cad(
     tools: Sender<ControlRequest>,
+    tickets: bool,
     check: Option<BridgeScopeCheck>,
     ready: Arc<std::sync::atomic::AtomicU64>,
     expected: Arc<std::sync::atomic::AtomicU64>,
@@ -569,6 +579,7 @@ pub(crate) fn serve_acp_cad(
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     let backend = ChatBackend {
+        tickets,
         tools,
         state,
         events: Arc::new(Mutex::new(VecDeque::new())),
@@ -609,6 +620,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(Arc::new(AtomicBool::new(true)));
     Box::new(ChatBackend {
+        tickets: false,
         tools,
         state,
         events: Arc::new(Mutex::new(VecDeque::new())),
@@ -689,7 +701,7 @@ impl HostBridge {
         if let Some(provenance) = provenance {
             let _ = slot.set(provenance);
         }
-        Self::open_lane(tools, slot, None, Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Self::open_lane(tools, false, slot, None, Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
             Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -698,20 +710,20 @@ impl HostBridge {
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>,
+    pub(crate) fn open_checked(tools: Sender<ControlRequest>, tickets: bool, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
         account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
         locale: crate::i18n::Locale) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account, locale)
+        Self::open_lane(tools, tickets, Arc::new(OnceLock::new()), check, ready, expected, account, expected_account, locale)
     }
 
-    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
+    fn open_lane(tools: Sender<ControlRequest>, tickets: bool, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
         ready: Arc<std::sync::atomic::AtomicU64>, expected: Arc<std::sync::atomic::AtomicU64>,
         account: Arc<std::sync::atomic::AtomicU64>, expected_account: Arc<std::sync::atomic::AtomicU64>,
         locale: crate::i18n::Locale) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check, ready, expected, account, expected_account, locale);
+            let _ = (tools, tickets, provenance, check, ready, expected, account, expected_account, locale);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -731,6 +743,7 @@ impl HostBridge {
             let document = Arc::new(Mutex::new(None));
             let turn_pin = Arc::new(Mutex::new(None));
             let mut backend = ChatBackend {
+                tickets,
                 tools,
                 state: Arc::clone(&state),
                 events: Arc::clone(&events),

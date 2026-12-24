@@ -78,6 +78,7 @@ impl ReadHost {
         app.home.open = false;
         app.preferences.right_rail = true;
         app.preferences.part_tickets = true;
+        app.preferences.unreleased_features = true;
         app.preferences.right_rail_open = "tickets".into();
         ui::tickets::set_host(&mut app, true);
         let ctx = egui::Context::default();

@@ -266,6 +266,27 @@ fn closure_autosave_past_the_writer_check_is_recorded_after_sign_out() {
 }
 
 #[test]
+fn standalone_save_preserves_existing_git_history_and_objects() {
+    let (project, mut h) = setup(false);
+    h.app.preferences.unreleased_features = false;
+    h.frames(2);
+    let git = |args: &[&str]| git_text(&project.root, args);
+    let refs = git(&["show-ref"]);
+    let objects = || git(&["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]);
+    let before = objects();
+    let design = tickets::relative_design(&project.root, &project.design).unwrap();
+    let original = std::fs::read(&project.design).unwrap();
+    h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
+    assert!(ui::save_job::start(&mut h.app, "file.save", json!({})));
+    ui::save_job::tick(&mut h.app, true);
+    assert_saved_design(&project, &h, &design, &original);
+    assert!(!ui::save_job::record_busy(&h.app));
+    assert!(ui::save_job::record_status(&h.app).is_none());
+    assert_eq!(git(&["show-ref"]), refs);
+    assert_eq!(objects(), before);
+}
+
+#[test]
 fn ordinary_file_save_while_signed_out_is_recorded_with_the_local_git_identity() {
     assert_work_items_save_records_once(|h| {
         assert!(!h.app.account.view().signed_in);

@@ -52,7 +52,8 @@ impl Host {
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let root = root_owner.to_path_buf();
-        let app = ui::SolveApp::new(Session::default(), Default::default());
+        let mut app = ui::SolveApp::new(Session::default(), Default::default());
+        app.preferences.unreleased_features = true;
         let ctx = egui::Context::default();
         ui::fonts::setup_bundled_fonts(&ctx);
         // Read what the dialog says through the same accessibility tree a screen reader gets:
@@ -77,6 +78,7 @@ impl Host {
         host.app = ui::SolveApp::new(session, Default::default());
         host.app.home.open = false;
         host.app.preferences.part_tickets = true;
+        host.app.preferences.unreleased_features = true;
         ui::tickets::set_host(&mut host.app, true);
         host
     }
@@ -760,7 +762,13 @@ fn new_project_existing_repository_commits_exactly_the_pending_project_files() {
 
 #[test]
 fn new_project_dialog_create_action_dispatches_without_engine_commands() {
+    check_create_dialog(false);
+    check_create_dialog(true);
+}
+
+fn check_create_dialog(internal: bool) {
     let mut host = Host::new();
+    host.app.preferences.unreleased_features = internal;
     let parent = host.root.join("dialog");
     std::fs::create_dir_all(&parent).unwrap();
     ui::new_project::open(&mut host.app);
@@ -791,7 +799,8 @@ fn new_project_dialog_create_action_dispatches_without_engine_commands() {
     assert!(root.join(".intcad/project.toml").is_file(), "the window's Create action made the project files");
     assert!(design.is_file(), "the window's Create action saved the open design");
     assert_eq!(host.app.session.path.as_deref(), Some(design.to_string_lossy().as_ref()));
-    assert!(host.app.new_project_baseline.is_some(), "the baseline step follows Create");
+    assert_eq!(host.app.new_project_baseline.is_some(), internal, "only internal Work Items ask for a baseline");
+    assert!(!root.join(".git").exists());
 }
 
 /// Click a handle in the whole desktop content, as the person does.

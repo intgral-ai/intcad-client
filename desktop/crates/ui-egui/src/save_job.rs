@@ -3,10 +3,12 @@
 //! command runs on a copy of the session on a worker; the design waits for it like it waits for
 //! a file picker, and the outcome is taken up as running the command here would have left it.
 //!
-//! A save in a Work Items project also records the saved design as one local commit (#93):
-//! the worker takes the adoption snapshot before it reports completion, then the owner starts
-//! one background record job. Recording never changes the document, its undo history or dirty
-//! state, and a failed record never turns the save itself into a failure.
+//! A save in a Work Items project also records the saved design as one local commit (#93) while
+//! Tickets are enabled (`crate::tickets::enabled`): the worker takes the adoption snapshot before
+//! it reports completion, then the owner starts one background record job. Recording never
+//! changes the document, its undo history or dirty state, and a failed record never turns the
+//! save itself into a failure. While Tickets are disabled a save only writes its files and reports
+//! a write failure; it takes no snapshot, starts no record and arms no identity retry.
 
 use std::path::{Path, PathBuf};
 
@@ -472,9 +474,11 @@ fn start_with_writer(
         let (tx, rx) = std::sync::mpsc::channel();
         let given = params.clone();
         let scope = app.work_item_editor_scope().or_else(solidcraft_engine::io::vfs::current_scope);
-        // The third-result editor works in its own scratch model; never record its save.
+        // The third-result editor works in its own scratch model; never record its save. A
+        // normal save records only while Tickets are enabled; a disabled install writes the
+        // files only and never touches Work Items Git state.
         let editor = app.work_item_editor.clone();
-        let record = editor.is_none();
+        let record = records_after_save(app);
         #[cfg(feature = "test-support")]
         let before = TEST_BEFORE_SAVE.with(|hook| hook.take());
         #[cfg(feature = "test-support")]
@@ -558,14 +562,16 @@ fn start_with_writer(
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if writer.is_some_and(|writer| !writer.may_start()) {
+    if writer.as_ref().is_some_and(|writer| !writer.may_start()) {
         crate::tickets::page_sign_in_refusal(app);
         return false;
     }
     #[cfg(target_arch = "wasm32")]
     let _ = writer;
     let result = app.run(command, params);
-    let capture = if app.work_item_editor.is_none() && result.is_ok() {
+    // The synchronous save follows the same rule as the worker: only an enabled Tickets install
+    // captures a Work Items snapshot after writing the files.
+    let capture = if records_after_save(app) && result.is_ok() {
         snapshot_after_save(&app.session.path)
     } else {
         None
@@ -607,6 +613,13 @@ pub fn test_before_save(before: impl FnOnce() + Send + 'static) {
 #[cfg(feature = "test-support")]
 pub fn test_after_save_writer_check(after_check: impl FnOnce() + Send + 'static) {
     TEST_AFTER_WRITER_CHECK.with(|hook| hook.replace(Some(Box::new(after_check))));
+}
+
+/// Whether a successful manual save may capture a Work Items snapshot for recording. The
+/// third-result editor saves its own scratch model, and a disabled Tickets install records
+/// nothing, whether the save runs on the worker or synchronously.
+fn records_after_save(app: &SolveApp) -> bool {
+    app.work_item_editor.is_none() && crate::tickets::enabled(app)
 }
 
 /// Take the adoption snapshot on the save worker, before completion is reported, so a newer
@@ -710,7 +723,7 @@ pub fn tick(app: &mut SolveApp, wait: bool) {
     {
         let _language = crate::i18n::scope(&app.preferences.language);
         let (summary, next) = error.localized(crate::i18n::language() == "zh");
-        if app.preferences.part_tickets
+        if crate::tickets::enabled(app)
             && let Some(path) = saving.path
             && let Some(root) = intcad_project::project::Project::locate(Path::new(&path))
         {
@@ -793,6 +806,9 @@ fn finish_background_save(app: &mut SolveApp, uid: u64, command: &str, result: &
 /// after the save itself succeeded — is reported as "not recorded"; the save is never failed.
 /// Public so the desktop host test can drive exactly that branch.
 pub fn after_save(app: &mut SolveApp, capture: SavedCapture) {
+    if !crate::tickets::enabled(app) {
+        return;
+    }
     match capture {
         None => {}
         Some(Ok(snapshot)) => {
@@ -908,6 +924,9 @@ fn same_checkout(a: &Path, b: &Path) -> bool {
 
 /// Start one record job, or queue it behind the running one.
 fn start_record(app: &mut SolveApp, task: RecordTask) {
+    if !crate::tickets::enabled(app) {
+        return;
+    }
     let status = RecordStatus {
         root: task.root(),
         path: task.path(),
@@ -1603,8 +1622,14 @@ fn record_writer_gone() -> intcad_project::work_items::PageError {
 /// Run the task that failed only for a missing identity, after the form wrote it locally.
 pub fn after_identity(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(task) = app.save_record.identity_retry.take() {
-        start_record(app, task);
+    {
+        if !crate::tickets::enabled(app) {
+            app.save_record.identity_retry = None;
+            return;
+        }
+        if let Some(task) = app.save_record.identity_retry.take() {
+            start_record(app, task);
+        }
     }
 }
 
@@ -1635,15 +1660,15 @@ pub fn signed_in_writer(app: &mut SolveApp) -> bool {
 /// The rule every new Work Items write follows: [`signed_in_writer`], with part tickets enabled
 /// (`workItemsCanComment`).
 pub fn panel_write_allowed(app: &mut SolveApp) -> bool {
-    signed_in_writer(app) && app.tickets.host.enabled
+    signed_in_writer(app) && app.tickets.host.enabled && crate::tickets::enabled(app)
 }
 
 /// The same rule read from `&SolveApp`, without refreshing the host, for page state. It fails
 /// closed during an account transition exactly as [`signed_in_writer`] does.
 pub(crate) fn panel_write_available(app: &SolveApp) -> bool {
     let account = app.account.view();
-    app.account.is_installed() && !app.account.record_writer_revoked()
-        && app.preferences.part_tickets && account.signed_in
+    crate::tickets::enabled(app) && app.account.is_installed() && !app.account.record_writer_revoked()
+        && account.signed_in
         && account.account_label.as_deref().is_some_and(|label| !label.trim().is_empty())
 }
 
@@ -1774,6 +1799,9 @@ pub fn record_busy(app: &SolveApp) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::path::{Path, PathBuf};
+
     use serde_json::json;
 
     #[test]
@@ -1938,5 +1966,186 @@ mod tests {
             other => panic!("expected a refused record, got {other:?}"),
         }
         assert!(h.app.save_record.identity_retry.is_some(), "the identity form retries this task");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn git_text(root: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn git_objects(root: &Path) -> std::collections::BTreeSet<String> {
+        git_text(root, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])
+            .lines().map(str::to_owned).collect()
+    }
+
+    /// A real Work Items project baseline holding the current box design and local Git identity.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn work_items_fixture(h: &mut crate::scenario::Harness, label: &str) -> (PathBuf, PathBuf) {
+        let root = h.dir.join(label);
+        std::fs::create_dir_all(&root).unwrap();
+        let design = root.join("Box.sc");
+        std::fs::write(&design, solidcraft_engine::io::write_design(&h.app.session.doc)).unwrap();
+        intcad_project::project::attach(&design).unwrap();
+        git_text(&root, &["init", "-qb", "main"]);
+        git_text(&root, &["config", "user.name", "Save Job Test"]);
+        git_text(&root, &["config", "user.email", "save-job@example.invalid"]);
+        git_text(&root, &["config", "gc.auto", "0"]);
+        git_text(&root, &["config", "maintenance.auto", "false"]);
+        git_text(&root, &["add", "-A"]);
+        git_text(&root, &["commit", "-qm", "baseline"]);
+        h.app.session.path = Some(design.to_string_lossy().into_owned());
+        h.app.session.mark_saved();
+        (root, design)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn assert_no_work_items_activity(h: &mut crate::scenario::Harness, root: &Path, head: &str, objects: &std::collections::BTreeSet<String>) {
+        super::tick_record(&mut h.app, true);
+        assert!(super::record_status(&h.app).is_none(), "no record status is shown: {:?}", super::record_status(&h.app));
+        assert!(!super::record_busy(&h.app), "no record job runs or waits");
+        assert!(h.app.save_record.identity_retry.is_none(), "no identity retry is armed");
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]), head, "HEAD did not move");
+        assert_eq!(&git_objects(root), objects, "no Work Items Git object was written");
+    }
+
+    /// A normal save while Tickets are disabled writes the design and its failure reports, but
+    /// creates no Work Items snapshot, commit, identity retry or record status.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disabled_manual_save_and_save_as_do_not_touch_work_items() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let (root, design) = work_items_fixture(&mut h, "disabled-saves");
+        // The formal release default: the stored Tickets preference may be on, but the release
+        // switch is off, so Tickets and Work Items recording are disabled.
+        assert!(h.app.preferences.part_tickets && !h.app.preferences.unreleased_features);
+        assert!(!crate::tickets::enabled(&h.app), "the fixture disables Tickets");
+        assert!(!super::records_after_save(&h.app), "worker and synchronous saves both skip recording");
+        h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+
+        let head = git_text(&root, &["rev-parse", "HEAD"]);
+        let objects = git_objects(&root);
+        let before = std::fs::read(&design).unwrap();
+        assert!(super::start(&mut h.app, "file.save", json!({})), "manual save runs on the worker");
+        super::tick(&mut h.app, true);
+        assert!(h.app.saving.is_none() && !h.app.session.is_dirty());
+        assert_ne!(std::fs::read(&design).unwrap(), before, "the design itself is saved");
+        assert_no_work_items_activity(&mut h, &root, &head, &objects);
+
+        // Save As inside the same project also captures nothing.
+        let copy = root.join("Copy.sc");
+        h.app.run("solid.cylinder", json!({"diameter": 3, "height": 8})).unwrap();
+        assert!(super::start(&mut h.app, "file.save_as", json!({"path": copy.to_string_lossy()})), "Save As runs on the worker");
+        super::tick(&mut h.app, true);
+        assert_eq!(h.app.session.path.as_deref(), copy.to_str());
+        assert!(copy.is_file(), "Save As writes its file");
+        assert_no_work_items_activity(&mut h, &root, &head, &objects);
+        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "1", "only the baseline commit exists");
+    }
+
+    /// A save that cannot write still reports the file failure when Tickets are disabled, and
+    /// must not convert it into a Work Items record status or identity prompt.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disabled_save_failure_keeps_the_file_error_and_shows_no_record_status() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let (root, _design) = work_items_fixture(&mut h, "disabled-failure");
+        assert!(!crate::tickets::enabled(&h.app), "release defaults disable Tickets");
+        h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+        let head = git_text(&root, &["rev-parse", "HEAD"]);
+        let objects = git_objects(&root);
+
+        let bad = root.join("missing").join("x.solidcraft");
+        assert!(super::start(&mut h.app, "file.save_as", json!({"path": bad.to_string_lossy()})));
+        super::tick(&mut h.app, true);
+        assert!(h.app.session.is_dirty(), "the failed save leaves the change unsaved");
+        let (text, _, error) = h.app.status.as_ref().expect("a file write failure status");
+        assert!(error && !text.trim().is_empty(), "the write failure is shown: {text:?}");
+        assert_no_work_items_activity(&mut h, &root, &head, &objects);
+        assert!(!bad.exists());
+    }
+
+    /// Disabling Tickets keeps the protected-destination refusal for Work Items metadata.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disabled_tickets_still_refuse_protected_project_destinations() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let (root, _design) = work_items_fixture(&mut h, "disabled-protection");
+        assert!(!crate::tickets::enabled(&h.app), "release defaults disable Tickets");
+        h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+
+        for protected in [root.join(".git").join("hooks").join("x.sc"), root.join(".intcad").join("x.sc")] {
+            let params = json!({"path": protected.to_string_lossy()});
+            assert_eq!(
+                super::destination_refusal(&h.app.session, "file.save_as", &params),
+                Some("ui.work_items_save_project_records"),
+                "protected destination {}",
+                protected.display(),
+            );
+            assert!(!super::start(&mut h.app, "file.save_as", params), "the save is refused");
+            assert!(!protected.exists(), "nothing is written to {}", protected.display());
+        }
+        assert!(h.app.status.as_ref().is_some_and(|(_, _, error)| *error));
+        assert!(h.app.session.is_dirty());
+        assert!(super::record_status(&h.app).is_none());
+    }
+
+    /// A stale identity retry or snapshot callback must not start anything while disabled.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disabled_tickets_cancel_identity_retries_and_ignore_saved_snapshots() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.preferences.unreleased_features = true;
+        h.app.preferences.part_tickets = false;
+        assert!(!crate::tickets::enabled(&h.app), "the layout switch still turns Tickets off");
+        h.app.save_record.identity_retry = Some(super::RecordTask::Current {
+            root: h.dir.clone(), writer: None,
+        });
+        super::after_identity(&mut h.app);
+        assert!(h.app.save_record.identity_retry.is_none(), "disabled Tickets clear a pending identity retry");
+        assert!(!super::record_busy(&h.app));
+
+        let capture = Some(Err(intcad_project::work_items::ActionError::UnsafeFile("a snapshot that must be ignored".into())));
+        super::after_save(&mut h.app, capture);
+        assert!(super::record_status(&h.app).is_none(), "no snapshot or record notice is shown");
+        assert!(!super::record_busy(&h.app));
+        assert!(h.app.save_record.identity_retry.is_none());
+    }
+
+    /// The internal enabled Tickets path still records a manual save once.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn enabled_manual_save_still_records_once() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        let (root, _design) = work_items_fixture(&mut h, "enabled-save");
+        h.app.preferences.unreleased_features = true;
+        h.app.preferences.part_tickets = true;
+        assert!(crate::tickets::enabled(&h.app), "internal switches enable Tickets");
+        assert!(super::records_after_save(&h.app), "worker and synchronous saves both record");
+        h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+        let head_before = git_text(&root, &["rev-parse", "HEAD"]);
+        assert!(super::start(&mut h.app, "file.save", json!({})));
+        super::tick(&mut h.app, true);
+        super::tick_record(&mut h.app, true);
+        assert!(!super::record_busy(&h.app));
+        let head = git_text(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(git_text(&root, &["show", "-s", "--format=%P", &head]), head_before, "one new commit");
+        assert_eq!(git_text(&root, &["rev-list", "--count", "HEAD"]), "2");
+        match super::record_status(&h.app).map(|status| &status.view) {
+            Some(super::RecordStateView::Recorded { commit, warning: None }) => assert_eq!(commit, &head),
+            other => panic!("expected the save to be recorded, got {other:?}"),
+        }
+        assert!(!h.app.session.is_dirty());
     }
 }

@@ -143,11 +143,11 @@ pub(crate) fn holds_assistant(app: &SolveApp) -> bool {
     app.preferences.right_rail && !crate::render_workspace::active(app)
 }
 
-/// Whether the rail has `item`: Tickets with the `part_tickets` preference on; Review, Simulation
+/// Whether the rail has `item`: Tickets with both the release and layout switches on; Review, Simulation
 /// and Autocomplete only while unreleased features are shown.
 pub(crate) fn has(app: &SolveApp, item: Item) -> bool {
     match item {
-        Item::Tickets => app.preferences.part_tickets,
+        Item::Tickets => crate::tickets::enabled(app),
         Item::Files => true,
         Item::Review | Item::Simulation | Item::Autocomplete => crate::unreleased::shown(app),
     }
