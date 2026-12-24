@@ -591,6 +591,7 @@ pub enum Reason {
     RequirementConfirmationRequired,
     Dirty,
     Unverified,
+    CloseRequired,
 }
 
 #[derive(Debug)]
@@ -691,6 +692,7 @@ impl WorkFailure {
             ),
             Reason::Dirty => ("SAVE_OR_DISCARD", "ui.window_work_action_save_or_discard"),
             Reason::Unverified => ("RESULT_UNVERIFIED", "ui.window_work_action_unverified"),
+            Reason::CloseRequired => ("CLOSE_REQUIRED", "ui.window_work_action_close_required"),
         };
         let mut message = locale.format(self.words.unwrap_or(message), &[]);
         if self.reason == Reason::WaitForDecision && !self.unintegrated_tickets.is_empty() {
@@ -1660,6 +1662,13 @@ fn execute(
                 }
                 Err(match error {
                     DeliveryError::GateBlocked(report, _) => gate_failure(*report),
+                    // INT-1679: the Assistant must close the goal for this reviewed version
+                    // before it delivers; "the goal changed" would only make it review again.
+                    DeliveryError::Invalid(message)
+                        if message == work_items::deliver::CLOSE_BEFORE_DELIVERY =>
+                    {
+                        WorkFailure::new(Reason::CloseRequired)
+                    }
                     DeliveryError::WriterRevoked
                     | DeliveryError::Stale { .. }
                     | DeliveryError::Invalid(_)
