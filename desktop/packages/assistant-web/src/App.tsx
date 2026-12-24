@@ -205,7 +205,7 @@ function ApprovalDetails({ text, strings }: { text: string; strings: Strings }) 
 /** The app's three answers to its own approval request, as Mastra buttons. */
 function ApprovalChoices({ approval, strings }: { approval: Approval; strings: Strings }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2" data-approval-actions={approval.id}>
       <Button type="button" size="sm" variant="primary" onClick={() => post({ type: 'approve', id: approval.id, allow: true })}>
         {strings.allowOnce}
       </Button>
@@ -229,8 +229,15 @@ function approvalBadge(approval: Approval, strings: Strings) {
       </Badge>
     );
   }
+  // Allowing is an authorization, not a result: it stays on the neutral/info scale even when
+  // the tool call it allowed later fails.
   return (
-    <Badge variant={approval.answer ? 'success' : 'neutral'} emphasis="subtle" size="sm">
+    <Badge
+      variant={approval.answer ? 'info' : 'neutral'}
+      emphasis="subtle"
+      size="sm"
+      data-approval-badge={approval.answer ? 'allowed' : 'denied'}
+    >
       {approval.answer ? strings.allowed : strings.denied}
     </Badge>
   );
@@ -381,7 +388,7 @@ function Tools({ part, strings, own }: { part: Extract<Part, { kind: 'tools' }>;
 function PermissionCard({ item }: { item: Of<'permission'> }) {
   const strong = (option: PermissionOption) => option.kind === 'allow_once';
   return (
-    <Notice variant={item.answered === null ? 'warning' : 'note'} title={item.heading}>
+    <Notice variant={item.answered === null ? 'warning' : 'note'} title={item.heading} data-permission-card={item.index}>
       {item.answered === null ? (
         <div className="flex flex-wrap items-center gap-2 pt-2">
           {item.options.map(option => (
@@ -496,7 +503,7 @@ function ReviewCard({ item, strings }: { item: Of<'review'>; strings: Strings })
       </Txt>
     );
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border1 p-3">
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border1 p-3" data-review-card={item.review} data-review-outcome={item.outcome}>
       <Txt variant="ui-md" weight="medium">{strings.reviewTitle}</Txt>
       {item.steps.map((step, at) => (
         <Txt key={at} variant="caption" tone="muted">• {step}</Txt>
@@ -702,11 +709,13 @@ function Response({
           case 'ticket':
             return <TicketCard key={key} item={part.item} strings={strings} />;
           case 'changes':
+            // The count and Undo describe the design's undo history, not a disk save.
             return (
-              <div key={key} className="flex flex-wrap items-center gap-2">
+              <div key={key} className="flex flex-wrap items-center gap-2" data-changes-index={part.item.index} data-undone={part.item.undone || undefined}>
                 <Txt variant="caption">
                   {part.item.label}
                   {part.item.undone ? ` ${strings.undone}` : ''}
+                  {part.item.unsaved ? ` · ${part.item.unsaved}` : ''}
                 </Txt>
                 {part.item.undoable && !busy && (
                   <Button
@@ -722,6 +731,8 @@ function Response({
               </div>
             );
           case 'notice':
+            // A non-error notice, such as an automatically allowed permission, is informational:
+            // the permission alone does not say the call succeeded.
             return (
               <Notice key={key} variant={part.item.error ? 'destructive' : 'note'}>
                 <Notice.Message>{part.item.text}</Notice.Message>
@@ -1484,11 +1495,22 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
               </DropdownMenu>
               {session && <SessionMode state={state} session={session} />}
               <DropdownMenu>
-                <DropdownMenu.Trigger variant="ghost" size="sm" aria-label={mode}>
-                  {mode}
+                <DropdownMenu.Trigger variant="ghost" size="sm" aria-label={mode} title={state.previewChanges === undefined ? mode : strings.previewChangesNote}>
+                  {mode}{state.previewChanges && <span aria-label={strings.previewChanges}> ◈</span>}
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content side="top" align="start">
                   <DropdownMenu.RadioOptions options={modes} value={state.permissions} onValueChange={next => post({ type: 'permissions', mode: next })} />
+                  {state.previewChanges !== undefined && <>
+                    <DropdownMenu.Separator />
+                    <DropdownMenu.CheckboxItem
+                      checked={state.previewChanges}
+                      disabled={busy || state.previewLocked}
+                      onCheckedChange={on => post({ type: 'preview_changes', on: Boolean(on) })}
+                    >
+                      {strings.previewChanges}
+                    </DropdownMenu.CheckboxItem>
+                    <p className="max-w-56 px-3 py-1 text-xs text-muted-foreground">{strings.previewChangesNote}</p>
+                  </>}
                 </DropdownMenu.Content>
               </DropdownMenu>
               {state.skills.length > 0 && (
@@ -2951,6 +2973,9 @@ function previewOf(state: AssistantState): Line {
   const at = busy ? steps.findIndex(step => step.status === 'in_progress') : -1;
   const step = at >= 0 ? `${at + 1}/${steps.length}` : undefined;
   // An answer the agent waits for, whatever the state says (the state's badge puts it first too).
+  if (turn.some(item => item.kind === 'review' && item.outcome === 'Waiting')) {
+    return { kind: 'waiting', icon: ClipboardCheck, label: strings.reviewTitle, detail: strings.expand, live: false };
+  }
   const asked = turn.findLast((item): item is Approval | Of<'permission'> => (item.kind === 'approval' && item.answer === null) || (item.kind === 'permission' && item.answered === null));
   if (asked || state.waiting > 0) {
     return { kind: 'waiting', icon: ShieldCheck, label: strings.waiting, detail: asked && (asked.kind === 'approval' ? asked.title : asked.heading), live: false, step };
@@ -3569,12 +3594,13 @@ function Centre({
   // A turn that failed on its connection, with its ways on (sign in again, the connections, send it
   // again): closed, it is the row over the box; open, the conversation shows it at its end.
   const failed = !open && preview.kind === 'error' && preview.problem && state.connect ? { problem: preview.problem, connect: state.connect } : null;
+  const waitingRow = waitingItem ? <WaitingRow item={waitingItem} strings={strings} /> : null;
   const attention = state.dragging ? (
     <ComposerHeaderRow>
       <ComposerHeaderContent className="text-foreground">{strings.dropHint}</ComposerHeaderContent>
     </ComposerHeaderRow>
-  ) : waitingItem ? (
-    <WaitingRow item={waitingItem} strings={strings} />
+  ) : waitingRow ? (
+    waitingRow
   ) : login ? (
     <ComposerHeaderRow>
       <ComposerHeaderContent className="truncate text-foreground">{state.connect?.plans.find(plan => plan.id === login.id)?.name ?? login.id}</ComposerHeaderContent>
@@ -3603,8 +3629,10 @@ function Centre({
     </ComposerHeaderRow>
   ) : null;
   // Closed, the line floats over the message box (Mastra's overlay header); a row that needs the user
-  // takes the place of the preview under the title. Open, the body is in the page's flow, with what
-  // needs the user as its last row, right above the box.
+  // takes the place of the preview under the title. Open, the conversation's own card for a waiting
+  // approval or permission is its one set of actions; the closed line's WaitingRow stays out of
+  // sight (and inert) so the same request is not offered twice. The connections page hides that
+  // card, so there the row stays, as do other rows (a drag hint, a stopped agent...).
   // The header is the same element open or closed, and changes placement without Mastra's slide of
   // its lower edge.
   // The body is never taken down: closed, it waits unseen at the height it opens at, so it opens as
@@ -3612,6 +3640,8 @@ function Centre({
   // in again. The fold over the box is as tall as the line closed and as the body open, and grows
   // between them with Mastra's own motion (the header's tokens): the conversation rises from the box
   // as the line gives way to it. The view keeps its height meanwhile where the host clips it.
+  const cardShowsWaiting = open && !conn && Boolean(waitingRow) && !state.dragging;
+  const openAttention = open && !cardShowsWaiting ? attention : null;
   const expand = () => roomFirst(() => setShown(true));
   const header = (
     <ComposerHeader open placement={open ? 'stacked' : 'overlay'} style={open ? { transition: 'none' } : undefined}>
@@ -3658,7 +3688,7 @@ function Centre({
           </div>
         )}
       </div>
-      {open && attention}
+      {openAttention}
     </ComposerHeader>
   );
   return (

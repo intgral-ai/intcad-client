@@ -1552,16 +1552,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 2051991,
-      "sha256": "41769614800d6954589a7ddf2d7f7c42ced79038901c178f10fe23c853267d17"
+      "bytes": 2052959,
+      "sha256": "f11191086d4ba5c26a1b338210ee878d59884b55bc933fbb4babb05591fccde1"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 381955,
-      "sha256": "c388864e0d28975840caf09cc9c3aec8eb94c36115e42a13db97c4eb9b39ecec"
+      "bytes": 382001,
+      "sha256": "f73d2beba6c719538f811a95e7fa6366c6ceaacbe26c1321bdaa701b662e9136"
     }
   }
 }

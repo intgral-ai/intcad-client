@@ -188,7 +188,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 // A new project saved the open design into it; its tab is this design. The
                 // baseline step follows the project files and, for Create, the saved design.
                 app.last_project_folder = Some(folder);
-                new_project_baseline::open(app, Path::new(&root));
+                if crate::tickets::enabled(app) {
+                    new_project_baseline::open(app, Path::new(&root));
+                }
                 return;
             }
             // The name and folder stay as typed; only the refusal is recorded.

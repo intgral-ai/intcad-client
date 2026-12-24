@@ -1,27 +1,20 @@
 # Intcad 0.1.4
 
-This release adds Work Items, a preview for planning, checking and
-delivering design work with the Assistant. It also makes the Assistant
+Use the Assistant directly on an open design, without setting up a team,
+creating tickets or configuring Git. This release makes the Assistant
 resizable and simplifies account sign-in. Packages cover Linux x86_64,
 Windows x64 and Apple silicon Macs only; read
 [Installing over 0.1.3](#installing-over-013) before you update.
 
-## Work Items (preview)
-
-Work Items is a preview: its workflow and wording may change in later releases.
-
-- Open **Tickets** in the right rail to plan work in a project folder: set a
-  goal, confirm its requirements, and track its tickets.
-- The Assistant's built-in agent can work on a goal, and asks you to confirm
-  requirements and make decisions.
-- The app measures volume and size limits; you check other requirements.
-  Review the result, then click **Accept and deliver** to update the main
-  design. You can undo a delivery.
-- Changes are recorded in the project's Git version history. Signed out, Work
-  Items is read-only.
-
 ## The Assistant
 
+- Connect a model and describe the change you want. By default, edits
+  affect the open design. To review ordinary chat edits on a temporary
+  copy first, enable **Preview agent changes** in the permissions menu.
+  Accept applies the edits; reject discards them. Save the file yourself.
+  The conversation can undo a turn while it is still the latest change.
+- The local ticket workflow from internal previews is not part of this
+  release. Saving a design no longer creates a local ticket-history commit.
 - Drag the Assistant box along the bottom of the window, or drag its top edge
   or sides to resize it. Intcad remembers the size; double-click an edge to
   restore it.
@@ -34,6 +27,8 @@ Work Items is a preview: its workflow and wording may change in later releases.
 
 ## Accounts
 
+- An Intcad trial does not include model usage. Your model provider's
+  subscription limits or API charges still apply.
 - One title-bar button shows your initial and available credits, and opens
   the account panel to sign out, switch accounts, or learn how to delete your
   account.
@@ -53,7 +48,7 @@ Work Items is a preview: its workflow and wording may change in later releases.
   ARM64, the Windows portable zip and standalone `.exe` installer, the macOS
   universal (Intel) DMG, and the separate macOS CLI zip.
 - The Flatpak gains network access for the built-in agent's model service
-  and now includes Git for Work Items; its other permissions are unchanged.
+  and includes Git; its other permissions are unchanged.
 - The Windows package includes the Microsoft Visual C++ runtime file that the
   built-in agent needs; to install, accept its terms on the installer's
   license page.
@@ -68,10 +63,9 @@ Work Items is a preview: its workflow and wording may change in later releases.
   notarization. If macOS won't open it, try to open Intcad once, then in
   System Settings click **Privacy & Security**, click **Open Anyway**, and
   confirm.
-- The app measures volume and size limits only for a design that is a single
-  box. For any other design, you check those requirements yourself.
-- Work Items needs Git 2.34 or later on your computer. The Flatpak includes
-  its own Git; that Git's source code is attached to this release.
+- Previews are temporary, not saved files. They do not cover separate
+  skills such as Text to CAD. Crash recovery is limited to available
+  design snapshots; it does not restore pending previews or chat history.
 
 ## Installing over 0.1.3
 

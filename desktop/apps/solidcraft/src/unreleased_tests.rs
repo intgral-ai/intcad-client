@@ -67,7 +67,7 @@ fn the_unreleased_switch_is_off_by_default_and_stored_without_a_preferences_cont
 fn rail_lists_only_accepted_items_while_unreleased_features_are_off() {
     let _h = fresh();
     let off_width = ui::scenario::rect_of("rail:strip").expect("the rail is drawn").width();
-    assert_eq!(rail_items(), ["files", "tickets"], "default rail shows Files and Tickets only");
+    assert_eq!(rail_items(), ["files"], "the standalone client only shows Files");
 
     let _h = switched(true);
     let on_width = ui::scenario::rect_of("rail:strip").expect("the rail is drawn").width();
@@ -77,7 +77,7 @@ fn rail_lists_only_accepted_items_while_unreleased_features_are_off() {
 
 #[test]
 fn hidden_rail_panels_stay_closed_and_never_panic() {
-    for item in ["review", "simulation", "autocomplete"] {
+    for item in ["tickets", "review", "simulation", "autocomplete"] {
         let h = stored(json!({
             "language": "en",
             "right_rail": true,
@@ -100,6 +100,118 @@ fn hidden_rail_panels_stay_closed_and_never_panic() {
         assert!(ui::scenario::handle_at("rail:panel").is_some(), "{item} panel opens while on");
         assert_eq!(h.app.preferences.right_rail_open, item);
     }
+}
+
+#[test]
+fn standalone_preview_reject_accept_undo_and_stale_design() {
+    use ui::agent_chat::{review, web};
+    let mut h = fresh();
+    let app = &mut h.app;
+    let ctx = egui::Context::default();
+    web::act(app, &ctx, r#"{"type":"preview_changes","on":true}"#).unwrap();
+    let before = app.session.doc.features.len();
+    let id = review::test_box_preview(app);
+    assert_eq!(app.session.doc.features.len(), before);
+    assert!(web::act(app, &ctx, r#"{"type":"preview_changes","on":false}"#).is_err());
+    review::reject(app, id);
+    assert_eq!(app.session.doc.features.len(), before);
+    assert!(review::accept(app, id).is_err());
+    let id = review::test_box_preview(app);
+    assert!(review::accept(app, id).is_ok());
+    assert!(app.session.is_dirty());
+    assert_eq!(app.session.doc.features.len(), before + 1);
+    let page: Value = serde_json::from_str(&web::state(app)).unwrap();
+    let changes = page["items"].as_array().unwrap().iter().find(|i| i["kind"] == "changes").unwrap();
+    assert_eq!(changes["unsaved"], "Unsaved changes");
+    let undo = json!({"type":"undo", "index":changes["index"]}).to_string();
+    web::act(app, &ctx, &undo).unwrap();
+    assert_eq!(app.session.doc.features.len(), before);
+    assert!(web::act(app, &ctx, &undo).is_err());
+    let id = review::test_box_preview(app);
+    app.run("solid.sphere", json!({"diameter":11})).unwrap();
+    assert!(review::accept(app, id).is_err());
+    assert_eq!(app.session.doc.features.len(), before + 1);
+}
+
+#[test]
+fn standalone_external_save_as_waits_for_the_named_design() {
+    use ui::documents::{self, GuardAnswer};
+    let mut h = fresh();
+    let app = &mut h.app;
+    app.session.path = Some("Background.sc".into());
+    let target = app.session.uid;
+    documents::open_tab(app, solidcraft_engine::Session::default()).unwrap();
+    app.session.path = Some("Current.sc".into());
+    let current = app.session.uid;
+    app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    ui::agent_chat::test_hold_turn(app);
+    ui::agent_chat::test_set_chat_state(app, ui::agent_chat::State::Busy);
+    documents::save_as_open(app, "Missing.sc");
+    assert!(app.docs.assistant_guard.is_none() && !app.file_picker_busy());
+    documents::save_as_open(app, "Background.sc");
+    assert_eq!(app.session.uid, current);
+    assert!(app.docs.assistant_guard.is_some() && !app.file_picker_busy());
+    documents::answer_assistant_guard(app, GuardAnswer::Cancel);
+    assert_eq!(app.session.uid, current);
+    assert!(app.docs.assistant_guard.is_none() && !app.file_picker_busy());
+    documents::save_as_open(app, "Background.sc");
+    documents::answer_assistant_guard(app, GuardAnswer::Continue);
+    assert_eq!(app.session.uid, target);
+    assert!(app.file_picker_busy());
+}
+
+#[test]
+fn standalone_switch_waits_for_confirmation_and_retires_only_the_old_turn() {
+    use ui::documents::{self, GuardAnswer};
+    use std::sync::atomic::Ordering;
+    let mut h = fresh();
+    let app = &mut h.app;
+    let original = app.session.uid;
+    documents::open_tab(app, solidcraft_engine::Session::default()).unwrap();
+    let second = app.session.uid;
+    assert_ne!(original, second);
+    ui::agent_chat::test_hold_turn(app);
+    ui::agent_chat::test_set_chat_state(app, ui::agent_chat::State::Busy);
+    let active = ui::agent_chat::test_turn_flag(app).unwrap();
+    assert!(documents::open_tab(app, solidcraft_engine::Session::default()).is_err());
+    documents::request_quit(app);
+    assert!(ui::app_modal_open(app));
+    documents::answer_assistant_guard(app, GuardAnswer::Cancel);
+    assert!(active.load(Ordering::Acquire));
+    documents::switch(app, 0);
+    assert_eq!(app.session.uid, second);
+    assert!(app.docs.assistant_guard.as_ref().unwrap().risk().busy);
+    documents::answer_assistant_guard(app, GuardAnswer::Cancel);
+    assert!(active.load(Ordering::Acquire));
+    assert_eq!(app.session.uid, second);
+    documents::switch(app, 0);
+    documents::answer_assistant_guard(app, GuardAnswer::Continue);
+    assert!(!active.load(Ordering::Acquire));
+    assert_eq!(app.session.uid, original);
+    assert!(ui::agent_chat::test_turn_flag(app).is_none());
+}
+
+#[test]
+fn stored_ticket_layout_cannot_activate_the_local_workflow() {
+    let mut h = stored(json!({"part_tickets":true, "right_rail":true, "right_rail_open":"tickets"}));
+    assert!(h.app.preferences.part_tickets);
+    assert!(ui::tickets::session_block(&mut h.app).is_none());
+    assert!(ui::tickets::note(&mut h.app).is_none());
+    assert!(!ui::save_job::panel_write_allowed(&mut h.app));
+    assert_eq!(ui::tickets::page_state(&mut h.app), "{}");
+    let page: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut h.app)).unwrap();
+    assert!(page.get("workItemsInbox").is_none());
+    assert!(page.get("ticketActivation").is_none());
+    assert_eq!(page["previewChanges"], false);
+    let ctx = egui::Context::default();
+    ui::agent_chat::web::act(&mut h.app, &ctx, r#"{"type":"preview_changes","on":true}"#).unwrap();
+    assert!(h.app.preferences.agent_chat_preview);
+    assert!(ui::agent_chat::web::act(&mut h.app, &ctx, r#"{"type":"preview_changes","on":1}"#).is_err());
+    assert!(h.app.preferences.agent_chat_preview);
+    h.call("ui.prefs", json!({"open":"Layout"}));
+    h.app.prefs_window.filter = "Tickets".into();
+    h.frames(6);
+    assert!(ui::scenario::handle_at("prefs:part_tickets").is_none());
 }
 
 #[test]
@@ -233,7 +345,7 @@ fn preferences_plugins_page_is_hidden_while_unreleased_features_are_off() {
 #[test]
 fn accepted_rail_items_still_open_their_panels() {
     let mut h = fresh();
-    assert_eq!(rail_items(), ["files", "tickets"]);
+    assert_eq!(rail_items(), ["files"]);
 
     h.step(&json!({"click": {"handle": "rail:item:files"}})).unwrap();
     h.frames(4);
@@ -245,6 +357,7 @@ fn accepted_rail_items_still_open_their_panels() {
     assert!(h.app.preferences.right_rail_open.is_empty(), "Files closes its panel again");
     assert!(ui::scenario::handle_at("rail:panel").is_none());
 
+    let mut h = switched(true);
     h.step(&json!({"click": {"handle": "rail:item:tickets"}})).unwrap();
     h.frames(4);
     assert_eq!(h.app.preferences.right_rail_open, "tickets");

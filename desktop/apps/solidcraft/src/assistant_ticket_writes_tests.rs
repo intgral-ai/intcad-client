@@ -96,6 +96,7 @@ pub(super) fn stamp_tickets_message(app: &mut ui::SolveApp, mut action: Value) -
 
 fn app(who: Who) -> Harness {
     let mut h = Harness::new();
+    h.app.preferences.unreleased_features = true;
     install(&mut h.app, who);
     h
 }
@@ -336,6 +337,7 @@ fn project_app(who: Who, project: &ProjectFixture) -> Harness {
     let mut h = app(who);
     h.app.session.path = Some(project.design.to_string_lossy().into_owned());
     h.app.preferences.part_tickets = true;
+    h.app.preferences.unreleased_features = true;
     h.app.home.open = false;
     h.frames(1);
     h

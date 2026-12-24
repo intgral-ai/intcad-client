@@ -695,6 +695,7 @@ pub struct MastraConfig {
     pub bridge_scope_check: Option<intcad_entitlement::BridgeScopeCheck>,
     /// The live Work Items readiness, shared with the app that updates it each frame.
     pub work_ready: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    pub tickets_enabled: bool,
     /// The page generation the current turn is admitted under (shared, set per prompt).
     pub work_expected: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// The account epoch the current turn is admitted under (shared, set per prompt).
@@ -864,7 +865,7 @@ impl MastraBackend {
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
             let work_expected_account = config.work_expected_account.clone()
                 .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
-            match HostBridge::open_checked(tools, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account, config.locale) {
+            match HostBridge::open_checked(tools, config.tickets_enabled, config.bridge_scope_check.take(), work_ready, work_expected, work_account, work_expected_account, config.locale) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));
