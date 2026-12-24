@@ -106,6 +106,7 @@ impl Host {
         }
         app.home.open = false;
         app.preferences.part_tickets = true;
+        app.preferences.unreleased_features = true;
         app.preferences.right_rail = true;
         app.preferences.right_rail_open = "tickets".into();
         ui::tickets::set_host(&mut app, true);
@@ -1522,6 +1523,8 @@ fn record_quit_keeps_the_save_queued_behind_a_running_record() {
         tickets_web: AssistantWeb::tickets(),
         nav_bridge: crate::nav_bridge::NavBridge::test_inert(),
         dialog_folder: Default::default(),
+        #[cfg(target_os = "linux")]
+        window_limits: Default::default(),
         prefs_writer: Default::default(),
     };
     release.send(()).unwrap();

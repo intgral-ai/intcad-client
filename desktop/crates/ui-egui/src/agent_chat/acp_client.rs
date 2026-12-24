@@ -786,6 +786,7 @@ impl AcpBackend {
         let expected = turn.expected.clone();
         let account = turn.account.clone();
         let expected_account = turn.expected_account.clone();
+        let tickets = self.tickets.is_some();
         if std::thread::Builder::new()
             .name("acp-cad".into())
             .spawn(move || {
@@ -793,7 +794,7 @@ impl AcpBackend {
                 let expected = expected.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let account = account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
                 let expected_account = expected_account.unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicU64::new(0)));
-                let reply = super::host_bridge::serve_acp_cad(tools, check, ready, expected, account, expected_account, active, document, pin_slot, working_dir, locale, name, arguments);
+                let reply = super::host_bridge::serve_acp_cad(tools, tickets, check, ready, expected, account, expected_account, active, document, pin_slot, working_dir, locale, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })

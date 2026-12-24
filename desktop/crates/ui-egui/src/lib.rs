@@ -556,6 +556,7 @@ pub(crate) enum EscapeOwner {
 /// asks its question.
 pub fn app_modal_open(app: &SolveApp) -> bool {
     app.docs.closing.is_some()
+        || app.docs.assistant_guard.is_some()
         || app.docs.quitting.is_some()
         || app.docs.batch.is_some()
         || app.file_tree.modal.is_some()

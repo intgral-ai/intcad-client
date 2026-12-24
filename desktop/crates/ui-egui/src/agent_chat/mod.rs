@@ -1598,6 +1598,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
     // Only the built-in entry may take this route: an added ACP agent with a two-word command is
     // still an ordinary agent and keeps its listener and MCP bridge.
     let packaged_route = packaged_chat_route(app, &entry, execution);
+    let tickets_enabled = crate::tickets::enabled(app);
     let chat = &mut app.agent_chat;
     if !packaged_route
         && chat.tools_port.is_none()
@@ -1669,6 +1670,7 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 // Without it the bridge retains its closed MCP authority.
                 bridge_scope_check,
                 work_ready: Some(app.work_items_ready.clone()),
+                tickets_enabled,
                 work_expected: Some(app.work_items_expected.clone()),
                 work_account: Some(app.work_items_account.clone()),
                 work_expected_account: Some(app.work_items_expected_account.clone()),
@@ -2998,9 +3000,16 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     // Only to a backend whose sessions have the Tickets block: the state without its rules is not sent.
     let rules = app.agent_chat.backend.as_ref().is_some_and(|backend| backend.tickets_rules());
     let tickets = if rules { crate::tickets::note(app) } else { None };
-    crate::tickets::turn_started(app);
-    let notes: Vec<&str> =
-        skill_note.iter().map(String::as_str).chain(reviewed.as_deref()).chain(note).chain(changed.as_deref()).chain(tickets.as_deref()).collect();
+    let local = if crate::tickets::enabled(app) {
+        crate::tickets::turn_started(app);
+        None
+    } else if skill == skill::Skill::Plain && (app.preferences.agent_chat_preview || app.agent_chat.force_preview) {
+        Some("Work on the preview only. Do not save or publish. The user must accept or reject the preview before saving. Do not repeat refused operations.")
+    } else {
+        Some("Work in the open design. Leave saving to the user in the window. Report actual changes, not a save or delivery. If an operation is refused, explain why instead of repeating it.")
+    };
+    let notes: Vec<&str> = skill_note.iter().map(String::as_str).chain(reviewed.as_deref())
+        .chain(note).chain(changed.as_deref()).chain(local).chain(tickets.as_deref()).collect();
     let lead = with_notes(&text, &notes, &app.agent_chat.commands);
     // The whole message stays within the cap: the files' text gets what the words leave.
     let budget = MAX_PROMPT.saturating_sub(lead.chars().count() + FILE_NAMES_ROOM);
@@ -3978,7 +3987,7 @@ pub fn test_packaged_cad_tool(
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
         let pin = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(document.clone()))));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
+            tools, true, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),

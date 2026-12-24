@@ -111,7 +111,7 @@ export type Item =
   | { kind: 'skill'; line: string; warnings: string[]; terminal: string | null; revalidate: boolean }
   | { kind: 'permission'; index: number; heading: string; answered: string | null; options: PermissionOption[] }
   | { kind: 'approval'; id: number; title: string; details?: string | null; allowAlways?: boolean; answer: boolean | null }
-  | { kind: 'changes'; index: number; label: string; undone: boolean; undoable: boolean }
+  | { kind: 'changes'; index: number; label: string; undone: boolean; undoable: boolean; unsaved?: string | null }
   /** A part ticket the agent drafted in this turn; it waits in the tickets view's 待接受 group. Ahead of the host. */
   | { kind: 'ticket'; id: string; title: string; state: TicketStateName }
   | { kind: 'review'; index: number; review: number; steps: string[]; more: number; made: { name: string; volume: number }[]; changed: { name: string; before: number; after: number }[]; removed: { name: string; volume: number }[]; outcome: string }
@@ -201,6 +201,8 @@ export interface AssistantState {
   /** A next-step suggestion, or why there is none, for the line over the message box; `ready`: its ghost is drawn. */
   suggestion?: { label: string | null; text: string; guess: boolean; ready: boolean; id?: string } | null;
   permissions: 'ask' | 'edits' | 'all';
+  previewChanges?: boolean;
+  previewLocked?: boolean;
   skill: string;
   skills: { id: string; title: string }[];
   /** The running turn's change count, in words. */
@@ -255,6 +257,7 @@ export type StringKey =
   | 'openPicture' | 'selectedNow'
   | 'messageBox' | 'composer' | 'withNext' | 'latest' | 'turnLabel' | 'moveBox'
   | 'reviewTitle' | 'reviewAccept' | 'reviewReject' | 'reviewMade' | 'reviewChanged' | 'reviewRemoved'
+  | 'previewChanges' | 'previewChangesNote'
   | 'reviewAccepted' | 'reviewRejected' | 'reviewMore' | 'ticketShow'
   | 'dfmCheckTitle' | 'dfmRunning' | 'dfmDone' | 'dfmCancelled' | 'dfmError' | 'dfmNotChecked'
   | 'dfmRefresh' | 'dfmStale' | 'dfmFindings' | 'dfmAdvisory' | 'dfmFailed' | 'dfmChecked'
@@ -295,6 +298,7 @@ export type Action =
   | { type: 'undo'; index: number }
   | { type: 'permissions'; mode: 'ask' | 'edits' | 'all' }
   | { type: 'attach_view'; on: boolean }
+  | { type: 'preview_changes'; on: boolean }
   | { type: 'attach_selection'; on: boolean }
   | { type: 'pick_context' }
   | { type: 'remove_picked'; index: number; label: string }

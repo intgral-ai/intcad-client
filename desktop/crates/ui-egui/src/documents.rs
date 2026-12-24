@@ -196,11 +196,62 @@ impl DocSlot {
     }
 }
 
+/// What the Assistant may still be doing that a manual tab switch or closing the shown design
+/// would interrupt. Any of these asks the person first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AssistantRisk {
+    /// A message is running (including changes computing on a preview copy).
+    pub busy: bool,
+    /// A request waits for Allow/Deny, or the agent waits for a permission answer.
+    pub approval: bool,
+    /// A preview waits for the person's Accept or Reject (or its card is being made).
+    pub preview: bool,
+}
+
+impl AssistantRisk {
+    pub fn any(self) -> bool {
+        self.busy || self.approval || self.preview
+    }
+}
+
+/// A manual tab switch or close held until the person answers the Assistant risk prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssistantGuard {
+    action: GuardAction,
+    risk: AssistantRisk,
+}
+
+impl AssistantGuard {
+    /// Which Assistant states the person is being warned about.
+    pub fn risk(&self) -> AssistantRisk {
+        self.risk
+    }
+
+    /// The tab index this prompt is about (`None`: closing several tabs).
+    pub fn target(&self) -> Option<usize> {
+        match &self.action {
+            GuardAction::Switch { to } => Some(*to),
+            GuardAction::Close { index, .. } => Some(*index),
+            GuardAction::CloseMany(_) | GuardAction::Quit => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuardAction {
+    Switch { to: usize },
+    Close { index: usize, force: bool },
+    CloseMany(Vec<usize>),
+    Quit,
+}
+
 /// The open designs: one slot per tab; the active tab's slot is empty (its design is in the app).
 #[derive(Default)]
 pub struct Documents {
     slots: Vec<Option<DocSlot>>,
     pub active: usize,
+    /// A manual tab switch or close waiting for the Assistant risk answer.
+    pub assistant_guard: Option<AssistantGuard>,
     /// A tab waiting for the answer to "save changes?".
     pub closing: Option<usize>,
     /// Quitting: the tabs answered so far with Don't Save (`None`: not quitting).
@@ -356,7 +407,14 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
 /// being closed one after another (their tab numbers would change under them).
 pub fn move_tab(app: &mut SolveApp, from: usize, to: usize) {
     let n = app.docs.slots.len();
-    if from >= n || to >= n || from == to || app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some() {
+    if from >= n
+        || to >= n
+        || from == to
+        || app.docs.closing.is_some()
+        || app.docs.quitting.is_some()
+        || app.docs.batch.is_some()
+        || app.docs.assistant_guard.is_some()
+    {
         return;
     }
     let slot = app.docs.slots.remove(from);
@@ -377,8 +435,57 @@ pub fn moved_index(i: usize, from: usize, to: usize) -> usize {
     }
 }
 
-/// Make tab `i` the active design.
+/// What the shown design's Assistant is doing that a manual tab switch or close would interrupt.
+pub fn assistant_risk(app: &SolveApp) -> Option<AssistantRisk> {
+    let chat = &app.agent_chat;
+    let busy = chat.state() == crate::agent_chat::State::Busy || crate::agent_chat::review::running(chat);
+    let approval = chat.waiting() > 0
+        || chat.items.iter().any(|item| matches!(item, crate::agent_chat::Item::Approval { answer: None, .. }));
+    let preview = crate::agent_chat::review::waiting(chat);
+    let risk = AssistantRisk { busy, approval, preview };
+    risk.any().then_some(risk)
+}
+
+fn hold_for_assistant(app: &mut SolveApp, action: GuardAction) -> bool {
+    let Some(risk) = assistant_risk(app) else { return false };
+    app.docs.assistant_guard = Some(AssistantGuard { action, risk });
+    true
+}
+
+/// Stop the shown design's Assistant before leaving or closing it. Any changes it already made
+/// to this design stay (they are this design's history); a request waiting for approval is
+/// declined and a pending preview is dropped without ever touching another design.
+fn stop_assistant_for_document_change(app: &mut SolveApp) {
+    // A command computing on a worker or preview copy is answered as stopped and applies nothing.
+    app.stop_agent_command();
+    let _ = crate::agent_chat::review::stop(&mut app.agent_chat);
+    crate::agent_chat::cancel(app);
+    crate::agent_chat::review::forget(&mut app.agent_chat);
+    for item in &mut app.agent_chat.items {
+        if let crate::agent_chat::Item::Approval { answer: a @ None, .. } = item {
+            *a = Some(false);
+        }
+    }
+}
+
+/// Make tab `i` the active design, after the person confirms when the Assistant is active.
 pub fn switch(app: &mut SolveApp, i: usize) {
+    if app.file_picker_busy() || app.docs.assistant_guard.is_some() {
+        return;
+    }
+    if i != app.docs.active
+        && i < app.docs.slots.len()
+        && !app.agent_chat.following_document
+        && hold_for_assistant(app, GuardAction::Switch { to: i })
+    {
+        return;
+    }
+    switch_unchecked(app, i);
+}
+
+/// Switch as part of an operation already checked (opening a tab, closing, quitting, or after
+/// the Assistant guard was answered).
+fn switch_now(app: &mut SolveApp, i: usize) {
     if app.file_picker_busy() {
         return;
     }
@@ -421,7 +528,12 @@ fn switch_unchecked(app: &mut SolveApp, i: usize) {
 /// or a "save changes?" prompt is open, as for `move_tab`.
 pub fn cycle(app: &mut SolveApp, forward: bool) {
     let n = app.docs.slots.len();
-    if n < 2 || app.docs.closing.is_some() || app.docs.quitting.is_some() || app.docs.batch.is_some() {
+    if n < 2
+        || app.docs.closing.is_some()
+        || app.docs.quitting.is_some()
+        || app.docs.batch.is_some()
+        || app.docs.assistant_guard.is_some()
+    {
         return;
     }
     let a = app.docs.active;
@@ -493,6 +605,9 @@ pub(crate) fn reuse_path(app: &mut SolveApp, path: &str) -> Result<bool, String>
     if app.agent_chat.following_document && index != app.docs.active {
         return Err("the design is already open in another tab; select that tab to continue in its own conversation".into());
     }
+    if app.docs.assistant_guard.is_some() {
+        return Err(Refusal::busy().words());
+    }
     if let Some(refusal) = Refusal::for_switch(app) {
         return Err(refusal.words());
     }
@@ -552,6 +667,9 @@ pub(crate) fn retarget_paths(app: &mut SolveApp, from: &std::path::Path, to: &st
 /// Close every tab whose file is one of `paths` (or inside one of them), as after a delete.
 pub(crate) fn close_paths(app: &mut SolveApp, paths: &[String]) {
     for _ in 0..MAX_OPEN {
+        if app.docs.assistant_guard.is_some() {
+            break;
+        }
         let found = (0..app.docs.count()).find(|i| {
             let session = if *i == app.docs.active || app.docs.slots.is_empty() {
                 &app.session
@@ -599,6 +717,7 @@ pub struct Refusal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
+    AssistantActive,
     Busy,
     WaitingForPerson,
     Limit,
@@ -639,6 +758,7 @@ impl Refusal {
     /// The refusal in the person's language.
     pub fn words(self) -> String {
         let key = match self.cause {
+            Cause::AssistantActive => "document.assistant_finish_first",
             Cause::Busy => "ui.window_work_action_busy",
             Cause::WaitingForPerson => "render.ribbon_finish_dialog",
             Cause::Limit => "ui.document_tab_limit",
@@ -651,8 +771,16 @@ impl Refusal {
 /// A switch the window cannot make now is checked before anything is inserted: no tab is left
 /// behind and the caller is told to try again later.
 pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
+    if app.docs.assistant_guard.is_some() {
+        return Err(Refusal::busy());
+    }
     if let Some(refusal) = Refusal::for_switch(app) {
         return Err(refusal);
+    }
+    // Callers expect the new design to be active on success. Do not silently cancel
+    // the old turn, or report success while a confirmation is still pending.
+    if !crate::tickets::enabled(app) && !app.agent_chat.following_document && assistant_risk(app).is_some() {
+        return Err(Refusal { cause: Cause::AssistantActive });
     }
     let had_slots = !app.docs.slots.is_empty();
     if !had_slots {
@@ -672,7 +800,9 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
     if let Some(path) = &opened {
         crate::file_tree::reload_opened(app, path);
     }
-    crate::agent_chat::follow_new_tab(app, |app| switch(app, at));
+    // Opening or creating a design is the window's own switch, not a person's tab switch: it
+    // carries the Assistant's conversation when the Assistant itself asked for it.
+    crate::agent_chat::follow_new_tab(app, |app| switch_now(app, at));
     if app.session.uid != uid {
         // The window did not take the new tab after all: take the tab back out and refuse.
         app.docs.slots.remove(at);
@@ -769,7 +899,7 @@ pub fn import(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
     let replaced = app.docs.active;
     let opened = inherit_render_provider(&app.session, Session::opened(doc, None));
     open_tab(app, opened).map_err(Refusal::words)?;
-    close(app, replaced, true);
+    close_now(app, replaced, true);
     let errors = app.session.model.results.iter().filter(|r| r.error.is_some()).count();
     let revision = app.session.design_revision();
     Ok(json!({"name": app.session.doc.name, "features": app.session.doc.features.len(), "errors": errors, "revision": revision}))
@@ -791,7 +921,7 @@ pub fn saved(app: &mut SolveApp, p: &Value) -> Result<Value, String> {
 /// takes Units of new designs (#1205): a launch starts on that empty design, so returning
 /// here used to leave it in millimetres.
 pub fn new_design(app: &mut SolveApp) {
-    if app.file_picker_busy() {
+    if app.file_picker_busy() || app.docs.assistant_guard.is_some() {
         return;
     }
     if app.preferences.new_design_makes_project && app.services.pick_folder.is_some() {
@@ -814,7 +944,7 @@ pub fn new_design(app: &mut SolveApp) {
 /// Create a new tab directly; the File view chooses units before using [`new_design`].
 /// An untouched blank launch design is reused.
 pub fn new_tab(app: &mut SolveApp) {
-    if app.file_picker_busy() {
+    if app.file_picker_busy() || app.docs.assistant_guard.is_some() {
         return;
     }
     if app.home.open && active_is_blank(app) {
@@ -847,8 +977,25 @@ pub fn prepare_open(app: &mut SolveApp) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Close tab `i`: asks first when it has unsaved changes (`force`: close anyway).
+/// Close tab `i`: asks first when it has unsaved changes (`force`: close anyway), and before that
+/// asks when closing the shown design would interrupt the Assistant.
 pub fn close(app: &mut SolveApp, i: usize, force: bool) {
+    if app.file_picker_busy() || app.docs.assistant_guard.is_some() {
+        return;
+    }
+    let n = app.docs.count();
+    if i >= n {
+        return;
+    }
+    let active = i == app.docs.active || app.docs.slots.is_empty();
+    if active && !app.agent_chat.following_document && hold_for_assistant(app, GuardAction::Close { index: i, force }) {
+        return;
+    }
+    close_now(app, i, force);
+}
+
+/// Close tab `i` after the Assistant guard, if any, was answered.
+fn close_now(app: &mut SolveApp, i: usize, force: bool) {
     if app.file_picker_busy() {
         return;
     }
@@ -901,7 +1048,7 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
     if i == app.docs.active {
         // Show a neighbour first, then drop this one.
         let next = if i + 1 < n { i + 1 } else { i - 1 };
-        switch(app, next);
+        switch_now(app, next);
     }
     if let Some(slot) = app.docs.slots.remove(i) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -951,13 +1098,23 @@ pub(crate) fn disconnect_background_chats(app: &mut SolveApp, wait: bool) {
 }
 
 /// Close several tabs (Close Other Tabs, Close All Tabs; #3055): each with unsaved changes asks
-/// "save changes?" in turn, the others close; Cancel keeps the tabs not closed yet.
+/// "save changes?" in turn, the others close; Cancel keeps the tabs not closed yet. When the
+/// shown tab is among them and the Assistant is active, asks first before closing any of them.
 pub fn close_many(app: &mut SolveApp, mut tabs: Vec<usize>) {
-    if app.file_picker_busy() || app.docs.quitting.is_some() || app.docs.closing.is_some() {
+    if app.file_picker_busy() || app.docs.quitting.is_some() || app.docs.closing.is_some() || app.docs.assistant_guard.is_some() {
         return;
     }
     tabs.sort_unstable();
     tabs.dedup();
+    let active = app.docs.active;
+    if tabs.contains(&active) && !app.agent_chat.following_document && hold_for_assistant(app, GuardAction::CloseMany(tabs.clone())) {
+        return;
+    }
+    close_many_now(app, tabs);
+}
+
+/// Close several tabs after the Assistant guard, if any, was answered.
+fn close_many_now(app: &mut SolveApp, tabs: Vec<usize>) {
     app.docs.batch = Some(tabs);
     batch_step(app);
 }
@@ -979,7 +1136,7 @@ fn batch_step(app: &mut SolveApp) {
             app.docs.closing = Some(i);
             return;
         }
-        close(app, i, true);
+        close_now(app, i, true);
     }
     app.docs.batch = None;
     // The tab left in front reads now what it skipped on the way.
@@ -990,6 +1147,13 @@ fn batch_step(app: &mut SolveApp) {
 /// design with unsaved changes, then sets `app.quit_requested` for the host to close the window.
 /// Cancel, or a Save that didn't save, stays open.
 pub fn request_quit(app: &mut SolveApp) {
+    if app.docs.assistant_guard.is_some() || hold_for_assistant(app, GuardAction::Quit) {
+        return;
+    }
+    quit_now(app);
+}
+
+fn quit_now(app: &mut SolveApp) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::tickets::goal_quit_intent(app);
     if app.docs.quitting.is_none() {
@@ -1008,13 +1172,13 @@ pub(crate) fn quit_step(app: &mut SolveApp) {
     }
     match (0..app.docs.count()).find(|i| !skip.contains(i) && dirty(app, *i)) {
         Some(i) => {
-            switch(app, i);
+            switch_now(app, i);
             app.docs.closing = Some(i);
         }
         None => {
             // Don't Save means discard: no recovery copy is kept for the next launch either.
             for i in skip {
-                switch(app, i);
+                switch_now(app, i);
                 app.session.mark_saved();
             }
             app.docs.quitting = None;
@@ -1279,7 +1443,8 @@ pub fn reopen_plan(app: &SolveApp, dir: Option<&std::path::Path>) -> (Vec<String
 
 /// The control channel's `ui.documents`: list, `new`, `switch`, `close` (by index; `force`
 /// closes without asking), `close_others` (all but `index`), `close_all`, `move` (`from`, `to`)
-/// or `quit`; `answer`: save | dont_save | cancel answers "save changes?"; `open_elsewhere`:
+/// or `quit`; `answer`: save | dont_save | cancel answers "save changes?"; `assistant_guard`:
+/// cancel | continue answers the Assistant risk prompt; `open_elsewhere`:
 /// read_only | anyway | cancel and `changed_on_disk`: save_copy | overwrite | cancel answer those
 /// questions (#5467).
 pub fn control(app: &mut SolveApp, p: &Value) -> Value {
@@ -1309,7 +1474,18 @@ pub fn control(app: &mut SolveApp, p: &Value) -> Value {
         _ => None,
     };
     if let Some(a) = answer {
-        answer_prompt(app, a);
+        if app.docs.closing.is_some() {
+            answer_prompt(app, a);
+        } else if app.docs.assistant_guard.is_some() && a == Answer::Cancel {
+            answer_assistant_guard(app, GuardAnswer::Cancel);
+        }
+    }
+    if let Some(a) = p.get("assistant_guard").and_then(Value::as_str) {
+        match a {
+            "cancel" => answer_assistant_guard(app, GuardAnswer::Cancel),
+            "continue" | "confirm" => answer_assistant_guard(app, GuardAnswer::Continue),
+            _ => {}
+        }
     }
     use crate::open_elsewhere::{DiskAnswer, LockAnswer, answer_disk, answer_lock};
     match p.get("open_elsewhere").and_then(Value::as_str) {
@@ -1331,6 +1507,12 @@ pub fn control(app: &mut SolveApp, p: &Value) -> Value {
         "closing": app.docs.closing,
         "quitting": app.docs.quitting.is_some(),
         "batch": app.docs.batch,
+        "assistant_guard": app.docs.assistant_guard.as_ref().map(|g| json!({
+            "busy": g.risk.busy,
+            "approval": g.risk.approval,
+            "preview": g.risk.preview,
+            "target": g.target(),
+        })),
         "read_only": app.session.read_only,
         "open_elsewhere": app.lock_prompts.len(),
         "changed_on_disk": app.disk_prompt,
@@ -1591,7 +1773,7 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
         if presp.hovered() { 1.0 } else { 0.55 },
     );
     // A file loading into the window keeps the tabs as they are (dragging still moves it).
-    let idle = !app.file_load.busy();
+    let idle = !app.file_load.busy() && app.docs.assistant_guard.is_none();
     crate::scenario::publish_handle("tab:new", pr.center());
     if presp.backing_on_hover_text(app.tr("ui.start_page")).clicked() && idle {
         app.home.show(app.session.revision);
@@ -1661,9 +1843,82 @@ pub enum Answer {
     Cancel,
 }
 
+/// What the Assistant risk prompt before a manual tab switch or close was answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuardAnswer {
+    /// Keep the design shown and leave the Assistant as it was.
+    #[default]
+    Cancel,
+    /// Stop the Assistant for this design, keeping its already-made changes, then continue.
+    Continue,
+}
+
+/// Act on the Assistant risk prompt's answer (also the control channel's
+/// `ui.documents {assistant_guard}`). Cancelling changes nothing; continuing stops the Assistant
+/// on the shown design before the held switch or close runs.
+pub fn answer_assistant_guard(app: &mut SolveApp, answer: GuardAnswer) {
+    let Some(guard) = app.docs.assistant_guard.take() else { return };
+    if answer == GuardAnswer::Cancel {
+        return;
+    }
+    stop_assistant_for_document_change(app);
+    match guard.action {
+        GuardAction::Switch { to } => switch_now(app, to),
+        GuardAction::Close { index, force } => close_now(app, index, force),
+        GuardAction::CloseMany(tabs) => close_many_now(app, tabs),
+        GuardAction::Quit => quit_now(app),
+    }
+}
+
+/// Ask before a manual switch or close would interrupt the shown design's Assistant.
+fn assistant_guard_prompt(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(guard) = app.docs.assistant_guard.clone() else { return };
+    let title = crate::i18n::tr("document.assistant_guard_title");
+    let mut lines = Vec::new();
+    if guard.risk.busy {
+        lines.push(crate::i18n::tr("document.assistant_guard_busy"));
+    }
+    if guard.risk.approval {
+        lines.push(crate::i18n::tr("document.assistant_guard_approval"));
+    }
+    if guard.risk.preview {
+        lines.push(crate::i18n::tr("document.assistant_guard_preview"));
+    }
+    let body = lines.join("\n\n");
+    let (action_label, report) = match guard.action {
+        GuardAction::Switch { .. } => ("document.assistant_guard_switch", "assistant_guard_switch"),
+        GuardAction::Close { .. } => ("document.assistant_guard_close", "assistant_guard_close"),
+        GuardAction::CloseMany(_) => ("document.assistant_guard_close_many", "assistant_guard_close_many"),
+        GuardAction::Quit => ("document.assistant_guard_quit", "assistant_guard_quit"),
+    };
+    let (closed, action) = ui_kit::Confirm::new(egui::Id::new("sc_assistant_guard"), "status_warning", title)
+        .tone(ui_kit::Tone::Warning)
+        .actions(crate::i18n::tr(action_label), crate::i18n::tr("ui.cancel"), None)
+        .selected(ui_kit::Action::Cancel)
+        .show(ctx, true, |ui| {
+            ui_kit::text(ui, &body, ui_kit::Text::Report(report, false));
+        });
+    let answer = match action {
+        ui_kit::Action::Ok => Some(GuardAnswer::Continue),
+        ui_kit::Action::Cancel => Some(GuardAnswer::Cancel),
+        ui_kit::Action::None if closed => Some(GuardAnswer::Cancel),
+        _ => None,
+    };
+    if ctx.input(|x| x.key_pressed(egui::Key::Escape)) {
+        app.esc_handled = true;
+    }
+    if let Some(answer) = answer {
+        answer_assistant_guard(app, answer);
+    }
+}
+
 /// The "save changes?" prompt for a tab being closed, or for each unsaved design when quitting.
 pub fn prompt(app: &mut SolveApp, ctx: &egui::Context) {
     let _language = crate::i18n::scope(&app.preferences.language);
+    if app.docs.assistant_guard.is_some() {
+        assistant_guard_prompt(app, ctx);
+        return;
+    }
     quit_step(app);
     let Some(i) = app.docs.closing else { return };
     let name = tabs_info(app).get(i).map(|x| x.0.clone()).unwrap_or_default();
@@ -1730,7 +1985,7 @@ pub fn answer_prompt(app: &mut SolveApp, answer: Answer) {
     app.docs.choice = Answer::Save;
     match answer {
         Answer::Save => {
-            switch(app, i);
+            switch_now(app, i);
             app.docs.saving = true;
             crate::toolbar::save(app);
             if !app.file_picker_busy() {
@@ -1742,7 +1997,7 @@ pub fn answer_prompt(app: &mut SolveApp, answer: Answer) {
                 skip.push(i);
                 app.docs.closing = None;
             } else {
-                close(app, i, true);
+                close_now(app, i, true);
             }
         }
         Answer::Cancel => {
@@ -1770,7 +2025,7 @@ pub(crate) fn saved_for_close(app: &mut SolveApp) {
             crate::linked_source::update_changed(app);
         }
     } else if saved {
-        close(app, app.docs.active, true);
+        close_now(app, app.docs.active, true);
     } else {
         // Save As cancelled: the tabs not closed yet stay, the one in front reads what it missed.
         app.docs.batch = None;
@@ -2625,5 +2880,238 @@ mod tests {
         let dialog = h.app.new_project.as_ref().expect("the window stays open");
         assert_eq!(dialog.folder, target.to_string_lossy());
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0, "the cancelled choice wrote nothing");
+    }
+
+    struct HoldingBackend;
+
+    impl crate::agent_chat::backend::ChatBackend for HoldingBackend {
+        fn poll(&mut self) -> Vec<crate::agent_chat::backend::Event> {
+            Vec::new()
+        }
+        fn prompt(&mut self, _: &[crate::agent_chat::backend::PromptPart]) {}
+        fn cancel(&mut self) {}
+        fn new_session(&mut self) {}
+        fn answer_permission(&mut self, _key: u64, _option: Option<&str>) {}
+        fn authenticate(&mut self, _method: &str) {}
+        fn shutdown(&mut self, _wait: bool) {}
+    }
+
+    fn two_changed_tabs() -> SolveApp {
+        let mut a = app();
+        a.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        open_tab(&mut a, Session::default()).unwrap();
+        a.run("solid.sphere", json!({"diameter": 4})).unwrap();
+        switch(&mut a, 0);
+        assert_eq!((a.docs.active, a.session.doc.features.len()), (0, 1));
+        a
+    }
+
+    fn push_pending_permission(a: &mut SolveApp) {
+        a.agent_chat.items.push(crate::agent_chat::Item::Permission {
+            key: 5,
+            title: "Run tool".into(),
+            tool: "Run tool".into(),
+            options: Vec::new(),
+            answer: None,
+        });
+    }
+
+    fn push_pending_preview(a: &mut SolveApp) {
+        a.agent_chat.force_preview = true;
+        crate::agent_chat::review::begin(a);
+        let preview = a.agent_chat.preview.as_mut().expect("a preview copy started");
+        preview.phase = crate::agent_chat::review::Phase::Review;
+    }
+
+    #[test]
+    fn a_manual_switch_with_a_busy_assistant_warns_and_confirms_by_stopping() {
+        let mut a = two_changed_tabs();
+        // A change already made to the shown design stays when the busy message stops.
+        a.run("solid.box", json!({"length": 2, "width": 2, "height": 2})).unwrap();
+        crate::agent_chat::install_test_backend(&mut a, Box::new(HoldingBackend));
+        let ctx = egui::Context::default();
+        crate::agent_chat::send(&mut a, &ctx, "Change the box".into());
+        assert_eq!(a.agent_chat.state(), crate::agent_chat::State::Busy);
+        let from_uid = a.session.uid;
+        let target_uid = a.docs.slots.get(1).and_then(Option::as_ref).map(|s| s.session.uid).unwrap();
+        switch(&mut a, 1);
+        assert_eq!(a.docs.active, 0, "the switch waits for the answer");
+        assert_eq!(a.session.uid, from_uid);
+        let guard = a.docs.assistant_guard.as_ref().expect("the busy Assistant asks first");
+        assert!(guard.risk().busy && !guard.risk().approval && !guard.risk().preview);
+        assert_eq!(guard.target(), Some(1));
+        let state = control(&mut a, &json!({}));
+        assert_eq!(state["assistant_guard"]["busy"], json!(true), "{state}");
+        assert_eq!(a.agent_chat.state(), crate::agent_chat::State::Busy, "nothing stopped before the answer");
+        answer_assistant_guard(&mut a, GuardAnswer::Cancel);
+        assert!(a.docs.assistant_guard.is_none());
+        assert_eq!((a.docs.active, a.session.uid), (0, from_uid));
+        assert_eq!(a.agent_chat.state(), crate::agent_chat::State::Busy, "Cancel leaves the Assistant running");
+        switch(&mut a, 1);
+        assert!(a.docs.assistant_guard.is_some());
+        answer_assistant_guard(&mut a, GuardAnswer::Continue);
+        assert!(a.docs.assistant_guard.is_none());
+        assert_eq!(a.docs.active, 1);
+        assert_eq!(a.session.uid, target_uid);
+        assert_eq!(a.session.doc.features.len(), 1, "the other design is untouched");
+        let old = a.docs.slots.get(0).and_then(Option::as_ref).expect("the first design waits in its tab");
+        assert_eq!(old.session.uid, from_uid);
+        assert_eq!(old.session.doc.features.len(), 2, "the changes already made are kept");
+        assert!(old.session.is_dirty());
+        assert!(old.agent_chat.items.iter().any(|item| matches!(item, crate::agent_chat::Item::User { .. })), "the conversation stays with its design");
+    }
+
+    #[test]
+    fn pending_approval_blocks_a_manual_switch_and_confirmation_declines_it() {
+        let mut a = two_changed_tabs();
+        push_pending_permission(&mut a);
+        a.agent_chat.items.push(crate::agent_chat::Item::Approval {
+            id: 9,
+            title: "Save".into(),
+            tool: "file.save".into(),
+            details: None,
+            allow_always: true,
+            answer: None,
+        });
+        switch(&mut a, 1);
+        assert_eq!(a.docs.active, 0);
+        assert!(a.docs.assistant_guard.as_ref().is_some_and(|g| g.risk().approval && !g.risk().busy && !g.risk().preview));
+        answer_assistant_guard(&mut a, GuardAnswer::Cancel);
+        assert!(a.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: None, .. })));
+        assert!(a.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Approval { answer: None, .. })));
+        switch(&mut a, 1);
+        assert!(a.docs.assistant_guard.is_some());
+        answer_assistant_guard(&mut a, GuardAnswer::Continue);
+        assert_eq!(a.docs.active, 1);
+        let old = a.docs.slots.get(0).and_then(Option::as_ref).expect("the first design waits");
+        assert!(old.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: Some(_), .. })));
+        assert!(old.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Approval { answer: Some(false), .. })));
+    }
+
+    #[test]
+    fn pending_preview_is_dropped_on_a_confirmed_switch_and_never_reaches_the_other_design() {
+        let mut a = two_changed_tabs();
+        push_pending_preview(&mut a);
+        assert!(a.agent_chat.preview.is_some());
+        switch(&mut a, 1);
+        assert_eq!(a.docs.active, 0);
+        let guard = a.docs.assistant_guard.as_ref().expect("pending preview asks first");
+        assert!(guard.risk().preview && !guard.risk().busy && !guard.risk().approval);
+        answer_assistant_guard(&mut a, GuardAnswer::Cancel);
+        assert!(a.agent_chat.preview.is_some(), "Cancel keeps the preview waiting");
+        switch(&mut a, 1);
+        answer_assistant_guard(&mut a, GuardAnswer::Continue);
+        assert_eq!(a.docs.active, 1);
+        assert_eq!(a.session.doc.features.len(), 1, "no preview step was written to the other design");
+        let old = a.docs.slots.get(0).and_then(Option::as_ref).expect("the first design waits");
+        assert!(old.agent_chat.preview.is_none(), "the preview is gone");
+        assert_eq!(old.session.doc.features.len(), 1, "the original design keeps its current changes");
+        assert!(old.session.is_dirty());
+    }
+
+    #[test]
+    fn closing_the_shown_design_warns_then_asks_to_save_after_stopping_the_assistant() {
+        let mut a = two_changed_tabs();
+        push_pending_permission(&mut a);
+        let target_uid = a.docs.slots.get(1).and_then(Option::as_ref).map(|s| s.session.uid).unwrap();
+        close(&mut a, 0, false);
+        assert_eq!((a.docs.count(), a.docs.active, a.docs.closing), (2, 0, None));
+        assert!(a.docs.assistant_guard.as_ref().is_some_and(|g| g.risk().approval && g.target() == Some(0)));
+        answer_assistant_guard(&mut a, GuardAnswer::Cancel);
+        assert!(a.docs.assistant_guard.is_none());
+        assert_eq!(a.docs.count(), 2);
+        assert!(a.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: None, .. })));
+        close(&mut a, 0, false);
+        assert!(a.docs.assistant_guard.is_some());
+        answer_assistant_guard(&mut a, GuardAnswer::Continue);
+        assert!(a.docs.assistant_guard.is_none());
+        assert_eq!(a.docs.closing, Some(0), "after stopping, the existing save prompt asks");
+        assert_eq!(a.docs.count(), 2);
+        assert!(a.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: Some(_), .. })));
+        answer_prompt(&mut a, Answer::Cancel);
+        assert_eq!((a.docs.closing, a.docs.count(), a.docs.active), (None, 2, 0));
+        assert!(a.session.is_dirty());
+        close(&mut a, 0, false);
+        assert!(a.docs.assistant_guard.is_none(), "the stopped Assistant does not ask again");
+        assert_eq!(a.docs.closing, Some(0));
+        answer_prompt(&mut a, Answer::DontSave);
+        assert_eq!((a.docs.count(), a.docs.active), (1, 0));
+        assert_eq!(a.session.uid, target_uid);
+        assert_eq!(a.session.doc.features.len(), 1);
+    }
+
+    #[test]
+    fn closing_all_tabs_asks_once_before_stopping_the_assistant() {
+        let mut a = app();
+        a.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        a.session.mark_saved();
+        open_tab(&mut a, Session::default()).unwrap();
+        switch(&mut a, 0);
+        push_pending_permission(&mut a);
+        close_many(&mut a, vec![0, 1]);
+        assert_eq!(a.docs.count(), 2);
+        assert!(a.docs.batch.is_none(), "no tab closed before the answer");
+        assert!(a.docs.assistant_guard.is_some());
+        answer_assistant_guard(&mut a, GuardAnswer::Cancel);
+        assert_eq!(a.docs.count(), 2);
+        assert!(a.docs.batch.is_none());
+        assert!(a.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: None, .. })));
+        close_many(&mut a, vec![0, 1]);
+        assert!(a.docs.assistant_guard.is_some());
+        answer_assistant_guard(&mut a, GuardAnswer::Continue);
+        assert_eq!(a.docs.count(), 1, "both tabs closed: one blank design remains");
+        assert!(active_is_blank(&a));
+    }
+
+    #[test]
+    fn assistant_controlled_and_window_opened_switches_still_switch_directly() {
+        let mut a = two_changed_tabs();
+        push_pending_permission(&mut a);
+        a.agent_chat.following_document = true;
+        switch(&mut a, 1);
+        assert_eq!(a.docs.active, 1, "the Assistant's own controlled switch is not a person's prompt");
+        assert!(a.docs.assistant_guard.is_none());
+
+        let mut b = two_changed_tabs();
+        push_pending_permission(&mut b);
+        open_tab(&mut b, Session::default()).unwrap();
+        assert_eq!(b.docs.active, 1, "opening a design still switches to its tab");
+        assert!(b.docs.assistant_guard.is_none());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn test_switch_keeps_the_unguarded_test_path() {
+        let mut a = two_changed_tabs();
+        push_pending_permission(&mut a);
+        test_switch(&mut a, 1);
+        assert_eq!(a.docs.active, 1);
+        assert!(a.docs.assistant_guard.is_none());
+    }
+
+    #[test]
+    fn the_assistant_guard_prompt_cancels_and_confirms_with_the_dialog_buttons() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10})).unwrap();
+        open_tab(&mut h.app, Session::default()).unwrap();
+        switch(&mut h.app, 0);
+        push_pending_permission(&mut h.app);
+        switch(&mut h.app, 1);
+        assert!(h.app.docs.assistant_guard.is_some());
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "dialog:cancel"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.docs.active, 0);
+        assert!(h.app.docs.assistant_guard.is_none());
+        assert!(h.app.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: None, .. })));
+        switch(&mut h.app, 1);
+        h.frames(2);
+        h.step(&json!({"click": {"handle": "dialog:ok"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.docs.active, 1);
+        assert!(h.app.docs.assistant_guard.is_none());
+        let old = h.app.docs.slots.get(0).and_then(Option::as_ref).expect("the first design waits");
+        assert!(old.agent_chat.items.iter().any(|i| matches!(i, crate::agent_chat::Item::Permission { answer: Some(_), .. })));
     }
 }

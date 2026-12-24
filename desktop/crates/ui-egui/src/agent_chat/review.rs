@@ -926,6 +926,16 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
 #[doc(hidden)]
 pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Result<(), String> {
     app.agent_chat.force_preview = true;
+    let id = test_box_preview(app);
+    let preview = app.agent_chat.preview.as_mut().unwrap();
+    let Slot::Here(copy) = &mut preview.slot else { panic!("expected a local copy") };
+    copy.steps[0].id = replacement.into();
+    accept(app, id).map_err(|error| error.reading())
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_box_preview(app: &mut SolveApp) -> u64 {
     begin(app);
     let preview = app.agent_chat.preview.as_mut().unwrap();
     let Slot::Here(copy) = &mut preview.slot else { panic!("expected a local copy") };
@@ -937,10 +947,8 @@ pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Re
     );
     assert_eq!(reply["ok"], true);
     assert_eq!(copy.steps.len(), 1);
-    copy.steps[0].id = replacement.into();
     preview.phase = Phase::Review;
-    let id = preview.id;
-    accept(app, id).map_err(|error| error.reading())
+    preview.id
 }
 
 /// Reject: drop the copy; the open design stays as it is.
