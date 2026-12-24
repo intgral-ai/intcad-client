@@ -14,9 +14,10 @@ export async function fixture(test) {
   const server = createServer(async (request, response) => {
     try {
       const path = request.url === '/' ? 'index.html' : request.url.slice(1);
-      const type = { html: 'text/html', js: 'text/javascript', css: 'text/css' }[path.split('.').pop()];
+      const type = { html: 'text/html', js: 'text/javascript', css: 'text/css', ttf: 'font/ttf' }[path.split('.').pop()];
       response.setHeader('Content-Type', type ?? 'application/octet-stream');
-      response.end(await readFile(resolve(dist, path)));
+      const file = path === 'IBMPlexSans-Variable.ttf' ? resolve(locales, '../fonts/ibm-plex-sans', path) : resolve(dist, path);
+      response.end(await readFile(file));
     } catch {
       response.writeHead(404).end();
     }

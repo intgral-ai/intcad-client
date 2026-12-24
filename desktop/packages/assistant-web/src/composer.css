@@ -1,0 +1,210 @@
+/* The bottom-centre Assistant panel: its compact title, connection status, expand/collapse
+   control and the toolbar under the message box. Scoped to the centred panel so the side panel
+   keeps Mastra's own layout. */
+
+.assistant-centre [data-slot='composer-header-surface'] {
+  border-radius: 9px 9px 0 0;
+  background: var(--background);
+  padding: 5px 9px 29px;
+  border-color: var(--border-strong);
+}
+
+.assistant-centre [data-slot='composer-ring'],
+.assistant-centre [data-slot='composer-box'] {
+  border-radius: 7px;
+}
+
+.assistant-centre [data-slot='composer-input'] {
+  color: var(--foreground);
+  font-size: 13px;
+}
+
+.assistant-centre .assistant-centre-title-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.assistant-centre .assistant-centre-title,
+.assistant-centre .assistant-centre-bar-title {
+  display: inline-flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.assistant-centre .assistant-centre-title > svg,
+.assistant-centre .assistant-centre-bar-title > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.assistant-centre .assistant-centre-title-actions {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.assistant-centre .assistant-connection-status {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.assistant-centre .assistant-connection-status[data-status-tone='ok'] {
+  color: var(--success-indicator);
+}
+
+.assistant-centre .assistant-connection-status[data-status-tone='warn'] {
+  color: var(--warning-foreground);
+}
+
+.assistant-centre .assistant-connection-status[data-status-tone='info'] {
+  color: var(--info-indicator);
+}
+
+.assistant-centre .assistant-connection-status[data-status-tone='bad'] {
+  color: var(--destructive-foreground);
+}
+
+.assistant-centre .assistant-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.assistant-centre .assistant-centre-line {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.assistant-centre .assistant-centre-preview {
+  width: 100%;
+  min-width: 0;
+  gap: 0;
+}
+
+.assistant-centre .assistant-centre-under {
+  min-width: 0;
+}
+
+/* The bar above the open conversation: the same title and connection at its start and the
+   panel's controls at its end, wrapping when the panel is narrow. */
+.assistant-centre .assistant-centre-bar [data-slot='chat-shell-column'] {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.assistant-centre .assistant-centre-bar-left {
+  height: auto;
+  margin: 0;
+  padding: 2px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  overflow: visible;
+}
+
+.assistant-centre .assistant-centre-bar-actions {
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+/* The message box's action row: compact groups that wrap instead of painting over each other
+   at narrow widths and high display scales. */
+.assistant-centre [data-slot='composer-actions'] {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 0 8px 8px;
+}
+
+.assistant-centre [data-slot='composer-actions-start'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+}
+
+.assistant-centre [data-slot='composer-actions-start'] > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.assistant-centre [data-slot='composer-actions-start'] button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 4px;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] > * {
+  min-width: 0;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] [data-slot='buttons-group'] {
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] [data-slot='buttons-group'] > * {
+  min-width: 0;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] [data-slot='buttons-group'] > :first-child {
+  flex: 0 1 auto;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] [data-slot='buttons-group'] > :not(:first-child) {
+  flex: 0 0 auto;
+}
+
+.assistant-centre [data-slot='composer-actions-end'] .max-w-40 {
+  min-width: 0;
+  max-width: 9rem;
+}
+
+@container (max-width: 420px) {
+  .assistant-centre [data-slot='composer-actions-start'],
+  .assistant-centre [data-slot='composer-actions-end'] {
+    flex: 1 1 100%;
+  }
+
+  .assistant-centre [data-slot='composer-actions-end'] {
+    justify-content: flex-end;
+  }
+}

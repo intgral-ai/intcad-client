@@ -252,6 +252,10 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
     deliveryTargets: [{ reference: 'refs/heads/main', tip: 'main-tip' }, { reference: 'refs/heads/private-release', tip: 'release-tip' }] } };
   await push({ workItems: reviewView, workItemsInbox: reviewInbox, workItemsGoalPage: 'review-page',
     workItemsMainDeliveryTarget: 'refs/heads/main' });
+  const facts = flow.locator('[data-goal-step="requirements"]');
+  assert.equal(await facts.getByText('Keep it light', { exact: true }).isVisible(), true,
+    'a short set of requirements is visible on entry, without opening the manual editor');
+  assert.equal(await facts.getByText(zh ? '测量达标' : 'Measured pass', { exact: true }).isVisible(), true);
   assert.equal(await page.locator('#work-item-delivery-target').count(), 0, 'a goal has no comparison delivery picker');
   await page.getByRole('button', { name: zh ? '去验收' : 'Review delivery', exact: true }).click();
   const closeReview = page.getByRole('button', { name: zh ? '关闭目标检查' : 'Close goal review', exact: true });
@@ -265,7 +269,7 @@ await fixture(async function goalHomeAndFlow(page, push, language) {
   await action(legacy, zh ? '新目标' : 'New goal').click();
   assert.equal(await page.locator('#work-item-kind').count(), 0);
   assert.equal(await page.locator('#work-item-title').inputValue(), legacy.title);
-  await page.getByRole('button', { name: zh ? '工作项' : 'Work Items', exact: true }).click();
+  await page.getByRole('button', { name: zh ? '工单' : 'Tickets', exact: true }).click();
   await push({ workItems, workItemsCanComment: false, workItemsInbox: inbox });
   assert.equal(await card(legacy).getByRole('button', { name: zh ? '新目标' : 'New goal' }).count(), 0);
   await push({ workItems: { ...workItems, items: [] }, workItemsInbox: { ...inbox, goals: [], requests: [] } });

@@ -23,6 +23,66 @@ function assistant(strings, extra = {}) {
   };
 }
 
+await fixture(async function centredComposerFitsTheHost(page, push, language, words) {
+  // Simulate the enlarged default text size separately from native window zoom.
+  const session = await page.context().newCDPSession(page);
+  await session.send('Page.setFontSizes', { fontSizes: { standard: 24 } });
+  const strings = { ...words, title: words.assistant, messageBox: words.webMessage, add: words.addTip };
+  for (const width of [520, 436, 320, 280]) {
+    await page.setViewportSize({ width, height: 280 });
+    await push(assistant(strings, { centre: 280, dark: width === 320 }));
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect.getTiming().iterations !== Infinity).map(a => a.finished));
+    });
+    await page.waitForFunction(() => window.messages.some(m => m.type === 'size'));
+    const issues = await page.evaluate(() => {
+      const failures = [];
+      const root = getComputedStyle(document.documentElement);
+      if (root.fontSize !== '16px') failures.push('double zoom');
+      if (![...document.fonts].some(f => f.family.includes('Intcad Plex') && f.status === 'loaded')) failures.push('missing shell font');
+      const input = document.querySelector('[data-slot="composer-input"]');
+      const actions = [...document.querySelectorAll('[data-slot="composer-actions"] button')]
+        .filter(b => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden');
+      if (!input || !actions.length) return [...failures, 'composer missing'];
+      const height = window.messages.filter(m => m.type === 'size').at(-1).height;
+      const title = document.querySelector('[data-centre-line] strong');
+      if (!title?.innerText) return [...failures, 'missing Assistant title'];
+      for (const el of [title, input, ...actions]) {
+        const { left, right, top, bottom } = el.getBoundingClientRect();
+        if (left < -1 || right > innerWidth + 1 || top < innerHeight - height - 1 || bottom > innerHeight + 1) {
+          failures.push(`clipped ${el.dataset.slot ?? el.textContent} ${left},${top},${right},${bottom} in ${innerWidth}×${height}`);
+        }
+      }
+      for (const [i, button] of actions.entries()) {
+        const a = button.getBoundingClientRect();
+        for (const other of actions.slice(i + 1)) {
+          const b = other.getBoundingClientRect();
+          if (Math.min(a.right, b.right) > Math.max(a.left, b.left) + 1 &&
+              Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 1)
+            failures.push(`overlap: ${button.textContent} / ${other.textContent}`);
+        }
+      }
+      return failures;
+    });
+    assert.deepEqual(issues, [], `${language} ${width}: ${issues.join(', ')}`);
+  }
+  const input = page.locator('[data-slot="composer-input"]');
+  await input.fill('Keep this draft');
+  await page.getByRole('button', { name: words.expand, exact: true }).click({ timeout: 3000 });
+  await page.getByRole('button', { name: words.collapse, exact: true }).click({ timeout: 3000 });
+  assert.equal(await input.inputValue(), 'Keep this draft');
+  const disconnected = assistant(strings, { centre: 280 });
+  disconnected.connect.connected = false;
+  disconnected.connect.plans[0].state = 'out';
+  await push(disconnected);
+  const line = page.locator('[data-centre-line]');
+  assert.equal(await line.getByText(strings.connButtonNone, { exact: true }).count(), 1);
+  assert.equal(await line.getByRole('button', { name: words.connTitle, exact: true }).count(), 1);
+  await session.send('Page.setFontSizes', { fontSizes: { standard: 16 } });
+  await page.setViewportSize({ width: 1024, height: 720 });
+});
+
 await fixture(async function noModelNoticeOffersOneConnectionsButton(page, push, _language, words) {
   await push({ workItems, workItemsInbox: inbox });
   await push({

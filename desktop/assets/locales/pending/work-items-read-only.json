@@ -1,6 +1,6 @@
 {
   "en": {
-    "ui.work_items_title": "Work Items",
+    "ui.work_items_title": "Tickets",
     "ui.work_items_refresh": "Refresh",
     "ui.work_items_read_only": "Read-only",
     "ui.work_items_empty": "No Work Items found in this project.",
@@ -64,7 +64,7 @@
     "ui.work_items_third_choice": "Use edited model"
   },
   "zh": {
-    "ui.work_items_title": "工作项",
+    "ui.work_items_title": "工单",
     "ui.work_items_refresh": "刷新",
     "ui.work_items_read_only": "只读",
     "ui.work_items_empty": "此项目中没有工作项。",

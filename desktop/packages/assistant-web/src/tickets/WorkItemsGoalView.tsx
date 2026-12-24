@@ -106,8 +106,8 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
   };
 
   if (!shown && !showEntry && !uncertain) return null;
-  if (!shown) return <div className="space-y-2">
-    <div className="flex flex-wrap gap-1">
+  if (!shown) return <div className="tickets-goal-tools">
+    <div className="tickets-actions">
       {signedIn && <Button ref={reviewButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy || !!uncertain}
         onClick={() => start('review')}>{words.workItemsGoalReview}</Button>}
       <Button ref={historyButton} size="sm" variant="ghost" aria-disabled={!pin || blocked || busy}
@@ -117,7 +117,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
   </div>;
 
   const title = history ? words.workItemsGoalHistoryHeading : words.workItemsGoalHeading;
-  return <section aria-label={title} className="space-y-3 rounded-md border border-border p-3 text-sm">
+  return <section aria-label={title} className="tickets-inline-panel space-y-3 text-sm">
     <h2 ref={heading} tabIndex={-1} className="font-semibold">{title}</h2>
     <p>{history ? words.workItemsGoalScope : words.workItemsGoalProcedure}</p>
     <div ref={focusResult} tabIndex={-1} className="space-y-2">
@@ -160,7 +160,7 @@ export function WorkItemsGoalView({ page, context, item, pin, words, signedIn, s
           : <p role="status">{words.workItemsGoalHistoryEmpty}</p>)}
       </>}
     </div>
-    <div className="flex flex-wrap gap-2">
+    <div className="tickets-actions">
       {review && <Button size="sm" variant="primary" aria-disabled={!mayConfirm} onClick={confirm}>{words.workItemsGoalConfirm}</Button>}
       <Button size="sm" variant="ghost" onClick={close}>{history ? words.workItemsGoalHistoryClose : words.workItemsGoalClose}</Button>
     </div>

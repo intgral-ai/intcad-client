@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Plus } from 'lucide-react';
 import { Button } from '@/ds/components/Button';
 import { post } from '../host';
 import type { TicketsState, WorkItemsGoalProgress, WorkItemsInbox } from '../host';
@@ -24,6 +25,26 @@ function counts(goal: Goal) {
 type GoalAction = 'new' | 'retry' | 'result' | 'confirm' | 'choose' | 'setTarget' | 'noTarget' | 'review' | 'progress' | 'openAssistant' | 'carry' | 'continue';
 type Group = 'pending' | 'active' | 'completed';
 type NextStep = { kind: GoalAction; group: Group; state: string; action: string; step: number; secondary?: boolean; verifying?: boolean; second?: { kind: GoalAction; action: string } };
+type Tone = 'decision' | 'review' | 'working' | 'done' | 'muted';
+
+/** The colour tone of a goal's status: attention, review, work under way, or done. */
+function stateTone(next: NextStep): Tone {
+  if (next.verifying) return 'muted';
+  if (next.group === 'pending' || next.kind === 'retry') return 'decision';
+  if (next.kind === 'review') return 'review';
+  if (next.kind === 'result') return 'done';
+  if (next.kind === 'progress' || next.kind === 'openAssistant' || next.kind === 'continue') return 'working';
+  return 'muted';
+}
+
+/** The colour tone of one requirement's verdict. */
+function verdictTone(verdict: Goal['requirements'][number]['verdict']): Tone {
+  if (verdict === 'pass') return 'done';
+  if (verdict === 'miss') return 'decision';
+  if (verdict === 'pending') return 'working';
+  if (verdict === 'waived') return 'review';
+  return 'muted';
+}
 
 /// The gate decides whether a person can open acceptance; child-task progress cannot.
 export function canOpenAcceptance(goal: Goal) {
@@ -163,20 +184,22 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
         default: return open(goal.goal);
       }
     };
-    return <article key={goal.goal} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
-      <h2 className="break-words text-sm font-semibold">
-        <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.goal)}>{goal.title}</button>
+    return <article key={goal.goal} data-goal-card="" className="tickets-entry">
+      <div className="tickets-entry-top">
+        <p className={`tickets-state ${next.verifying ? 'text-muted-foreground' : ''}`} data-tone={stateTone(next)} aria-busy={next.verifying}>
+          {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
+        </p>
+        {goal.editingHere && <p className="tickets-entry-here">{words.workItemsGoalHere}</p>}
+        {goal.designName && <p className="tickets-entry-design"><bdi>{goal.designName}</bdi></p>}
+      </div>
+      <h2 className="tickets-entry-title">
+        <button type="button" onClick={() => open(goal.goal)}>{goal.title}</button>
       </h2>
-      {goal.editingHere && <p className="text-xs font-medium">{words.workItemsGoalHere}</p>}
-      {goal.designName && <p className="break-words text-xs"><bdi>{goal.designName}</bdi></p>}
-      <p className={`break-words text-sm ${next.verifying ? 'text-muted-foreground' : ''}`} aria-busy={next.verifying}>
-        {next.state}{next.verifying && <span className="sr-only"> {words.workItemsGoalProblem}</span>}
-      </p>
-      {stalled && <p className="break-words text-sm">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
-      {task && <p className="break-words text-xs">{task.title}</p>}
-      <p aria-busy={next.verifying} className="text-xs text-muted-foreground">{progressText(goal, words).join(' · ')}</p>
+      {stalled && <p className="tickets-entry-note">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
+      {task && <p className="tickets-entry-task">{task.title}</p>}
+      <p aria-busy={next.verifying} className="tickets-entry-progress">{progressText(goal, words).join(' · ')}</p>
       <WorkItemsRequestCards inbox={inbox} goal={goal} context={context} />
-      {!shared && <div className="flex flex-wrap gap-2">
+      {!shared && <div className="tickets-entry-actions">
         {next.action && shown(next.kind) && <Button size="sm" variant={next.secondary ? 'ghost' : 'primary'}
           disabled={next.kind === 'new' && !canCreate}
           aria-disabled={next.verifying && next.kind === 'result' ? true : undefined}
@@ -186,28 +209,34 @@ export function GoalHome({ inbox, otherGoals, words, canCreate, canWrite, open, 
       </div>}
     </article>;
   };
-  return <div className="space-y-3" aria-busy={!inbox.loaded}>
-    {inbox.readNotice && <p role="status" className="text-sm">{inbox.readNotice}</p>}
+  const empty = !cards.length && !otherGoals.length;
+  return <div className="tickets-home" aria-busy={!inbox.loaded}>
+    {inbox.readNotice && <p role="status" className="tickets-home-notice">{inbox.readNotice}</p>}
     {active.map(card)}
-    {otherGoals.map(goal => <article key={goal.id} data-goal-card="" className="space-y-2 rounded-md border border-border bg-card p-3">
-      <h2 className="break-words text-sm font-semibold">
-        <button type="button" className="text-start underline-offset-2 hover:underline" onClick={() => open(goal.id)}>{goal.title ?? words.workItemsRepair}</button>
+    {otherGoals.map(goal => <article key={goal.id} data-goal-card="" className="tickets-entry">
+      <div className="tickets-entry-top">
+        <p className="tickets-state" data-tone="muted">{goal.fetched ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>
+      </div>
+      <h2 className="tickets-entry-title">
+        <button type="button" onClick={() => open(goal.id)}>{goal.title ?? words.workItemsRepair}</button>
       </h2>
-      <p className="text-sm">{goal.fetched ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>
     </article>)}
-    {finished.length > 0 && <details className="space-y-2">
-      <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalCompleted}</summary>
+    {finished.length > 0 && <details className="tickets-completed">
+      <summary>{words.workItemsGoalCompleted}</summary>
       {finished.map(card)}
     </details>}
-    {!cards.length && !otherGoals.length && !inbox.readNotice && <p role="status" className="text-sm text-muted-foreground">
+    {empty && !inbox.readNotice && <p role="status" className="tickets-empty">
       {inbox.loaded ? words.workItemsGoalHomeEmpty : words.workItemsGoalHomeLoading}
     </p>}
-    {canWrite && <Button size="sm" disabled={!canCreate} onClick={() => create()}>{words.workItemsGoalNew}</Button>}
+    {canWrite && <div className="tickets-home-create">
+      <Button size="sm" variant={empty ? 'primary' : 'default'} icon={<Plus />} disabled={!canCreate} onClick={() => create()}>{words.workItemsGoalNew}</Button>
+    </div>}
   </div>;
 }
 
-export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, stalled, turn }: {
+export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, stalled, turn, heading, notice }: {
   goal: Goal; request?: Request; words: Words; language: string; nextAction?: ReactNode; stalled?: boolean; turn?: Turn;
+  heading?: ReactNode; notice?: ReactNode;
 }) {
   const actorName = useActorName();
   const next = goalNextStep(goal, request, words, stalled, turn);
@@ -228,25 +257,38 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, 
   const rechecking = !!goal.scanLayout;
   const showChecks = rechecking || !goal.unknown;
   const ready = goal.scanLayout?.assistantClosureReady ?? (!goal.unknown && goal.assistantClosureReady);
+  const measurement = (row: Goal['requirements'][number]) => {
+    const values: string[] = [];
+    if (row.measured != null) values.push(`${number.format(row.measured)} mm³`);
+    if (row.extentsMm?.length) values.push(row.extentsMm.map(value => number.format(value)).join(' × ') + ' mm');
+    return values.join(' · ');
+  };
   const steps = [
     { id: 'requirements', title: words.workItemsGoalRequirementsStep, later: words.workItemsGoalRequirementsLater, content:
-      <ul className="space-y-2">{goal.requirements.map(row => <li key={row.item}>
-        <p className="break-words font-medium">{row.title || words.workItemsGoalCheckUnknown}</p>
-        {row.description && <p className="whitespace-pre-wrap break-words">{row.description}</p>}
-        {row.source?.quote && <blockquote className="break-words border-s-2 border-border ps-2">{row.source.quote}</blockquote>}
-        {row.constraint?.kind === 'volume' && <p>≤ {number.format(row.constraint.max_mm3)} mm³</p>}
-        {row.constraint?.kind === 'envelope' && <p>≤ {row.constraint.max_mm.map(value => number.format(value)).join(' × ')} mm</p>}
-        {row.verdict === 'pending' && <p>{verdict.pending}</p>}
-      </li>)}</ul> },
+      <ul className="tickets-facts">{goal.requirements.map(row => {
+        const measured = goal.unknown || rechecking ? '' : measurement(row);
+        return <li key={row.item} className="tickets-fact">
+          <div className="tickets-fact-head">
+            <p className="tickets-fact-title">{row.title || words.workItemsGoalCheckUnknown}</p>
+            {!goal.unknown && !rechecking &&
+              <span className="tickets-verdict" data-tone={verdictTone(row.verdict)}>{verdict[row.verdict]}</span>}
+          </div>
+          {row.description && <p className="tickets-fact-desc">{row.description}</p>}
+          {row.source?.quote && <blockquote className="tickets-fact-quote">{row.source.quote}</blockquote>}
+          {row.constraint?.kind === 'volume' && <p className="tickets-fact-value">≤ {number.format(row.constraint.max_mm3)} mm³</p>}
+          {row.constraint?.kind === 'envelope' && <p className="tickets-fact-value">≤ {row.constraint.max_mm.map(value => number.format(value)).join(' × ')} mm</p>}
+          {measured && <p className="tickets-fact-measured">{measured}</p>}
+        </li>;
+      })}</ul> },
     { id: 'tasks', title: words.workItemsGoalTasksStep, later: words.workItemsGoalTasksLater, content:
-      <><p>{progressText(goal, words).at(-1)}</p><ul className="space-y-1">
-        {goal.tasks.map(task => <li key={task.item} className="break-words">{task.title}</li>)}
+      <><p>{progressText(goal, words).at(-1)}</p><ul className="tickets-tasks">
+        {goal.tasks.map(task => <li key={task.item}>{task.title}</li>)}
       </ul></> },
     { id: 'checks', title: words.workItemsGoalChecksStep, later: words.workItemsGoalChecksLater, content:
-      <div className={rechecking ? 'text-muted-foreground' : undefined} aria-busy={rechecking}>
+      <div className={rechecking ? 'tickets-checking' : undefined} aria-busy={rechecking}>
         <p>{showChecks ? progressText(goal, words).slice(0, -1).join(' · ') : words.workItemsGoalProblem}</p>
         {ready && <p>{words.workItemsGoalReadyToClose}</p>}
-        <ul className="space-y-1">{goal.requirements.map(row => <li key={row.item} className="break-words">
+        <ul className="tickets-checks">{goal.requirements.map(row => <li key={row.item}>
           {row.title ? `${row.title}: ` : ''}{verdict[row.verdict]}
           {row.measured != null && ` · ${number.format(row.measured)} mm³`}
           {row.extentsMm?.length && ` · ${row.extentsMm.map(value => number.format(value)).join(' × ')} mm`}
@@ -256,8 +298,8 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, 
         {outcome?.actor && <TechnicalDetails text={outcome.actor} words={words} />}
         {(outcome?.kind === 'delivered' || outcome?.kind === 'undone') && <>
           {outcome.delivery?.designName && <p><bdi>{outcome.delivery.designName}</bdi></p>}
-          {evidence ? <ul className="space-y-1">
-            {evidence.rows.map((row, index) => <li key={index} className="break-words">
+          {evidence ? <ul className="tickets-checks">
+            {evidence.rows.map((row, index) => <li key={index}>
               <bdi>{row.title}</bdi> · {row.kind === 'measured' ? words.workItemsGoalCheckPass
                 : row.kind === 'accepted' ? fill(words.workItemsDeliveryAccepted, { person: actorName(evidence.reviewer, words) })
                 : row.kind === 'unchecked' ? words.workItemsDeliveryUnchecked
@@ -272,20 +314,22 @@ export function WorkItemsGoalFlow({ goal, request, words, language, nextAction, 
         </>}
         {!fact && !goal.target && next.kind !== 'setTarget' && next.kind !== 'noTarget' && <p>{words.workItemsGoalNoDestination}</p>}</> },
   ];
-  return <section data-goal-flow className="space-y-2">
-    <p className="break-words text-sm" role="status">{next.state}</p>
-    {stalled && <p className="break-words text-sm">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
-    {goal.designName && <p className="break-words text-sm"><bdi>{goal.designName}</bdi></p>}
+  return <section data-goal-flow className="tickets-flow">
+    <p className="tickets-state tickets-state-lg" data-tone={stateTone(next)} role="status">{next.state}</p>
+    {heading}
+    {stalled && <p className="tickets-flow-note">{goal.assistantAvailable === false ? words.workItemsGoalContinueUnavailable : words.workItemsGoalContinueMissed}</p>}
+    {goal.designName && <p className="tickets-flow-design"><bdi>{goal.designName}</bdi></p>}
+    {notice}
     {steps.map((step, index) => {
-      const body = <div className="space-y-2 pt-2 text-sm">{step.content}</div>;
-      const classes = 'rounded-md border border-border p-3';
-      if (index < next.step) return <details key={step.id} data-goal-step={step.id} className={classes}>
-        <summary className="cursor-pointer text-sm font-semibold">{step.title}</summary>{body}
+      const body = <div className="tickets-step-body">{step.content}</div>;
+      if (index < next.step) return <details key={step.id} data-goal-step={step.id} className="tickets-step tickets-step-done"
+        open={step.id === 'requirements' && goal.requirements.length > 0 && goal.requirements.length <= 3}>
+        <summary>{step.title}</summary>{body}
       </details>;
       const show = index === next.step || (goal.legacy && step.id === 'delivery');
-      return <section key={step.id} data-goal-step={step.id} className={classes} aria-current={index === next.step ? 'step' : undefined}>
-        <h3 className="text-sm font-semibold">{step.title}</h3>
-        {show ? body : <p className="text-xs text-muted-foreground">{step.later}</p>}
+      return <section key={step.id} data-goal-step={step.id} className="tickets-step" aria-current={index === next.step ? 'step' : undefined}>
+        <h3>{step.title}</h3>
+        {show ? body : <p className="tickets-step-later">{step.later}</p>}
         {index === next.step && nextAction}
       </section>;
     })}
