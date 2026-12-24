@@ -1124,7 +1124,12 @@ pub(super) fn link_requirement_in_scope(s: &Session, host: &Host, p: &Value) -> 
             required("requirement")?,
             required("seen")?,
         )
-        .map_err(|error| bad(ID, error.to_string()))?;
+        // A rule refusal recorded nothing; keep the project's reason instead of reading it as a
+        // parameter problem (INT-1680).
+        .map_err(|error| match error {
+            StoreError::Refused(reason) => EngineError::Refused { cmd: ID.into(), reason },
+            error => bad(ID, error.to_string()),
+        })?;
     reply(commit_json(&commit), ID)
 }
 
