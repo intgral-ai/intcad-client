@@ -371,7 +371,7 @@ pub struct AssistantWeb {
     #[cfg(target_os = "linux")]
     gtk_window: Option<gtk::Window>,
     #[cfg(target_os = "linux")]
-    gtk_scale: Option<i32>,
+    gtk_scale: Option<(i32, f64)>,
     #[cfg(target_os = "linux")]
     gtk_shape: Option<PageShape>,
     #[cfg(target_os = "linux")]
@@ -678,10 +678,10 @@ impl AssistantWeb {
         #[cfg(target_os = "linux")]
         let scale_changed = {
             use gtk::prelude::WidgetExt;
-            let scale = self.gtk_window.as_ref().map(WidgetExt::scale_factor);
+            let scale = self.gtk_window.as_ref().map(|window| (window.scale_factor(), gtk_dpi()));
             let changed = scale != self.gtk_scale;
             self.gtk_scale = scale;
-            changed && assistant && web::centred_view(solve)
+            changed
         };
         #[cfg(not(target_os = "linux"))]
         let scale_changed = false;
@@ -708,7 +708,7 @@ impl AssistantWeb {
             }
             // The page is drawn at the app's own size: a point of the page is a point of the app.
             if (scale_changed || self.placed.is_none_or(|before| (before.zoom, before.pixels_per_point) != (at.zoom, at.pixels_per_point)))
-                && let Err(error) = view.zoom(page_zoom(view, at))
+                && let Err(error) = view.zoom(engine_zoom(view, at))
             {
                 note(&format!("could not be zoomed: {error}"));
             }
@@ -973,7 +973,7 @@ impl AssistantWeb {
                         note("could not be put in a frame of its own: it changes size as the page grows");
                     }
                 }
-                if let Err(error) = view.zoom(page_zoom(&view, at)) {
+                if let Err(error) = view.zoom(engine_zoom(&view, at)) {
                     note(&format!("could not be zoomed: {error}"));
                 }
                 if cfg!(target_os = "windows")
@@ -1335,6 +1335,27 @@ fn bounds_in_pixels(rect: egui::Rect, pixels_per_point: f32) -> wry::Rect {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn gtk_dpi() -> f64 {
+    gtk::gdk::Screen::default().map_or(96.0, |screen| screen.resolution())
+}
+
+// WebKitGTK's refreshInternalScaling multiplies the requested zoom by font DPI / 96.
+// Cancel it only at the engine boundary: pointer travel and the GTK mask use the
+// resulting page scale, not the smaller value passed to WebKit.
+#[cfg(any(target_os = "linux", test))]
+fn webkit_zoom(zoom: f64, dpi: f64) -> f64 {
+    let scale = dpi / 96.0;
+    if scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > 0.02 { zoom / scale } else { zoom }
+}
+
+fn engine_zoom(view: &wry::WebView, at: Placed) -> f64 {
+    let zoom = page_zoom(view, at);
+    #[cfg(target_os = "linux")]
+    let zoom = webkit_zoom(zoom, gtk_dpi());
+    zoom
+}
+
 /// The page's zoom at which a point of the page is a point of the app.
 fn page_zoom(view: &wry::WebView, at: Placed) -> f64 {
     #[cfg(target_os = "linux")]
@@ -1619,6 +1640,19 @@ mod tests {
         assert_eq!(zoom_over(2.5, 2), 1.25);
         assert_eq!(zoom_over(1.5, 0), 1.5, "a scale GTK did not give");
         assert_eq!(opaque(egui::Color32::from_rgba_unmultiplied(10, 20, 30, 40)).3, 255);
+    }
+
+    #[test]
+    fn webkit_font_dpi_is_not_a_second_page_zoom() {
+        for dpi in [96.0, 120.0, 144.0, 192.0] {
+            for gtk_scale in [1, 2] {
+                let page = zoom_over(1.5, gtk_scale);
+                let rendered = webkit_zoom(page, dpi) * (dpi / 96.0);
+                assert!((rendered * f64::from(gtk_scale) - 1.5).abs() < 1e-9);
+            }
+        }
+        assert_eq!(webkit_zoom(1.5, -1.0), 1.5);
+        assert_eq!(webkit_zoom(1.5, 97.0), 1.5);
     }
 
     /// Nothing but the page's own address loads in the view: in the scheme's form where the
