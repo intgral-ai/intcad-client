@@ -498,6 +498,64 @@ fn an_unintegrated_ticket_blocks() {
     );
 }
 
+/// INT-1664: the Assistant opened a decision on a reviewed candidate, then commented on its own
+/// ticket. A comment is activity, not work: the ticket stays integrated, so the gate does not ask
+/// for it to be brought in, and the waiver chosen for the reviewed tree stays in force. Work on
+/// the ticket after the review, or a record for another item, still counts as work to bring in.
+#[test]
+fn a_comment_on_an_integrated_ticket_is_not_work_to_bring_in() {
+    let project = Project::new("ticket-comment");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let ticket_tip = project.task(TICKET, &goal_tip, &ticket(GOAL), agent());
+    let (candidate, tree) = project.candidate(
+        &ticket_tip,
+        &[item_change(&requirement), ("Bracket.sc".into(), Some(box_design(20, 30, 41)))],
+    );
+    let decision = decision(&[REQUIREMENT], Some(waiver(&tree, &[REQUIREMENT])));
+    project.task(DECISION, &project.base, &decision, human());
+    let before = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert!(before.unintegrated_tickets.is_empty());
+    assert!(before.satisfied, "{:?}", before.reasons());
+
+    let comment = format!("{}/blocked.json", Item::event_dir(TICKET));
+    project.advance(TICKET, &[(comment, Some(br#"{"kind":"comment","text":"waiting for the person"}"#.to_vec()))], agent());
+    let commented = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert!(commented.unintegrated_tickets.is_empty(), "a comment is not work: {:?}", commented.reasons());
+    assert_eq!(
+        commented.requirements[0].1,
+        gate::RequirementVerdict::Waived { decision: DECISION.into() },
+        "the waiver for the reviewed tree stays in force"
+    );
+    assert!(commented.satisfied, "{:?}", commented.reasons());
+
+    let other = format!("{}/note.json", Item::event_dir(GOAL));
+    project.advance(TICKET, &[(other, Some(b"{}".to_vec()))], agent());
+    let foreign = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(foreign.unintegrated_tickets, vec![TICKET.to_string()], "a record for another item is work");
+    assert!(!foreign.satisfied);
+}
+
+#[test]
+fn work_on_a_ticket_after_the_review_is_still_brought_in() {
+    let project = Project::new("ticket-work");
+    let requirement = confirmed(REQUIREMENT, envelope([20.0, 30.0, 40.0]));
+    project.task(REQUIREMENT, &project.base, &requirement, human());
+    let goal = goal_with(&[REQUIREMENT]);
+    let goal_tip = project.task(GOAL, &project.base, &goal, human());
+    let ticket_tip = project.task(TICKET, &goal_tip, &ticket(GOAL), agent());
+    let (candidate, _) = project.candidate(&ticket_tip, &[item_change(&requirement)]);
+    let comment = format!("{}/c1.json", Item::event_dir(TICKET));
+    project.advance(TICKET, &[(comment, Some(b"{}".to_vec()))], agent());
+    project.advance(TICKET, &[("Bracket.sc".into(), Some(box_design(20, 30, 39)))], agent());
+
+    let report = gate::evaluate(&project.git, GOAL, &candidate).unwrap();
+    assert_eq!(report.unintegrated_tickets, vec![TICKET.to_string()], "a design change after the review is work");
+    assert!(!report.satisfied);
+}
+
 #[test]
 fn an_open_decision_blocks() {
     let project = Project::new("open-decision");
