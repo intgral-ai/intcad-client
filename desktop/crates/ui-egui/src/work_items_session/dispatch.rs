@@ -1969,6 +1969,19 @@ fn execute(
                 ..WorkFailure::new(Reason::Invalid).with_field("alternatives")
             };
         }
+        // INT-1680: the project refused the Assistant's attempt to link back a requirement the
+        // person removed. Nothing was recorded; say why, so the Assistant tells the person
+        // instead of retrying an "unverified" write.
+        if writes
+            && admitted()
+            && let solidcraft_engine::EngineError::Refused { reason, .. } = &error
+            && reason == work_items::policy::REMOVED_GOAL_REQUIREMENT
+        {
+            return WorkFailure {
+                words: Some("ui.window_work_action_removed_requirement"),
+                ..WorkFailure::new(Reason::PersonMustDecide)
+            };
+        }
         WorkFailure::new(match (kind, error) {
             // The project's write boundary rechecks this writer; a refusal while it is revoked
             // means the write never recorded, not that its outcome is unknown.
@@ -1977,6 +1990,9 @@ fn execute(
                 Reason::PersonMustDecide
             }
             (Kind::Create, solidcraft_engine::EngineError::Refused { .. }) => Reason::Changed,
+            // Any other write the project refused by its rules recorded nothing: a person must
+            // do it, never an unverified result (INT-1680).
+            (_, solidcraft_engine::EngineError::Refused { .. }) if writes => Reason::PersonMustDecide,
             _ if writes => Reason::Unverified,
             _ => Reason::Incomplete,
         })

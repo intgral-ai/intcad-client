@@ -27,7 +27,7 @@ const CONFIRMED_TO_PENDING: &str =
 /// The refusal for an agent removing a requirement from a goal.
 const REMOVE_GOAL_REQUIREMENT: &str = "only a person can remove a goal's requirement";
 /// The refusal for an agent adding back a requirement a person removed from a goal.
-const REMOVED_GOAL_REQUIREMENT: &str =
+pub const REMOVED_GOAL_REQUIREMENT: &str =
     "a person removed this requirement from the goal; only a person can add it back";
 /// The refusal for an agent changing which requirements a person removed from a goal.
 const CHANGE_REMOVED_GOAL_REQUIREMENTS: &str =

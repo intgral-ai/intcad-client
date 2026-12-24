@@ -3124,6 +3124,32 @@ fn window_work_end_to_end_pending_then_confirmed() {
 }
 
 #[test]
+fn window_work_refuses_relinking_a_requirement_the_person_removed_and_says_why() {
+    // INT-1680: the project refuses the Assistant's attempt to link back a requirement the person
+    // removed. The window must report that refusal as a refusal (nothing was recorded, a person
+    // must do it), with the project's reason, never as an unverified result to be retried.
+    use intcad_project::work_items::{Actor, WorkItems};
+    let mut journey = WindowJourney::new(Goal::new());
+    let store = WorkItems::open(&journey.fixture.root).unwrap();
+    let person = Actor::human("alice").unwrap();
+    let limit_tip = journey.fixture.git.resolve("refs/heads/task/limit").unwrap();
+    let removed = store
+        .unlink_requirement_pinned(&person, "goal", &journey.fixture.tip, "limit", &limit_tip)
+        .unwrap()
+        .commit
+        .commit;
+    let before = journey.fixture.git.text(&["show-ref"]).unwrap();
+    let refused = journey.write("link_requirement", json!({"requirement":"limit","seen":removed}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_ne!(refused["errorDetails"]["code"], "RESULT_UNVERIFIED", "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "PERSON_MUST_DECIDE", "{refused}");
+    let message = refused["error"].as_str().unwrap_or_default();
+    assert!(message.contains("only a person can add it back"), "{refused}");
+    assert!(message.contains("Nothing was recorded"), "{refused}");
+    assert_eq!(journey.fixture.git.text(&["show-ref"]).unwrap(), before, "a refused link records nothing");
+}
+
+#[test]
 fn window_work_end_to_end_signed_out() {
     use super::work_items_record_tests::{save_bridge_fixture::SaveBridgeAccount, settle_bridge_tool};
     let mut fixture = Goal::bare_signed_out();
