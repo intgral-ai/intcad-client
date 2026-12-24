@@ -283,8 +283,8 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
     let window = ctx.content_rect();
     // The view's navigation bar leaves the bottom centre for the bottom right while the box is here
     // (`navigation_bar_view::measured`), or keeps the bottom left or right it was given. The box goes
-    // beside it while the whole box fits there, and above the bar's row in a window too narrow for
-    // both: never squeezed, so its controls stay on one row.
+    // beside it while the whole box fits there. A vertical bar may leave only a few points above
+    // it at high DPI: prefer the responsive composer beside it to losing the input above it.
     if let Some(bar) =
         app.viewport.layout.as_ref().map(|layout| layout.navigation).filter(|bar| bar.is_positive() && bar.center().y > window.center().y)
     {
@@ -294,10 +294,11 @@ fn centre(app: &mut SolveApp, ui: &mut egui::Ui) {
         } else {
             beside.max.x = (bar.left() - gap).max(bounds.left()).min(bounds.right());
         }
-        if beside.width() >= wanted.min(bounds.width()) {
+        let above = (bar.top() - gap).clamp(bounds.top(), bounds.bottom());
+        if beside.width() >= wanted.min(bounds.width()) || (above - bounds.top() < CENTRE_HEIGHT && beside.width() >= MIN_WIDTH) {
             bounds = beside;
         } else {
-            bounds.max.y = (bar.top() - gap).min(bounds.bottom()).max(bounds.top());
+            bounds.max.y = above;
         }
     }
     // Its edges take a drag in a margin of the app's own beside and above the view (a native view

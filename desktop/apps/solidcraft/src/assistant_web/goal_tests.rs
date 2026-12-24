@@ -7932,18 +7932,18 @@ fn tickets_work_items_words_never_show_a_raw_locale_key_in_english_or_chinese() 
     let mut fixture = Goal::new();
     for (language, expected) in [
         ("en", [
-            ("workItemsTitle", "Work Items"),
+            ("workItemsTitle", "Tickets"),
             ("workItemsNew", "New Work Item"),
-            ("workItemsNoProject", "Open a project folder to use Work Items."),
+            ("workItemsNoProject", "Open a project folder to use Tickets."),
             ("workItemsFieldTitle", "Title"),
             ("workItemsActivity", "Activity"),
             ("workItemsComment", "Comment"),
             ("workItemsCancel", "Cancel"),
         ]),
         ("zh", [
-            ("workItemsTitle", "工作项"),
+            ("workItemsTitle", "工单"),
             ("workItemsNew", "新建工作项"),
-            ("workItemsNoProject", "打开项目文件夹即可使用工作项。"),
+            ("workItemsNoProject", "打开项目文件夹即可使用工单。"),
             ("workItemsFieldTitle", "标题"),
             ("workItemsActivity", "活动"),
             ("workItemsComment", "评论"),

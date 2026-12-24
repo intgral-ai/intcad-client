@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Plus, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Ticket } from 'lucide-react';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ask, post, ticketWriteRefusal } from '../host';
 import type { TicketsState, WorkItemDefinitionReceipt, WorkItemsComparisonOpen, WorkItemsContributionPlanReply, WorkItemsContributionReply, WorkItemsRecord, WorkItemsSnapshot, WorkItemsThirdEditor, WorkItemsUnrecorded, WorkItemsWriteNotice } from '../host';
@@ -28,6 +28,7 @@ import { DefinitionNotice } from './WorkItemDefinitionMessages';
 import { GoalHome, WorkItemsGoalFlow, goalNextStep, goalRequest } from './WorkItemsGoalFlow';
 import { WorkItemsRequestCard, WorkItemsRequestCards } from './WorkItemsRequestCard';
 import type { WorkItemsGoalProgress, WorkItemsInbox } from '../host';
+import './tickets.css';
 
 /** The localized "by {author}" line with only the person's name isolated in a `<bdi>`. */
 function authorLine(template: string, author: string) {
@@ -58,9 +59,12 @@ function SetupFailure({ error, words, context, disabled, covered }: {
 export function WorkItemsUnavailable({ state }: { state: TicketsState }) {
   const words = state.strings;
   return (
-    <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
-        <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>
+    <div className="tickets-surface flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      <header className="tickets-header">
+        <div className="tickets-heading">
+          <Ticket aria-hidden />
+          <h1>{words.workItemsTitle}</h1>
+        </div>
         <Button size="sm" variant="default" icon={<Plus />} disabled>{words.workItemsNew}</Button>
       </header>
       <ReadOnlyNotice state={state} />
@@ -668,7 +672,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
         setDeliveryOpening({ delivery, operation });
         setHistoryItem(flowGoal.goal);
       };
-      return <div className="mt-2 flex flex-wrap gap-2">
+      return <div className="tickets-actions">
         <Button size="sm" variant="ghost" disabled={next.verifying || snapshotBusy || owned}
           onClick={() => show('snapshot')}>{words.workItemsDeliveryViewModel}</Button>
         {flowGoal.outcome.kind === 'delivered' && canComment && !goalReadOnly &&
@@ -687,7 +691,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       <p data-work-items-review-blocked className="text-xs text-muted-foreground">{words.workItemsAcceptReviewBlocked}</p>;
     switch (next.kind) {
       case 'review': return next.second?.kind === 'openAssistant' && canWrite ? <>
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="tickets-actions">
           {reviewEntry('primary')}
           <Button size="sm" variant="ghost" disabled={owned || goalBlocks}
             onClick={() => openAssistant(flowGoal)}>{next.second.action}</Button>
@@ -696,16 +700,16 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       </> : <>{reviewEntry('primary')}{reviewBlocked}</>;
       case 'new': return canWrite && <Button size="sm" variant="primary" disabled={!view.createBase || owned || !designs.length}
         onClick={() => createGoal(flowGoal)}>{next.action}</Button>;
-      case 'retry': return <Button size="sm" onClick={refresh}>{next.action}</Button>;
+      case 'retry': return <Button size="sm" variant="primary" onClick={refresh}>{next.action}</Button>;
       case 'result': return <Button size="sm" variant="ghost" aria-disabled={next.verifying}
         onClick={() => { if (!next.verifying) setHistoryItem(flowGoal.goal); }}>{next.action}</Button>;
       case 'confirm':
-      case 'choose': return flowRequest && <Button size="sm" onClick={() => open(flowRequest.item)}>{next.action}</Button>;
+      case 'choose': return flowRequest && <Button size="sm" variant="primary" onClick={() => open(flowRequest.item)}>{next.action}</Button>;
       case 'setTarget': return canWrite && inbox && flowRequest && <MissingDestination
         key={`${context}/${flowGoal.goal}`} goal={flowGoal} request={flowRequest} inbox={inbox} context={context}
         blocked={owned || goalBlocks} words={words} />;
       case 'openAssistant': return canWrite && <>
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="tickets-actions">
           <Button size="sm" variant="primary" disabled={owned || goalBlocks}
             onClick={() => openAssistant(flowGoal)}>{next.action}</Button>
           {next.second && reviewEntry('ghost')}
@@ -715,7 +719,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
       // While the bound turn runs, the detail keeps the gate's review as the same secondary
       // action the card offers, so a gate-ready goal never loses its acceptance entry.
       case 'progress': return next.second ? <>
-        <div className="mt-2 flex flex-wrap gap-2">{reviewEntry('ghost')}</div>
+        <div className="tickets-actions">{reviewEntry('ghost')}</div>
         {reviewBlocked}
       </> : null;
       case 'continue': return canWrite && <Button size="sm" variant="primary" disabled={owned || goalBlocks}
@@ -734,11 +738,22 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
     delivery_undo: words.workItemsGoalUndone,
   };
   const activityTime = new Intl.DateTimeFormat(language === 'zh' ? 'zh' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
+  const detailHeader = detail ? <div className="tickets-detail-head">
+    {(!canWrite || goalReadOnly || !detail.editTarget || !detail.definition) &&
+      <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
+    <h1 ref={heading} tabIndex={-1} className="tickets-title">
+      {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
+    </h1>
+    {detail.definition?.key && <p className="tickets-key">{detail.definition.key}</p>}
+    {detail.error && <ErrorNotice error={detail.error} words={words} context={context} />}
+    {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
+    {detail.definition?.description && <p className="tickets-description">{detail.definition.description}</p>}
+  </div> : null;
   return (
-    <div className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+    <div className="tickets-surface flex h-dvh min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      <header className="tickets-header">
         {detail || showingDefinition ? (
-          <Button size="sm" variant="ghost" icon={<ChevronLeft />}
+          <Button size="sm" variant="ghost" icon={<ChevronLeft />} className="tickets-back"
             disabled={!showingDefinition && (waiting || reply?.status === 'uncertain' || comparisonPending || inGoal)}
             onClick={() => {
               if (showingDefinition) {
@@ -751,16 +766,22 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             }}>
             {words.workItemsTitle}
           </Button>
-        ) : <h1 className="min-w-0 truncate text-sm font-semibold">{words.workItemsTitle}</h1>}
-        {!showingDefinition && <Button ref={refreshButton} size="sm" variant="ghost" icon={<RefreshCw />} disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
-          {words.workItemsRefresh}
+        ) : <div className="tickets-heading">
+          <Ticket aria-hidden />
+          <h1>{words.workItemsTitle}</h1>
+        </div>}
+        {!showingDefinition && <Button ref={refreshButton} size="icon-sm" variant="ghost"
+          aria-label={words.workItemsRefresh} tooltip={words.workItemsRefresh}
+          disabled={waiting || comparisonPending || goalBusy} onClick={refresh}>
+          <RefreshCw />
         </Button>}
       </header>
       {accessNotices}
       <CheckoutNote checkout={view.checkout} words={words} className="mx-4 mt-3 shrink-0"
         pending={view.checkoutPending} error={view.checkoutError} context={context}
         goalTitle={editingGoal?.title} canReturn={canReturnToMain && !owned} />
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <div className="tickets-body">
+        <div className="tickets-notices">
         {handoffNotice && <div role="status" className="mb-3 flex flex-wrap items-center gap-2">
           <p className="min-w-0 flex-1 text-sm">{handoffNotice}</p>
           {handoffAction === 'open_connections' && <Button size="sm" variant="primary"
@@ -901,7 +922,9 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               readNotice={goalEditorReadOnly ? inbox?.readNotice || words.workItemsInboxIncomplete : undefined}
               onLocked={setDefinitionLocked} onClose={closeDefinition} />}
         </div>}
+        </div>
         {!showingDefinition && <>
+        <div className="tickets-notices">
         {definitionParked && <Button ref={resumeDefinition} className="mb-3" size="sm" onClick={() => {
           if (editor?.operation === 'edit' && detailId !== editor.item) open(editor.item);
           setDefinitionParked(false);
@@ -934,12 +957,13 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             <Button size="sm" variant="ghost" onClick={() => post({ type: 'copy', text })}>{words.workItemsCopyDraft}</Button>
           </section>
         ))}
+        </div>
         {!detail ? (
-          <>
+          <div className="tickets-list">
           {inbox && <GoalHome inbox={inbox} context={context} otherGoals={otherGoals} words={words} canCreate={!!view.createBase && canWrite && !owned && !pendingDefinition && designs.length > 0}
             canWrite={canWrite} open={open} openResult={open} openAssistant={openAssistant} create={createGoal} retry={refresh} />}
-          <Manual className="mt-3 space-y-2">
-          {inbox && <summary className="cursor-pointer text-sm font-medium">{words.workItemsGoalManual}</summary>}
+          <Manual className="tickets-manual">
+          {inbox && <summary className="tickets-summary">{words.workItemsGoalManual}</summary>}
           {canWrite && !editor && !inbox && (
             <Button ref={newDefinition} className="mb-3" size="sm" variant={view.createBase ? 'primary' : 'default'} icon={<Plus />}
               disabled={owned || !view.createBase || commentBlocksDefinition}
@@ -971,24 +995,16 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
             })}
           </ul>
           </Manual>
-          </>
+          </div>
         ) : (
-          <article className="space-y-4" data-work-items-item-card>
-            {(!canWrite || goalReadOnly || !detail.editTarget || !detail.definition) &&
-              <Badge variant="neutral" emphasis="subtle" size="sm">{words.workItemsReadOnly}</Badge>}
-            <h1 ref={heading} tabIndex={-1} className="break-words text-lg font-semibold focus-visible:outline-2 focus-visible:outline-border-focus">
-              {detail.definition?.title ?? (byId.get(detail.id)?.divergent ? words.workItemsDivergent : words.workItemsRepair)}
-            </h1>
-            {detail.definition?.key && <p className="text-xs text-muted-foreground">{detail.definition.key}</p>}
-            {detail.error && <ErrorNotice error={detail.error} words={words} context={context} />}
-            {detail.probeError && !detail.error && <ErrorNotice error={detail.probeError} words={words} context={context} />}
-            {detail.definition?.description && <p className="whitespace-pre-wrap break-words text-sm">{detail.definition.description}</p>}
-            {flowGoal && <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
-              nextAction={goalAction()} stalled={stalled} turn={inbox?.assistantTurn} />}
-            {flowGoal && inbox && <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} />}
+          <article className="tickets-detail" data-work-items-item-card>
+            {flowGoal ? <WorkItemsGoalFlow goal={flowGoal} request={flowRequest} words={words} language={language}
+              nextAction={goalAction()} stalled={stalled} turn={inbox?.assistantTurn} heading={detailHeader}
+              notice={inbox ? <WorkItemsRequestCards inbox={inbox} goal={flowGoal} context={context} /> : undefined} />
+              : detailHeader}
             {goalReadOnly && !flowGoal && !detail.error && <p role="status">{fetched(detail) ? words.workItemsGoalFetched : words.workItemsGoalProblem}</p>}
-            {!goalReadOnly && <Manual className="space-y-3">
-            {inbox && <summary className="cursor-pointer text-sm font-medium before:content-['⋯_/_']">{words.workItemsGoalManual}</summary>}
+            {!goalReadOnly && <Manual className="tickets-manual tickets-manual-detail">
+            {inbox && <summary className="tickets-summary">{words.workItemsGoalManual}</summary>}
             <Button ref={historyButton} size="sm" variant="ghost" disabled={!!editor || historyBusy || commentBlocksDefinition}
               onClick={() => setHistoryItem(detail.id)}>{words.workItemsHistoryOpen}</Button>
             {canWrite && !editor && detail.editTarget && detail.definition && !(inbox && detail.definition.kind === 'requirement') && (
@@ -1203,8 +1219,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 </li>;
               })}
             </ul> : null}
-            <section className="space-y-2">
-              <h2 className="text-sm font-semibold">{words.workItemsLocations}</h2>
+            <section className="tickets-locations space-y-2">
+              <h2 className="tickets-section-title">{words.workItemsLocations}</h2>
               <ul className="space-y-1 border-t border-border pt-2">
                 {detail.locations.map(location => <li key={`${location.reference}/${location.tip}`}>
                   {location.error
@@ -1214,8 +1230,8 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
               </ul>
             </section>
             </Manual>}
-            {detail.definition && <section className="space-y-2">
-              <h2 className="text-sm font-semibold">{words.workItemsActivity}</h2>
+            {detail.definition && <section className="tickets-activity space-y-2">
+              <h2 className="tickets-section-title">{words.workItemsActivity}</h2>
               <ul className="divide-y divide-border border-t border-border">
                 {detail.events.map((event, i) => {
                   const when = event.recordedAt ? new Date(event.recordedAt) : null;
@@ -1229,7 +1245,7 @@ export function WorkItemsView({ view, words, canComment, readOnly, readOnlyNotic
                 })}
               </ul>
             </section>}
-            {((canComment && tip && !goalReadOnly) || draft) && <form className="space-y-2 rounded-lg border border-border bg-card p-3" onSubmit={event => { event.preventDefault(); if (!goalReadOnly) submit(); }}>
+            {((canComment && tip && !goalReadOnly) || draft) && <form className="tickets-comment-form space-y-2" onSubmit={event => { event.preventDefault(); if (!goalReadOnly) submit(); }}>
               <label htmlFor="work-item-comment" className="block text-sm font-medium">{words.workItemsComment}</label>
               <Textarea id="work-item-comment" value={draft} readOnly={!canComment || goalReadOnly} disabled={waiting} rows={3} maxLength={4000}
                 onChange={event => updateDraft(detail.id, event.target.value)} />
@@ -1280,7 +1296,7 @@ function MissingDestination({ goal, request, inbox, context, blocked, words, onC
       {choices.map(choice => <option key={choice.name} value={choice.name} disabled={choice.ambiguous}>{choice.label}</option>)}
     </select>
     {choices.some(choice => choice.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
-    {!onClose && <Button type="submit" size="sm" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>}
+    {!onClose && <Button type="submit" size="sm" variant="primary" disabled={unavailable || !name}>{words.workItemsGoalChooseDestination}</Button>}
     {(refused || (inbox.lastResponse?.item === goal.goal && inbox.lastResponse.error)) &&
       <p role="alert" className="text-sm">{words.workItemsGoalDestinationUnverified}</p>}
   </div>;

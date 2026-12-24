@@ -21,7 +21,7 @@ function Themed() {
     document.documentElement.classList.remove('light', 'dark');
     document.documentElement.classList.add(theme);
     // The app fills the panel's frame with the page's own surface, so there is no seam around it:
-    // the colour of Mastra's background in this theme, read as the browser paints it.
+    // the panel background in this theme, read as the browser paints it.
     const swatch = document.body.appendChild(document.createElement('div'));
     swatch.className = 'bg-background';
     const probe = document.createElement('canvas').getContext('2d');
@@ -33,13 +33,6 @@ function Themed() {
     }
     swatch.remove();
   }, [theme]);
-  // With the built-in agent the page is Mastra's own size; the stylesheet has the two sizes. The
-  // tickets view is always Mastra's size.
-  const builtIn = Boolean(state?.connect) || Boolean(tickets);
-  useEffect(() => {
-    if (builtIn) document.documentElement.dataset.sizes = 'mastra';
-    else delete document.documentElement.dataset.sizes;
-  }, [builtIn]);
   return (
     <ThemeContext.Provider value={{ theme, resolvedTheme: theme, systemTheme: theme, setTheme: () => {} }}>
       <TooltipProvider>{tickets ? <Tickets state={tickets} /> : <App state={state} />}</TooltipProvider>

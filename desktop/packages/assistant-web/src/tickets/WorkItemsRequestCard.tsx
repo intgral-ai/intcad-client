@@ -98,34 +98,34 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
     send({ kind: 'edit', title: draft.title.trim(), constraint: bound });
   };
   const Editor = review ? 'div' : 'form';
-  const card = <section data-work-items-request className="min-w-0 space-y-2 rounded-md border border-border bg-card p-3 text-sm">
-    <h3 className="break-words font-semibold"><bdi>{row.title}</bdi></h3>
+  const card = <section data-work-items-request className="tickets-request">
+    <h3><bdi>{row.title}</bdi></h3>
     <RequirementText description={row.description} quote={row.source?.quote} descriptionLabel={words.description} />
     {row.edited && <p>{words.edited}</p>}
-    {row.source?.path && <p className="break-words text-xs"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
+    {row.source?.path && <p className="tickets-request-path"><bdi>{row.source.path.split('/').at(-1)}</bdi></p>}
     {constraint && <p>{constraint.kind === 'manual' ? words.manual : words.automatic}</p>}
-    {designName && <p className="break-words">{words.design}: <bdi>{designName}</bdi></p>}
+    {designName && <p>{words.design}: <bdi>{designName}</bdi></p>}
     {constraint?.kind === 'volume' && <p>≤ {constraint.max_mm3} mm³</p>}
     {constraint?.kind === 'envelope' && <p>≤ {constraint.max_mm.join(' × ')} mm</p>}
     {editOnly && <WorkItemsResponse inbox={inbox} goal={row.goal} item={row.item} />}
-    {draft ? <Editor className="space-y-2" onSubmit={review ? undefined : event => {
+    {draft ? <Editor className="tickets-request-form" onSubmit={review ? undefined : event => {
       event.preventDefault();
       submit();
     }}>
-      <label className="block">{words.title}
-        <input className="block w-full rounded border border-border bg-background p-1" value={draft.title}
+      <label className="tickets-field">{words.title}
+        <input className="tickets-input" value={draft.title}
           maxLength={200} readOnly={!editing} onChange={event => setDraft({ ...draft, title: event.target.value })} />
       </label>
       <RequirementLimitFields draft={draft} words={words} designs={designs} editing={editing}
         onChange={next => setDraft({ ...draft, ...next })} />
       {stale && <p role="status">{words.changed}</p>}
-      {!review && <div className="flex flex-wrap gap-2">
-        <Button size="sm" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
+      {!review && <div className="tickets-actions">
+        <Button size="sm" variant="primary" type="submit" aria-disabled={!editing || !bound || !draft.title.trim()}>{words.save}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => { setDraft(null); onClose?.(); }}>{words.cancel}</Button>
       </div>}
-      {editOnly && goal.seen && (removing ? <div role="group" aria-label={words.unlink} className="space-y-2 rounded border border-border p-2">
+      {editOnly && goal.seen && (removing ? <div role="group" aria-label={words.unlink} className="tickets-unlink-confirm">
         <p>{words.unlinkConfirm}</p>
-        <div className="flex flex-wrap gap-2">
+        <div className="tickets-actions">
           <Button size="sm" type="button" aria-disabled={!editing}
             onClick={() => { if (editing) send({ kind: 'unlink', goalSeen: goal.seen! }); }}>{words.unlink}</Button>
           <Button size="sm" type="button" variant="ghost" disabled={submitting} onClick={() => setRemoving(false)}>{words.cancel}</Button>
@@ -142,16 +142,16 @@ export function WorkItemsRequestCard({ inbox, goal, row, context, activation, ed
       })}
       {!review && <Button size="sm" variant="ghost" onClick={onClose}>{words.cancel}</Button>}
     </> : <>
-      {selector && <label className="block">{action}
-        <select className="block w-full rounded border border-border bg-background p-1" aria-disabled={!enabled} aria-label={action}
+      {selector && <label className="tickets-field">{action}
+        <select className="tickets-input" aria-disabled={!enabled} aria-label={action}
             value={selected} onChange={event => { if (enabled) setChoice({ seen: row.seen, value: event.target.value }); }}>
           <option value="">—</option>
           {targets.map(target => <option key={target.name} value={target.name} disabled={target.ambiguous}>{target.label}</option>)}
         </select>
       </label>}
       {selector && targets.some(target => target.ambiguous) && <p>{words.workItemsAcceptDestinationAmbiguous}</p>}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" aria-disabled={row.kind !== 'choose' && (!enabled || (selector && !selected))} onClick={() => {
+      <div className="tickets-actions">
+        <Button size="sm" variant="primary" aria-disabled={row.kind !== 'choose' && (!enabled || (selector && !selected))} onClick={() => {
           if (row.kind === 'choose') send();
           if (row.kind === 'confirm' || row.kind === 'carry') send({ kind: row.kind });
           if (row.kind === 'setTarget' && selected) send({ kind: 'setTarget', name: selected });

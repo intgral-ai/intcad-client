@@ -27,15 +27,70 @@ body,
   background: transparent;
 }
 
-/* Enlarge Mastra's rem sizes in the side panel for external agents. The built-in agent keeps
-   Mastra's own sizes (`data-sizes`), as does the bottom-centre composer for every agent. */
-html {
-  font-size: 125%;
+/* The desktop protocol serves this file from the same asset as the native UI. */
+@font-face {
+  font-family: 'Intcad Plex';
+  src: url('./IBMPlexSans-Variable.ttf') format('truetype');
+  font-weight: 100 700;
+  font-display: swap;
 }
 
-html.centre,
-html[data-sizes='mastra'] {
-  font-size: 100%;
+/* The host already zooms CSS pixels to egui points. A percentage root would also
+   scale all rem geometry with WebKitGTK's DPI-dependent default font size. */
+html:root {
+  font-size: 16px;
+  --font-body: 'Intcad Plex', system-ui, sans-serif;
+  --font-display: var(--font-body);
+  --font-sans: var(--font-body);
+  --text-sm: 13px;
+  --text-xs: 12px;
+  --border-focus: #348dd9;
+}
+
+html.light {
+  --background: #f8fafb;
+  --card: #fff;
+  --foreground: #252d36;
+  --muted-foreground: #526170;
+  --placeholder: #586777;
+  --border: #dce1e6;
+  --border-strong: #bec8d1;
+  --fill-inverse: #0966b9;
+  --fill-inverse-hover: #075390;
+  --fill-inverse-active: #104c80;
+  --fill-subtle: #e4edf7;
+}
+
+html.dark {
+  --background: #20262d;
+  --card: #292f37;
+  --foreground: #eff4fa;
+  --muted-foreground: #b9c6d3;
+  --placeholder: #a6b6c6;
+  --border: #424d59;
+  --border-strong: #66798c;
+  --fill-inverse: #8ac7ff;
+  --fill-inverse-hover: #abd7ff;
+  --fill-inverse-active: #70baff;
+  --fill-subtle: #344555;
+}
+
+body {
+  font: 13px/1.45 var(--font-body);
+  color: var(--foreground);
+}
+
+button[data-variant], input:not([type='checkbox']):not([type='radio']), textarea {
+  border-radius: 4px;
+}
+
+button[data-variant='default'] {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+:is(button, summary, textarea, input, select):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
 }
 
 /* The page is a panel of the app, not a document: no rubber-band scroll of the whole view. */
