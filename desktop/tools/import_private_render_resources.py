@@ -26,7 +26,7 @@ Run from anywhere:
 
     python3 desktop/tools/import_private_render_resources.py \
         --source-repo /home/hyjing/Code/intgral/intcad \
-        --intake /home/hyjing/Code/.superpowers/sdd/2026-12-03-int-1501-desktop-separated/render-intake/pack-intake.tsv \
+        --intake /home/hyjing/Code/intgral/.dev/render-intake/pack-intake.tsv \
         --write
 
 Use ``--check`` instead of ``--write`` to verify without touching files.
