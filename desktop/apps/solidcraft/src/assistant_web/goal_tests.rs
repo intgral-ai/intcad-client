@@ -2418,6 +2418,70 @@ fn window_work_decision_is_reviewed_and_chosen_from_the_contribution_copy() {
     assert_eq!(chosen.alternative.as_deref(), Some("accept"), "the person's choice was recorded from the copy");
 }
 
+/// INT-1664. Right after opening its decision the Assistant commented on its own ticket. A
+/// comment is activity, not work: the gate does not ask for the ticket to be brought in, so a
+/// close is refused only for the open decision and nothing moves the goal. The person's option
+/// stays verifiable and choosable, and once chosen the waiver for the reviewed design is in force.
+#[test]
+fn window_work_decision_stays_choosable_after_the_assistant_comments_on_its_ticket() {
+    let mut journey = WindowJourney::new(goal_with_extra_requirement(
+        "envelope", Some(json!({"path":"Box.sc","max_mm":[1,2,9]})),
+    ));
+    let created = journey.write("create", json!({"kind":"ticket","title":"Adjust the box"}));
+    assert_eq!(created["ok"], true, "{created}");
+    let ticket = created["item"]["id"].as_str().unwrap().to_owned();
+    let copy = journey.write("start_contribution", json!({"item":ticket}));
+    assert_eq!(copy, json!({"ok":true}), "{copy}");
+    let design = PathBuf::from(journey.fixture.app.session.path.as_ref().unwrap());
+    journey.fixture.worktrees.push(design.parent().unwrap().to_path_buf());
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length":1,"width":3,"height":4})).unwrap();
+    journey.fixture.app.session.doc = changed.doc;
+    let saved = journey.write("save", json!({}));
+    assert_eq!(saved["result"]["status"], "recorded", "{saved}");
+    for _ in 0..2 {
+        journey.review(json!({"item":ticket}));
+        let published = journey.write("integrate_publish", json!({}));
+        assert_eq!(published["ok"], true, "{published}");
+    }
+    let review = journey.review(json!({}));
+    let decision = journey.write("open_decision", json!({
+        "title":"Review the envelope", "resolves":["goal","envelope"],
+        "alternatives":[{"id":"accept","title":"Accept this measured design","note":"The box is wider than requested.",
+            "review":review["review"]}]
+    }));
+    assert_eq!(decision["ok"], true, "{decision}");
+    let id = decision["item"]["id"].as_str().expect("a recorded Decision").to_owned();
+    let seen = decision["version"].as_str().expect("the decision's version").to_owned();
+    let goal_before = journey.fixture.git.resolve(GOAL_REF).unwrap();
+
+    let comment = journey.write("comment", json!({"id":ticket,"text":"Waiting for the person's decision.","action":"blocked"}));
+    assert_eq!(comment["ok"], true, "{comment}");
+    let gate = journey.gate();
+    assert_eq!(gate["unintegratedTickets"], json!([]), "a comment is not work to bring in: {gate}");
+    let closed = journey.write("close_goal", json!({}));
+    assert_eq!(closed["errorDetails"]["code"], "WAIT_FOR_DECISION", "{closed}");
+    assert!(!closed["error"].as_str().unwrap_or_default().contains("Integrate"),
+        "the refusal does not send the Assistant to integrate its comment: {closed}");
+    assert_eq!(journey.fixture.git.resolve(GOAL_REF).unwrap(), goal_before, "nothing moved the goal");
+
+    let page = open_decision_review(&mut journey.fixture, "goal", &id, &seen);
+    let option = page["options"].as_array().unwrap().iter().find(|option| option["id"] == "accept")
+        .unwrap_or_else(|| panic!("the native page shows the reviewed option: {page}"));
+    assert_eq!(option["ready"], true, "the option stays choosable after the comment: {page}");
+    let context = journey.fixture.state()["workItemsContext"].clone();
+    journey.fixture.send(json!({
+        "type":"ticket_work_items_decision_choose", "context":context, "review":page["id"],
+        "option":"accept", "reason":"Accept this measured result."
+    })).unwrap();
+    let saved = journey.inbox(|inbox| inbox["lastResponse"]["item"] == id.as_str() && inbox["lastResponse"]["error"].is_null());
+    assert_eq!(saved["lastResponse"]["operation"], "choose", "{saved}");
+    let gate = journey.gate();
+    assert!(gate["requirements"].as_array().unwrap().iter().any(|row| row["id"] == "envelope" && row["verdict"] == "waived"),
+        "the waiver for the reviewed design is in force: {gate}");
+    assert_eq!(gate["satisfied"], true, "{gate}");
+}
+
 #[test]
 fn window_work_end_to_end_measured_pass() {
     let mut journey = WindowJourney::new(goal_with_extra_requirement(
