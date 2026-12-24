@@ -134,6 +134,33 @@ fn standalone_preview_reject_accept_undo_and_stale_design() {
 }
 
 #[test]
+fn standalone_external_save_as_waits_for_the_named_design() {
+    use ui::documents::{self, GuardAnswer};
+    let mut h = fresh();
+    let app = &mut h.app;
+    app.session.path = Some("Background.sc".into());
+    let target = app.session.uid;
+    documents::open_tab(app, solidcraft_engine::Session::default()).unwrap();
+    app.session.path = Some("Current.sc".into());
+    let current = app.session.uid;
+    app.services.pick_save = Some(Box::new(|_, _| Box::pin(std::future::pending())));
+    ui::agent_chat::test_hold_turn(app);
+    ui::agent_chat::test_set_chat_state(app, ui::agent_chat::State::Busy);
+    documents::save_as_open(app, "Missing.sc");
+    assert!(app.docs.assistant_guard.is_none() && !app.file_picker_busy());
+    documents::save_as_open(app, "Background.sc");
+    assert_eq!(app.session.uid, current);
+    assert!(app.docs.assistant_guard.is_some() && !app.file_picker_busy());
+    documents::answer_assistant_guard(app, GuardAnswer::Cancel);
+    assert_eq!(app.session.uid, current);
+    assert!(app.docs.assistant_guard.is_none() && !app.file_picker_busy());
+    documents::save_as_open(app, "Background.sc");
+    documents::answer_assistant_guard(app, GuardAnswer::Continue);
+    assert_eq!(app.session.uid, target);
+    assert!(app.file_picker_busy());
+}
+
+#[test]
 fn standalone_switch_waits_for_confirmation_and_retires_only_the_old_turn() {
     use ui::documents::{self, GuardAnswer};
     use std::sync::atomic::Ordering;

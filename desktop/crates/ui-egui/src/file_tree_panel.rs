@@ -244,7 +244,7 @@ fn external(app: &mut SolveApp, ui: &mut egui::Ui) {
         });
         match action {
             Some(0) => crate::file_tree::reload(app, &change.path, change.dirty),
-            Some(1) => save_as_open(app, &change.path),
+            Some(1) => crate::documents::save_as_open(app, &change.path),
             Some(2) => app.file_tree.dismiss_external(&change.path),
             _ => {}
         }
@@ -255,15 +255,6 @@ fn external(app: &mut SolveApp, ui: &mut egui::Ui) {
         ui_kit::text(ui, &rest, ui_kit::Text::Note(&rest));
     }
     crate::scenario::publish_target("files:external", ui.min_rect());
-}
-
-/// Show a changed design's own tab, then ask Save As for it: the person chooses where the work
-/// goes, and the design follows that file.
-fn save_as_open(app: &mut SolveApp, path: &str) {
-    if let Some(index) = crate::documents::index_at(app, path) {
-        crate::documents::switch(app, index);
-    }
-    crate::toolbar::save_as(app);
 }
 
 /// The quick-locate field (Ctrl+F).

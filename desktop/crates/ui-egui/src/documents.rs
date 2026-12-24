@@ -230,7 +230,7 @@ impl AssistantGuard {
     /// The tab index this prompt is about (`None`: closing several tabs).
     pub fn target(&self) -> Option<usize> {
         match &self.action {
-            GuardAction::Switch { to } => Some(*to),
+            GuardAction::Switch { to, .. } => Some(*to),
             GuardAction::Close { index, .. } => Some(*index),
             GuardAction::CloseMany(_) | GuardAction::Quit => None,
         }
@@ -239,7 +239,7 @@ impl AssistantGuard {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum GuardAction {
-    Switch { to: usize },
+    Switch { to: usize, save_as: Option<String> },
     Close { index: usize, force: bool },
     CloseMany(Vec<usize>),
     Quit,
@@ -470,17 +470,39 @@ fn stop_assistant_for_document_change(app: &mut SolveApp) {
 
 /// Make tab `i` the active design, after the person confirms when the Assistant is active.
 pub fn switch(app: &mut SolveApp, i: usize) {
+    request_switch(app, i, None);
+}
+
+/// An external-change warning belongs to one open design, not whichever tab is active
+/// when the person answers. A stale warning must never open another design's picker.
+pub fn save_as_open(app: &mut SolveApp, path: &str) {
+    if let Some(i) = index_at(app, path) {
+        request_switch(app, i, Some(path));
+    }
+}
+
+fn request_switch(app: &mut SolveApp, i: usize, save_as: Option<&str>) {
     if app.file_picker_busy() || app.docs.assistant_guard.is_some() {
         return;
     }
     if i != app.docs.active
         && i < app.docs.slots.len()
         && !app.agent_chat.following_document
-        && hold_for_assistant(app, GuardAction::Switch { to: i })
+        && hold_for_assistant(app, GuardAction::Switch { to: i, save_as: save_as.map(str::to_owned) })
     {
         return;
     }
-    switch_unchecked(app, i);
+    finish_switch(app, i, save_as);
+}
+
+fn finish_switch(app: &mut SolveApp, i: usize, save_as: Option<&str>) {
+    switch_now(app, i);
+    if let Some(path) = save_as
+        && app.docs.active == i
+        && index_at(app, path) == Some(i)
+    {
+        crate::toolbar::save_as(app);
+    }
 }
 
 /// Switch as part of an operation already checked (opening a tab, closing, quitting, or after
@@ -1861,9 +1883,14 @@ pub fn answer_assistant_guard(app: &mut SolveApp, answer: GuardAnswer) {
     if answer == GuardAnswer::Cancel {
         return;
     }
+    if let GuardAction::Switch { to, save_as: Some(path) } = &guard.action
+        && (app.file_picker_busy() || index_at(app, path) != Some(*to))
+    {
+        return;
+    }
     stop_assistant_for_document_change(app);
     match guard.action {
-        GuardAction::Switch { to } => switch_now(app, to),
+        GuardAction::Switch { to, save_as } => finish_switch(app, to, save_as.as_deref()),
         GuardAction::Close { index, force } => close_now(app, index, force),
         GuardAction::CloseMany(tabs) => close_many_now(app, tabs),
         GuardAction::Quit => quit_now(app),
