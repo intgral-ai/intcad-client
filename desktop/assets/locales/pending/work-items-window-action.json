@@ -37,6 +37,7 @@
     "ui.window_work_contribution_created_not_opened": "The contribution copy was created, but its design did not open. To try again, open the copy from the contribution list in Tickets.",
     "ui.window_work_contribution_opened_not_bound": "The contribution copy opened, but the assistant could not continue in it. Start a new conversation for the open copy.",
     "ui.window_work_action_save_or_discard": "Save or discard the open design's changes before delivering.",
+    "ui.window_work_action_close_required": "Close the goal for this reviewed version first, then deliver it. Nothing was delivered.",
     "ui.window_work_action_unverified": "The result could not be verified. Check Part Tickets before trying again.",
     "ui.window_work_action_goal_copy": "The assistant works in the goal's own copy. Open the goal's copy, then ask again. Assistant: create a ticket under the goal, start its contribution copy, and save there."
   },
@@ -78,6 +79,7 @@
     "ui.window_work_contribution_created_not_opened": "贡献副本已创建，但设计未能打开。可在零件工单的贡献列表中打开该副本并重试。",
     "ui.window_work_contribution_opened_not_bound": "贡献副本已打开，但助手无法在其中继续工作。请为打开的副本开始新对话。",
     "ui.window_work_action_save_or_discard": "交付前，请保存或放弃打开的设计中的更改。",
+    "ui.window_work_action_close_required": "请先为这一版已复核的结果关闭目标，再交付。没有交付任何内容。",
     "ui.window_work_action_unverified": "无法确认结果。请先查看零件工单，再重试。",
     "ui.window_work_action_goal_copy": "助手只在目标自己的副本中工作。请打开该目标的副本，然后重试。助手：请在目标下创建工单，启动它的贡献副本，并在其中保存。"
   }

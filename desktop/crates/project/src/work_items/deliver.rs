@@ -20,6 +20,10 @@ use super::lock::{Lock, LockError};
 use super::panel_goal;
 use super::policy::{self, Change};
 
+/// The refusal of an Assistant delivery for a goal it has not closed for the reviewed version.
+/// The window reports it in its own words (INT-1679).
+pub const CLOSE_BEFORE_DELIVERY: &str = "close the goal for this candidate before delivering";
+
 /// Why a delivery or history operation was refused.
 #[derive(Debug)]
 pub enum DeliveryError {
@@ -950,7 +954,7 @@ fn deliver_goal_with_writer(
             let closed = panel_goal::has_goal_closure(&git, goal, &source_tip, &report.candidate_tree)
                 .map_err(delivery_check)?;
             if actor.is_agent() && !closed {
-                return Err(invalid("close the goal for this candidate before delivering"));
+                return Err(invalid(CLOSE_BEFORE_DELIVERY));
             }
             Ok(())
         };

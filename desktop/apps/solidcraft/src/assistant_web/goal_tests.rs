@@ -1521,6 +1521,42 @@ fn window_work_delivery_reconciles() {
 }
 
 #[test]
+fn window_work_delivery_before_closing_says_to_close_the_goal_first() {
+    // INT-1679: the project refuses an Assistant delivery of a goal it has not closed for the
+    // reviewed version. The window must say exactly that, so the Assistant closes the goal and
+    // delivers, instead of reading "the goal or the open design changed" and reviewing again.
+    let mut fixture = Goal::new();
+    bind_window_goal(&mut fixture);
+    let mut changed = Session::default();
+    changed.execute("solid.box", &json!({"length": 1, "width": 3, "height": 4})).unwrap();
+    let delivered = solidcraft_engine::io::write_design(&changed.doc);
+    let tree = fixture.git.tree_from(Some(&fixture.tip), &[("Box.sc".into(), Some(delivered.clone()))]).unwrap();
+    let source = fixture.git.commit_object(&tree, &[fixture.tip.clone()], "Passing design change").unwrap();
+    fixture.git.text(&["update-ref", GOAL_REF, &source]).unwrap();
+    let original = fixture.git.resolve("HEAD").unwrap();
+
+    let run = ui::agent_chat::test_run_work_command;
+    let review = run(&mut fixture.app, &fixture.ctx, "work_item.integrate", json!({"item":"goal"}));
+    assert_eq!(review["ok"], true, "{review}");
+    let before = fixture.git.text(&["show-ref"]).unwrap();
+    let refused = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_ne!(refused["errorDetails"]["code"], "WORK_CHANGED", "{refused}");
+    assert_eq!(refused["errorDetails"]["code"], "CLOSE_REQUIRED", "{refused}");
+    let message = refused["error"].as_str().unwrap_or_default();
+    assert!(message.contains("Close the goal") && message.contains("Nothing was delivered"), "{refused}");
+    assert_eq!(fixture.git.text(&["show-ref"]).unwrap(), before, "a refused delivery records nothing");
+    assert_eq!(fixture.git.resolve("HEAD").unwrap(), original);
+
+    let closed = run(&mut fixture.app, &fixture.ctx, "work_item.close_goal", json!({}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    let result = run(&mut fixture.app, &fixture.ctx, "work_item.deliver_goal", json!({}));
+    assert_eq!(result["ok"], true, "{result}");
+    settle_delivery_reload(&mut fixture);
+    assert_eq!(head_design_bytes(&fixture), delivered);
+}
+
+#[test]
 fn window_work_stops_for_decision() {
     let mut fixture = Goal::new();
     bind_window_goal(&mut fixture);
