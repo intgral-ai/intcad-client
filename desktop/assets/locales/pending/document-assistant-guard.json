@@ -1,0 +1,68 @@
+{
+  "en": {
+    "document.assistant_finish_first": "Finish or stop the Assistant and resolve any preview before opening another design.",
+    "document.assistant_guard_quit": "Stop and quit",
+    "document.assistant_guard_title": "The Assistant is still active on this design",
+    "document.assistant_guard_busy": "The Assistant is still working on this design. If you continue, its current message will stop. Changes it already made to this design are kept.",
+    "document.assistant_guard_approval": "The Assistant is waiting for your approval. If you continue, its pending request will be declined. Changes it already made to this design are kept.",
+    "document.assistant_guard_preview": "The Assistant has changes waiting for your review. If you continue, the preview will be discarded. This design keeps its current changes, and the preview will not be applied to another design.",
+    "document.assistant_guard_switch": "Switch Design",
+    "document.assistant_guard_close": "Close Design",
+    "document.assistant_guard_close_many": "Close Designs"
+  },
+  "ar": {
+    "document.assistant_finish_first": "انتظر انتهاء المساعد أو أوقفه، ثم اقبل المعاينة أو ارفضها قبل فتح تصميم آخر.",
+    "document.assistant_guard_quit": "إيقاف وخروج",
+    "document.assistant_guard_title": "لم ينتهِ المساعد من العمل على هذا التصميم",
+    "document.assistant_guard_busy": "ستؤدي المتابعة إلى إيقاف الرسالة الحالية. ستبقى التغييرات التي أجراها المساعد على هذا التصميم.",
+    "document.assistant_guard_approval": "ينتظر المساعد موافقتك. ستؤدي المتابعة إلى رفض الطلب المعلّق مع إبقاء التغييرات السابقة.",
+    "document.assistant_guard_preview": "ستؤدي المتابعة إلى تجاهل المعاينة المعلّقة. ستبقى التغييرات الحالية ولن تُطبّق المعاينة على تصميم آخر.",
+    "document.assistant_guard_switch": "تبديل التصميم",
+    "document.assistant_guard_close": "إغلاق التصميم",
+    "document.assistant_guard_close_many": "إغلاق التصاميم"
+  },
+  "he": {
+    "document.assistant_finish_first": "לפני פתיחת תכנון אחר יש להמתין לסיום פעולת העוזר או לעצור אותו, ולאשר או לדחות כל תצוגה מקדימה.",
+    "document.assistant_guard_quit": "עצירה ויציאה",
+    "document.assistant_guard_title": "העוזר טרם סיים לעבוד על התכנון הזה",
+    "document.assistant_guard_busy": "המשך הפעולה יעצור את ההודעה הנוכחית. שינויים שהעוזר כבר ביצע בתכנון יישארו בו.",
+    "document.assistant_guard_approval": "העוזר ממתין לאישור. המשך הפעולה ידחה את הבקשה הממתינה ולא יבטל שינויים שכבר בוצעו.",
+    "document.assistant_guard_preview": "המשך הפעולה יבטל את התצוגה המקדימה הממתינה. השינויים הקיימים יישארו והתצוגה המקדימה לא תחול על תכנון אחר.",
+    "document.assistant_guard_switch": "מעבר לתכנון אחר",
+    "document.assistant_guard_close": "סגירת התכנון",
+    "document.assistant_guard_close_many": "סגירת התכנונים"
+  },
+  "ja": {
+    "document.assistant_finish_first": "別の設計を開く前に、アシスタントの処理を完了または停止し、プレビューを承認または却下してください。",
+    "document.assistant_guard_quit": "停止して終了",
+    "document.assistant_guard_title": "この設計でのアシスタントの作業はまだ終わっていません",
+    "document.assistant_guard_busy": "続行すると現在の処理が停止します。この設計に適用済みの変更は残ります。",
+    "document.assistant_guard_approval": "アシスタントが承認を待っています。続行すると保留中の要求は拒否されます。適用済みの変更は残ります。",
+    "document.assistant_guard_preview": "続行すると確認待ちのプレビューは破棄されます。現在の変更は残り、別の設計にプレビューが適用されることはありません。",
+    "document.assistant_guard_switch": "設計を切り替える",
+    "document.assistant_guard_close": "設計を閉じる",
+    "document.assistant_guard_close_many": "複数の設計を閉じる"
+  },
+  "vi": {
+    "document.assistant_finish_first": "Hãy đợi Trợ lý làm xong hoặc dừng tác vụ, rồi chấp nhận hoặc từ chối bản xem trước trước khi mở thiết kế khác.",
+    "document.assistant_guard_quit": "Dừng và thoát",
+    "document.assistant_guard_title": "Trợ lý chưa làm xong trên thiết kế này",
+    "document.assistant_guard_busy": "Nếu tiếp tục, Trợ lý sẽ ngừng xử lý tin nhắn hiện tại. Các thay đổi đã áp dụng cho thiết kế này vẫn được giữ lại.",
+    "document.assistant_guard_approval": "Trợ lý đang chờ bạn phê duyệt. Nếu tiếp tục, yêu cầu đang chờ sẽ bị từ chối. Các thay đổi đã áp dụng vẫn được giữ lại.",
+    "document.assistant_guard_preview": "Nếu tiếp tục, bản xem trước đang chờ duyệt sẽ bị hủy và không áp dụng cho thiết kế khác. Các thay đổi hiện tại vẫn được giữ lại.",
+    "document.assistant_guard_switch": "Chuyển thiết kế",
+    "document.assistant_guard_close": "Đóng thiết kế",
+    "document.assistant_guard_close_many": "Đóng các thiết kế"
+  },
+  "zh": {
+    "document.assistant_finish_first": "请先等助手完成或停止当前操作，处理完待审阅的预览后再打开其他设计。",
+    "document.assistant_guard_quit": "停止并退出",
+    "document.assistant_guard_title": "助手在当前设计上的工作还没结束",
+    "document.assistant_guard_busy": "助手仍在处理这个设计。如果继续，当前消息会停止。助手已经对这个设计所做的更改会保留。",
+    "document.assistant_guard_approval": "助手正在等待你的批准。如果继续，待处理的请求会被拒绝。助手已经对这个设计所做的更改会保留。",
+    "document.assistant_guard_preview": "助手有等待你审核的更改。如果继续，预览会被丢弃。这个设计会保留当前的更改，预览也不会被应用到其他设计。",
+    "document.assistant_guard_switch": "切换设计",
+    "document.assistant_guard_close": "关闭设计",
+    "document.assistant_guard_close_many": "关闭多个设计"
+  }
+}

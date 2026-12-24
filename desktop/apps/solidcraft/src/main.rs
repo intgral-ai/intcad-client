@@ -52,7 +52,7 @@ mod runtime_assent;
 mod space_mouse;
 mod startup;
 mod work_item_editor;
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
 mod window_fit;
 
 use solidcraft_engine::{Session, io};
@@ -92,7 +92,7 @@ fn fit_window_to_work_area(ctx: &egui::Context, frame: &eframe::Frame) {
     }
     let work = Area::new(x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale);
     let now = Area::new(outer.min.x, outer.min.y, outer.width(), outer.height());
-    let fitted = window_fit::fit(now, work, (960.0, 600.0));
+    let fitted = window_fit::fit(now, work, window_fit::MIN_SIZE);
     if fitted != now {
         // The frame (title bar, borders) keeps its size; only the inner size follows.
         let inner_size = egui::vec2((inner.width() - (now.w - fitted.w)).max(1.0), (inner.height() - (now.h - fitted.h)).max(1.0));
@@ -138,6 +138,9 @@ struct App {
     nav_bridge: nav_bridge::NavBridge,
     /// Where the next file dialog opens: it follows the open design (#7756).
     dialog_folder: DialogFolder,
+    /// Linux: the minimum inner size last sent for the current monitor and scale (#1686).
+    #[cfg(target_os = "linux")]
+    window_limits: window_fit::MinSizeKeeper,
     /// Settings go to `app.ron` in the frame they change (#8275).
     prefs_writer: PrefsWriter,
 }
@@ -266,6 +269,8 @@ impl WebViewTurns for FrameViews<'_> {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        self.maintain_window_limits(ctx);
         solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
         // Explicit account actions run before any paint, network or controlled dispatch this
         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
@@ -505,6 +510,30 @@ struct LostWatch {
 }
 
 impl App {
+    /// Linux: keep the minimum inner size and window fitting the current monitor (#1686). At 192
+    /// DPI a 1920x1080 screen is 960x540 points, where the nominal 960x600 minimum was 1200
+    /// pixels tall; the minimum and an oversized window are brought back inside the monitor on
+    /// the first frame and again whenever the scale or monitor changes. A scale change is sent
+    /// again even if the logical minimum is the same, because X11 winit keeps a physical minimum.
+    #[cfg(target_os = "linux")]
+    fn maintain_window_limits(&mut self, ctx: &egui::Context) {
+        let (scale, monitor, inner, blocked) = ctx.input(|i| {
+            let viewport = i.viewport();
+            let size = i.viewport_rect().size();
+            (
+                i.pixels_per_point(),
+                viewport.monitor_size.map(|m| (m.x, m.y)),
+                (size.x, size.y),
+                viewport.minimized.unwrap_or(false) || viewport.maximized.unwrap_or(false) || viewport.fullscreen.unwrap_or(false),
+            )
+        });
+        let Some(update) = self.window_limits.update(Some(scale), monitor, inner) else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(update.min.0, update.min.1)));
+        if !blocked && let Some((w, h)) = update.resize {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+        }
+    }
+
     /// The graphics device was lost (#4172): the window can't draw again, so close, keeping
     /// unsaved changes for recovery as a forced quit does (the window can't ask about them), and
     /// start again once closed ([`device_lost::restart`]).
@@ -1166,17 +1195,22 @@ fn app_viewport(custom_titlebar: bool) -> Result<egui::ViewportBuilder, eframe::
     #[cfg(not(target_os = "macos"))]
     let icon =
         egui::IconData { rgba: app_icon::rgba(64).map_err(|e| eframe::Error::AppCreation(std::io::Error::other(e).into()))?, width: 64, height: 64 };
-    Ok(egui::ViewportBuilder::default()
+    let viewport = egui::ViewportBuilder::default()
         .with_title("Intcad")
         .with_icon(icon)
         .with_inner_size([1600.0, 1000.0])
-        .with_min_inner_size([960.0, 600.0])
         .with_drag_and_drop(true)
         .with_decorations(!custom_titlebar)
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
-        .with_app_id(APP_ID))
+        .with_app_id(APP_ID);
+    // Linux sets the minimum on the first frame, once the monitor's scale and logical size are
+    // known (#1686): the fixed 960x600 at creation became 1920x1200 pixels at 192 DPI on a
+    // 1920x1080 screen, and winit kept that physical minimum after switching back to 96 DPI.
+    #[cfg(not(target_os = "linux"))]
+    let viewport = viewport.with_min_inner_size([window_fit::MIN_SIZE.0, window_fit::MIN_SIZE.1]);
+    Ok(viewport)
 }
 
 /// The window's app id: it names the desktop entry, so it is the packages' reverse-DNS id.
@@ -1663,6 +1697,8 @@ fn main() -> eframe::Result {
                 tickets_web: assistant_web::AssistantWeb::tickets(),
                 nav_bridge,
                 dialog_folder,
+                #[cfg(target_os = "linux")]
+                window_limits: window_fit::MinSizeKeeper::default(),
             }))
         }),
     );
@@ -2389,6 +2425,17 @@ mod viewport_tests {
         assert_eq!((icon.width, icon.height), (64, 64));
         assert_eq!(icon.rgba, super::app_icon::rgba(64).expect("original mark"));
         assert_eq!(viewport.app_id.as_deref(), Some(super::APP_ID));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_defers_the_minimum_until_the_monitor_is_known() {
+        // A fixed minimum at creation is scaled by the guessed monitor at 192 DPI before the
+        // app can clamp it; the first frame sets it from the real monitor and scale (#1686).
+        let viewport = super::app_viewport(super::CUSTOM_TITLEBAR).expect("viewport");
+        assert_eq!(viewport.min_inner_size, None);
+        assert_eq!(viewport.inner_size, Some(egui::vec2(1600.0, 1000.0)));
+        assert_eq!(super::window_fit::MIN_SIZE, (960.0, 600.0));
     }
 
     #[test]
