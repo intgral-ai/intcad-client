@@ -877,7 +877,7 @@
       "name": "lucide-react",
       "version": "1.67.0",
       "licence": "ISC",
-      "modulesInScript": 70,
+      "modulesInScript": 72,
       "licenceFiles": [
         "LICENSE"
       ]
@@ -1552,16 +1552,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 2049243,
-      "sha256": "e2f323b64622418b0ed3e0da2e9ddee479ba8a31cb4e3b89704561678ab0bdb5"
+      "bytes": 2051991,
+      "sha256": "41769614800d6954589a7ddf2d7f7c42ced79038901c178f10fe23c853267d17"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 368108,
-      "sha256": "02c0e1db2c29e61375c0715e2b7b90494cd1043048b675a97816f406ef4bf2e6"
+      "bytes": 381955,
+      "sha256": "c388864e0d28975840caf09cc9c3aec8eb94c36115e42a13db97c4eb9b39ecec"
     }
   }
 }

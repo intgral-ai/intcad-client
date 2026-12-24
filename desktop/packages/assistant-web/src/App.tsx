@@ -3,10 +3,12 @@
 // checkout; this file only maps our items onto those components.
 import {
   ArrowUp,
+  Bot,
   Camera,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardCheck,
   Ellipsis,
   FileImage,
@@ -15,9 +17,7 @@ import {
   Hammer,
   KeyRound,
   Map as MapIcon,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   MousePointerClick,
   Pencil,
   Plug,
@@ -94,6 +94,7 @@ import { SettingsGroup, SettingsHeader, SettingsTitle } from '@/ds/new/settings/
 import { humanize } from '@/lib/string';
 import { cn } from '@/lib/utils';
 import { compareModelReleaseDates, formatModelName } from '@/utils/model';
+import './composer.css';
 
 type Of<K extends Item['kind']> = Extract<Item, { kind: K }>;
 type Tool = Of<'tool'>;
@@ -1241,8 +1242,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
   const picked = state.picked.groups.length > 0 || state.picked.omitted !== null;
   const selected = state.selection.groups.length > 0 || state.selection.omitted !== null;
   const chips = state.attachments.length + state.loading.length > 0 || picked || selected || (state.attachView && state.images);
-  // At the bottom centre the box is 520 wide and as tall as it was at rest whatever happens: its
-  // controls stay on one row (the model's name is cut short instead) and its placeholder on one line.
+  // Keep the hint on one line even when a narrow viewport wraps the controls below it.
   const centre = centred(state);
   const hint = busy ? strings.placeholderBusy : strings.placeholder;
 
@@ -1328,6 +1328,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
   return (
     <Composer
       aria-label={strings.composer}
+      className={centre ? 'assistant-centre-composer' : undefined}
       onSubmit={event => {
         event.preventDefault();
         submit();
@@ -1449,7 +1450,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
               }
             }}
           />
-          <ComposerActions className={centre ? 'flex-nowrap cursor-grab active:cursor-grabbing' : undefined}>
+          <ComposerActions className={centre ? 'assistant-centre-actions cursor-grab active:cursor-grabbing' : undefined}>
             <ComposerActionsStart className="gap-1">
               <DropdownMenu>
                 <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={strings.add} tooltip={strings.add}>
@@ -1607,7 +1608,7 @@ function AssistantBar({
   // At the bottom centre the bar's empty part drags the box; only Collapse collapses it.
   const centre = centred(state);
   return (
-    <ChatShell.Bar className={centre ? 'relative' : undefined}>
+    <ChatShell.Bar className={centre ? 'assistant-centre-bar relative' : undefined}>
       {/* Under the row: what is not a control (the gaps, the state badge) lets the press through to
           it, to drag the box. */}
       {centre && (
@@ -1617,15 +1618,28 @@ function AssistantBar({
           className="absolute inset-0 cursor-grab rounded-lg transition-colors active:cursor-grabbing duration-fast ease-out-custom hover:bg-fill-subtle motion-reduce:transition-none"
         />
       )}
-      <ChatShell.Column className={cn('flex-row items-center justify-between gap-2 py-2', centre && 'pointer-events-none relative [&_button]:pointer-events-auto')}>
-        <div className="-m-0.5 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-1.5 gap-y-2 overflow-hidden p-0.5">
+      <ChatShell.Column className={cn('flex-row items-center justify-between gap-2 py-2', centre && 'assistant-centre-bar-row pointer-events-none relative [&_button]:pointer-events-auto')}>
+        <div className={cn('-m-0.5 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-1.5 gap-y-2 overflow-hidden p-0.5', centre && 'assistant-centre-bar-left')}>
+          {centre && (
+            <span className="assistant-centre-bar-title shrink-0">
+              <Bot aria-hidden />
+              <strong>{strings.title}</strong>
+            </span>
+          )}
           {onBack ? (
             // On the connections page the page itself says what is connected and how it stands.
             <Button type="button" size="sm" variant="primary" className="shrink-0" onClick={onBack}>
               {strings.connBack}
             </Button>
           ) : connect ? (
-            <ConnectionButton state={state} connect={connect} onOpen={onConnections} />
+            centre ? (
+              <>
+                <ConnectionStatus state={state} connect={connect} />
+                <ConnectionsButton strings={strings} connect={connect} onOpen={onConnections} />
+              </>
+            ) : (
+              <ConnectionButton state={state} connect={connect} onOpen={onConnections} />
+            )
           ) : (
             <DropdownMenu>
               <DropdownMenu.Trigger variant="ghost" size="sm" aria-label={strings.switchAgent} tooltip={strings.switchAgent} className="max-w-full min-w-12">
@@ -1687,13 +1701,13 @@ function AssistantBar({
             </DropdownMenu>
           )}
           {/* It wraps out of sight when the name leaves it no room. With nothing connected the button beside it says so, and a state would only repeat it. */}
-          {!onBack && !nothingConnected(state) && (
+          {!onBack && !(centre && connect) && !nothingConnected(state) && (
             <Badge variant={badge.variant} emphasis="subtle" size="sm" className="shrink-0 whitespace-nowrap">
               {badge.label}
             </Badge>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className={cn('flex shrink-0 items-center gap-0.5', centre && 'assistant-centre-bar-actions')}>
           {state.agent && !state.running && (
             <Button type="button" size="sm" variant="ghost" onClick={() => post({ type: 'connect' })}>
               {state.state === 'failed' ? strings.retry : strings.connect}
@@ -1737,9 +1751,7 @@ function AssistantBar({
               button's place is Collapse, back to the message box. */}
           {centre ? (
             <>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label={strings.collapse} tooltip={strings.collapse} onClick={onCollapse}>
-                <Minimize2 />
-              </Button>
+              <CentreToggle open strings={strings} onToggle={() => onCollapse?.()} />
               <Grip strings={strings} />
             </>
           ) : (
@@ -2556,6 +2568,93 @@ const listed = (connect: Connect) => connect.plans.length + connect.keys.length 
 /** The built-in agent runs and has nothing to talk to: the Connections page is then the panel. */
 const nothingConnected = (state: AssistantState | null) => Boolean(state?.connect && listed(state.connect) && !state.connect.connected);
 
+type StatusTone = 'ok' | 'warn' | 'info' | 'bad' | 'neutral';
+
+/** How the panel's status mark reads: the connection's state for the built-in agent, the agent's state otherwise. */
+function connectionStatus(state: AssistantState, connect: Connect | null | undefined): { label: string; tone: StatusTone } {
+  const { strings } = state;
+  if (connect) {
+    if (connect.login) return { label: strings.connSigningIn, tone: 'info' };
+    if (connect.connected && state.state === 'ready' && !state.waiting) {
+      const current = modelChoice(state).current;
+      const used = current ? connectionOf(connect, current) : liveOf(connect)[0];
+      return { label: used ? `${strings.connButton} ${shortName(used.name)}` : strings.ready, tone: 'ok' };
+    }
+    if (!connect.connected && listed(connect)) return { label: strings.connButtonNone, tone: 'warn' };
+  }
+  const badge = stateBadge(state);
+  const tone: StatusTone =
+    badge.variant === 'success'
+      ? 'ok'
+      : badge.variant === 'warning'
+        ? 'warn'
+        : badge.variant === 'info'
+          ? 'info'
+          : badge.variant === 'destructive'
+            ? 'bad'
+            : 'neutral';
+  return { label: badge.label, tone };
+}
+
+/** The state dot and its words, at the bottom-centre panel's head. */
+function ConnectionStatus({ state, connect }: { state: AssistantState; connect?: Connect | null }) {
+  const status = connectionStatus(state, connect);
+  return (
+    <span className="assistant-connection-status min-w-0" data-status-tone={status.tone} title={status.label}>
+      <span aria-hidden className="assistant-status-dot" />
+      <span className="truncate">{status.label}</span>
+    </span>
+  );
+}
+
+/** The way to the connections, named in words at the bottom-centre panel's head. */
+function ConnectionsButton({ strings, connect, onOpen }: { strings: Strings; connect: Connect; onOpen: () => void }) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant={connect.connected ? 'ghost' : 'default'}
+      className="assistant-centre-connections shrink-0"
+      aria-label={strings.connTitle}
+      tooltip={strings.connButtonTip}
+      icon={<Plug aria-hidden />}
+      onClick={onOpen}
+    >
+      {strings.connTitle}
+    </Button>
+  );
+}
+
+/** Expand or collapse the bottom-centre panel; the icon looks the way the panel moves. */
+function CentreToggle({
+  open,
+  strings,
+  onToggle,
+  className,
+}: {
+  open: boolean;
+  strings: Strings;
+  onToggle: () => void;
+  className?: string;
+}) {
+  const label = open ? strings.collapse : strings.expand;
+  return (
+    <Button
+      type="button"
+      size="icon-sm"
+      variant="ghost"
+      data-centre-toggle
+      aria-expanded={open}
+      aria-label={label}
+      tooltip={label}
+      className={cn('shrink-0', className)}
+      onClick={onToggle}
+    >
+      {open ? <ChevronDown /> : <ChevronUp />}
+    </Button>
+  );
+}
+
 export function App({ state }: { state: AssistantState | null }) {
   const turns = useMemo(() => turnsOf(state?.items ?? []), [state?.items]);
   // The agent whose missing adapter is being explained; the card goes once Refresh finds it.
@@ -2740,7 +2839,6 @@ export function App({ state }: { state: AssistantState | null }) {
         openConn={openConn}
         body={shell}
         conn={connect ? listed(connect) && connOpen : false}
-        none={none}
         shown={centreOpen}
         setShown={setCentreOpen}
         collapse={collapse}
@@ -3129,7 +3227,6 @@ function Centre({
   openConn,
   body,
   conn,
-  none,
   shown,
   setShown,
   collapse,
@@ -3138,7 +3235,6 @@ function Centre({
   openConn: () => void;
   body: ReactNode;
   conn: boolean;
-  none: boolean;
   shown: boolean;
   setShown: (shown: boolean) => void;
   collapse: () => void;
@@ -3171,8 +3267,7 @@ function Centre({
     if (line && line.offsetHeight > 0 && line.offsetHeight !== lineHeight) setLineHeight(line.offsetHeight);
     const bar = inBody.firstElementChild?.firstElementChild;
     // Everything but the fold (the conversation open, the line closed, or between them while it
-    // moves) stays. Closed with a row floating over the box as well, the room measured last is kept.
-    if (!open && element.querySelectorAll(HEADERS).length > 1) return;
+    // moves) stays.
     const others = heightOf(element) - fold.offsetHeight;
     const next = Math.max(bar instanceof HTMLElement ? bar.offsetHeight : 0, Math.floor(most.current - others - 2));
     if (Math.abs(next - room) <= 1) return;
@@ -3324,7 +3419,7 @@ function Centre({
     // The line's own row (Mastra's disclosure, `aria-expanded`) opens the conversation, which asks for its room itself.
     const down = (event: PointerEvent) => {
       const at = event.target as Element | null;
-      if (!menu && at?.closest('[aria-haspopup], [aria-expanded]') && !at.closest('[data-centre-line]')) {
+      if (!menu && at?.closest('[aria-haspopup], [aria-expanded]') && !at.closest('[data-centre-line], [data-centre-toggle]')) {
         menu = true;
         tell();
         settle();
@@ -3482,17 +3577,9 @@ function Centre({
     <WaitingRow item={waitingItem} strings={strings} />
   ) : login ? (
     <ComposerHeaderRow>
-      <Badge variant="info" emphasis="subtle" size="sm" className="shrink-0 whitespace-nowrap">
-        {strings.connSigningIn}
-      </Badge>
       <ComposerHeaderContent className="truncate text-foreground">{state.connect?.plans.find(plan => plan.id === login.id)?.name ?? login.id}</ComposerHeaderContent>
-      <ComposerHeaderActions>
-        <Button type="button" size="sm" variant="primary" icon={<KeyRound aria-hidden />} onClick={connections}>
-          {strings.connTitle}
-        </Button>
-      </ComposerHeaderActions>
     </ComposerHeaderRow>
-  ) : stopped || signIn || (none && !conn) ? (
+  ) : stopped || signIn ? (
     <ComposerHeaderRow>
       <Badge variant={badge.variant} emphasis="subtle" size="sm" className="shrink-0 whitespace-nowrap">
         {badge.label}
@@ -3502,11 +3589,6 @@ function Centre({
         {stopped && (
           <Button type="button" size="sm" variant="primary" onClick={() => post({ type: 'connect' })}>
             {state.state === 'failed' ? strings.retry : strings.connect}
-          </Button>
-        )}
-        {none && !stopped && (
-          <Button type="button" size="sm" variant="primary" icon={<KeyRound aria-hidden />} onClick={connections}>
-            {strings.connTitle}
           </Button>
         )}
       </ComposerHeaderActions>
@@ -3520,69 +3602,67 @@ function Centre({
       </ComposerHeaderContent>
     </ComposerHeaderRow>
   ) : null;
-  // Expand over a row that needs the user, which covers the line; open, Collapse is in the bar's top
-  // right, and a press on the bar's empty part collapses it too (AssistantBar).
-  const toggle = conn ? null : (
-    <Button type="button" variant="ghost" size="sm" icon={<Maximize2 />} onClick={() => roomFirst(() => setShown(true))}>
-      {strings.expand}
-    </Button>
-  );
-  const toggleRow = toggle && (
-    <ComposerHeaderRow className="justify-end">
-      <ComposerHeaderActions>{toggle}</ComposerHeaderActions>
-    </ComposerHeaderRow>
-  );
-  // Closed, the line floats over the message box (Mastra's overlay header), and a row that needs the
-  // user floats in front of it: the line stays in sight until the row has the room to be drawn. Open,
-  // the body is in the page's flow, with what needs the user as its last row, right above the box.
-  // The first header is the same element open or closed, and changes placement without Mastra's slide
-  // of its lower edge.
+  // Closed, the line floats over the message box (Mastra's overlay header); a row that needs the user
+  // takes the place of the preview under the title. Open, the body is in the page's flow, with what
+  // needs the user as its last row, right above the box.
+  // The header is the same element open or closed, and changes placement without Mastra's slide of
+  // its lower edge.
   // The body is never taken down: closed, it waits unseen at the height it opens at, so it opens as
   // it was left, scrolled to the end with every row in place, and a running turn's rows do not come
   // in again. The fold over the box is as tall as the line closed and as the body open, and grows
   // between them with Mastra's own motion (the header's tokens): the conversation rises from the box
   // as the line gives way to it. The view keeps its height meanwhile where the host clips it.
+  const expand = () => roomFirst(() => setShown(true));
   const header = (
-    <>
-      <ComposerHeader open placement={open ? 'stacked' : 'overlay'} inert={!open && Boolean(attention)} style={open ? { transition: 'none' } : undefined}>
-        <div data-centre-fold className="centre-fold relative" style={{ height: open ? room : lineHeight }}>
-          <div
-            data-centre-body
-            data-open={open || undefined}
-            inert={!open}
-            aria-hidden={open ? undefined : true}
-            className="centre-fold-body absolute inset-x-0 bottom-0"
-            style={{ height: room }}
-          >
-            {body}
-          </div>
-          {!conn && (
-            <ComposerHeaderRow
-              data-centre-line
-              data-open={open || undefined}
-              inert={open}
-              aria-hidden={open ? true : undefined}
-              className="centre-fold-line absolute inset-x-0 bottom-0 flex-nowrap"
-            >
-              <ComposerHeaderContent className="min-w-0">
-                <PreviewLine line={preview} open={open} strings={strings} onExpand={() => roomFirst(() => setShown(true))} />
-              </ComposerHeaderContent>
-              <Grip strings={strings} />
-            </ComposerHeaderRow>
-          )}
+    <ComposerHeader open placement={open ? 'stacked' : 'overlay'} style={open ? { transition: 'none' } : undefined}>
+      <div data-centre-fold className="centre-fold relative" style={{ height: open ? room : lineHeight }}>
+        <div
+          data-centre-body
+          data-open={open || undefined}
+          inert={!open}
+          aria-hidden={open ? undefined : true}
+          className="centre-fold-body absolute inset-x-0 bottom-0"
+          style={{ height: room }}
+        >
+          {body}
         </div>
-        {open && attention}
-      </ComposerHeader>
-      {!open && attention && (
-        <ComposerHeader placement="overlay" open>
-          {toggleRow}
-          {attention}
-        </ComposerHeader>
-      )}
-    </>
+        {!conn && (
+          <div
+            data-centre-line
+            data-open={open || undefined}
+            inert={open}
+            aria-hidden={open ? true : undefined}
+            className="centre-fold-line assistant-centre-line absolute inset-x-0 bottom-0"
+          >
+            <div className="assistant-centre-title-row">
+              <span className="assistant-centre-title">
+                <Bot aria-hidden />
+                <strong>{strings.title}</strong>
+              </span>
+              <ConnectionStatus state={state} connect={state.connect} />
+              <div className="assistant-centre-title-actions">
+                {state.connect && <ConnectionsButton strings={strings} connect={state.connect} onOpen={connections} />}
+                <CentreToggle open={open} strings={strings} onToggle={() => (open ? collapse() : expand())} />
+                <Grip strings={strings} />
+              </div>
+            </div>
+            {attention ? (
+              <div className="assistant-centre-under">{attention}</div>
+            ) : preview.kind !== 'empty' ? (
+              <ComposerHeaderRow className="assistant-centre-preview flex-nowrap">
+                <ComposerHeaderContent className="min-w-0">
+                  <PreviewLine line={preview} open={open} strings={strings} onExpand={expand} />
+                </ComposerHeaderContent>
+              </ComposerHeaderRow>
+            ) : null}
+          </div>
+        )}
+      </div>
+      {open && attention}
+    </ComposerHeader>
   );
   return (
-    <div className="flex h-dvh flex-col justify-end overflow-hidden">
+    <div className="assistant-centre flex h-dvh flex-col justify-end overflow-hidden">
       <FilePreviewDialog file={state.filePreview ?? null} />
       <div ref={measured} className="mx-auto w-full">
         <AssistantComposer state={state} onConnections={connections} header={header} />

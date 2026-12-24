@@ -1859,6 +1859,19 @@ fn centred_chat_sign_in_is_above_the_native_box_and_returns_focus() {
 }
 
 #[test]
+fn centred_chat_keeps_the_input_beside_a_tall_navigation_bar() {
+    // The remaining viewport beside Tickets at 150% scaling, in logical points.
+    let (mut h, _, _) = harness(AccountView::signed_out(), 540.0);
+    h.app.preferences.agent_chat_centre = true;
+    h.app.ui.show_navigation_bar = true;
+    h.call("ui.resize", json!({"width": 540, "height": 580}));
+    open_chat(&mut h);
+    let panel = scenario::rect_of("agent_chat:panel").unwrap();
+    assert!(panel.height() >= 140.0, "the input cannot fit: {panel:?}");
+    assert!(panel.width() >= 280.0);
+}
+
+#[test]
 fn centred_chat_reserves_prompt_room_only_above_its_minimum_height() {
     let (mut h, view, _) = harness(AccountView::signed_out(), 1400.0);
     h.app.preferences.agent_chat_centre = true;
