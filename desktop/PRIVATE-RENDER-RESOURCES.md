@@ -146,7 +146,7 @@ override. That publish-and-bump is the next blocker.
 # Verify only (no writes):
 python3 desktop/tools/import_private_render_resources.py \
   --source-repo /home/hyjing/Code/intgral/intcad \
-  --intake /home/hyjing/Code/.superpowers/sdd/2026-12-03-int-1501-desktop-separated/render-intake/pack-intake.tsv \
+  --intake /home/hyjing/Code/intgral/.dev/render-intake/pack-intake.tsv \
   --platform-checkout ~/.cargo/git/checkouts/intcad-platform-8294e6339660c5b2/6136101 \
   --check
 
