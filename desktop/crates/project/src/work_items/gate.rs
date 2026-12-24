@@ -513,7 +513,8 @@ fn is_ancestor(git: &Git, ancestor: &str, descendant: &str) -> Result<bool, Chec
 
 /// Every local ticket whose definition belongs to this goal, and those whose tip is not part of
 /// the candidate. A ticket whose bytes cannot be read but that mentions the goal is still listed:
-/// an unreadable child must not disappear from the gate.
+/// an unreadable child must not disappear from the gate. A ticket whose commits beyond the
+/// candidate only record its own activity (a comment) has no work left to bring in (INT-1664).
 fn child_tickets(
     git: &Git,
     tasks: &[LocalTask],
@@ -531,7 +532,10 @@ fn child_tickets(
                     .links
                     .iter()
                     .any(|link| link.rel == "parent" && link.id == goal);
-                if child && !is_ancestor(git, &task.tip, candidate)? {
+                if child
+                    && !is_ancestor(git, &task.tip, candidate)?
+                    && !only_own_activity_beyond(git, &task.id, &task.tip, candidate)?
+                {
                     unintegrated.push(task.id.clone());
                 }
             }
@@ -546,6 +550,30 @@ fn child_tickets(
         }
     }
     Ok(unintegrated)
+}
+
+/// Whether every commit on `tip` that `candidate` lacks is a single-parent commit that changes only
+/// files under the item's own events folder. Such a commit records activity on the ticket (a
+/// comment, a blocked note) and carries no design or definition change. Bringing it into the goal
+/// would only move the goal, so a frozen review, an open decision's options and a waiver pinned to
+/// the reviewed tree would stop matching for a change that is not work (INT-1664).
+fn only_own_activity_beyond(git: &Git, id: &str, tip: &str, candidate: &str) -> Result<bool, CheckError> {
+    let events = format!("{}/", Item::event_dir(id));
+    let commits = git.text(&["rev-list", "--parents", tip, "--not", candidate])?;
+    let mut any = false;
+    for line in commits.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(commit) = fields.next() else { continue };
+        if fields.count() != 1 {
+            return Ok(false);
+        }
+        let paths = git.text(&["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit])?;
+        if paths.split('\0').filter(|path| !path.is_empty()).any(|path| !path.starts_with(&events)) {
+            return Ok(false);
+        }
+        any = true;
+    }
+    Ok(any)
 }
 
 /// The bound goal's decision subjects: the goal, its tickets and linked requirements.
