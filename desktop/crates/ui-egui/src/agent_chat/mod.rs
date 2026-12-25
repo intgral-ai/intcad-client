@@ -262,16 +262,6 @@ pub struct Gallery {
     at: usize,
 }
 
-/// Show `pictures` (bytes and a name each) in the picture viewer over the app, from the one at
-/// `at`: a ticket's picture attachments.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn show_pictures(app: &mut SolveApp, pictures: Vec<(Arc<Vec<u8>>, String)>, at: usize) {
-    let pictures: Vec<Picture> = pictures.into_iter().map(|(bytes, name)| Picture::shared(bytes, name, false)).collect();
-    if !pictures.is_empty() {
-        app.agent_chat.gallery = Some(Gallery { at: at.min(pictures.len() - 1), pictures });
-    }
-}
-
 /// Whether the picture viewer is open over the app.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn gallery_open(app: &SolveApp) -> bool {
@@ -443,34 +433,8 @@ struct ModelRevert {
     saved: Option<String>,
 }
 
-/// A handoff waiting for the human entry to be ready before its turn starts.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
-pub(crate) struct PendingGoalHandoff {
-    binding: crate::work_items_session::Binding,
-    /// What the turn says after its first line, one line each: the request to find requirements
-    /// in documents, answers kept for the goal, continuations that joined the wait.
-    text: String,
-    /// A first turn's goal: its first line is chosen when the turn starts, from the goal as the
-    /// ready inbox of this session reads it. Earlier, a released conversation's inbox may have
-    /// been cleared for a rescan, and a finished goal would be handed over as work. None for a
-    /// continuation, whose text is whole.
-    preset_for: Option<String>,
-    deadline: std::time::Instant,
-    /// The hand-off attempt this first turn belongs to; none for a continuation.
-    attempt: Option<String>,
-    pub(crate) continuation: bool,
-}
-
 #[derive(Default)]
 pub struct AgentChat {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) conversation: Arc<()>,
-    /// A handoff (or its successor turn) waiting for readiness of its bound session.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) goal_handoff: Option<PendingGoalHandoff>,
-    /// One-shot counter the page reads to open the built-in agent's Connections view.
-    pub(crate) open_connections: u64,
     /// The panel is shown (View menu, the application bar's chat button, Ctrl+Shift+A).
     pub open: bool,
     /// Only while dispatching this conversation's own admitted tool request. Window state:
@@ -748,7 +712,6 @@ impl AgentChat {
     pub(crate) fn swap_document(&mut self, other: &mut Self) {
         std::mem::swap(self, other);
         std::mem::swap(&mut self.open, &mut other.open);
-        std::mem::swap(&mut self.open_connections, &mut other.open_connections);
         std::mem::swap(&mut self.following_document, &mut other.following_document);
         std::mem::swap(&mut self.settings, &mut other.settings);
         std::mem::swap(&mut self.predict, &mut other.predict);
@@ -884,12 +847,6 @@ impl AgentChat {
         let id = self.next_file_id();
         self.loading.push(Loading { id, name: name.clone(), what: Reading::Import(rx) });
         name
-    }
-
-    /// The model-facing names of the tools the open session was offered, when the backend knows
-    /// them.
-    pub(crate) fn model_tools_offered(&self) -> Option<Vec<String>> {
-        self.backend.as_ref().and_then(|b| b.offered_model_tools())
     }
 
     pub fn state(&self) -> State {
@@ -1370,7 +1327,7 @@ enum Outcome {
 
 /// The AI features are on (the master switch in Settings → AI) and this is the desktop app.
 pub fn shown(app: &SolveApp) -> bool {
-    app.work_item_editor.is_none() && app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
+    app.preferences.ai_features && cfg!(not(target_arch = "wasm32"))
 }
 
 /// The Assistant button in the application bar is shown (honours the existing preference).
@@ -1598,7 +1555,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
     // Only the built-in entry may take this route: an added ACP agent with a two-word command is
     // still an ordinary agent and keeps its listener and MCP bridge.
     let packaged_route = packaged_chat_route(app, &entry, execution);
-    let tickets_enabled = crate::tickets::enabled(app);
     let chat = &mut app.agent_chat;
     if !packaged_route
         && chat.tools_port.is_none()
@@ -1669,11 +1625,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 // Only the installed, provable desktop authority can bind charged bridge tools.
                 // Without it the bridge retains its closed MCP authority.
                 bridge_scope_check,
-                work_ready: Some(app.work_items_ready.clone()),
-                tickets_enabled,
-                work_expected: Some(app.work_items_expected.clone()),
-                work_account: Some(app.work_items_account.clone()),
-                work_expected_account: Some(app.work_items_expected_account.clone()),
                 instructions,
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
@@ -1762,7 +1713,6 @@ fn packaged_chat_route(app: &SolveApp, entry: &agents::Entry, execution: agents:
 fn started_with(app: &mut SolveApp, ctx: &egui::Context, mut b: Box<dyn ChatBackend>, entry: &agents::Entry, execution: agents::Execution) {
     let builtin = agents::is_builtin_entry(app, entry);
     b.set_instructions(&app.preferences.agent_instructions);
-    b.set_tickets(crate::tickets::session_block(app).as_deref());
     b.set_language(&app.preferences.language);
     // The built-in agent is not what "the agent started last" means to a version without it:
     // what an older version saved there stays for that version to find.
@@ -1852,20 +1802,6 @@ fn connect_at_start(app: &mut SolveApp, ctx: &egui::Context) {
 pub fn disconnect(app: &mut SolveApp) {
     crate::edit_in_place::forget_after_turn(app);
     app.agent_chat.disconnect_document(&mut app.session, false);
-}
-
-/// Open the Assistant's Connections view: show the Assistant unfolded, start the built-in
-/// agent's connection listing when it is not running, and raise the one-shot page signal. It
-/// never starts a sign-in or touches a key.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_connections(app: &mut SolveApp, ctx: &egui::Context) {
-    app.agent_chat.open = true;
-    app.preferences.agent_chat_minimized = false;
-    if agents::builtin_current(app) && !app.agent_chat.state().running() {
-        connect(app, ctx);
-    }
-    app.agent_chat.open_connections = app.agent_chat.open_connections.wrapping_add(1);
-    ctx.request_repaint();
 }
 
 /// Read the project's `ci.toml` automatic-check switch.
@@ -1972,8 +1908,6 @@ pub(crate) fn dfm_state() -> DfmState {
 pub fn install_test_backend(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
     app.agent_chat.backend = Some(backend);
     app.agent_chat.state = Some(State::Ready);
-    // The scripted agent stands in for the Assistant this package ships, so the Work Items route
-    // is open to it as it is to the packaged agent.
     #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
     test_as_builtin_running(app);
 }
@@ -1989,16 +1923,6 @@ pub fn test_as_builtin_running(app: &mut SolveApp) {
         data: None,
     });
     app.agent_chat.running_id = connections::AGENT_ID.to_owned();
-}
-
-/// Host tests: install a ready chat that is not this package's built-in Assistant (a chat on an
-/// agent found on the computer, or a Mastra connection): the Work Items route stays closed to it.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn install_test_backend_other(app: &mut SolveApp, backend: Box<dyn ChatBackend>) {
-    app.agent_chat.backend = Some(backend);
-    app.agent_chat.state = Some(State::Ready);
-    app.agent_chat.running_id = "mastra-connection".to_owned();
 }
 
 /// The scripted agent's tool port (other areas' tests): requests sent here are judged by the gate
@@ -2175,17 +2099,6 @@ pub(crate) fn leave_document(app: &mut SolveApp) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn record_departing_work_approval(app: &mut SolveApp) {
-    let origin = app.agent_chat.held.iter().find_map(|held| {
-        let pending = held.req.window_work.as_ref()?.as_ref().ok()?;
-        pending.cancellation_at(app.session.path.as_deref())
-    });
-    if let Some((checkout, design, account)) = origin {
-        crate::tickets::record_design_notice(app, checkout, design, account, crate::tickets::DesignNotice::UnapprovedRequest);
-    }
-}
-
 /// Most messages waiting in the queue.
 const MAX_PENDING: usize = 20;
 /// Said to the agent before a message that interrupted it, so it knows its last step may be
@@ -2311,349 +2224,6 @@ pub fn send(app: &mut SolveApp, ctx: &egui::Context, text: String) {
     let _ = send_with(app, ctx, text, None);
 }
 
-/// Host tests: the label the Work Items route would record for the Assistant.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_work_actor_name(app: &SolveApp) -> String {
-    work_actor_name(app)
-}
-
-/// The Assistant's actor label for a Work Items binding, when this window has an Assistant (a
-/// chat backend or a host-composed agent name); `None` for a bind without one.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn assistant_binding_label(app: &SolveApp) -> Option<String> {
-    (app.agent_chat.backend.is_some() || app.tickets.host.agent.as_deref().is_some_and(|name| !name.trim().is_empty()))
-        .then(|| work_actor_name(app))
-}
-
-/// The name a Work Items commit records for the Assistant: the agent the chat is running, in
-/// the form the actor trailer accepts (one line, no colons, at most 200 bytes). An agent that
-/// has not said its name yet records the built-in Assistant's.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_actor_name(app: &SolveApp) -> String {
-    // A host that composed its own agent name keeps it; otherwise the agent the chat is running
-    // is the one the window records.
-    let composed = app.tickets.host.agent.as_deref().map(str::trim).filter(|name| !name.is_empty());
-    let mut name = String::new();
-    for c in composed.unwrap_or(&app.agent_chat.agent).chars() {
-        let c = if c == ':' || c.is_control() { ' ' } else { c };
-        // One label for every Work Items use: the actor trailer takes 200 bytes, and a
-        // contribution's branch takes 64 characters, so the shorter limit is the one.
-        if name.chars().count() >= 64 || name.len() + c.len_utf8() > 200 {
-            break;
-        }
-        name.push(c);
-    }
-    let name = name.trim();
-    if name.is_empty() { "Intcad Assistant".to_owned() } else { name.to_owned() }
-}
-
-/// The conversation turn running now, by its own id (the copy transition holds this exact turn).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn active_turn_id(app: &SolveApp) -> Option<u64> {
-    app.agent_chat
-        .turn
-        .as_ref()
-        .filter(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
-        .map(|turn| turn.id)
-}
-
-/// Whether the turn with this id is still the running conversation turn.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn turn_active(app: &SolveApp, id: u64) -> bool {
-    app.agent_chat
-        .turn
-        .as_ref()
-        .is_some_and(|turn| turn.id == id && turn.active.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Whether this window's conversation may reach Work Items: only the Assistant this package
-/// ships, or the app's own control path when no chat is running. Another chat (a Mastra
-/// connection or an agent found on the computer) is refused at the lease.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn work_items_lane_allowed(app: &SolveApp) -> bool {
-    app.agent_chat.backend.is_none() || agents::builtin_running(app)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn can_start_goal_handoff(app: &SolveApp) -> bool {
-    !app.work_items_session.session_active()
-        && !new_chat_needs_confirm(app)
-        && app.agent_chat.input.trim().is_empty()
-        && app.agent_chat.queued.is_none()
-        && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
-}
-
-/// Whether a goal hand-off could go to this window's chat at all: the chat runs the Assistant
-/// this package ships, or runs nothing yet and that Assistant is its agent. Another running chat
-/// (a Mastra connection, an agent found on the computer) can never take a goal, so nothing of its
-/// conversation is given up to make room for one.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn handoff_goes_to_builtin(app: &SolveApp) -> bool {
-    agents::builtin_running(app) || (!app.agent_chat.state().running() && agents::builtin_current(app))
-}
-
-/// Whether the built-in Assistant is the conversation's agent and has no model connected: its
-/// state is `NeedsAuth`, or its connection snapshot says nothing is connected.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn builtin_model_missing(app: &SolveApp) -> bool {
-    agents::builtin_current(app)
-        && (app.agent_chat.state() == State::NeedsAuth
-            || app.agent_chat.conn.snapshot.as_ref().is_some_and(|snapshot| !snapshot.connected()))
-}
-
-/// Whether a conversation is idle: no turn running, no approval or permission request waiting,
-/// no waiting goal hand-off, and nothing queued (neither the pre-connect queue nor messages
-/// waiting while the agent worked).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn handoff_idle(chat: &AgentChat) -> bool {
-    chat.state() != State::Busy
-        && !chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
-        && chat.waiting() == 0
-        && !chat.items.iter().any(|item| matches!(item, Item::Approval { answer: None, .. }))
-        && chat.goal_handoff.is_none()
-        && chat.queued.is_none()
-        && chat.pending.is_empty()
-        && !review::waiting(chat)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str, extract: bool, attempt: &str) -> Result<(), Phrase> {
-    if !crate::tickets::handoff_attempt_matches(app, attempt) {
-        return Err(Phrase::id("ui.work_items_handoff_not_ready"));
-    }
-    let _language = crate::i18n::scope(&app.preferences.language);
-    // Only the Assistant this package ships may take a goal: another chat's bridge is refused
-    // before it can bind the window's one session.
-    if !agents::builtin_running(app) {
-        return Err(Phrase::id("ui.work_items_handoff_not_ready"));
-    }
-    // The first line is chosen when the turn starts (see `handoff_text`); these lines follow it.
-    let mut text = String::new();
-    if extract {
-        text.push_str(crate::i18n::tr_reading("ui.work_items_handoff_extract_preset"));
-    }
-    let binding = crate::work_items_session::bind(app, goal)
-        .map_err(|_| Phrase::id("ui.work_items_handoff_recorded"))?;
-    app.agent_chat.open = true;
-    // Keep the Tickets page loaded behind the conversation: the person can answer from the chat
-    // card, and the admitted handoff needs the same human entry to stay usable. The turn starts
-    // once readiness for this new session is true; until then it waits, then says so plainly.
-    app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
-        binding,
-        text,
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
-        attempt: Some(attempt.to_owned()),
-        continuation: false,
-        preset_for: Some(goal.to_owned()),
-    });
-    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-    Ok(())
-}
-
-/// Start one successor turn in the rebound contribution copy, with the same bounded wait the
-/// handoff uses for its first turn.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn queue_goal_continuation(app: &mut SolveApp) {
-    let text = crate::i18n::tr_reading("ui.work_items_handoff_continue").to_owned();
-    let _ = queue_goal_continuation_with(app, text);
-}
-
-/// Queue one continuation turn with a specific prompt, through the same waiting-handoff path.
-/// A prompt already waiting absorbs this one. Returns whether the choice will continue; a refused
-/// queue is reported as stopped, not silent.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn queue_goal_continuation_with(app: &mut SolveApp, text: String) -> bool {
-    // One waiting turn carries every choice recorded before it starts: a second choice joins the
-    // prompt instead of being dropped, so the assistant sees each of them.
-    if let Some(waiting) = app.agent_chat.goal_handoff.as_mut() {
-        if !waiting.text.split('\n').any(|line| line == text) {
-            waiting.text.push('\n');
-            waiting.text.push_str(&text);
-        }
-        crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
-        return true;
-    }
-    // A continuation needs a live assistant session; a bare page test has none.
-    if app.agent_chat.backend.is_none() {
-        crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
-        return false;
-    }
-    let Some(binding) = app.work_items_session.active_binding().cloned() else {
-        crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
-        return false;
-    };
-    app.agent_chat.goal_handoff = Some(PendingGoalHandoff {
-        binding,
-        text,
-        // A continuation may wait for the assistant's current message to end.
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
-        attempt: None,
-        continuation: true,
-        preset_for: None,
-    });
-    crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
-    true
-}
-
-/// Start a waiting handoff turn only once its bound session is ready. A bounded wait ends with a
-/// plain notice (Retry from Tickets), never a silent first turn with no tools.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn poll_goal_handoff_frame(app: &mut SolveApp, ctx: &egui::Context) {
-    crate::tickets::expire_handoff_attempt(app);
-    poll_goal_handoff(app, ctx);
-}
-
-/// Release the goal binding a first-turn hand-off still holds while it waits. The timeout, a
-/// stop, a sign-out and a session replacement that would lose a message all end it here, so the
-/// goal can be offered from Tickets again. A continuation has already handed the goal over.
-#[cfg(not(target_arch = "wasm32"))]
-fn release_handoff_binding(app: &mut SolveApp, pending: &PendingGoalHandoff) {
-    if !pending.continuation {
-        let _ = crate::work_items_session::end(app, &pending.binding);
-    }
-}
-
-/// The attempt a waiting first turn belongs to, while it waits.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn pending_handoff_attempt(app: &SolveApp) -> Option<String> {
-    app.agent_chat.goal_handoff.as_ref().and_then(|pending| pending.attempt.clone())
-}
-
-/// Drop a waiting hand-off (and, before its first turn, its goal binding).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn clear_waiting_handoff(app: &mut SolveApp) {
-    if let Some(pending) = app.agent_chat.goal_handoff.take() {
-        release_handoff_binding(app, &pending);
-    }
-}
-
-/// Whether the conversation is still empty, so replacing its session loses nothing the person
-/// can see. The typed box is a draft, not a message; a sent or queued message is not.
-#[cfg(not(target_arch = "wasm32"))]
-fn handoff_conversation_empty(app: &SolveApp) -> bool {
-    app.agent_chat.queued.is_none()
-        && app.agent_chat.pending.is_empty()
-        && !app.agent_chat.items.iter().any(|item| matches!(item, Item::User { .. }))
-}
-
-/// Whether this conversation has a turn running or waiting for the person's answer. A
-/// continuation must wait for it and can never report it as stopped.
-#[cfg(not(target_arch = "wasm32"))]
-fn conversation_turn_live(app: &SolveApp) -> bool {
-    app.agent_chat.turn.as_ref().is_some_and(|turn| turn.active.load(std::sync::atomic::Ordering::Relaxed))
-        || app.agent_chat.waiting() > 0
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-/// The text a waiting hand-off sends. A first turn starts with the line for its goal as it is
-/// now: a goal whose work is all included and ready for the person's review is not worked on
-/// again, so its hand-off says so instead of asking for the work.
-fn handoff_text(app: &SolveApp, pending: &PendingGoalHandoff) -> String {
-    let Some(goal) = &pending.preset_for else { return pending.text.clone() };
-    let _language = crate::i18n::scope(&app.preferences.language);
-    let preset = if crate::tickets::work_items_inbox::goal_work_awaits_review(app, goal) {
-        "ui.work_items_handoff_ready_preset"
-    } else {
-        "ui.work_items_handoff_preset"
-    };
-    let mut text = crate::i18n::tr_reading(preset).to_owned();
-    // Answers the person recorded while no conversation was open for the goal are told with the
-    // first turn. They stay kept until that turn is sent: a hand-off that times out or is
-    // stopped first leaves them for the next one.
-    let answers = crate::tickets::work_items_inbox::unannounced_answers(app, goal);
-    for line in pending.text.split('\n').chain(answers.into_iter().flat_map(|text| text.split('\n'))).filter(|line| !line.is_empty()) {
-        text.push('\n');
-        text.push_str(line);
-    }
-    text
-}
-
-fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
-    let Some(pending) = app.agent_chat.goal_handoff.as_ref() else { return };
-    // A first turn whose attempt ended (Stop, New chat, sign-out, the bound) never starts.
-    if pending.attempt.as_ref().is_some_and(|attempt| !crate::tickets::handoff_attempt_matches(app, attempt)) {
-        clear_waiting_handoff(app);
-        return;
-    }
-    let continuation = pending.continuation;
-    // While this conversation's turn runs or waits for the person, a continuation waits for it:
-    // only when no turn runs or waits can an expired continuation report Stopped.
-    if continuation && conversation_turn_live(app) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        return;
-    }
-    if std::time::Instant::now() >= pending.deadline {
-        clear_waiting_handoff(app);
-        if continuation {
-            crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
-        } else {
-            crate::tickets::cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
-        }
-        return;
-    }
-    let binding = pending.binding.clone();
-    let ready = crate::tickets::work_items_ready(app)
-        && app.work_items_session.active_binding() == Some(&binding);
-    if ready {
-        // A hand-off starts in a session that has the Work Items tools. Its conversation is empty
-        // by precondition, so one opened signed out or with Tickets off can be replaced (as New
-        // chat does) without losing anything the person said; the first turn then goes there.
-        let block = crate::tickets::session_block(app);
-        let tickets_on = block.is_some();
-        let offered = app.agent_chat.backend.as_ref().and_then(|b| b.offered_work_tools());
-        if !continuation && offered == Some(false) {
-            // The session has no Work Items tools. Open one that does as soon as the window can
-            // offer them (Tickets on and the account provable); until then keep waiting, so the
-            // first turn never starts without them.
-            let check = desktop_bridge_scope_check(app);
-            if !tickets_on || check.is_none() || app.agent_chat.state() != State::Ready {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                return;
-            }
-            // Replacing the session drops this conversation. If it gained a message after the
-            // hand-off began, that message is visible and would be lost: stop instead.
-            if !handoff_conversation_empty(app) {
-                clear_waiting_handoff(app);
-                crate::tickets::cancel_handoff_attempt(app, Some("ui.work_items_handoff_not_ready"));
-                return;
-            }
-            if let Some(b) = app.agent_chat.backend.as_mut() {
-                b.set_tickets(block.as_deref());
-                b.set_bridge_scope_check(check);
-                b.new_session();
-            }
-            app.agent_chat.state = Some(State::Starting);
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            return;
-        }
-        // This session's inbox is ready, so the goal is read as it is now.
-        let text = handoff_text(app, app.agent_chat.goal_handoff.as_ref().expect("a waiting handoff"));
-        let pending = app.agent_chat.goal_handoff.take().expect("a waiting handoff");
-        let sent = send_with(app, ctx, text, Some(Context::default())).is_ok();
-        if !sent {
-            release_handoff_binding(app, &pending);
-            app.agent_chat.notice(Phrase::id("ui.work_items_handoff_not_ready"), true);
-            if pending.continuation {
-                crate::tickets::work_items_inbox::note_continuation_stalled(app, true);
-            } else {
-                crate::tickets::cancel_handoff_attempt(app, None);
-            }
-        } else if pending.continuation {
-            crate::tickets::work_items_inbox::note_continuation_stalled(app, false);
-        } else {
-            // The first turn started: the attempt is over and its bound conversation stays. The
-            // answers it told are no longer kept.
-            if let Some(goal) = &pending.preset_for {
-                let _ = crate::tickets::work_items_inbox::take_unannounced_answers(app, goal);
-            }
-            crate::tickets::handoff_attempt_started(app);
-        }
-        return;
-    }
-    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-}
-
 /// [`send`], with `only` as the message's whole context when given (Ask Here: exactly the
 /// selection, no files, no picture of the view), instead of what was picked, the files on the
 /// next message and, with Attach selection and Attach view, what is selected and the view.
@@ -2661,16 +2231,6 @@ fn poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
 /// open with the words).
 pub(crate) fn send_with(app: &mut SolveApp, ctx: &egui::Context, text: String, only: Option<Context>) -> Result<(), Phrase> {
     let asked = only.is_some();
-    // A backstop the page normally never reaches: while a goal hand-off is under way (the
-    // definition recording, the auto-open gap, the open's stages, or the first-turn wait), the
-    // person's message would go to the conversation it is about to replace or start. It never
-    // sends and never clears what the person typed; the composer itself holds the draft.
-    #[cfg(not(target_arch = "wasm32"))]
-    if !asked && crate::tickets::handoff_attempt_alive(app) {
-        let why = Phrase::id("ui.work_items_handoff_recording");
-        app.agent_chat.notice(why.clone(), false);
-        return Err(why);
-    }
     // The agent's previewed changes wait for Accept or Reject before it gets another message.
     if review::waiting(&app.agent_chat) && app.agent_chat.state() != State::Busy {
         let why = Phrase::id("ui.agent_chat_review_first");
@@ -2835,38 +2395,12 @@ pub fn send_now(app: &mut SolveApp, ctx: &egui::Context) {
 /// fresh session on the same agent (no restart); the agent and its mode stay, the design's undo
 /// history is untouched.
 pub fn new_chat(app: &mut SolveApp) {
-    new_chat_keeping_handoff(app, false);
-}
-
-/// Start a fresh conversation for a goal hand-off that has already made room. It keeps the
-/// hand-off's own attempt alive: this replacement is part of that hand-off, not Stop or a
-/// person's New chat.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn new_chat_for_handoff(app: &mut SolveApp) {
-    new_chat_keeping_handoff(app, true);
-}
-
-fn new_chat_keeping_handoff(app: &mut SolveApp, keep_handoff_attempt: bool) {
-    #[cfg(target_arch = "wasm32")]
-    let _ = keep_handoff_attempt;
     let running = app.agent_chat.state() == State::Busy;
     if running {
         cancel(app);
     }
     decline_all(app, "the chat was cleared");
     end_turn(app);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if !keep_handoff_attempt {
-            crate::tickets::cancel_handoff_attempt(app, None);
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::work_items_session::release_conversation(app);
-        app.agent_chat.conversation = Arc::default();
-    }
-    let block = crate::tickets::session_block(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_scope_check = desktop_bridge_scope_check(app);
     let chat = &mut app.agent_chat;
@@ -2897,12 +2431,8 @@ fn new_chat_keeping_handoff(app: &mut SolveApp, keep_handoff_attempt: bool) {
         chat.restore_mode = Some(chat.mode.clone()).filter(|m| !m.is_empty());
         chat.state = Some(State::Starting);
         if let Some(b) = chat.backend.as_mut() {
-            // Instructions edited since the last session apply from this one on, and so does the
-            // part tickets' switch.
+            // Instructions edited since the last session apply from this one on.
             b.set_instructions(&app.preferences.agent_instructions);
-            b.set_tickets(block.as_deref());
-            // The session about to open is offered the Work Items tools only if the window can
-            // prove the host's account at this moment.
             #[cfg(not(target_arch = "wasm32"))]
             b.set_bridge_scope_check(bridge_scope_check);
             b.new_session();
@@ -2996,20 +2526,13 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     let skill_note = skill.prompt_note().map(|note| task_runtime::prompt_note(skill, note));
     #[cfg(target_arch = "wasm32")]
     let skill_note = skill.prompt_note();
-    // The project's part tickets' state, last: its closing line says the person's message follows.
-    // Only to a backend whose sessions have the Tickets block: the state without its rules is not sent.
-    let rules = app.agent_chat.backend.as_ref().is_some_and(|backend| backend.tickets_rules());
-    let tickets = if rules { crate::tickets::note(app) } else { None };
-    let local = if crate::tickets::enabled(app) {
-        crate::tickets::turn_started(app);
-        None
-    } else if skill == skill::Skill::Plain && (app.preferences.agent_chat_preview || app.agent_chat.force_preview) {
+    let local = if skill == skill::Skill::Plain && (app.preferences.agent_chat_preview || app.agent_chat.force_preview) {
         Some("Work on the preview only. Do not save or publish. The user must accept or reject the preview before saving. Do not repeat refused operations.")
     } else {
         Some("Work in the open design. Leave saving to the user in the window. Report actual changes, not a save or delivery. If an operation is refused, explain why instead of repeating it.")
     };
     let notes: Vec<&str> = skill_note.iter().map(String::as_str).chain(reviewed.as_deref())
-        .chain(note).chain(changed.as_deref()).chain(local).chain(tickets.as_deref()).collect();
+        .chain(note).chain(changed.as_deref()).chain(local).collect();
     let lead = with_notes(&text, &notes, &app.agent_chat.commands);
     // The whole message stays within the cap: the files' text gets what the words leave.
     let budget = MAX_PROMPT.saturating_sub(lead.chars().count() + FILE_NAMES_ROOM);
@@ -3105,15 +2628,10 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     let active = app.agent_chat.turn.as_ref().map(|turn| Arc::clone(&turn.active));
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_scope_check = desktop_bridge_scope_check(app);
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::tickets::pin_readiness_generation(app);
     if let Some(b) = app.agent_chat.backend.as_mut() {
         b.set_document(&stamp.document_id, stamp.revision);
         #[cfg(not(target_arch = "wasm32"))]
         b.set_bridge_scope_check(bridge_scope_check);
-        #[cfg(not(target_arch = "wasm32"))]
-        b.set_work_ready(Some(app.work_items_ready.clone()), Some(app.work_items_expected.clone()),
-            Some(app.work_items_account.clone()), Some(app.work_items_expected_account.clone()));
         if let Some(active) = active {
             b.set_turn_control(active);
         }
@@ -3222,10 +2740,6 @@ pub(crate) fn attach_dropped(app: &mut SolveApp, paths: impl Iterator<Item = std
 pub fn cancel(app: &mut SolveApp) {
     // Revoke writes before any provider/permission callback, even if it never reports an end.
     // The terminal event still owns finish_turn and its undo bookkeeping.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::tickets::cancel_handoff_attempt(app, None);
-    }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -3287,22 +2801,10 @@ pub fn answer_permission(app: &mut SolveApp, index: usize, option: Option<&str>)
     app.agent_chat.answer(index, option);
 }
 
-/// What a permission card or its automatic notice says: a Work Items tool the built-in Assistant
-/// named under its own spelling (`intcad-app_work_item_create`, or the dotted command) is shown
-/// with the same plain sentence the window's Work Items approval uses, never the raw tool name.
-/// A title is a string the agent writes, so another agent keeps the name it wrote: only the
-/// built-in Assistant gets the Work Items sentence, and only tools the exact
-/// [`acp::bridge_tool`] rule calls Intcad's get the plain Intcad title.
+/// What a permission title says: only tools the exact [`acp::bridge_tool`] rule calls Intcad's
+/// get the plain Intcad title; another agent keeps the name it wrote.
 #[cfg(not(target_arch = "wasm32"))]
-fn plain_permission_title(app: &SolveApp, title: &str, kind: Option<&str>, built_in: bool) -> String {
-    use crate::work_items_session::dispatch;
-    if built_in {
-        let command = title.strip_prefix("intcad-app_").and_then(dispatch::command_of_agent_tool)
-            .or_else(|| dispatch::tool_label(title).map(|_| title));
-        if let Some(command) = command {
-            return dispatch::approval_title(app, command);
-        }
-    }
+fn plain_permission_title(_app: &SolveApp, title: &str, kind: Option<&str>, built_in: bool) -> String {
     if acp::bridge_tool(title, kind, built_in) {
         if let Some(plain) = plain_intcad_tool_title(title) {
             return plain;
@@ -3385,14 +2887,6 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
     if allow {
         hand_over(app, h.req);
     } else {
-        #[cfg(not(target_arch = "wasm32"))]
-        if h.req.dedicated_window_work && h.req.window_work.is_some() && !crate::control::chat_turn_cancelled(h.req.chat_turn.as_deref()) {
-            let message = trf("ui.window_work_action_unapproved", &[]);
-            let _ = h.req.reply.send(json!({
-                "ok":false, "error":message, "errorDetails":{"code":"APPROVAL_REQUIRED","message":message}
-            }));
-            return;
-        }
         let mut reply = json!({"ok": false, "error": format!("not run: {why}")});
         // The held request owns its trusted revocation flag. Metadata only selects the carrier;
         // declining must neither admit the request nor infer authority from why/the current turn.
@@ -3410,12 +2904,7 @@ fn approve_with(app: &mut SolveApp, id: u64, allow: bool, why: &str) {
 /// Run an admitted request of the agent's: on the turn's copy of the design while its changes are
 /// previewed ([`review`]), otherwise in the window's queue, as the control channel runs requests.
 fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if req.window_work.is_some() {
-        crate::work_items_session::dispatch::submit(app, req);
-        return;
-    }
-    if let Some(reply) = crate::control::hold_record_write(app, &mut req) {
+    if let Some(reply) = crate::control::hold_unbound_save(app, &mut req) {
         let _ = req.reply.send(reply);
         return;
     }
@@ -3469,11 +2958,6 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn record_sign_in_notice(app: &mut SolveApp) {
-    app.agent_chat.notice(Phrase::theirs(crate::execution_guard::SIGN_IN_TO_CHANGE), true);
 }
 
 /// Host tests: start the turn on a copy of the design and hand one request to the preview route
@@ -3582,13 +3066,9 @@ pub fn undo_changes(app: &mut SolveApp, index: usize) {
 pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(bridge) = app.agent_chat.bridge_admission.take() {
         match bridge.result.try_recv() {
-            Ok((mut req, save)) => {
+            Ok(mut req) => {
                 if req.refuse_cancelled_chat() {
                     crate::control::release_unstarted(app, &mut req);
-                } else if let Some(save) = save {
-                    crate::control::resume_work_save(app, req, save);
-                } else if req.dedicated_window_work && req.window_work.is_some() {
-                    crate::work_items_session::dispatch::submit(app, req);
                 } else {
                     app.control_held.push_back(req);
                 }
@@ -3607,106 +3087,6 @@ pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
 #[doc(hidden)]
 pub use solidcraft_mcp as test_mcp;
 
-/// Feed one backend request into the real chat pump without starting an external agent.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_pump_work_command(
-    app: &mut SolveApp,
-    command: &str,
-    params: Value,
-) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
-    test_pump_work_request(app, json!({"command": command, "params": params}))
-}
-
-/// [`test_pump_work_command`] with the folders an agent's request names (`allow_paths`), as the
-/// built-in agent's requests carry them.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_run_work_command_in(
-    app: &mut SolveApp,
-    ctx: &egui::Context,
-    command: &str,
-    params: Value,
-    allow_paths: &[std::path::PathBuf],
-) -> Value {
-    app.preferences.ai_permissions = agents::Mode::All;
-    let allow: Vec<_> = allow_paths.iter().map(|path| path.to_string_lossy().into_owned()).collect();
-    let reply = test_pump_work_request(app, json!({"command": command, "params": params, "allow_paths": allow}));
-    test_wait_work_reply(app, ctx, command, reply)
-}
-
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-fn test_pump_work_request(app: &mut SolveApp, request: Value) -> std::sync::mpsc::Receiver<crate::control::ControlResponse> {
-    test_work_turn(app);
-    crate::work_items_session::dispatch::test_ready(app);
-    // The fixture models a ready local window; the pump still attaches its actual chat turn.
-    let (mut req, reply) = ControlRequest::trusted_gui("engine.execute", request);
-    req.dedicated_window_work = true;
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        req.work_admission = Some(crate::tickets::readiness_generation(app));
-    }
-    let (send, recv) = std::sync::mpsc::channel();
-    send.send(req).ok().unwrap();
-    app.agent_chat.tools_rx = Some(recv);
-    pump_tools(app);
-    reply
-}
-
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-fn test_work_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
-    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    app.agent_chat.turn = Some(Turn {
-        id: 1,
-        active: Arc::clone(&active),
-        start_doc: app.session.doc.clone(),
-        start_undo: app.session.undo.len(),
-        changes: 0,
-        requests: 0,
-        limit_told: false,
-        tools_available: true,
-        tool_called: false,
-        replied: false,
-        edit_requested: true,
-        label: "Work Items test".into(),
-    });
-    active
-}
-
-/// Host tests: start the real handoff path (waiting for readiness, then its first turn).
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_start_goal_handoff(app: &mut SolveApp, ctx: &egui::Context, goal: &str) -> Result<(), Phrase> {
-    let attempt = crate::tickets::test_begin_handoff_attempt(app);
-    start_goal_handoff(app, ctx, goal, false, &attempt)
-}
-
-/// Host tests: move a waiting hand-off's deadline back as if time had passed, without waiting.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_handoff_elapse(app: &mut SolveApp, millis: u64) {
-    if let Some(pending) = app.agent_chat.goal_handoff.as_mut() {
-        pending.deadline = pending
-            .deadline
-            .checked_sub(std::time::Duration::from_millis(millis))
-            .unwrap_or_else(std::time::Instant::now);
-    }
-}
-
-/// Host tests: whether a hand-off is still waiting for its first turn.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_handoff_waiting(app: &SolveApp) -> bool {
-    app.agent_chat.goal_handoff.is_some()
-}
-
-/// Host tests: run the waiting-handoff poll exactly as the panel does each frame.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_poll_goal_handoff(app: &mut SolveApp, ctx: &egui::Context) {
-    poll_goal_handoff(app, ctx);
-}
-
 /// Host tests: the text waiting behind the running message.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
@@ -3714,53 +3094,8 @@ pub fn test_queued_text(app: &SolveApp) -> Option<String> {
     app.agent_chat.queued.as_ref().map(|(text, ..)| text.clone())
 }
 
-/// Host tests: whether a waiting handoff/continuation exists and whether it is a continuation.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_handoff_pending(app: &SolveApp) -> Option<bool> {
-    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff.continuation)
-}
-
-/// Host tests: the text a waiting handoff/continuation will send.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_handoff_text(app: &SolveApp) -> Option<String> {
-    app.agent_chat.goal_handoff.as_ref().map(|handoff| handoff_text(app, handoff))
-}
-
-/// Host tests: queue a continuation and report whether it was accepted.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_queue_continuation(app: &mut SolveApp, text: &str) -> bool {
-    queue_goal_continuation_with(app, text.to_owned());
-    app.agent_chat.goal_handoff.is_some()
-}
-
-/// Host tests: hold an active turn so a continuation must wait.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_hold_turn(app: &mut SolveApp) {
-    let _ = test_work_turn(app);
-}
-
-/// Host tests: age the pending handoff past its deadline.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_expire_handoff(app: &mut SolveApp) {
-    if let Some(pending) = app.agent_chat.goal_handoff.as_mut() {
-        pending.deadline = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    }
-}
-
-/// Host tests: age the hand-off attempt past its fixed bound.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_expire_handoff_hold(app: &mut SolveApp) {
-    crate::tickets::test_expire_handoff_attempt(app);
-}
-
-/// Host tests: set the chat's state (a connection that asks for a sign-in, or cannot take the
-/// hand-off) without starting a real one.
+/// Host tests: set the chat's state (a connection that asks for a sign-in, say) without starting
+/// a real one.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_set_chat_state(app: &mut SolveApp, state: State) {
@@ -3778,75 +3113,49 @@ pub fn test_turn_flag(app: &SolveApp) -> Option<std::sync::Arc<std::sync::atomic
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_stop_turn(app: &mut SolveApp) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.agent_chat.goal_handoff = None;
-    }
     if let Some(turn) = &app.agent_chat.turn {
         turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
+/// Host tests: hold an active turn while the window changes documents.
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn test_hold_turn(app: &mut SolveApp) {
+    let _ = test_tool_turn(app);
+}
+
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+fn test_tool_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    app.agent_chat.turn = Some(Turn {
+        id: 1,
+        active: Arc::clone(&active),
+        start_doc: app.session.doc.clone(),
+        start_undo: app.session.undo.len(),
+        changes: 0,
+        requests: 0,
+        limit_told: false,
+        tools_available: true,
+        tool_called: false,
+        replied: false,
+        edit_requested: true,
+        label: "Test".into(),
+    });
+    active
+}
+
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_in_app_tool_request(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, ready: bool, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    if ready {
-        crate::work_items_session::dispatch::test_ready(app);
-    }
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
-        let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
-        let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let answer = host_bridge::test_in_app_server(tools, active, scope, None, flag, expected, account, expected_account).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// The in-app bridge under the expected id a turn pinned earlier (it never re-pins).
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_with_expected(
     app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    let ready = app.work_items_ready.clone();
-    let expected = app.work_items_expected.clone();
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
+    let active = test_tool_turn(app);
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// The live in-app bridge with an explicit page generation, so a stale pin is driven.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_at_generation(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, generation: u64, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    let ready = app.work_items_ready.clone();
-    let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(generation));
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active, scope).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3856,127 +3165,28 @@ pub fn test_in_app_tool_request_at_generation(
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_in_app_tool_request_without_provenance(
-    app: &mut SolveApp, ready: bool, request: Value,
+    app: &mut SolveApp, request: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    if ready {
-        crate::work_items_session::dispatch::test_ready(app);
-    }
+    let active = test_tool_turn(app);
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
-        let expected = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(ready)));
-        let account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let expected_account = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let answer = host_bridge::test_in_app_server_without_provenance(
-            tools, active, None, flag, expected, account, expected_account,
-        ).handle(request);
+        let answer = host_bridge::test_in_app_server_without_provenance(tools, active).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
 }
 
-/// The same in-app bridge request, but its Work Items tools follow the live native readiness
-/// of the window instead of a caller-supplied flag.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_live(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    crate::tickets::pin_readiness_generation(app);
-    let ready = app.work_items_ready.clone();
-    let expected = app.work_items_expected.clone();
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope, None, ready, expected, account, expected_account).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// The inherited lane as it forwards a call: its document pin is the window stamp the lane last
-/// saw, not the one the window has when it captures the call.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_live_at_document(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
-    document: solidcraft_engine::DocumentStamp, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    crate::tickets::pin_readiness_generation(app);
-    let ready = app.work_items_ready.clone();
-    let expected = app.work_items_expected.clone();
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(document)));
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(
-            tools, active, scope, Some(slot), ready, expected, account, expected_account,
-        ).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// The inherited lane at a turn: `turn` is the design revision the lane gave the agent for this
-/// turn, while `document` is the window stamp UI polling keeps advancing. A Work Items call must
-/// be judged against the former.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_at_turn_document(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
-    turn: solidcraft_engine::DocumentStamp, live: solidcraft_engine::DocumentStamp, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    crate::tickets::pin_readiness_generation(app);
-    let ready = app.work_items_ready.clone();
-    let expected = app.work_items_expected.clone();
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(live)));
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server_at_turn(
-            tools, active, scope, Some(turn), Some(slot), ready, expected, account, expected_account,
-        ).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// Host tests: how many Intcad tool calls of the packaged turn wait behind another.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_packaged_queued_calls(app: &SolveApp) -> usize {
-    app.agent_chat.backend.as_ref().map_or(0, |backend| backend.queued_calls())
-}
-
-/// One Work Items call over the packaged Assistant's CAD lane: the MCP server `serve_acp_cad`
-/// runs on a worker for one `_intcad/cad/tool`, with the turn's pins and document. `name` is the
-/// agent's own tool name, a mapped Work Items name (`work_item_list`) included.
+/// One CAD tool call over the packaged Assistant's lane: the MCP server `serve_acp_cad` runs
+/// on a worker for one `_intcad/cad/tool`.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_packaged_cad_tool(
     app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
     document: solidcraft_engine::DocumentStamp, name: &str, arguments: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_work_turn(app);
-    let ready = app.work_items_ready.clone();
-    let expected = app.work_items_expected.clone();
-    let account = app.work_items_account.clone();
-    let expected_account = app.work_items_expected_account.clone();
+    let active = test_tool_turn(app);
     let working_dir = app.agent_chat.work_dir.clone().unwrap_or_else(std::env::temp_dir);
     let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     let (tools, queue) = std::sync::mpsc::channel();
@@ -3985,9 +3195,8 @@ pub fn test_packaged_cad_tool(
     let name = name.to_owned();
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
-        let pin = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(document.clone()))));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, true, Some(check), ready, expected, account, expected_account, active, document, pin, working_dir, locale, name, arguments,
+            tools, Some(check), active, document, working_dir, locale, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
@@ -4002,122 +3211,8 @@ pub fn test_packaged_cad_tool(
 /// only accepts `^[a-z][a-z0-9_]{0,63}$` tool names, so this is what it is really offered.
 #[cfg(all(unix, feature = "test-support"))]
 #[doc(hidden)]
-pub fn test_packaged_session_new(tickets: Option<&str>, guess: bool, provenance: bool) -> Value {
-    acp_client::test_packaged_session_new(tickets, guess, provenance)
-}
-
-/// Install a packaged Assistant whose agent is a real child on the ACP path; returns the file
-/// that records every line either side sends.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat(&record, tools, wake);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant whose agent sends a Work Items tool-call update per prompt; for
-/// the progress card's title.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_tool_card(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_tool_card(&record, tools, wake);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// The same, with an agent that sends two callbacks per prompt (see
-/// [`acp_client::test_packaged_chat_pair`]): for a call that waits behind another.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_pair(
-    app: &mut SolveApp, ctx: &egui::Context,
-    first: &str, first_arguments: &Value, second: &str, second_arguments: &Value,
-) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_pair(
-        &record, tools, wake, first, &first_arguments.to_string(), second, &second_arguments.to_string(),
-    );
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant that runs one `execute` call with the arguments in `arguments`
-/// when the call is made, then saves the Work Items design in the same turn.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_explicit_then_save(
-    app: &mut SolveApp, ctx: &egui::Context, arguments: &std::path::Path,
-) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_explicit_then_save(&record, tools, wake, arguments);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant that follows a scripted plan of tool calls in one turn.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_plan(
-    app: &mut SolveApp, ctx: &egui::Context, calls: &[(u64, &str, Value)],
-) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_plan(&record, tools, wake, calls);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant whose agent asks to save the Work Items design after a pause.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_save_after_a_pause(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_save_after_a_pause(&record, tools, wake);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant whose agent asks for the Work Items list twice in one turn, the
-/// second after the first was answered and a routine inbox scan had run.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_reading_twice(app: &mut SolveApp, ctx: &egui::Context) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_reading_twice(&record, tools, wake);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-/// Install a packaged Assistant whose agent creates two Work Items tickets in one turn, the
-/// second after a pause.
-#[cfg(all(unix, feature = "test-support"))]
-#[doc(hidden)]
-pub fn test_install_packaged_chat_two_writes(
-    app: &mut SolveApp, ctx: &egui::Context, first: &str, second: &str,
-) -> std::path::PathBuf {
-    let (record, tools, wake) = packaged_chat_parts(app, ctx);
-    let backend = acp_client::test_packaged_chat_two_writes(&record, tools, wake, first, second);
-    install_test_backend(app, Box::new(backend));
-    record
-}
-
-#[cfg(all(unix, feature = "test-support"))]
-fn packaged_chat_parts(
-    app: &mut SolveApp, ctx: &egui::Context,
-) -> (std::path::PathBuf, std::sync::mpsc::Sender<ControlRequest>, std::sync::Arc<dyn Fn() + Send + Sync>) {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let record = std::env::temp_dir().join(format!(
-        "intcad-packaged-chat-{}-{}.jsonl",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let wake_ctx = ctx.clone();
-    let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || wake_ctx.request_repaint());
-    (record, tools, wake)
+pub fn test_packaged_session_new(guess: bool, provenance: bool) -> Value {
+    acp_client::test_packaged_session_new(guess, provenance)
 }
 
 /// Host tests: what the approval card or its notice would show for an agent's permission title.
@@ -4175,76 +3270,6 @@ pub fn test_bridge_admission_pending(app: &SolveApp) -> bool {
     app.agent_chat.bridge_admission.is_some()
 }
 
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_run_work_command(app: &mut SolveApp, ctx: &egui::Context, command: &str, params: Value) -> Value {
-    app.preferences.ai_permissions = agents::Mode::All;
-    let reply = test_pump_work_command(app, command, params);
-    test_wait_work_reply(app, ctx, command, reply)
-}
-
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-fn test_wait_work_reply(
-    app: &mut SolveApp,
-    ctx: &egui::Context,
-    command: &str,
-    reply: std::sync::mpsc::Receiver<crate::control::ControlResponse>,
-) -> Value {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        app.logic(ctx);
-        crate::tickets::poll_background(app, ctx);
-        match reply.try_recv() {
-            Ok(result) => return result,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("the {command} reply was lost"),
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
-        assert!(std::time::Instant::now() < deadline, "{command} did not finish");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// A goal-bound Assistant may change the design only in the goal's own copy. The open design is
-/// read live from the window, while Work Items actions keep their own project route (including a
-/// window that is not ready yet): only ordinary design writes are refused here, before the gate.
-#[cfg(not(target_arch = "wasm32"))]
-fn refuses_design_write_outside_goal_copy(app: &mut SolveApp, req: &ControlRequest, window_command: Option<bool>) -> bool {
-    if window_command.is_some() {
-        return false;
-    }
-    let Some(goal) = app.work_items_session.active_binding().map(|binding| binding.goal().to_owned()) else {
-        return false;
-    };
-    // Reads never need the Git check below, which costs real time per process start on Windows.
-    if !matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
-        return false;
-    }
-    let live = crate::work_items_session::context(app);
-    !live.copy().is_some_and(|copy| goal_copy_cached(copy.root(), copy.branch(), &goal))
-}
-
-/// `checkout_is_goal_copy` starts Git, which takes real time on the window thread (each start
-/// costs 95–207 ms on Windows, #178). Which goal a checked-out branch belongs to does not change,
-/// so a positive answer is kept per checkout, branch and goal; the Assistant's later writes in
-/// that copy start no Git. A negative answer is not kept: it refuses the write (fails safe), and
-/// a Git error must not leave a real copy refused for the rest of the session.
-#[cfg(not(target_arch = "wasm32"))]
-fn goal_copy_cached(root: &std::path::Path, branch: Option<&str>, goal: &str) -> bool {
-    type Key = (std::path::PathBuf, Option<String>, String);
-    thread_local! {
-        static KNOWN: std::cell::RefCell<std::collections::HashSet<Key>> = std::cell::RefCell::default();
-    }
-    let key = (root.to_path_buf(), branch.map(str::to_owned), goal.to_owned());
-    if KNOWN.with(|known| known.borrow().contains(&key)) {
-        return true;
-    }
-    let copy = crate::work_items_session::dispatch::checkout_is_goal_copy(root, branch, goal);
-    if copy {
-        KNOWN.with(|known| known.borrow_mut().insert(key));
-    }
-    copy
-}
-
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
 fn pump_tools(app: &mut SolveApp) {
     let Some(rx) = app.agent_chat.tools_rx.take() else { return };
@@ -4257,44 +3282,14 @@ fn pump_tools(app: &mut SolveApp) {
         // One spelling from here on: the id the gate judges, "Always allow" remembers and the
         // engine runs are the registered one, whatever `command`/`id` and casing arrived.
         gate::canonicalize(&req.method, &mut req.params);
-        #[cfg(not(target_arch = "wasm32"))]
-        // A work tool the bridge forwarded: a bound goal, or a chat the hand-off has not bound
-        // yet. The bridge offers these tools when the chat opens, before the hand-off binds;
-        // `project_command` is the same command only once the window is ready, so an early call
-        // takes the plain refusal below instead of the generic route.
-        let window_command = (req.dedicated_window_work && req.method == "engine.execute")
-            .then(|| gate::command_of(&req.params))
-            .flatten()
-            .and_then(crate::work_items_session::dispatch::recognized);
-        #[cfg(not(target_arch = "wasm32"))]
-        let project_command = window_command
-            .filter(|_| crate::work_items_session::dispatch::ready(app));
-        #[cfg(target_arch = "wasm32")]
-        let project_command: Option<bool> = None;
-        let verdict_for = |method: &str, params: &Value, undo_left| {
-            project_command.map_or_else(|| gate::request(method, params, undo_left), |change| gate::Verdict::Run { change })
-        };
         // Anatomy is read-only for the whole turn: a write request never reaches the gate.
         let skill = app.agent_chat.skill_binding.as_ref().map_or(app.agent_chat.skill, |binding| binding.skill);
-        if skill.read_only() && matches!(verdict_for(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_)) {
+        if skill.read_only()
+            && matches!(gate::request(&req.method, &req.params, 0), gate::Verdict::Run { change: true } | gate::Verdict::Ask(_))
+        {
             let reason = Phrase::id("ui.agent_chat_skill_read_only");
             app.agent_chat.notice(reason.clone(), true);
             refuse(req, reason.reading());
-            continue;
-        }
-        // A goal-bound Assistant works in the goal's own copy. Ordinary design writes on the
-        // delivery destination (or any other checkout) are refused before the gate or an
-        // approval card; Work Items actions stay on their own project route below.
-        #[cfg(not(target_arch = "wasm32"))]
-        if refuses_design_write_outside_goal_copy(app, &req, window_command) {
-            let reason = Phrase::id("ui.window_work_action_goal_copy");
-            app.agent_chat.notice(reason.clone(), true);
-            let message = reason.reading();
-            let _ = req.reply.send(json!({
-                "ok": false,
-                "error": message,
-                "errorDetails": {"code": "WORK_NOT_AVAILABLE", "message": message}
-            }));
             continue;
         }
         let undo_len = app.session.undo.len();
@@ -4307,27 +3302,6 @@ fn pump_tools(app: &mut SolveApp) {
         // overwriting with the current turn would let a replaced turn borrow new permission.
         if req.chat_turn.is_none() {
             req.chat_turn = Some(Arc::clone(&turn.active));
-        }
-        // The bridge offers the Work Items tools as soon as the chat opens. A call that arrives
-        // before the hand-off binds the goal, or while the window cannot take it, is answered
-        // here at once with the window's plain refusal: nothing is captured, submitted or
-        // billed, and it never takes the generic command route. The bridge answers its own
-        // not-ready case the same way.
-        #[cfg(not(target_arch = "wasm32"))]
-        if window_command.is_some() && project_command.is_none() {
-            if previewing {
-                let _ = req.reply.send(review::refusal());
-                continue;
-            }
-            let _ = req.reply.send(crate::work_items_session::dispatch::unavailable(app));
-            continue;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if project_command.is_some()
-            && let Err(error) = crate::execution_guard::check_application(app, &req)
-        {
-            crate::work_items_session::dispatch::refuse_guard(app, &mut req, error);
-            continue;
         }
         let turn = app.agent_chat.turn.as_mut().expect("the guard does not replace the turn");
         turn.requests += 1;
@@ -4345,25 +3319,13 @@ fn pump_tools(app: &mut SolveApp) {
         let mode = agents::mode_for(&app.preferences, &app.agent_chat.running_id);
         let tool = gate::tool_key(&req.method, &req.params);
         let always = agents::always_allowed(&app.preferences, &app.agent_chat.running_id, &tool);
-        let raw = verdict_for(&req.method, &req.params, undo_left);
-        if project_command.is_some() && previewing {
-            let _ = req.reply.send(review::refusal());
-            continue;
-        }
+        let raw = gate::request(&req.method, &req.params, undo_left);
         // On a copy, files and new designs would act on the open design or on nothing: refused.
         if matches!(raw, gate::Verdict::Ask(_)) && previewing {
             let _ = req.reply.send(review::refusal());
             continue;
         }
-        // Every Work Items call is pinned to the design it was made on, a read too: one answered
-        // against a revision the agent never saw would be a new baseline handed over unasked.
-        #[cfg(not(target_arch = "wasm32"))]
-        let work_document = if project_command.is_some() { req.work_document.clone() } else { None };
         let verdict = match raw {
-            gate::Verdict::Run { change: true }
-                if project_command == Some(true) && req.entry == intcad_entitlement::EntryCategory::GuiBridgeMcp => {
-                    gate::Verdict::Ask(gate::describe(&req.method, &req.params))
-                }
             gate::Verdict::Ask(_) if mode == agents::Mode::All || always => gate::Verdict::Run { change: true },
             gate::Verdict::Run { change: true } if mode == agents::Mode::Ask && !always => {
                 gate::Verdict::Ask(gate::describe(&req.method, &req.params))
@@ -4384,27 +3346,14 @@ fn pump_tools(app: &mut SolveApp) {
                     }
                     turn.changes += 1;
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(
-                        app, &req.params, req.work_admission, work_document.clone(),
-                    ));
-                }
                 hand_over(app, req);
             }
             gate::Verdict::Ask(title) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                let title = if project_command.is_some() {
-                    req.window_work = Some(crate::work_items_session::dispatch::capture(
-                        app, &req.params, req.work_admission, work_document.clone(),
-                    ));
-                    crate::work_items_session::dispatch::approval_title(app, &tool)
-                } else { title };
-                let details = if project_command.is_some() { None } else { gate::details(&req.method, &req.params) };
+                let details = gate::details(&req.method, &req.params);
                 let chat = &mut app.agent_chat;
                 chat.next_approval += 1;
                 let id = chat.next_approval;
-                chat.push(Item::Approval { id, title, tool, details, allow_always: project_command.is_none(), answer: None });
+                chat.push(Item::Approval { id, title, tool, details, allow_always: true, answer: None });
                 chat.held.push(Held { id, req, since: crate::now_ms() });
             }
             gate::Verdict::Refuse(e) => {
@@ -4507,8 +3456,6 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
         }
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    poll_goal_handoff(app, ctx);
     take_loaded(app, ctx);
     // The host's current stamp is the final authority for §9.3: a user or turn edit after the
     // captured snapshot must make the passing report historical, even if no new prompt ran.
@@ -4517,11 +3464,7 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_scope_check = desktop_bridge_scope_check(app);
     #[cfg(not(target_arch = "wasm32"))]
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
-    #[cfg(not(target_arch = "wasm32"))]
-    let copy_slot = app.work_items_session.dispatch.copy_transition.clone();
     if let Some(backend) = app.agent_chat.backend.as_mut() {
-        #[cfg(not(target_arch = "wasm32"))]
-        backend.set_copy_slot(copy_slot);
         backend.set_document(&stamp.document_id, stamp.revision);
         backend.set_language(&app.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
@@ -4535,7 +3478,6 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             // must not keep the authority it was started with.
             None => {
                 backend.set_bridge_scope_check(None);
-                backend.set_work_ready(None, None, None, None);
                 if bridge_was_authorized {
                     backend.retire_bridge_authority();
                 }
@@ -5003,12 +3945,8 @@ fn send_held_config(app: &mut SolveApp) {
 /// `permission` (an option id, or `"cancel"`), `approve` (`true`/`false`, the oldest held
 /// request), `cancel` (Stop), `send_now` (steer: stop, then send the queue), `remove_pending` (index), `undo` (the newest message's changes),
 /// `connection` (one `conn_*` action of the built-in agent's Connections page, as the page posts
-/// it), `tickets` (a part tickets' button: `crate::tickets::control`); returns the panel's state.
+/// it); returns the panel's state.
 pub fn control(app: &mut SolveApp, ctx: &egui::Context, p: &Value) -> Result<Value, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(tickets) = p.get("tickets") {
-        crate::tickets::control(app, ctx, tickets)?;
-    }
     if let Some(e) = p.get("features").and_then(Value::as_bool) {
         app.preferences.ai_features = e;
     }

@@ -2595,8 +2595,6 @@ dependencies = [
 name = "intcad-project"
 version = "0.1.4"
 dependencies = [
- "intcad-windows-history-process",
- "rustix 1.1.6",
  "schemars",
  "serde",
  "serde_json",
@@ -2607,7 +2605,6 @@ dependencies = [
  "solidcraft-io",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
- "zip",
 ]
 
 [[package]]
@@ -2623,13 +2620,6 @@ name = "intcad-render-resources"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
-]
-
-[[package]]
-name = "intcad-windows-history-process"
-version = "0.1.4"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5118,7 +5108,6 @@ name = "solidcraft-mcp"
 version = "0.1.4"
 dependencies = [
  "intcad-entitlement",
- "intcad-project",
  "serde_json",
  "solidcraft-engine",
 ]

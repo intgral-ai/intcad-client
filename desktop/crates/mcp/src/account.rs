@@ -257,38 +257,14 @@ impl MeteredReply {
     }
 }
 
-/// Protocol, notification, render, catalog and diagnostics helpers, and the part-ticket reads. These map to
-/// no billed Intcad logical operation; Mastra's own prompt/plan tools never reach this module at
-/// all. A model change stays charged, in the same turn as well.
+/// Protocol, notification, render, catalog and diagnostics helpers. These map to no billed
+/// Intcad logical operation; Mastra's own prompt/plan tools never reach this module at all. A
+/// model change stays charged, in the same turn as well.
 pub fn tool_is_free(name: &str) -> bool {
     matches!(
         name,
         "pending" | "screenshot" | "compare_picture" | "running" | "list_commands" | "describe_command" | "skill_reference" | "crash_reports"
-    ) || crate::ticket_tools::tool_access(name) == Some(intcad_project::command::RecordAccess::Read)
-}
-
-pub(crate) fn held_record_tool(name: &str) -> Option<Value> {
-    if !crate::ticket_tools::ticket_tool_writes(name) {
-        return None;
-    }
-    let crate::document_guard::GuardedCallError::Rejected { message, error_details } = crate::document_guard::unsupported(name) else {
-        unreachable!("unsupported is a local refusal");
-    };
-    let mut result = error_result(json!({"error":message,"errorDetails":error_details}));
-    result["noEffect"] = json!(true);
-    Some(result)
-}
-
-impl MeteredReply {
-    fn held_record_tool(name: &str, context: &ToolCallContext) -> Option<Self> {
-        Some(Self {
-            value: held_record_tool(name)?,
-            operation: context.operation.clone(),
-            outcome: CallOutcome::Refused(RefusalCode::CapabilityDenied),
-            context: context.clone(),
-            paused: None,
-        })
-    }
+    )
 }
 
 /// Run one MCP tool under a host operation context and settle it exactly once.
@@ -303,9 +279,6 @@ pub fn call_tool_with(
     budget: &BudgetTable,
     billing: &mut dyn BillingPort,
 ) -> MeteredReply {
-    if let Some(reply) = MeteredReply::held_record_tool(name, context) {
-        return reply;
-    }
     let operation = context.operation.clone();
     if tool_is_free(name) {
         if billing.checks_live_window() && name == "screenshot" && args.get("path").is_some() {
@@ -439,9 +412,6 @@ pub(crate) fn screenshot_path_refusal() -> Refusal {
 /// caller-supplied account/session field. No admission or commit happens here, so the operation
 /// cannot be billed twice.
 pub fn call_tool_forwarded(backend: &mut dyn Backend, name: &str, args: &Value, context: &ToolCallContext) -> MeteredReply {
-    if let Some(reply) = MeteredReply::held_record_tool(name, context) {
-        return reply;
-    }
     let operation = context.operation.clone();
     if tool_is_free(name) {
         let value = crate::tools::call_tool(backend, name, args);

@@ -1,7 +1,7 @@
-# Assistant and Tickets desktop page
+# Assistant desktop page
 
-This package supplies the page embedded in the existing Assistant and Tickets
-panels. The Rust host provides state and handles a fixed set of page actions.
+This package supplies the embedded Assistant page. The Rust host provides
+state and handles a fixed set of page actions.
 Desktop builds use the checked-in `dist/` and do not need Node.js.
 
 The host serves `IBMPlexSans-Variable.ttf` alongside the bundle from the desktop's

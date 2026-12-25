@@ -61,8 +61,6 @@ pub struct Request {
     pub design: Option<String>,
     /// The chat turn that requested the load. It must still be current when the file lands.
     pub(crate) chat_turn: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// The goal hand-off that asked for this open: an ended attempt discards its result.
-    pub handoff: Option<String>,
 }
 
 impl Request {
@@ -76,7 +74,6 @@ impl Request {
             allow_hosts: Vec::new(),
             design: None,
             chat_turn: None,
-            handoff: None,
         }
     }
     fn insert(&self) -> bool {
@@ -223,9 +220,6 @@ impl Running {
 pub struct FileLoad {
     queued: VecDeque<Request>,
     running: Option<Running>,
-    /// A load the host tests keep under way without timing a real read.
-    #[cfg(feature = "test-support")]
-    pub test_busy_path: Option<String>,
     /// Tests: the next load waits before this feature until cancelled.
     #[cfg(any(test, feature = "test-support"))]
     pub hold_at: Option<usize>,
@@ -246,27 +240,6 @@ impl FileLoad {
     pub fn busy(&self) -> bool {
         self.running.as_ref().is_some_and(|r| !r.cancelled()) || !self.queued.is_empty()
     }
-    /// The paths of running and queued file operations, for the Work Items window guard.
-    pub fn busy_paths(&self) -> impl Iterator<Item = &str> {
-        let paths = self.running.iter().map(|running| running.request.path.as_str())
-            .chain(self.queued.iter().map(|request| request.path.as_str()));
-        #[cfg(feature = "test-support")]
-        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
-        paths
-    }
-    /// The paths of running and queued reads that can open a design tab again. An insert or an
-    /// export does not replace a design's bytes, so a new install must not treat it as stale.
-    pub fn reload_paths(&self) -> impl Iterator<Item = &str> {
-        let paths = self.running.iter()
-            .filter(|running| matches!(running.request.kind, Kind::Open | Kind::Recover { .. }))
-            .map(|running| running.request.path.as_str())
-            .chain(self.queued.iter()
-                .filter(|request| matches!(request.kind, Kind::Open | Kind::Recover { .. }))
-                .map(|request| request.path.as_str()));
-        #[cfg(feature = "test-support")]
-        let paths = paths.chain(self.test_busy_path.iter().map(String::as_str));
-        paths
-    }
     /// The running load's progress: (features rebuilt, timeline length).
     pub fn features(&self) -> Option<(usize, usize)> {
         self.running.as_ref().map(Running::features)
@@ -277,10 +250,6 @@ impl FileLoad {
     }
     /// Signal cancellation, release the import slot and drop queued requests.
     pub fn cancel(&mut self) {
-        #[cfg(feature = "test-support")]
-        {
-            self.test_busy_path = None;
-        }
         if let Some(r) = &self.running {
             r.progress.cancel();
         }
@@ -303,15 +272,7 @@ pub fn begin(app: &mut SolveApp, path: &str, insert: bool) {
 }
 
 /// Queue a file operation; on the web (no threads) it runs now.
-pub fn begin_request(app: &mut SolveApp, mut request: Request) -> Result<(), String> {
-    if let Some(path) = &app.work_item_editor {
-        if !matches!(request.kind, Kind::Open) || request.path != *path {
-            let error = "the third-result editor can only open its assigned scratch model".to_string();
-            request.answer(Err(error.clone()));
-            return Err(error);
-        }
-        request.scope = app.work_item_editor_scope();
-    }
+pub fn begin_request(app: &mut SolveApp, request: Request) -> Result<(), String> {
     if crate::control::chat_turn_cancelled(request.chat_turn.as_deref()) {
         request.answer(Err("the agent chat turn ended".into()));
         return Ok(());
@@ -480,7 +441,6 @@ pub fn control(app: &mut SolveApp, mut req: crate::control::ControlRequest) -> O
         allow_hosts: Vec::new(),
         design: None,
         chat_turn: req.chat_turn,
-        handoff: None,
     };
     let _ = begin_request(app, request);
     None
@@ -1122,13 +1082,6 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     if let Some(job) = result
         && let Some(running) = app.file_load.running.take()
     {
-        // The hand-off ended while its design was loading: do not adopt or switch to it for
-        // that purpose. Its own tab is not opened by this result.
-        #[cfg(not(target_arch = "wasm32"))]
-        if running.request.handoff.as_ref().is_some_and(|attempt| !crate::tickets::handoff_attempt_matches(app, attempt)) {
-            running.request.answer(Err("the hand-off ended before the design opened".into()));
-            return;
-        }
         let request = &running.request;
         match job {
             Ok(made) if request.kind == Kind::ExportDxf => {
@@ -1192,7 +1145,7 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                         crate::frame_watch::step(app, "adopt the design");
                         // Shown as its bodies are meshed, framed from their outlines meanwhile; its Home
                         // picture is drawn once they all are.
-                        let thumbnail = app.work_item_editor.is_none() && request.kind == Kind::Open && made.thumbnail;
+                        let thumbnail = request.kind == Kind::Open && made.thumbnail;
                         crate::open_meshing::start(app, thumbnail.then(|| request.path.clone()));
                         crate::frame_watch::step(app, "start meshing and frame");
                         // A caller that said which way is up has been answered: no offer to stand the part up.

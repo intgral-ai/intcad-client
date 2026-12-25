@@ -14,7 +14,6 @@ mod backend;
 mod document_guard;
 mod server;
 mod skill_reference;
-mod ticket_tools;
 mod tools;
 
 pub use account::{
@@ -24,7 +23,6 @@ pub use backend::{Auto, Backend, Headless, Remote};
 pub use document_guard::{GuardedCallError, GuardedReply};
 pub use document_guard::{decode_guarded_reply, validate_request as validate_guarded_request};
 pub use server::{PROTOCOL_VERSION, SUPPORTED_VERSIONS, Server};
-pub use ticket_tools::ticket_tool_writes;
 #[cfg(test)]
 pub(crate) use tools::call_tool;
 pub use tools::tool_definitions;

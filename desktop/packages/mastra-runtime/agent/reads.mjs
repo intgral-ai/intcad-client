@@ -8,9 +8,6 @@
 //   gate still checks every request they send (crates/ui-egui/src/agent_chat/gate.rs) and asks in
 //   the panel before anything that names a file.
 // - In every session, Mastra Code's task tools (`TASK_TOOLS`): the task list is the plan.
-// - In every session, the app's part-ticket tools (`APP_READS` and `TICKET_WRITES`): reading and writing the
-//   project's tickets and goals changes no design and no file of the person's, so it asks nothing
-//   and is no change the plan must come before (plan.mjs).
 //
 // Everything else asks: a change to a file, a command, `lsp_inspect`, the web tools (a fetch can
 // carry what was read to anywhere), and the app's tools and commands that change the design or
@@ -29,14 +26,7 @@ export const APP_SERVER = "intcad-app";
  * The app's tools that only look: those its server marks read-only (`Effect::ReadOnly`,
  * crates/mcp/src/tools.rs), less `crash_reports`, which the app keeps from the agent.
  */
-export const APP_READS = ["list_commands", "describe_command", "inspect_design", "measure", "body_topology", "running", "pending", "skill_reference", "ticket_list", "ticket_get"];
-
-/**
- * The app's part-ticket tools that write (crates/mcp/src/ticket_tools.rs): the project's tickets
- * and goals, which the agent runs (decided 2026-11-28). They run without a card; the app's own
- * gate still checks every request they send.
- */
-export const TICKET_WRITES = ["ticket_save", "ticket_move", "ticket_comment", "goal_close", "goal_round"];
+export const APP_READS = ["list_commands", "describe_command", "inspect_design", "measure", "body_topology", "running", "pending", "skill_reference"];
 
 /**
  * Mastra Code's task tools (SDK 1.19.1). They change only the agent's own task list, which the
@@ -63,7 +53,7 @@ export function commandReadsOnly(id) {
 /** The permission rules a session starts with. With no rule for a category, every tool in it asks. */
 export function permissionRules(project) {
   const tools = { ask_user: "deny", request_access: "deny" };
-  for (const name of [...APP_READS, ...TICKET_WRITES]) tools[`${APP_SERVER}_${name}`] = "allow";
+  for (const name of APP_READS) tools[`${APP_SERVER}_${name}`] = "allow";
   for (const name of TASK_TOOLS) tools[name] = "allow";
   if (project) for (const name of FENCED_READS) tools[name] = "allow";
   return { categories: {}, tools };

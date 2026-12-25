@@ -155,7 +155,6 @@ gdkx11 = "0.18"
 
 [dev-dependencies]
 intcad-client-dfm.workspace = true
-intcad-project = { workspace = true, features = ["test-support"] }
 solidcraft-ui-egui = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]

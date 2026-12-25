@@ -99,7 +99,6 @@ fn no_notice_is_worded_before_it_is_shown() {
         ("agent_chat/settings.rs", include_str!("../src/agent_chat/settings.rs")),
         ("agent_chat/panel.rs", include_str!("../src/agent_chat/panel.rs")),
         ("dfm_review.rs", include_str!("../src/dfm_review.rs")),
-        ("tickets.rs", include_str!("../src/tickets.rs")),
     ] {
         for (n, line) in source.lines().enumerate() {
             let worded = [

@@ -1,7 +1,7 @@
 # Intcad 0.1.4
 
-Use the Assistant directly on an open design, without setting up a team,
-creating tickets or configuring Git. This release makes the Assistant
+Use the Assistant directly on an open design without setting up a team
+or a project. This release makes the Assistant
 resizable and simplifies account sign-in. Packages cover Linux x86_64,
 Windows x64 and Apple silicon Macs only; read
 [Installing over 0.1.3](#installing-over-013) before you update.
@@ -13,8 +13,6 @@ Windows x64 and Apple silicon Macs only; read
   copy first, enable **Preview agent changes** in the permissions menu.
   Accept applies the edits; reject discards them. Save the file yourself.
   The conversation can undo a turn while it is still the latest change.
-- The local ticket workflow from internal previews is not part of this
-  release. Saving a design no longer creates a local ticket-history commit.
 - Drag the Assistant box along the bottom of the window, or drag its top edge
   or sides to resize it. Intcad remembers the size; double-click an edge to
   restore it.
@@ -47,8 +45,8 @@ Windows x64 and Apple silicon Macs only; read
 - Not in this release: Linux aarch64 packages, Snap, FreeBSD, Windows x86 and
   ARM64, the Windows portable zip and standalone `.exe` installer, the macOS
   universal (Intel) DMG, and the separate macOS CLI zip.
-- The Flatpak gains network access for the built-in agent's model service
-  and includes Git; its other permissions are unchanged.
+- The Flatpak gains network access for the built-in agent's model service.
+  Its other permissions are unchanged.
 - The Windows package includes the Microsoft Visual C++ runtime file that the
   built-in agent needs; to install, accept its terms on the installer's
   license page.

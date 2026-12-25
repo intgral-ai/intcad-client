@@ -57,25 +57,6 @@ pub(crate) fn fresh_session(host: &Session) -> Session {
     inherit_render_provider(host, Session::default())
 }
 
-/// What a tab's name needs beyond the design's own name: whether its saved path is in a Work
-/// Items copy checkout. Checked only when the saved path changes, never per frame; a branch
-/// switch inside an already-open checkout keeps the previous answer until the path changes.
-#[derive(Default)]
-struct TabCopy {
-    path: Option<String>,
-    copy: bool,
-}
-
-impl TabCopy {
-    fn is_copy(&mut self, path: Option<&str>) -> bool {
-        if self.path.as_deref() != path {
-            self.path = path.map(str::to_owned);
-            self.copy = path.is_some_and(|path| crate::work_items_session::is_copy_checkout(std::path::Path::new(path)));
-        }
-        self.copy
-    }
-}
-
 /// A design that is not the active one: everything that belongs to it alone.
 pub struct DocSlot {
     pub(crate) session: Session,
@@ -96,8 +77,6 @@ pub struct DocSlot {
     work: DocWork,
     /// What it has computing off the window thread or waiting its turn.
     jobs: crate::deferred::DocJobs,
-    /// Cached copy-checkout answer for this design's saved path.
-    tab_copy: std::cell::RefCell<TabCopy>,
 }
 
 /// What a design was doing when its tab was left, with the "Keep dialogs and tools open when
@@ -191,7 +170,6 @@ impl DocSlot {
             edit_in_place: None,
             work: DocWork::default(),
             jobs: Default::default(),
-            tab_copy: std::cell::RefCell::new(TabCopy::default()),
         }
     }
 }
@@ -269,8 +247,6 @@ pub struct Documents {
     /// the link (opened, adopted in place, the link just made).
     /// Coming back to its tab reads again those that differ (`linked_source::update_changed`).
     pub(crate) link_stamps: Vec<(u64, crate::linked_source::Stamp)>,
-    /// Cached copy-checkout answer for the active design's saved path.
-    tab_copy: std::cell::RefCell<TabCopy>,
 }
 
 impl Documents {
@@ -281,16 +257,6 @@ impl Documents {
     /// The designs in the tabs not shown.
     pub(crate) fn background(&self) -> impl Iterator<Item = &Session> {
         self.slots.iter().filter_map(Option::as_ref).map(|slot| &slot.session)
-    }
-
-    /// Whether the chat of a background tab has this conversation is idle; `None` when no open
-    /// tab's chat has it (the active tab's chat is checked by its caller).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn background_chat_idle(&self, conversation: &std::sync::Arc<()>) -> Option<bool> {
-        self.slots.iter().flatten().find_map(|slot| {
-            std::sync::Arc::ptr_eq(&slot.agent_chat.conversation, conversation)
-                .then(|| crate::agent_chat::handoff_idle(&slot.agent_chat))
-        })
     }
 
     /// Number of open designs (at least the active one).
@@ -349,16 +315,11 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
     app.viewport.hover = None;
     crate::design_properties::close_object(app);
     crate::sketch_attachment_ui::clear(app);
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.session.path != slot.session.path {
-        crate::agent_chat::record_departing_work_approval(app);
-    }
     crate::agent_chat::leave_document(app);
     app.agent_chat.swap_document(&mut slot.agent_chat);
     let out_rev = app.session.revision;
     // A click's point means nothing in the other design.
     app.edit_anchor_hint = None;
-    let outgoing_copy = std::mem::replace(&mut app.docs.tab_copy, slot.tab_copy);
     let mut out = DocSlot {
         session: std::mem::replace(&mut app.session, slot.session),
         autosave: app.autosave.as_mut().and_then(|a| std::mem::replace(&mut a.active, slot.autosave)),
@@ -375,7 +336,6 @@ fn swap_in(app: &mut SolveApp, mut slot: DocSlot) -> DocSlot {
         edit_in_place: std::mem::replace(&mut app.edit_in_place.active, slot.edit_in_place),
         work,
         jobs: app.swap_jobs(slot.jobs),
-        tab_copy: outgoing_copy,
     };
     crate::browser::restore_reveals(app, slot.reveals);
     // Only the displayed design owns the process-wide crash replay journal.
@@ -511,11 +471,6 @@ fn switch_now(app: &mut SolveApp, i: usize) {
     if app.file_picker_busy() {
         return;
     }
-    switch_unchecked(app, i);
-}
-
-#[cfg(feature = "test-support")]
-pub fn test_switch(app: &mut SolveApp, i: usize) {
     switch_unchecked(app, i);
 }
 
@@ -781,7 +736,7 @@ impl Refusal {
     pub fn words(self) -> String {
         let key = match self.cause {
             Cause::AssistantActive => "document.assistant_finish_first",
-            Cause::Busy => "ui.window_work_action_busy",
+            Cause::Busy => "ui.document_action_busy",
             Cause::WaitingForPerson => "render.ribbon_finish_dialog",
             Cause::Limit => "ui.document_tab_limit",
         };
@@ -801,7 +756,7 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
     }
     // Callers expect the new design to be active on success. Do not silently cancel
     // the old turn, or report success while a confirmation is still pending.
-    if !crate::tickets::enabled(app) && !app.agent_chat.following_document && assistant_risk(app).is_some() {
+    if !app.agent_chat.following_document && assistant_risk(app).is_some() {
         return Err(Refusal { cause: Cause::AssistantActive });
     }
     let had_slots = !app.docs.slots.is_empty();
@@ -1040,8 +995,6 @@ fn close_now(app: &mut SolveApp, i: usize, force: bool) {
         crate::browser::discard_reveals(app);
         crate::semantic_content::leave_document(app);
         // The last design: a blank one takes its place.
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::work_items_session::release_conversation(app);
         reset_chat(app);
         if let Some(a) = app.autosave.as_mut().and_then(|a| a.active.take()) {
             a.discard();
@@ -1073,8 +1026,6 @@ fn close_now(app: &mut SolveApp, i: usize, force: bool) {
         switch_now(app, next);
     }
     if let Some(slot) = app.docs.slots.remove(i) {
-        #[cfg(not(target_arch = "wasm32"))]
-        app.work_items_session.release_owned_by(&slot.agent_chat.conversation);
         slot.session.stop_computing();
         if let Some(a) = slot.autosave {
             a.discard();
@@ -1176,8 +1127,6 @@ pub fn request_quit(app: &mut SolveApp) {
 }
 
 fn quit_now(app: &mut SolveApp) {
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::tickets::goal_quit_intent(app);
     if app.docs.quitting.is_none() {
         app.docs.quitting = Some(Vec::new());
     }
@@ -1187,9 +1136,7 @@ fn quit_now(app: &mut SolveApp) {
 /// Ask about the next design with unsaved changes, or quit when none is left.
 pub(crate) fn quit_step(app: &mut SolveApp) {
     let Some(skip) = app.docs.quitting.clone() else { return };
-    if app.docs.closing.is_some() || app.file_picker_busy() || crate::save_job::record_busy(app)
-        || crate::tickets::confirmed_change_pending(app)
-    {
+    if app.docs.closing.is_some() || app.file_picker_busy() {
         return;
     }
     match (0..app.docs.count()).find(|i| !skip.contains(i) && dirty(app, *i)) {
@@ -1204,9 +1151,6 @@ pub(crate) fn quit_step(app: &mut SolveApp) {
                 app.session.mark_saved();
             }
             app.docs.quitting = None;
-            if crate::tickets::work_items_publication_busy(app) {
-                log::warn!("The window closed before the publication result could be verified. Check project history and recovery when the checkout is readable.");
-            }
             app.quit_requested = true;
             // The next launch reopens the designs saved to a file (#5542).
             let sessions: Vec<&solidcraft_engine::Session> = match app.docs.slots.is_empty() {
@@ -1239,78 +1183,24 @@ fn dirty(app: &SolveApp, i: usize) -> bool {
     app.docs.slots.get(i).and_then(Option::as_ref).is_some_and(|s| s.session.is_dirty())
 }
 
-/// A tab as the strip reads it: its name, its unsaved flag, and how many trailing characters of
-/// the shown name carry the copy wording that tells it from the main design (`tab_label` adds the
-/// two characters of the unsaved marker when `dirty`). Copy wording that stands before the name
-/// counts for nothing here: shortening keeps a label's start.
+/// A tab as the strip reads it: its name and its unsaved flag.
 struct TabRow {
     name: String,
     dirty: bool,
-    tail: usize,
 }
 
-fn tab_row(locale: crate::i18n::Locale, trailing_wording: Option<usize>, session: &Session, copy: bool) -> TabRow {
-    let plain = tab_name(locale, session, false);
-    let name = if copy { tab_name(locale, session, true) } else { plain.clone() };
-    // The copy's name carries the plain name as it is, so it is looked for as it is: `given_name`
-    // would put a default name (`Untitled`) into the language and no longer find it.
-    let tail = if copy { copy_tail_chars(&locale.given_name(&name), &crate::bidi::visual(&plain), trailing_wording) } else { 0 };
-    TabRow { name, dirty: session.is_dirty(), tail }
-}
-
-/// How many characters of copy wording a catalog (`document.copy_name`) draws after the name on
-/// screen, or `None` when it draws its wording before the name. `{name} copy` gives 5 and
-/// `Copia de {name}` gives `None`. A right-to-left catalog writes its wording before the name in
-/// reading order and `given_name` draws it after the name, so there the order is the other way
-/// round.
-fn copy_trailing_wording(locale: crate::i18n::Locale, language: &str) -> Option<usize> {
-    let template = locale.reading("document.copy_name");
-    let (before, after) = template.split_once("{name}")?;
-    let name_first = before.trim().is_empty();
-    let wording = if name_first { after } else { before };
-    (name_first != crate::i18n::right_to_left(language)).then(|| wording.chars().count())
-}
-
-/// How many trailing characters of the shown copy name are copy wording, both names in display
-/// order. Wording after the name (`R2v2 Block copy`) is that tail, which a narrow tab keeps.
-/// Wording before the name (`Copia de R2v2 Block`) needs no kept tail: a narrow tab keeps the
-/// label's start, so the wording stays as far as the room allows (keeping the name's end in its
-/// place hid that the tab is a copy). `trailing_wording` is the catalog's own answer (see
-/// `copy_trailing_wording`); it decides when the plain name stands at both ends of the shown one,
-/// and it is the tail when the plain name is not found in the shown one at all.
-pub fn copy_tail_chars(shown: &str, plain: &str, trailing_wording: Option<usize>) -> usize {
-    let after = shown.strip_prefix(plain).map(|rest| rest.chars().count());
-    let before = shown.strip_suffix(plain).is_some();
-    match (after, before) {
-        (Some(tail), false) => tail,
-        (None, true) => 0,
-        (Some(tail), true) => {
-            if trailing_wording.is_some() { tail } else { 0 }
-        }
-        (None, false) => trailing_wording.map_or(0, |wording| wording.min(shown.chars().count())),
-    }
+fn tab_row(session: &Session) -> TabRow {
+    TabRow { name: tab_name(session), dirty: session.is_dirty() }
 }
 
 fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
-    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
-    let trails = copy_trailing_wording(locale, &app.preferences.language);
     if app.docs.slots.is_empty() {
-        let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-        return vec![tab_row(locale, trails, &app.session, copy)];
+        return vec![tab_row(&app.session)];
     }
     app.docs
         .slots
         .iter()
-        .map(|s| match s {
-            Some(d) => {
-                let copy = d.tab_copy.borrow_mut().is_copy(d.session.path.as_deref());
-                tab_row(locale, trails, &d.session, copy)
-            }
-            None => {
-                let copy = app.docs.tab_copy.borrow_mut().is_copy(app.session.path.as_deref());
-                tab_row(locale, trails, &app.session, copy)
-            }
-        })
+        .map(|s| tab_row(s.as_ref().map_or(&app.session, |d| &d.session)))
         .collect()
 }
 
@@ -1318,7 +1208,7 @@ fn tab_rows(app: &SolveApp) -> Vec<TabRow> {
 /// trailing characters `elide_middle` keeps when the tab is too narrow for the whole label.
 fn tab_label(locale: crate::i18n::Locale, row: &TabRow) -> (String, usize) {
     let mark = if row.dirty { " •" } else { "" };
-    (format!("{}{mark}", locale.given_name(&row.name)), row.tail + mark.chars().count())
+    (format!("{}{mark}", locale.given_name(&row.name)), mark.chars().count())
 }
 
 /// Every tab's label and kept tail (see `tab_label`), in tab order.
@@ -1327,29 +1217,23 @@ pub fn tab_labels(app: &SolveApp) -> Vec<(String, usize)> {
     tab_rows(app).iter().map(|row| tab_label(locale, row)).collect()
 }
 
-/// Tab names (with an unsaved-changes flag), in order. The copy-checkout lookup is cached per
-/// design by saved path, so drawing the tab strip reads no files each frame.
+/// Tab names (with an unsaved-changes flag), in order.
 pub fn tabs_info(app: &SolveApp) -> Vec<(String, bool)> {
     tab_rows(app).into_iter().map(|row| (row.name, row.dirty)).collect()
 }
 
-/// A tab's name: the saved file's stem, so an ordinary copied file shows its own name, and for a
-/// Work Items copy checkout the copy wording (`document.copy_name`) so it differs from the
-/// destination's tab of the same design. An unsaved design keeps its design name.
-fn tab_name(locale: crate::i18n::Locale, session: &Session, copy: bool) -> String {
-    let base = session
+/// A tab's name: the saved file's stem, so an ordinary copied file shows its own name. An
+/// unsaved design keeps its design name.
+fn tab_name(session: &Session) -> String {
+    session
         .path
         .as_deref()
         .and_then(|path| std::path::Path::new(path).file_stem())
         .and_then(|stem| stem.to_str())
         .map(str::trim)
         .filter(|stem| !stem.is_empty())
-        .unwrap_or(&session.doc.name);
-    if copy {
-        // Reading order: the title bar turns names into display order itself.
-        return locale.format_reading("document.copy_name", &[("name", base)]);
-    }
-    base.to_owned()
+        .unwrap_or(&session.doc.name)
+        .to_owned()
 }
 
 /// A design open in another tab, as Insert Design offers it (#8570): its name, its file (`None`:
@@ -1390,10 +1274,10 @@ fn tab_tooltip(name: &str, path: Option<&str>, cut: bool, dirty: bool) -> String
 }
 
 /// `label` shortened in the middle when it does not fit: its start, then `…`, then its last
-/// `keep_tail_chars` characters (clamped to the label's length), so a copied or unsaved tab keeps
-/// the copy wording and the unsaved dot that tell it apart from the main design (#320). When even
-/// `…` and the whole tail do not fit, only as much of the tail as fits is kept. Counts characters,
-/// never bytes, so any name is safe; `fits` says whether a candidate label fits the room.
+/// `keep_tail_chars` characters (clamped to the label's length), so an unsaved tab keeps its
+/// unsaved dot (#320). When even `…` and the whole tail do not fit, only as much of the tail as
+/// fits is kept. Counts characters, never bytes, so any name is safe; `fits` says whether a
+/// candidate label fits the room.
 pub fn elide_middle(label: &str, keep_tail_chars: usize, fits: impl Fn(&str) -> bool) -> String {
     if fits(label) {
         return label.to_owned();
@@ -1657,8 +1541,7 @@ pub fn tabs(app: &mut SolveApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
         let cut = full.size().x > text_w;
         let tip = tab_tooltip(&name_display, paths.get(i).cloned().flatten().as_deref(), cut, dirty);
         let g = if cut {
-            // Shorten the middle so the end stays visible: the unsaved dot, and a copy's wording
-            // where the language puts it after the name.
+            // Shorten the middle so the end stays visible: the unsaved dot.
             let fits = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), ink).size().x <= text_w;
             let shown = elide_middle(&label, keep_tail, fits);
             ui.painter().layout_no_wrap(shown, font, ink)
@@ -3104,16 +2987,6 @@ mod tests {
         open_tab(&mut b, Session::default()).unwrap();
         assert_eq!(b.docs.active, 1, "opening a design still switches to its tab");
         assert!(b.docs.assistant_guard.is_none());
-    }
-
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn test_switch_keeps_the_unguarded_test_path() {
-        let mut a = two_changed_tabs();
-        push_pending_permission(&mut a);
-        test_switch(&mut a, 1);
-        assert_eq!(a.docs.active, 1);
-        assert!(a.docs.assistant_guard.is_none());
     }
 
     #[test]

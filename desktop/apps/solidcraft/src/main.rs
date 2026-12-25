@@ -51,7 +51,6 @@ mod runtime_assent;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod space_mouse;
 mod startup;
-mod work_item_editor;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos", test))]
 mod window_fit;
 
@@ -112,7 +111,8 @@ fn mark(step: &str) {
 
 struct App {
     solve: SolveApp,
-    runtime_policy: work_item_editor::RuntimePolicy,
+    /// Started over the control channel: automation leaves the user's AI apps alone.
+    automation: bool,
     /// The settings folder whose start marker the first frame clears (`startup::started`).
     starting: Option<std::path::PathBuf>,
     /// Frames begun; the second one means the first was drawn (startup is over).
@@ -130,10 +130,6 @@ struct App {
     /// The Assistant's conversation as a web view over its panel.
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     assistant_web: assistant_web::AssistantWeb,
-    /// The project's part tickets: the same page as a second web view over the right rail's
-    /// Tickets panel (experiment `experiment/part-tickets`).
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    tickets_web: assistant_web::AssistantWeb,
     /// A device's own app moving the view (Preferences › Navigation, off by default).
     nav_bridge: nav_bridge::NavBridge,
     /// Where the next file dialog opens: it follows the open design (#7756).
@@ -223,55 +219,10 @@ fn changes_settings(event: &egui::Event) -> bool {
     )
 }
 
-/// What a frame's after-UI step does to the two web views, in the order it does it (#207).
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-trait WebViewTurns {
-    /// Takes a pending Tickets reload; whether it took one.
-    fn take_tickets_reload(&mut self) -> bool;
-    fn tick_assistant(&mut self);
-    fn tick_tickets(&mut self);
-}
-
-/// The frame's view step (#207): a pending Tickets reload closes the reused view **before** a
-/// view is ticked. A frame that ticked first made and showed a view, then closed it at the end of
-/// the same frame, and on Linux its GTK window stayed mapped over the app.
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn turn_web_views(views: &mut impl WebViewTurns) {
-    views.take_tickets_reload();
-    views.tick_assistant();
-    views.tick_tickets();
-}
-
-/// The app's two web views, turned once by a frame's [`turn_web_views`].
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-struct FrameViews<'a> {
-    solve: &'a mut SolveApp,
-    tickets: &'a mut assistant_web::AssistantWeb,
-    assistant: &'a mut assistant_web::AssistantWeb,
-    ctx: &'a egui::Context,
-    frame: &'a eframe::Frame,
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-impl WebViewTurns for FrameViews<'_> {
-    fn take_tickets_reload(&mut self) -> bool {
-        self.tickets.reload_if_requested(self.solve)
-    }
-
-    fn tick_assistant(&mut self) {
-        self.assistant.tick(self.solve, self.ctx, self.frame);
-    }
-
-    fn tick_tickets(&mut self) {
-        self.tickets.tick(self.solve, self.ctx, self.frame);
-    }
-}
-
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "linux")]
         self.maintain_window_limits(ctx);
-        solidcraft_ui_egui::tickets::poll_background(&mut self.solve, ctx);
         // Explicit account actions run before any paint, network or controlled dispatch this
         // frame. The port is local and nonblocking in this build; a sign-out or switch closes the
         // old session's commit authority before the control queue is read below.
@@ -313,11 +264,9 @@ impl eframe::App for App {
                 solidcraft_engine::crash::phase(solidcraft_engine::crash::RUNNING);
                 // A DMG install has no installer step: put intcad-cli on PATH, quietly.
                 #[cfg(target_os = "macos")]
-                if self.runtime_policy.allow_relaunch {
-                    std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
-                }
+                std::thread::spawn(solidcraft_ui_egui::cli_link::install_on_launch);
                 // Automation runs (a control port was asked for) leave the user's AI apps alone.
-                if self.runtime_policy.start_host_integrations {
+                if !self.automation {
                     solidcraft_ui_egui::ai_connect::begin(&mut self.solve);
                     solidcraft_ui_egui::agent_chat::begin(&mut self.solve);
                 }
@@ -346,10 +295,7 @@ impl eframe::App for App {
         self.solve.logic(ctx);
         // The Assistant's page asks and is told with the app's logic, painted or not.
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        {
-            self.assistant_web.logic(&mut self.solve, ctx);
-            self.tickets_web.logic(&mut self.solve, ctx);
-        }
+        self.assistant_web.logic(&mut self.solve, ctx);
         // The file chooser that opened is not the desktop's own: the user has to be told (#10159).
         #[cfg(target_os = "linux")]
         if let Some(reason) = desktop_chooser::take_reason() {
@@ -384,31 +330,18 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         content_ui(&mut self.solve, ui);
-        // After the frame's UI, which says where the Assistant panel is this frame. A reopen (rail
-        // or chat request) reloads the reused page before the views are ticked: only its own ready
-        // handshake makes the new generation usable, and a view made and showed by a tick would be
-        // dropped at the end of the same frame (#207).
+        // After the frame's UI, which says where the Assistant panel is this frame.
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        turn_web_views(&mut FrameViews {
-            solve: &mut self.solve,
-            tickets: &mut self.tickets_web,
-            assistant: &mut self.assistant_web,
-            ctx: ui.ctx(),
-            frame: &*frame,
-        });
+        self.assistant_web.tick(&mut self.solve, ui.ctx(), frame);
         #[cfg(target_os = "macos")]
         {
             // Cut, Copy, Paste and Select All are in the Edit menu while the page has the keyboard.
             if let Some(menu) = &mut self.native_menu {
                 // Undo and Redo chosen while the page had the keyboard are its text's.
                 for redo in menu.take_text_edits() {
-                    if self.tickets_web.focused() {
-                        self.tickets_web.edit_text(redo);
-                    } else {
-                        self.assistant_web.edit_text(redo);
-                    }
+                    self.assistant_web.edit_text(redo);
                 }
-                menu.set_text_editing(&self.solve, self.assistant_web.focused() || self.tickets_web.focused());
+                menu.set_text_editing(&self.solve, self.assistant_web.focused());
             }
         }
         // After the frame's UI, so a setting changed in it (Preferences' OK) is written now.
@@ -434,14 +367,11 @@ impl eframe::App for App {
         self.solve.account.shutdown();
         // The Assistant's web view is a child of the window: it goes while the window is there.
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        {
-            self.assistant_web.close();
-            self.tickets_web.close();
-        }
+        self.assistant_web.close();
         // The agent chat's agent and everything it started end with the app.
         solidcraft_ui_egui::agent_chat::shutdown(&mut self.solve);
-        // Finish the final Save, including the local record it starts.
-        solidcraft_ui_egui::save_job::finish_on_exit(&mut self.solve);
+        // Wait for the last design write before exiting.
+        solidcraft_ui_egui::save_job::tick(&mut self.solve, true);
         // Pictures still being drawn off the window thread (Home cards, file previews) end
         // before the GPU is torn down: one drawn while the process exits can crash the driver.
         if !solidcraft_engine::capture::close(std::time::Duration::from_secs(5)) {
@@ -470,16 +400,13 @@ impl Drop for App {
         if let Some(gpu) = &self.gpu
             && let Some(lost_at) = gpu.lost_at
         {
-            if self.runtime_policy.allow_relaunch {
-                device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
-            }
+            device_lost::restart(gpu.restart_on_software, lost_at, &gpu.reason);
             // The window's GPU surface is still to be dropped, and on a lost device that may
             // never return (#9044).
-            device_lost::end(self.runtime_policy.device_loss_exit_code);
+            device_lost::end(0);
         }
         // An update asked to restart into the new version or to run its installer.
-        if self.runtime_policy.allow_relaunch
-            && let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve)
+        if let Some((program, args)) = solidcraft_ui_egui::update::take_launch(&mut self.solve)
         {
             let mut command = std::process::Command::new(&program);
             command.args(&args);
@@ -768,7 +695,6 @@ fn services(cc: &eframe::CreationContext<'_>, folder: &DialogFolder) -> Services
         secrets: Some(std::sync::Arc::new(Keychain)),
         show_in_folder: Some(Box::new(|path| system_open(std::path::Path::new(path).parent().unwrap_or_else(|| std::path::Path::new("."))))),
         open_file: Some(Box::new(|path| system_open(std::path::Path::new(path)))),
-        launch_contribution: None,
     }
 }
 
@@ -1247,21 +1173,16 @@ fn main() -> eframe::Result {
     }
     // SOLIDCRAFT_PROFILE=1: the profiler records from the start (diagnostics.profile reads it).
     solidcraft_engine::timing::profile_from_env();
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let third_file = work_item_editor::launch(&args,
-        std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").as_deref(), std::env::var_os("SOLIDCRAFT_RECOVERY_DIR").as_deref())
-        .map_err(|error| eframe::Error::AppCreation(std::io::Error::other(error).into()))?;
-    let third_mode = third_file.is_some();
     // Validate before legacy adoption, crash markers or any user preference read.
     let settings = settings_dir().map_err(|error| eframe::Error::AppCreation(error.into()))?;
     let mut safe_mode = startup::env_on(std::env::var(startup::SAFE_MODE_ENV).ok().as_deref());
     let mut control_port: Option<u16> = solidcraft_engine::geom::env::var("CONTROL_PORT").and_then(|p| p.parse().ok());
-    let mut files: Vec<_> = third_file.iter().cloned().collect();
+    let mut files: Vec<String> = Vec::new();
     let mut sample = false;
     // `--theme-file PATH`: follow that theme file for this run without saving it (#7573).
     let mut theme_file: Option<String> = None;
     let mut max_file_size = None;
-    let mut args = if third_mode { control_port = None; Vec::new() } else { args }.into_iter();
+    let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
@@ -1299,8 +1220,8 @@ fn main() -> eframe::Result {
     // The Microsoft runtime a packaged copy carries is used only after its terms are accepted.
     // This runs before the account runtime and the window: a refused copy reaches neither, and a
     // `--control` start meets the same gate as a normal one.
-    let runtime_policy = work_item_editor::RuntimePolicy::new(third_mode, control_port.is_some());
-    let launch_mode = if control_port.is_some() {
+    let automation = control_port.is_some();
+    let launch_mode = if automation {
         solidcraft_ui_egui::runtime_terms::LaunchMode::Control
     } else {
         solidcraft_ui_egui::runtime_terms::LaunchMode::Normal
@@ -1327,7 +1248,7 @@ fn main() -> eframe::Result {
     // folder: creating the account ledger first makes the folder look non-fresh and silently
     // drops the previous release's app.ron. The probe and ledger open still happen before the
     // window exists, off the UI thread.
-    let account = (!third_mode).then(|| prepare_account_runtime(
+    let account = Some(prepare_account_runtime(
         || {
             if std::env::var_os("SOLIDCRAFT_SETTINGS_DIR").is_none() {
                 adopt_legacy_settings();
@@ -1485,7 +1406,7 @@ fn main() -> eframe::Result {
             // now, so the answer is there when a file is opened (#10159).
             #[cfg(target_os = "linux")]
             desktop_chooser::start(&cc.egui_ctx);
-            let app_services = if third_mode { Services::default() } else { services(cc, &dialog_folder) };
+            let app_services = services(cc, &dialog_folder);
             let mut app = SolveApp::new(startup_session(), app_services);
             app.apply_off_thread = Some(solidcraft_ui_egui::dialogs::APPLY_AT_ONCE);
             app.custom_titlebar = custom_titlebar;
@@ -1515,9 +1436,6 @@ fn main() -> eframe::Result {
                 let account_context = cc.egui_ctx.clone();
                 let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
                 account::install(&mut app, account_runtime, account_startup);
-            }
-            if let Some(path) = third_file {
-                app.bind_work_item_editor(path);
             }
             if let Some(path) = &theme_file
                 && let Err(e) = solidcraft_ui_egui::prefs::follow_theme_file_for_run(&mut app, path)
@@ -1573,16 +1491,14 @@ fn main() -> eframe::Result {
             mark("viewport pipelines");
             // `--control`/the environment name a port; otherwise the preference (on by default)
             // opens the default one (docs/control-protocol.md).
-            if !third_mode && let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
+            if let Some(listen_on) = solidcraft_engine::control_auth::plan(control_port, app.preferences.agent_control) {
                 let rx = control_server::start(listen_on, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
             // The agent chat's MCP bridge reaches the app through an endpoint of its own, started
             // on a free port the first time the chat connects (docs/agent-chat.md).
-            if !third_mode {
-                let ctx = cc.egui_ctx.clone();
-                app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
-            }
+            let ctx = cc.egui_ctx.clone();
+            app.agent_chat.control_starter = Some(Box::new(move |tx| control_server::listen_agent(tx, ctx.clone())));
             if sample {
                 if let Err(e) = app.session.run_script(&solidcraft_engine::sample::script()) {
                     app.set_status(format!("sample: {e}"), true);
@@ -1597,11 +1513,7 @@ fn main() -> eframe::Result {
             }
             // Lock files next to open designs: a design open on another computer says so (#5467),
             // the files given at launch included.
-            // Tickets already owns the single writer and waits for its actual
-            // exit. A crashed scratch editor must not leave a shared-doc lock.
-            if runtime_policy.manage_document_locks {
-                solidcraft_ui_egui::open_elsewhere::start(&mut app);
-            }
+            solidcraft_ui_egui::open_elsewhere::start(&mut app);
             // A launch from Finder: its files arrived before the window.
             #[cfg(target_os = "macos")]
             let files = {
@@ -1648,7 +1560,7 @@ fn main() -> eframe::Result {
                 let every = if app.autosave_minutes > 0.0 { app.autosave_minutes * 60.0 } else { f64::MAX / 4.0 };
                 solidcraft_ui_egui::recovery_ui::start(&mut app, dir, std::time::Duration::from_secs_f64(every.min(1e9)));
                 // Safe mode keeps autosaving but offers nothing: the entries wait for a normal start.
-                if safe_mode || third_mode {
+                if safe_mode {
                     app.recoverable.clear();
                 }
             }
@@ -1681,7 +1593,7 @@ fn main() -> eframe::Result {
                 // Before `app` moves: the settings as read, already on disk.
                 prefs_writer: PrefsWriter::read(app.prefs()),
                 solve: app,
-                runtime_policy,
+                automation,
                 starting,
                 frames: 0,
                 take_focus_unwanted: control_port.is_some(),
@@ -1693,8 +1605,6 @@ fn main() -> eframe::Result {
                 native_menu,
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                 assistant_web,
-                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                tickets_web: assistant_web::AssistantWeb::tickets(),
                 nav_bridge,
                 dialog_folder,
                 #[cfg(target_os = "linux")]
@@ -2751,58 +2661,13 @@ mod msaa_tests {
 }
 
 #[cfg(test)]
-#[path = "prefs_tickets_tests.rs"]
-mod prefs_tickets_tests;
-
-#[cfg(test)]
 #[path = "unreleased_tests.rs"]
 mod unreleased_tests;
 
 #[cfg(test)]
-#[path = "assistant_ticket_writes_tests.rs"]
-mod assistant_ticket_writes_tests;
+#[path = "control_authorization_tests.rs"]
+mod control_authorization_tests;
 
 #[cfg(test)]
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-mod web_view_turn_tests {
-    use super::{turn_web_views, WebViewTurns};
-    use std::cell::{Cell, RefCell};
-
-    /// What a frame did to the views, in order, and whether the reload was still pending as each
-    /// view was ticked.
-    #[derive(Default)]
-    struct Recorder {
-        pending: Cell<bool>,
-        turns: RefCell<Vec<&'static str>>,
-        pending_when_ticked: RefCell<Vec<bool>>,
-    }
-
-    impl WebViewTurns for Recorder {
-        fn take_tickets_reload(&mut self) -> bool {
-            self.turns.borrow_mut().push("reload");
-            self.pending.replace(false)
-        }
-
-        fn tick_assistant(&mut self) {
-            self.turns.borrow_mut().push("assistant");
-            self.pending_when_ticked.borrow_mut().push(self.pending.get());
-        }
-
-        fn tick_tickets(&mut self) {
-            self.turns.borrow_mut().push("tickets");
-            self.pending_when_ticked.borrow_mut().push(self.pending.get());
-        }
-    }
-
-    /// #207: the frame took the Tickets reload after both views were ticked, so a reload made and
-    /// showed a view and dropped it in the same frame, and on Linux its GTK window stayed mapped
-    /// over the app. The reload is taken before either view is ticked.
-    #[test]
-    fn a_tickets_reload_is_taken_before_either_view_is_ticked() {
-        let mut views = Recorder { pending: Cell::new(true), ..Recorder::default() };
-        turn_web_views(&mut views);
-        assert_eq!(*views.turns.borrow(), ["reload", "assistant", "tickets"], "the reload is taken before both ticks");
-        assert_eq!(*views.pending_when_ticked.borrow(), [false, false], "a view ticked before the reload was taken");
-    }
-}
-
+#[path = "desktop_tests.rs"]
+mod desktop_tests;

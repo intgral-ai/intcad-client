@@ -154,11 +154,6 @@ pub fn placement(app: &mut SolveApp, ctx: &egui::Context) -> Option<egui::Rect> 
     if app.agent_chat.gallery.is_some() {
         return None;
     }
-    // A part ticket open large over the window has it the same way; the view comes back where it
-    // was when the ticket goes back to the rail. Nothing of the conversation stops meanwhile.
-    if crate::tickets::open_large(app) {
-        return None;
-    }
     // What is shown of it: a layer over the rest of it covers nothing the page shows there.
     let shown = app
         .agent_chat
@@ -263,8 +258,6 @@ pub fn state(app: &mut SolveApp) -> String {
     // The page is a web view, which orders right-to-left text itself; so is everything this words
     // on the way, helpers and the conversation's notices (phrases, worded here) included (#122).
     let _words = crate::i18n::reading_order();
-    #[cfg(not(target_arch = "wasm32"))]
-    let inbox = crate::tickets::enabled(app).then(|| crate::tickets::inbox_page(app));
     let selected = selected_count(app);
     let stamp = app.session.document_stamp();
     let custom_models = custom_models_accepted(app);
@@ -388,22 +381,6 @@ pub fn state(app: &mut SolveApp) -> String {
             }),
         })
         .collect();
-    // Under a call that drafted a part ticket, the ticket's card: it opens the ticket (`ticket_show`).
-    let cards: Vec<(usize, Value)> = chat
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(at, item)| match item {
-            Item::Tool { input, output, status: Some(backend::ToolStatus::Completed), .. } => {
-                crate::tickets::drafted_card(app, input.as_ref(), output.as_deref()).map(|card| (at, card))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut items = items;
-    for (at, card) in cards.into_iter().rev() {
-        items.insert(at + 1, card);
-    }
     let turn = chat.turn.as_ref().map(|turn| {
         let n = turn.changes.to_string();
         match app.preferences.agent_chat_turn_limit {
@@ -577,7 +554,6 @@ pub fn state(app: &mut SolveApp) -> String {
         ("reviewAccepted", "ui.agent_chat_review_accepted"),
         ("reviewRejected", "ui.agent_chat_review_rejected"),
         ("reviewMore", "ui.agent_chat_review_more_steps"),
-        ("ticketShow", "ui.tickets_show"),
         ("dfmCheckTitle", "ui.dfm_check.title"),
         ("dfmRunning", "ui.dfm_check.running"),
         ("dfmDone", "ui.dfm_check.done"),
@@ -660,8 +636,6 @@ pub fn state(app: &mut SolveApp) -> String {
         ("problemRate", "ui.agent_chat_problem_rate"),
         ("problemNetwork", "ui.agent_chat_problem_network"),
         ("problemModel", "ui.agent_chat_problem_model"),
-        // The wait while a goal hand-off prepares the Assistant conversation.
-        ("workItemsHandoffRecording", "ui.work_items_handoff_recording"),
         // The levels of an agent's reasoning effort, by the value it names them with.
         ("effort", "ui.agent_chat_effort"),
         ("effortOff", "ui.agent_chat_effort_off"),
@@ -745,34 +719,17 @@ pub fn state(app: &mut SolveApp) -> String {
         "dark": crate::theme::is_dark(),
         "strings": strings,
         "dfm": dfm,
-        // One-shot counter: the page opens the built-in agent's Connections view when it moves.
-        "openConnections": chat.open_connections,
     });
     // Apart: the object above is as long as `json!` expands.
     if let Some(fields) = page.as_object_mut() {
         // A next-step suggestion, for the line over the message box.
         fields.insert("suggestion".into(), super::predict::page(app));
-        if !crate::tickets::enabled(app) && chat.skill == skill::Skill::Plain {
+        if chat.skill == skill::Skill::Plain {
             fields.insert("previewChanges".into(), json!(app.preferences.agent_chat_preview));
             fields.insert("previewLocked".into(), json!(chat.turn.is_some() || chat.preview.is_some()));
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(inbox) = inbox {
-        page["workItemsInbox"] = json!(inbox);
-        page["ticketActivation"] = json!(crate::tickets::assistant_page_activation(app));
-        // A goal and its Assistant conversation are being prepared: the composer keeps its own
-        // draft and its send controls stay disabled until the hand-off's first turn starts.
-        page["handoffUnderWay"] = json!(crate::tickets::handoff_attempt_alive(app));
-    }
     page.to_string()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn page_ready(app: &mut SolveApp) {
-    if crate::tickets::enabled(app) {
-        crate::tickets::activate_assistant_page(app);
-    }
 }
 
 /// One message from the page, as JSON `{"type": …}`. Only these are acted on, each checked
@@ -811,12 +768,6 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
     let text = |name: &str| action.get(name).and_then(Value::as_str);
     let index = |name: &str| action.get(name).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
     match text("type").ok_or("no type")? {
-        #[cfg(not(target_arch = "wasm32"))]
-        "ticket_work_items_request_open" | "ticket_work_items_request_respond" => {
-            let result = crate::tickets::receive_work_items_request(app, &action, true, text("type") == Some("ticket_work_items_request_open"));
-            ctx.request_repaint();
-            result?;
-        }
         "dfm_check" => run_check(app),
         "dfm_poll" => poll_check(app),
         "finding" => {
@@ -989,7 +940,7 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
             undo_changes(app, at);
         }
         "preview_changes" => {
-            if crate::tickets::enabled(app) || app.agent_chat.skill != skill::Skill::Plain
+            if app.agent_chat.skill != skill::Skill::Plain
                 || app.agent_chat.turn.is_some() || app.agent_chat.preview.is_some()
             {
                 return Err("preview_changes: finish the current work first".into());
@@ -1163,14 +1114,6 @@ pub fn act(app: &mut SolveApp, ctx: &egui::Context, message: &str) -> std::resul
         "copy" => {
             let body = text("text").ok_or("copy: no text")?;
             ctx.copy_text(body.chars().take(MAX_MESSAGE).collect());
-        }
-        "ticket_show" if crate::tickets::enabled(app) => {
-            // The card of a ticket the agent drafted: the Tickets panel opens on it.
-            let id = text("id")
-                .map(str::trim)
-                .filter(|id| intcad_project::project::tickets::number(id).is_some())
-                .ok_or("ticket_show: no ticket id")?;
-            crate::tickets::show(app, id);
         }
         "open_link" => {
             let url = text("url").ok_or("open_link: no url")?;

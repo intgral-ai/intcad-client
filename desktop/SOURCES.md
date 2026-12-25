@@ -9,7 +9,7 @@ production source from the frozen desktop, the first-party agent-task contract/c
 and its headless engine ports, and a tested private render-resource data slice that now has
 a Client `RenderProvider` adapter and a source-level first-window startup attachment. The
 UI carrier type-checks with its native MCP dependency and private DFM worker.
-Private ticket control writes remain held. This does not
+This does not
 replace the protected root diagnostic package. Window launch and interaction
 have not been verified.
 
@@ -72,21 +72,14 @@ folds the overlay before compiling the catalogs.
 ## Account and right-rail messages (#115)
 
 The account menu, the start page's account summary, the title-bar chip and the
-right rail request 79 `account.*` and `rail.*` message ids that no restored
+right rail request `account.*` and `rail.*` message ids that no restored
 catalog defined. The held overlays listed in `LOCALE-ATTRIBUTION.md` stay held.
 The ids are defined by the Client-authored pending overlay
 `assets/locales/pending/issue115-account-and-right-rail.json` (SHA-256
-`9b576f9235bc5d354e64d249648d0e741e4e5042576331f1927ab16d2479740f`) in `en` and in the
+`16c7b2473589022137f157ae1b8afd0ccdb680ac80b78f5d8a19d5eaa22cf3d8`) in `en` and in the
 catalogs delivered complete (`ar`, `he`, `ja`, `vi` and `zh`). The strings were
 written with an AI coding agent from the UI source, without the held files, and
 are not yet reviewed by native speakers. Other locales fall back to English.
-
-The Tickets view's page and its host request 139 `ui.tickets_*` ids that no
-restored catalog defined either; the held `assets/locales/pending/part-tickets.json`
-stays held. They are defined by the Client-authored pending overlay
-`assets/locales/pending/issue115-tickets.json` (SHA-256
-`535a657f9bd3f605e40e209339f82b476b24373fbb045f006e2b9147a6c35b04`) in the same six
-catalogs, written the same way from the page and host source.
 
 ## Assistant messages (#123)
 
@@ -111,35 +104,9 @@ restored catalog defined. They are defined by the Client-authored pending overla
 catalogs, written the same way and not yet reviewed by native speakers.
 
 The locally authored test `crates/ui-egui/tests/locale_ids.rs` fails when any of
-the surfaces above (the account UI, the right rail, the Tickets view, the Assistant
+the surfaces above (the account UI, the right rail, the Assistant
 and the project panels) requests an id that one of those six merged catalogs does
 not define, or when a translation drops a value its English text or a page fills in.
-
-## Work Items messages (#101)
-
-The Work Items view requests `ui.work_items_*` ids that no restored catalog
-defines; the held overlays listed in `LOCALE-ATTRIBUTION.md` stay held. They are
-defined by the Client-authored pending overlays
-`assets/locales/pending/work-items-{contribution,copy,definition,discard,errors,goal,guards,history,notice,preferences,project,read-only,record,requirement,shell,signed-out,snapshot}.json`
-in `en` and `zh`, written with an AI coding agent from the page and host source
-and not yet reviewed by native speakers. The `work-items-signed-out.json` overlay
-also carries `ar`, `he`, `ja` and `vi`, for the sign-in instructions and the
-stale-session sentence the page may show in those languages. Other locales fall
-back to English.
-The `prefs.part_tickets.*` labels live in `work-items-preferences.json`; the New
-Project dialog's own `new_project.*` ids come from `issue123-panels.json`, and the
-baseline step that follows it uses the `ui.work_items_baseline_*` ids in
-`work-items-project.json`. The `locale_ids.rs` guard covers `account.*`, `rail.*`,
-`ui.tickets_*`, the Assistant's `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`,
-`ui.next_step_*` and `ai.prefs.*`, and #143's project-panel families, so it does
-not require `ui.work_items_*` or `prefs.part_tickets.*` in the complete catalogs;
-the Work Items page still reads them through the reading-order lookup with the
-English fallback.
-
-`SOURCES.tsv` records the current working SHA-256 of every imported path the
-Work Items change modifies, including the Tickets host, save and document paths,
-the project crate's Tickets store and commands, the MCP write-hold guard and its
-test, and the rebuilt Assistant page bundle and inventory.
 
 ## Per-path allowlist and deliberate exclusions
 
@@ -297,7 +264,7 @@ The 19 import-time derived files are:
 
 As of 2026-12-15 the inventory records 287 of the 350 frozen `crates/ui-egui` paths as
 `verbatim` and 63 as `derived`. The files beyond the original 19 were changed after import
-by Work Items and account work, `build.rs` and `src/update.rs` by the build-info record
+by desktop and account work, `build.rs` and `src/update.rs` by the build-info record
 (#204), and `src/update/install.rs` by the Windows installer's exit-code report (#204). The
 per-file truth is the `disposition` column of
 `SOURCES.tsv`; the list above remains the history of what the import itself adapted.
@@ -336,24 +303,13 @@ without changing the configuration logic or starting an MCP server.
 
 ## Private project storage
 
-`intcad-project` carries the frozen project model and durable ticket store.
-The ticket store uses the pinned Platform timestamp and atomic-write helpers;
-the desktop owns the project model, not the Platform Engine. Project freezing
+`intcad-project` owns the project model, separate from the Platform Engine. Project freezing
 uses the previously validated factory-profile reader and the ten Rust modules
-of the local `solidcraft-dfm-rules` crate. No factory profiles or frozen
-fixtures are included. The original project and ticket test modules are not
-part of this intake; the local regression uses newly created temporary projects.
-`cargo test --offline --locked -p intcad-project` passes the durable ticket
-and project-isolation regression. The separate rule suite reports 61 passes
+of the local `solidcraft-dfm-rules` crate. No factory profiles or frozen fixtures are included.
+The separate rule suite reports 61 passes
 and two failed parity tests because `tests/fixtures/catalog/v1/messages.json`
 and `tests/fixtures/sink/` are outside the approved intake. The tests are
 unchanged; this is not a green rule suite.
-
-The private project/ticket handlers and typed contracts are now built in
-`intcad-project`. The native UI's project lookups and existing Tickets panel
-use the private store and host state. The guarded desktop command route and
-native MCP have not been connected to this dispatcher; the local command
-  tests do not exercise either route or prove billing and admission.
 
 ## Private DFM worker
 
@@ -369,12 +325,7 @@ worker and billing lifecycle have not passed desktop acceptance.
 
 ## Native MCP compile slice
 
-The private native MCP crate carries its eight frozen production Rust files and
-seven owner-approved embedded documents. The account and ticket lookups point to
-private Client crates. The headless preference no longer requires a `Session`
-ticket field. During this preflight, programmatic ticket and goal writes are
-held locally before a call is forwarded to a peer; the private dispatcher is not
-reachable from native MCP. This slice does not include reference scripts, frozen
+The native MCP crate uses the private Client account and entitlement crates. This slice does not include reference scripts, frozen
 test modules, test data, or the Mastra backend.
 
 ## Native CLI production intake
@@ -389,8 +340,8 @@ imported. The existing `app_icon.rs` matches frozen blob
 The CLI uses private Client account, entitlement, Agent Setup, and MCP crates
 with the same Platform HTTPS Engine as the app. Headless MCP keeps the
 origin-bound store lock and unverified budget; a bridged or automatically
-switching backend has no charged authority. The existing MCP path scope and
-ticket/goal write hold are not bypassed. `bench-assistant` requires AI features
+switching backend has no charged authority. The existing MCP path scope
+remains in effect. `bench-assistant` requires AI features
 already enabled and All permissions already configured in the app. It reads
 both from a read-only control reply and does not set either. Two locally
 authored synthetic regression tests cover this preflight and the registration
@@ -527,7 +478,6 @@ are in `PRIVATE-RENDER-RESOURCES.md`.
 - The frozen first-party UI crate is present and the app imports it. The two frozen
   first-party agent-task crates are imported byte-for-byte and checked headlessly against
   the one Platform Engine. Account paths consume `intcad_entitlement` in both crates.
-  The control-server ticket preference lookup uses the private project crate.
   The UI's Review and Agent worker calls now use the private DFM crate.
 - The six `src/assistant_web.rs` embedded paths and the Windows executable icon
   are present. Windows compilation has not been verified here.

@@ -100,7 +100,7 @@ class ClientQueueWorkflowTests(unittest.TestCase):
         self.assertNotRegex(workflow, r"(?m)^ +continue-on-error:|^        if:")
 
     def test_batch_runs_the_message_id_guard_after_the_check(self) -> None:
-        """A raw message id in the account UI, the right rail or the Tickets view fails the batch."""
+        """A raw message id in the account UI, the right rail or the Assistant fails the batch."""
         workflow = self.workflow("develop-batch.yml")
         batch = self.job(workflow, "batch")
         check = re.search(

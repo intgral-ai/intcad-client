@@ -1,13 +1,12 @@
-//! The account surfaces, the right rail, the Tickets view, the Assistant and the project panels
-//! must never show a raw message id (#115, #123).
+//! The account surfaces, the right rail, the Assistant and the project panels must never show a
+//! raw message id (#115, #123).
 //!
 //! The account menu, the start page's account summary, the title-bar chip and the right rail ask
-//! the catalogs for `account.*` and `rail.*` ids, and the Tickets view's page and its host for
-//! `ui.tickets_*` ids. When no catalog defined them, the window showed the ids themselves, so
-//! during a device sign-in it read `account.sign_in_compare` instead of the instruction. The
-//! Assistant (its page, panel, agents, connections, runtime, AI errors, next-step suggestions and
-//! preferences) asks for `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`, `ui.next_step_*` and
-//! `ai.prefs.*` ids, and showed
+//! the catalogs for `account.*` and `rail.*` ids. When no catalog defined them, the window showed
+//! the ids themselves, so during a device sign-in it read `account.sign_in_compare` instead of
+//! the instruction. The Assistant (its page, panel, agents, connections, runtime, AI errors,
+//! next-step suggestions and preferences) asks for `ui.agent_chat_*`, `ui.mastra_*`, `ui.host_*`,
+//! `ui.next_step_*` and `ai.prefs.*` ids, and showed
 //! `ui.agent_chat_skill_plain` and its like the same way (#123). So did the Files panel and file
 //! tree (`ui.files_*`), the DFM review (`ui.dfm_*`), the New Project dialog, project settings, the
 //! surface dialogs, update verification and a few preferences.
@@ -30,8 +29,6 @@ const SURFACES: &[&str] = &[
     "crates/ui-egui/src/right_rail.rs",
     // The host passes the delete-account steps to the panel as catalog ids.
     "apps/solidcraft/src/account.rs",
-    // The Tickets view's words (`page_strings`), its host's messages, and the chat card's button.
-    "crates/ui-egui/src/tickets.rs",
     // The Assistant: its page's words, its panel, agents, connections, runtime and next steps,
     // its preferences page, its model picker and the viewport's Stop.
     "crates/ui-egui/src/agent_chat",
@@ -56,7 +53,6 @@ const SURFACES: &[&str] = &[
 const PREFIXES: &[&str] = &[
     "account.",
     "rail.",
-    "ui.tickets_",
     "ui.agent_chat_",
     "ui.mastra_",
     "ui.host_",
@@ -74,39 +70,15 @@ const PREFIXES: &[&str] = &[
     "prefs.right_rail",
 ];
 
-/// Messages that read the same in every language: the app's own name, which the record shows for
-/// a step the app took. Every other message must be written in each catalog's script.
-const SAME_IN_EVERY_LANGUAGE: &[&str] = &["ui.tickets_actor_app"];
-
 /// Translations that are right but have no letter particular to their catalog's script, exactly
 /// as written: the Vietnamese "Theo camera" (follow the camera) needs no diacritic, and the
 /// Vietnamese catalog names the agent picker "AI Agent", as many of its Assistant messages do.
 const RIGHT_WITHOUT_SCRIPT: &[(&str, &str, &str)] = &[("vi", "ai.prefs.follow_camera", "Theo camera"), ("vi", "ui.agent_chat_pick", "AI Agent")];
 
-/// The places the Tickets and Assistant pages fill in their words themselves (packages/assistant-web),
-/// which the formatted-message check cannot see when no Rust call fills them too: each catalog must
-/// keep them, or the page shows the bare template.
+/// The places the Assistant page fills in its words itself (packages/assistant-web), which the
+/// formatted-message check cannot see when no Rust call fills them too: each catalog must keep
+/// them, or the page shows the bare template.
 const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
-    ("ui.tickets_back_title", &["state"]),
-    ("ui.tickets_confirm_with_subs", &["n"]),
-    ("ui.tickets_delete_with_subs", &["n"]),
-    ("ui.tickets_deleted_toast", &["id"]),
-    ("ui.tickets_did_moved", &["state"]),
-    ("ui.tickets_filter_part", &["part"]),
-    ("ui.tickets_in_design", &["file"]),
-    ("ui.tickets_next_round", &["n"]),
-    ("ui.tickets_purge_title", &["id"]),
-    ("ui.tickets_purge_with_subs", &["id", "n"]),
-    ("ui.tickets_request_of", &["who"]),
-    ("ui.tickets_round", &["n"]),
-    ("ui.tickets_round_closed", &["at"]),
-    ("ui.tickets_still_waits", &["ids"]),
-    ("ui.tickets_version", &["file"]),
-    ("ui.tickets_void_title", &["id"]),
-    ("ui.tickets_why_busy", &["id"]),
-    ("ui.tickets_why_subs", &["n"]),
-    ("ui.tickets_why_waits", &["ids"]),
-    ("ui.tickets_with_ticket", &["id"]),
     // The Assistant page's own fills.
     ("ui.agent_chat_model_custom", &["model"]),
     ("ui.agent_chat_review_changed", &["bodies"]),
@@ -121,101 +93,6 @@ const PAGE_PLACEHOLDERS: &[(&str, &[&str])] = &[
 const REQUIRED: &[&str] = &["en", "ar", "he", "ja", "vi", "zh"];
 
 type Catalog = BTreeMap<String, String>;
-
-/// Static labels and evidence fields of the normal views, deferred to the new panel. They are
-/// not failure, refusal, waiting or next-step messages.
-const DEFERRED_KEYS: &[&str] = &[
-    "ui.work_items_copy_detached", "ui.work_items_copy_editing_contribution",
-    "ui.work_items_copy_editing_result", "ui.work_items_copy_editing_unnamed", "ui.work_items_copy_region",
-    "ui.work_items_goal_reference", "ui.work_items_goal_tip", "ui.work_items_goal_commit",
-    "ui.work_items_goal_present", "ui.work_items_goal_absent", "ui.work_items_goal_current_tip",
-    "ui.work_items_goal_scope", "ui.work_items_history_scope", "ui.work_items_history_branch",
-    "ui.work_items_history_choose", "ui.work_items_history_reload", "ui.work_items_history_inspect",
-    "ui.work_items_history_commit", "ui.work_items_history_target", "ui.work_items_history_source",
-    "ui.work_items_history_present", "ui.work_items_history_absent", "ui.work_items_history_path",
-    "ui.work_items_history_actor", "ui.work_items_history_candidate", "ui.work_items_history_decision",
-    "ui.work_items_change_delivery_version", "ui.work_items_change_tip", "ui.work_items_change_commit",
-    "ui.work_items_change_before", "ui.work_items_change_after", "ui.work_items_change_parent",
-    "ui.work_items_change_parents", "ui.work_items_change_paths", "ui.work_items_change_actual_source",
-    "ui.work_items_change_checkout", "ui.work_items_change_checkout_tip", "ui.work_items_record_base",
-    "ui.work_items_record_current", "ui.work_items_locations", "ui.work_items_delivery_target",
-    "ui.work_items_snapshot_scope", "ui.work_items_snapshot_commit", "ui.work_items_result_scope",
-    "ui.work_items_result_commit", "ui.work_items_result_definition", "ui.work_items_result_activity",
-    "ui.work_items_result_no_activity", "ui.work_items_result_model", "ui.work_items_result_path",
-    "ui.work_items_delivery_models", "ui.work_items_delivery_no_changes", "ui.work_items_delivery_validated",
-    // “对象” means the measured selection here.
-    "ui.work_items_goal_selection",
-];
-
-// These diagnose installation and compatibility for the program the person must install.
-const INSTALLATION_KEYS: &[&str] = &[
-    "ui.work_items_baseline_git_absent", "ui.work_items_baseline_git_install_system",
-    "ui.work_items_baseline_git_install_windows", "ui.work_items_baseline_git_upgrade_cause",
-    "ui.work_items_baseline_git_version_unknown", "ui.work_items_baseline_git_versions",
-    "ui.work_items_baseline_install_link",
-    "GitMissing.summary", "GitMissing.next", "GitTooOld.summary", "GitTooOld.next",
-    "GitVersionUnknown.summary", "GitVersionUnknown.next",
-];
-
-/// Words that name Git or its data outside the folded Technical details.
-fn git_word(text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
-    for word in ["git", "tree", "pinned", "branch", "commit", "checkout", "worktree", "detached", "repository", "hash", "parent", "merge", "rebase", "index", "stage", "blob", "push"] {
-        if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == word) {
-            return Some(word);
-        }
-    }
-    for word in ["分支", "引用", "顶端", "检出", "工作树", "分离头", "仓库", "哈希", "父提交", "合并", "变基", "暂存", "对象", "目标树", "固定版本", "推送"] {
-        if text.contains(word) {
-            return Some(word);
-        }
-    }
-    if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "ref" || part == "tip" || part == "pin" || part == "head") {
-        return Some("ref/tip/pin/head");
-    }
-    None
-}
-
-#[test]
-fn failure_words_stay_plain_and_deferred_keys_are_explicit() {
-    let mut violations = Vec::new();
-    let mut checked_keys = BTreeSet::new();
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/locales/pending");
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
-        if !path.file_name().unwrap().to_string_lossy().starts_with("work-items-") { continue; }
-        let overlay: std::collections::BTreeMap<String, Catalog> =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        for (language, catalog) in overlay {
-            for (key, value) in catalog {
-                if !DEFERRED_KEYS.contains(&key.as_str()) && !INSTALLATION_KEYS.contains(&key.as_str())
-                    && let Some(word) = git_word(&value) {
-                    violations.push(format!("{language}: {key} contains {word:?}: {value}"));
-                }
-                checked_keys.insert(key);
-            }
-        }
-    }
-    for (key, (en, zh)) in intcad_project::work_items::Situation::ALL.into_iter().flat_map(|state| [
-        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
-    ]).chain(intcad_project::work_items::RefusalReason::ALL.into_iter().flat_map(|state| [
-        (format!("{state:?}.summary"), state.summary()), (format!("{state:?}.next"), state.next()),
-    ])) {
-        for (language, value) in [("en", en), ("zh", zh)] {
-            if !INSTALLATION_KEYS.contains(&key.as_str()) && let Some(word) = git_word(value) {
-                violations.push(format!("{language}: {key} contains {word:?}: {value}"));
-            }
-        }
-    }
-    for key in DEFERRED_KEYS {
-        assert!(checked_keys.contains(*key), "deferred key no longer exists: {key}");
-        assert!(!INSTALLATION_KEYS.contains(key), "{key} has two vocabulary exceptions");
-        eprintln!("deferred to the new panel: {key}");
-    }
-    eprintln!("Application installation vocabulary allowed: {}", INSTALLATION_KEYS.join(", "));
-    violations.sort();
-    assert!(violations.is_empty(), "{}", violations.join("\n"));
-}
 
 /// The catalogs as the build merged them: each `assets/locales/<id>.json` plus every
 /// `assets/locales/pending/*.json` overlay. These are the bytes the application embeds.
@@ -298,7 +175,7 @@ fn ids_in(source: &str) -> BTreeSet<String> {
 /// argument names the call substitutes.
 fn formatted_in(source: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // `trf` is how tickets.rs imports the formatting lookup (`format_reading`, reading order);
+    // `trf` imports the formatting lookup (`format_reading`, reading order);
     // `Phrase::with` formats a notice where it is shown (`Phrase::format` is a `format(` call too).
     let calls_at = source
         .match_indices("format(\"")
@@ -390,9 +267,6 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         "account.page_address",
         "account.delete_request",
         "rail.files",
-        "ui.tickets_title",
-        "ui.tickets_show",
-        "ui.tickets_start_message",
         "ui.agent_chat_skill_plain",
         "ui.mastra_runtime_failed",
         "ai.prefs.direct_streaming",
@@ -416,9 +290,9 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
     assert_eq!(formatted.get("account.panel_held").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["held"]));
     assert_eq!(formatted.get("account.panel_balance").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["credits"]));
     assert_eq!(
-        formatted.get("ui.tickets_start_message").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
-        Some(vec!["id", "title"]),
-        "the scan must read `trf` calls too"
+        formatted.get("ui.agent_chat_failed_start").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["error"]),
+        "the scan must read `Phrase::with` calls too"
     );
 }
 
@@ -434,8 +308,7 @@ fn every_requested_id_is_defined_in_english_and_every_complete_catalog() {
                 Some(text) if text.trim().is_empty() => missing.push(format!("{locale}: {id} is empty")),
                 Some(text) if text == id => missing.push(format!("{locale}: {id} is defined as its own id")),
                 Some(text)
-                    if !SAME_IN_EVERY_LANGUAGE.contains(&id.as_str())
-                        && !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str(), text.as_str()))
+                    if !RIGHT_WITHOUT_SCRIPT.contains(&(*locale, id.as_str(), text.as_str()))
                         && !in_script(locale, text) =>
                 {
                     missing.push(format!("{locale}: {id} is not translated: {text:?}"))
@@ -551,7 +424,7 @@ fn every_required_catalog_keeps_the_english_placeholders() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The Tickets and Assistant pages fill these places themselves, so every required catalog must carry them.
+/// The Assistant page fills these places itself, so every required catalog must carry them.
 #[test]
 fn every_page_placeholder_is_in_every_required_catalog() {
     let ids = requested();

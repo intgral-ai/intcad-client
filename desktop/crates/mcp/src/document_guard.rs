@@ -97,39 +97,6 @@ fn batch_command(step: &Value) -> Option<&str> {
     step.get("command").or_else(|| step.get("id")).and_then(Value::as_str)
 }
 
-/// Ticket, goal and Work Items writes have no native execution route in this preflight. Refuse
-/// them before contacting a peer, including peers that still implement the old routes. The
-/// classification is the project's one table (`intcad_project::command::RECORD_COMMANDS`): an id
-/// in those areas that is not an explicit read is a write, known to this build or not.
-pub(crate) fn held_ticket_write(method: &str, params: &Value) -> Option<String> {
-    fn write_id(id: &str) -> Option<String> {
-        intcad_project::command::record_write(id)
-    }
-    fn scan(method: &str, value: &Value, depth: u8) -> Option<String> {
-        if depth > 32 {
-            return Some("command nesting".into());
-        }
-        if let Some(id) = write_id(method) {
-            return Some(id);
-        }
-        match method.trim().to_ascii_lowercase().as_str() {
-            "engine.execute" | "command" | "execute" => {
-                let id = execute_command(value)?;
-                scan(id, value.get("params").unwrap_or(&Value::Null), depth + 1)
-            }
-            "engine.batch" | "batch" | "engine.script" | "script" => {
-                let steps = value.as_array().or_else(|| value.get("commands")?.as_array())?;
-                steps.iter().find_map(|step| {
-                    let id = batch_command(step)?;
-                    scan(id, step.get("params").unwrap_or(&Value::Null), depth + 1)
-                })
-            }
-            _ => None,
-        }
-    }
-    scan(method, params, 0)
-}
-
 fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardedCallError> {
     let Some(raw) = raw else { return Ok(()) };
     // Resolve only for policy. The original spelling/params go to the existing command path.
@@ -180,15 +147,6 @@ fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardedCallError> {
             | "browser.visibility"
             | "edit.undo"
             | "edit.redo"
-            // The part tickets, as the app's guard admits them (`execution_guard`).
-            | "ticket.list"
-            | "ticket.inspect"
-            | "ticket.create"
-            | "ticket.draft"
-            | "ticket.edit"
-            | "ticket.update"
-            | "goal.create"
-            | "goal.update"
     );
     let file_params = step
         .get("params")

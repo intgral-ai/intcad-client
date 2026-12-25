@@ -1,0 +1,68 @@
+{
+  "en": {
+    "new_project.inside_project": "The project folder would be inside another IntCAD project. Choose a folder outside it.",
+    "new_project.inside_project_beside": "This design is already in an IntCAD project. Close this window and keep working in that project.",
+    "new_project.folder_exists": "A file or folder with this name already exists in the chosen folder. Choose another name or folder.",
+    "new_project.folder_exists_beside": "This design's folder already has unfinished project files. Move or remove them (see Technical details), then try again.",
+    "new_project.name_too_long": "The name is too long. Use at most {max} characters.",
+    "new_project.name_separator": "The name cannot contain “/” or “\\”, or be only dots.",
+    "new_project.name_unusable": "This name cannot be used in a project that may be opened on Windows. Choose another name.",
+    "new_project.failed": "The project could not be created. See Technical details for the reason, then change the name or folder and try again.",
+    "new_project.failed_beside": "Project files could not be added beside this design. See Technical details for the reason, then try again."
+  },
+  "zh": {
+    "new_project.inside_project": "新项目文件夹将位于另一个 IntCAD 项目内。请选择该项目以外的文件夹。",
+    "new_project.inside_project_beside": "此设计已位于一个 IntCAD 项目内。请关闭此窗口，并在该项目中继续工作。",
+    "new_project.folder_exists": "所选文件夹中已有同名文件或文件夹。请换一个名称或文件夹。",
+    "new_project.folder_exists_beside": "此设计所在的文件夹中已有未完成的项目文件。请移走或删除（见“技术详情”），然后重试。",
+    "new_project.name_too_long": "名称过长。请最多使用 {max} 个字符。",
+    "new_project.name_separator": "名称不能包含“/”或“\\”，也不能只由点组成。",
+    "new_project.name_unusable": "此名称无法用于可能在 Windows 上打开的项目。请换一个名称。",
+    "new_project.failed": "无法创建项目。请在“技术详情”中查看原因，修改名称或文件夹后重试。",
+    "new_project.failed_beside": "无法在此设计旁添加项目文件。请在“技术详情”中查看原因，然后重试。"
+  },
+  "ar": {
+    "new_project.failed": "تعذّر إنشاء المشروع. اطّلع على التفاصيل التقنية لمعرفة السبب، ثم غيّر الاسم أو المجلد وأعد المحاولة.",
+    "new_project.failed_beside": "تعذّرت إضافة ملفات المشروع بجانب هذا التصميم. اطّلع على التفاصيل التقنية لمعرفة السبب، ثم أعد المحاولة.",
+    "new_project.folder_exists": "يوجد بالفعل ملف أو مجلد بهذا الاسم في المجلد المختار. اختر اسمًا أو مجلدًا آخر.",
+    "new_project.folder_exists_beside": "يحتوي مجلد هذا التصميم بالفعل على ملفات مشروع غير مكتملة. انقلها أو احذفها (راجع التفاصيل التقنية)، ثم أعد المحاولة.",
+    "new_project.inside_project": "سيقع مجلد المشروع داخل مشروع IntCAD آخر. اختر مجلدًا خارجه.",
+    "new_project.inside_project_beside": "هذا التصميم موجود بالفعل في مشروع IntCAD. أغلق هذه النافذة وتابع العمل في ذلك المشروع.",
+    "new_project.name_separator": "لا يمكن أن يحتوي الاسم على “/” أو “\\”، أو أن يتكون من نقاط فقط.",
+    "new_project.name_too_long": "الاسم طويل جدًا. استخدم {max} حرفًا كحد أقصى.",
+    "new_project.name_unusable": "لا يمكن استخدام هذا الاسم في مشروع قد يُفتح على Windows. اختر اسمًا آخر."
+  },
+  "he": {
+    "new_project.failed": "לא ניתן ליצור את הפרויקט. עיין בפרטים הטכניים כדי לראות את הסיבה, ואז שנה את השם או התיקייה ונסה שוב.",
+    "new_project.failed_beside": "לא ניתן להוסיף קבצי פרויקט לצד התכן הזה. עיין בפרטים הטכניים כדי לראות את הסיבה, ואז נסה שוב.",
+    "new_project.folder_exists": "קובץ או תיקייה בשם זה כבר קיימים בתיקייה שנבחרה. בחר שם או תיקייה אחרים.",
+    "new_project.folder_exists_beside": "בתיקייה של התכן הזה כבר יש קבצי פרויקט לא גמורים. העבר או הסר אותם (ראה פרטים טכניים), ואז נסה שוב.",
+    "new_project.inside_project": "תיקיית הפרויקט תהיה בתוך פרויקט IntCAD אחר. בחר תיקייה מחוצה לו.",
+    "new_project.inside_project_beside": "התכן הזה כבר נמצא בפרויקט IntCAD. סגור חלון זה והמשך לעבוד בפרויקט הזה.",
+    "new_project.name_separator": "השם אינו יכול להכיל “/” או “\\”, או להיות מורכב מנקודות בלבד.",
+    "new_project.name_too_long": "השם ארוך מדי. השתמש ב-{max} תווים לכל היותר.",
+    "new_project.name_unusable": "לא ניתן להשתמש בשם זה בפרויקט שעשוי להיפתח ב-Windows. בחר שם אחר."
+  },
+  "ja": {
+    "new_project.failed": "プロジェクトを作成できませんでした。理由は「技術詳細」で確認し、名前またはフォルダーを変更してからもう一度お試しください。",
+    "new_project.failed_beside": "このデザインの隣にプロジェクトのファイルを追加できませんでした。理由は「技術詳細」で確認し、もう一度お試しください。",
+    "new_project.folder_exists": "選択したフォルダーには、同じ名前のファイルまたはフォルダーがすでにあります。別の名前またはフォルダーを選んでください。",
+    "new_project.folder_exists_beside": "このデザインのフォルダーには、未完了のプロジェクトファイルがすでにあります。移動または削除してから（「技術詳細」を参照）、もう一度お試しください。",
+    "new_project.inside_project": "プロジェクトフォルダーが別の IntCAD プロジェクトの内側になります。その外側のフォルダーを選んでください。",
+    "new_project.inside_project_beside": "このデザインはすでに IntCAD プロジェクト内にあります。このウィンドウを閉じて、そのプロジェクトで作業を続けてください。",
+    "new_project.name_separator": "名前に “/” や “\\” は使用できません。また、ドットだけで構成することもできません。",
+    "new_project.name_too_long": "名前が長すぎます。{max} 文字以内で入力してください。",
+    "new_project.name_unusable": "この名前は、Windows で開く可能性があるプロジェクトでは使用できません。別の名前を選んでください。"
+  },
+  "vi": {
+    "new_project.failed": "Không thể tạo dự án. Xem Chi tiết kỹ thuật để biết lý do, sau đó đổi tên hoặc thư mục và thử lại.",
+    "new_project.failed_beside": "Không thể thêm tệp dự án bên cạnh thiết kế này. Xem Chi tiết kỹ thuật để biết lý do, sau đó thử lại.",
+    "new_project.folder_exists": "Đã có tệp hoặc thư mục cùng tên trong thư mục đã chọn. Hãy chọn tên hoặc thư mục khác.",
+    "new_project.folder_exists_beside": "Thư mục của thiết kế này đã có các tệp dự án chưa hoàn tất. Hãy chuyển hoặc xóa chúng (xem Chi tiết kỹ thuật), rồi thử lại.",
+    "new_project.inside_project": "Thư mục dự án sẽ nằm trong một dự án IntCAD khác. Hãy chọn thư mục bên ngoài dự án đó.",
+    "new_project.inside_project_beside": "Thiết kế này đã nằm trong một dự án IntCAD. Hãy đóng cửa sổ này và tiếp tục làm việc trong dự án đó.",
+    "new_project.name_separator": "Tên không được chứa “/” hoặc “\\” và không được chỉ gồm các dấu chấm.",
+    "new_project.name_too_long": "Tên quá dài. Hãy dùng tối đa {max} ký tự.",
+    "new_project.name_unusable": "Không thể dùng tên này trong dự án có thể được mở trên Windows. Hãy chọn tên khác."
+  }
+}
