@@ -33,19 +33,7 @@
       "packages/playground-ui/src/ds/components/Arrival/arrival.tsx",
       "packages/playground-ui/src/ds/components/Arrival/use-watched.ts",
       "packages/playground-ui/src/ds/components/AttachmentCard/attachment-card.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/Avatar.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-badge.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-element.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-fallback.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-group-count.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-group.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-image.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-named.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-root.tsx",
-      "packages/playground-ui/src/ds/components/Avatar/avatar-size.ts",
       "packages/playground-ui/src/ds/components/Badge/Badge.tsx",
-      "packages/playground-ui/src/ds/components/BrandLoader/brand-loader.tsx",
-      "packages/playground-ui/src/ds/components/Breadcrumb/Breadcrumb.tsx",
       "packages/playground-ui/src/ds/components/Button/Button.tsx",
       "packages/playground-ui/src/ds/components/ButtonsGroup/buttons-group.tsx",
       "packages/playground-ui/src/ds/components/ChatShell/chat-shell-context.ts",
@@ -60,8 +48,6 @@
       "packages/playground-ui/src/ds/components/Combobox/combobox-styles.ts",
       "packages/playground-ui/src/ds/components/Combobox/combobox.tsx",
       "packages/playground-ui/src/ds/components/Command/command.tsx",
-      "packages/playground-ui/src/ds/components/Comment/comment-context.ts",
-      "packages/playground-ui/src/ds/components/Comment/comment.tsx",
       "packages/playground-ui/src/ds/components/Composer/composer-header.tsx",
       "packages/playground-ui/src/ds/components/Composer/composer.tsx",
       "packages/playground-ui/src/ds/components/Composer/use-composer-pointer.ts",
@@ -100,12 +86,6 @@
       "packages/playground-ui/src/ds/components/MessageScroller/message-scroller-visibility-store.ts",
       "packages/playground-ui/src/ds/components/MessageScroller/message-scroller.tsx",
       "packages/playground-ui/src/ds/components/Metadata/metadata.tsx",
-      "packages/playground-ui/src/ds/components/Meter/meter-context.ts",
-      "packages/playground-ui/src/ds/components/Meter/meter-key-row.tsx",
-      "packages/playground-ui/src/ds/components/Meter/meter-root.tsx",
-      "packages/playground-ui/src/ds/components/Meter/meter-segment.tsx",
-      "packages/playground-ui/src/ds/components/Meter/meter-source.tsx",
-      "packages/playground-ui/src/ds/components/Meter/meter.tsx",
       "packages/playground-ui/src/ds/components/Notice/Notice.tsx",
       "packages/playground-ui/src/ds/components/Notice/notice-button.tsx",
       "packages/playground-ui/src/ds/components/Notice/notice-message.tsx",
@@ -116,7 +96,6 @@
       "packages/playground-ui/src/ds/components/ScrollArea/scroll-area.tsx",
       "packages/playground-ui/src/ds/components/Select/select.tsx",
       "packages/playground-ui/src/ds/components/Shimmer/shimmer.tsx",
-      "packages/playground-ui/src/ds/components/Skeleton/skeleton.tsx",
       "packages/playground-ui/src/ds/components/StatusIndicators/status-dot-styles.ts",
       "packages/playground-ui/src/ds/components/StatusIndicators/status.tsx",
       "packages/playground-ui/src/ds/components/Tabs/tabs-context.ts",
@@ -130,10 +109,6 @@
       "packages/playground-ui/src/ds/components/ThinkingLevel/thinking-level-picker.tsx",
       "packages/playground-ui/src/ds/components/ThinkingLevel/thinking-level-ramp.tsx",
       "packages/playground-ui/src/ds/components/ThinkingLevel/use-thinking-level-stop.ts",
-      "packages/playground-ui/src/ds/components/Toaster/observe-toast-layout.ts",
-      "packages/playground-ui/src/ds/components/Toaster/scrollable-toast-content.ts",
-      "packages/playground-ui/src/ds/components/Toaster/toast-stack-layout.ts",
-      "packages/playground-ui/src/ds/components/Toaster/toaster.tsx",
       "packages/playground-ui/src/ds/components/Tooltip/info-tooltip.tsx",
       "packages/playground-ui/src/ds/components/Tooltip/tooltip.tsx",
       "packages/playground-ui/src/ds/components/Txt/Txt.tsx",
@@ -185,7 +160,6 @@
       "packages/playground-ui/src/ds/icons/PerplexityIcon.tsx",
       "packages/playground-ui/src/ds/icons/QwenIcon.tsx",
       "packages/playground-ui/src/ds/icons/SakanaIcon.tsx",
-      "packages/playground-ui/src/ds/icons/SlashIcon.tsx",
       "packages/playground-ui/src/ds/icons/StepFunIcon.tsx",
       "packages/playground-ui/src/ds/icons/TencentIcon.tsx",
       "packages/playground-ui/src/ds/icons/TypesafeIcon.tsx",
@@ -207,7 +181,6 @@
       "packages/playground-ui/src/ds/primitives/popup-anchor.tsx",
       "packages/playground-ui/src/ds/primitives/portal-container.tsx",
       "packages/playground-ui/src/ds/primitives/raised-surface.ts",
-      "packages/playground-ui/src/ds/primitives/shimmer.ts",
       "packages/playground-ui/src/ds/primitives/text.ts",
       "packages/playground-ui/src/ds/primitives/textarea-control.tsx",
       "packages/playground-ui/src/ds/primitives/transitions.ts",
@@ -224,7 +197,6 @@
       "packages/playground-ui/src/hooks/use-is-mobile.ts",
       "packages/playground-ui/src/hooks/use-isomorphic-layout-effect.ts",
       "packages/playground-ui/src/hooks/use-measured-auto-height.ts",
-      "packages/playground-ui/src/lib/cost.ts",
       "packages/playground-ui/src/lib/merge-refs.ts",
       "packages/playground-ui/src/lib/string.ts",
       "packages/playground-ui/src/lib/toast-api.tsx",
@@ -252,35 +224,7 @@
   "ownSource": [
     "src/App.tsx",
     "src/host.ts",
-    "src/main.tsx",
-    "src/tickets/Board.tsx",
-    "src/tickets/ErrorNotice.tsx",
-    "src/tickets/GitIdentity.tsx",
-    "src/tickets/GoalView.tsx",
-    "src/tickets/ReadOnlyNotice.tsx",
-    "src/tickets/RequirementLimit.tsx",
-    "src/tickets/TicketView.tsx",
-    "src/tickets/View.tsx",
-    "src/tickets/WorkItemDefinitionForm.tsx",
-    "src/tickets/WorkItemDefinitionMessages.tsx",
-    "src/tickets/WorkItemRequirementForm.tsx",
-    "src/tickets/WorkItemsAcceptance.tsx",
-    "src/tickets/WorkItemsComparisonView.tsx",
-    "src/tickets/WorkItemsDecisionView.tsx",
-    "src/tickets/WorkItemsDeliveryChangeView.tsx",
-    "src/tickets/WorkItemsGoalFlow.tsx",
-    "src/tickets/WorkItemsGoalView.tsx",
-    "src/tickets/WorkItemsHistoryView.tsx",
-    "src/tickets/WorkItemsModelPreview.tsx",
-    "src/tickets/WorkItemsNotice.tsx",
-    "src/tickets/WorkItemsRequestCard.tsx",
-    "src/tickets/WorkItemsReview.tsx",
-    "src/tickets/WorkItemsSnapshotView.tsx",
-    "src/tickets/WorkItemsView.tsx",
-    "src/tickets/icons.tsx",
-    "src/tickets/parts.tsx",
-    "src/tickets/shared.ts",
-    "src/tickets/steps.tsx"
+    "src/main.tsx"
   ],
   "bundler": {
     "vite": "8.3.5",
@@ -319,7 +263,7 @@
       "name": "@base-ui/react",
       "version": "1.9.0",
       "licence": "MIT",
-      "modulesInScript": 327,
+      "modulesInScript": 321,
       "licenceFiles": [
         "LICENSE"
       ]
@@ -877,7 +821,7 @@
       "name": "lucide-react",
       "version": "1.67.0",
       "licence": "ISC",
-      "modulesInScript": 72,
+      "modulesInScript": 54,
       "licenceFiles": [
         "LICENSE"
       ]
@@ -1552,16 +1496,16 @@
       "sha256": "ae12d1b4e32a29fd115da324e525469ce760157803ab963e22967741e72671e0"
     },
     "assistant.js": {
-      "bytes": 2052959,
-      "sha256": "f11191086d4ba5c26a1b338210ee878d59884b55bc933fbb4babb05591fccde1"
+      "bytes": 1773574,
+      "sha256": "e6f5295ae7788d8863157b45ebec9880a726caec9c48c872b54ed3552791df36"
     },
     "index.html": {
       "bytes": 822,
       "sha256": "5405f90c0fd9cd475b33152ba3f5f7b1c1600cfa36713b64c65be69f130fdb98"
     },
     "style.css": {
-      "bytes": 382001,
-      "sha256": "f73d2beba6c719538f811a95e7fa6366c6ceaacbe26c1321bdaa701b662e9136"
+      "bytes": 358710,
+      "sha256": "b0c2470c4ea323331125249c3210a2d7b8082749cda7ca41a8f34b3780c4be3b"
     }
   }
 }

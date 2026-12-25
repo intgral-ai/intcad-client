@@ -11,10 +11,6 @@ use solidcraft_engine::DocumentStamp;
 
 use crate::{ControlRequest, SolveApp, control};
 
-/// What the assistant relays when it may not change a ticket, goal or Work Item.
-pub(crate) const SIGN_IN_TO_CHANGE: &str =
-    "sign in to change tickets: the Assistant changes tickets, goals and Work Items only while someone is signed in to Intcad; reading them needs no sign-in";
-
 pub(crate) enum GuardRefusal {
     InvalidRequest {
         field: String,
@@ -24,17 +20,11 @@ pub(crate) enum GuardRefusal {
         expected: DocumentStamp,
         current: Option<DocumentStamp>,
     },
-    StaleProject,
-    ProjectUnavailable,
     Unsupported {
         capability: String,
     },
     /// A setting only the app may change, asked for by the assistant.
     Forbidden {
-        command: String,
-    },
-    /// A ticket, goal or Work Items write asked for by the assistant while nobody is signed in.
-    SignInRequired {
         command: String,
     },
     Cancelled {
@@ -43,13 +33,9 @@ pub(crate) enum GuardRefusal {
 }
 
 impl GuardRefusal {
-    /// The billing reason for releasing an admission this refusal stopped before dispatch: the
-    /// account refusal it reports, or an unstarted local refusal for everything else.
+    /// The billing reason for releasing an admission this refusal stopped before dispatch.
     pub(crate) fn release_code(&self) -> RefusalCode {
-        match self {
-            Self::SignInRequired { .. } => RefusalCode::AuthRequired,
-            _ => RefusalCode::UnsafeToStart,
-        }
+        RefusalCode::UnsafeToStart
     }
 }
 
@@ -57,7 +43,6 @@ impl GuardRefusal {
 pub(crate) struct GuardedAdmission {
     pub(crate) expected: DocumentStamp,
     pub(crate) context: Arc<AtomicBool>,
-    ticket_target: Option<intcad_project::command::TicketTarget>,
 }
 
 fn invalid(field: &str, message: &str) -> GuardRefusal {
@@ -101,13 +86,10 @@ pub(crate) fn refusal_json(error: &GuardRefusal) -> Value {
             "The document changed before this write could apply.",
             json!({"expected":stamp_json(expected),"current":current.as_ref().map(stamp_json)}),
         ),
-        GuardRefusal::StaleProject => ("STALE_PROJECT", "The active project changed before this write could apply.", json!({})),
-        GuardRefusal::ProjectUnavailable => ("PROJECT_UNAVAILABLE", "The active design is not in a readable project.", json!({})),
         GuardRefusal::Unsupported { capability } => {
             ("UNSUPPORTED_CAPABILITY", "This execution path does not support guarded requests.", json!({"capability":capability}))
         }
         GuardRefusal::Forbidden { command } => ("FORBIDDEN", "This setting can only be changed in the app.", json!({"command":command})),
-        GuardRefusal::SignInRequired { command } => (RefusalCode::AuthRequired.as_str(), SIGN_IN_TO_CHANGE, json!({"command":command})),
         GuardRefusal::Cancelled { operation } => {
             ("CANCELLED", "not run: the agent chat turn ended or its document tab was left", json!({"operation":operation}))
         }
@@ -184,75 +166,13 @@ fn assistant_ui_only(method: &str, envelope: &Value) -> Option<&'static str> {
     }
 }
 
-/// A command that writes the project's tickets, goals or Work Items: every Client `ticket.*`,
-/// `goal.*` and `work_item.*` command but the project's explicit read list
-/// ([`intcad_project::command::RECORD_COMMANDS`]), in any spelling dispatch resolves. Unknown ids
-/// in those areas are writes.
-fn record_write(raw: &str) -> Option<String> {
-    intcad_project::command::record_write(raw)
-        .or_else(|| solidcraft_engine::resolve_command_id(raw).and_then(intcad_project::command::record_write))
-}
-
-/// A name from a request. No wire argument or caller can turn it into a trusted exception.
-pub(crate) struct RequestedCommand<'a>(pub(crate) &'a str);
-
-/// The desktop runner's checked command, whether its caller is a request or in-process code.
-/// No caller can construct one without the record hold; a future project executor must require
-/// reviewed window authority itself before it can accept a record write.
-pub(crate) struct RunnerCommand<'a> {
-    raw: &'a str,
-}
-
-impl<'a> RunnerCommand<'a> {
-    pub(crate) fn checked(raw: &'a str) -> Result<Self, GuardRefusal> {
-        match record_write(raw) {
-            Some(capability) => Err(GuardRefusal::Unsupported { capability }),
-            None => Ok(Self { raw }),
-        }
-    }
-
-    pub(crate) fn id(&self) -> &'a str {
-        self.raw
-    }
-}
-
-impl<'a> RequestedCommand<'a> {
-    pub(crate) fn checked(self) -> Result<RunnerCommand<'a>, GuardRefusal> {
-        RunnerCommand::checked(self.0)
-    }
-
-    pub(crate) fn execute(self, session: &mut solidcraft_engine::Session, params: &Value) -> Result<Value, String> {
-        let command = self.checked().map_err(|error| refusal_message(&error))?;
-        session.execute(command.id(), params).map_err(|error| error.to_string())
-    }
-}
-
-pub(crate) fn refusal_message(error: &GuardRefusal) -> String {
-    refusal_json(error)["error"].as_str().unwrap_or("This command was refused.").to_string()
-}
-
-pub(crate) fn check_runner_script(script: &Value) -> Result<(), GuardRefusal> {
-    match first_record_write("engine.script", script, 0) {
-        Some(capability) => Err(GuardRefusal::Unsupported { capability }),
-        None => Ok(()),
-    }
-}
-
-/// Deeper than this, a request's wrappers are not followed and the request counts as a write.
-const MAX_RECORD_DEPTH: usize = 32;
-
-/// The first ticket, goal or Work Items write in a request: the command itself, the steps of
-/// `engine.batch` and `engine.script`, and execute and batch wrappers nested in any spelling, as
-/// dispatch reads their command ids. Past [`MAX_RECORD_DEPTH`]: `command nesting`, so a deeper
-/// request cannot hide one.
-fn first_record_write(method: &str, envelope: &Value, depth: usize) -> Option<String> {
-    first_matching_command(method, envelope, depth, &|id, _| record_write(id))
-}
+/// Deeper than this, a request's wrappers are not followed and the request counts as an unbound save.
+const MAX_WRAPPER_DEPTH: usize = 32;
 
 fn first_matching_command(
     method: &str, envelope: &Value, depth: usize, matches: &impl Fn(&str, &Value) -> Option<String>,
 ) -> Option<String> {
-    if depth > MAX_RECORD_DEPTH {
+    if depth > MAX_WRAPPER_DEPTH {
         return Some("command nesting".into());
     }
     if let Some(id) = matches(method, envelope) {
@@ -272,10 +192,10 @@ fn first_matching_command(
     }
 }
 
-/// Generic agent/control calls have no approved Work Items save lease. Refuse them before
-/// dispatch (including scripts that otherwise write directly through the Engine).
+/// Generic agent/control calls cannot save a project design or overwrite a project file on a
+/// person's behalf. Refuse them before dispatch (including scripts that would save directly).
 pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
-    if req.chat_turn.is_none() && control::free_entry(req.entry) && app.work_item_editor.is_none() {
+    if req.chat_turn.is_none() && control::free_entry(req.entry) {
         return false;
     }
     let in_project = |path: &str| {
@@ -284,7 +204,7 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
         locate(path).is_some()
             || intcad_project::path::canonical_with_missing(path).as_deref().and_then(locate).is_some()
     };
-    let open_project = || app.work_item_editor.is_some() || app.session.path.as_deref().is_some_and(in_project);
+    let open_project = || app.session.path.as_deref().is_some_and(in_project);
     let agent = req.chat_turn.is_some() || matches!(req.entry,
         intcad_entitlement::EntryCategory::Mastra | intcad_entitlement::EntryCategory::GuiBridgeMcp
         | intcad_entitlement::EntryCategory::ExternalAcpMcp | intcad_entitlement::EntryCategory::HeadlessMcp);
@@ -303,34 +223,6 @@ pub(crate) fn unbound_save(app: &SolveApp, req: &ControlRequest) -> bool {
             || path.and_then(Value::as_str).is_some_and(in_project) || open_project())
         .then(|| id.to_owned())
     }).is_some()
-}
-
-/// Dedicated Work Items tools and generic record writes require an Intcad account,
-/// by the Work Items panel's account rule ([`crate::save_job::signed_in_writer`]). Generic reads and
-/// requests without a chat turn (a person's own panel actions, the control channel) pass.
-fn check_assistant_record_write(app: &mut SolveApp, req: &ControlRequest) -> Result<(), GuardRefusal> {
-    if req.chat_turn.is_none() {
-        return Ok(());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if req.dedicated_window_work && !crate::save_job::signed_in_writer(app) {
-        return Err(GuardRefusal::SignInRequired {
-            command: control::execute_command(&req.params).unwrap_or_default().into(),
-        });
-    }
-    match first_record_write(&req.method, &req.params, 0) {
-        Some(command) if !crate::save_job::signed_in_writer(app) => Err(GuardRefusal::SignInRequired { command }),
-        _ => Ok(()),
-    }
-}
-
-/// Hold every record write at the desktop command door, regardless of its origin.
-/// A future project executor must independently require reviewed window-bound authority;
-/// it must not rely on its callers to enforce this hold.
-pub(crate) fn record_dispatch_refusal(app: &mut SolveApp, req: &ControlRequest) -> Option<GuardRefusal> {
-    let capability = first_record_write(&req.method, &req.params, 0)?;
-    // Preserve the Assistant's sign-in refusal and the existing guarded-request checks.
-    Some(check_application(app, req).err().unwrap_or(GuardRefusal::Unsupported { capability }))
 }
 
 fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
@@ -387,17 +279,6 @@ fn check_step(step: &Value, raw: Option<&str>) -> Result<(), GuardRefusal> {
             | "browser.visibility"
             | "edit.undo"
             | "edit.redo"
-            // The part tickets and goals: they write only the project's ticket files (and, at a
-            // goal's close, a copy of the open design under `attachments/`), and the store keeps
-            // their attachments and pictures to files of the project.
-            | "ticket.list"
-            | "ticket.inspect"
-            | "ticket.create"
-            | "ticket.draft"
-            | "ticket.edit"
-            | "ticket.update"
-            | "goal.create"
-            | "goal.update"
     );
     let names_file = step
         .get("params")
@@ -477,7 +358,6 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
         return Err(GuardRefusal::Forbidden { command: command.into() });
     }
     // Before the unguarded return below, so a request without `expectedDocument` is held too.
-    check_assistant_record_write(app, req)?;
     let expected = match &req.guarded {
         Some(admission) => admission.expected.clone(),
         None => match parse_expected_document(&req.params)? {
@@ -492,29 +372,14 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
     if !context_live || current.as_ref() != Some(&expected) {
         return Err(GuardRefusal::Stale { expected, current });
     }
-    if let Some(target) = req.guarded.as_ref().and_then(|admission| admission.ticket_target.as_ref()) {
-        target.check(&mut app.session).map_err(|_| GuardRefusal::StaleProject)?;
-    }
     Ok(current)
-}
-
-fn single_ticket_write(req: &ControlRequest) -> bool {
-    matches!(req.method.as_str(), "engine.execute" | "command")
-        && control::execute_command(&req.params)
-            .and_then(intcad_project::command::find)
-            .is_some_and(|spec| matches!(spec.id, "ticket.create" | "ticket.draft" | "ticket.edit" | "ticket.update" | "goal.create" | "goal.update"))
 }
 
 pub(crate) fn admit(app: &mut SolveApp, req: &mut ControlRequest) -> Result<(), GuardRefusal> {
     if let Some(expected) = check_application(app, req)?
         && req.guarded.is_none()
     {
-        let ticket_target = if single_ticket_write(req) {
-            Some(intcad_project::command::TicketTarget::capture(&mut app.session, &expected).map_err(|_| GuardRefusal::ProjectUnavailable)?)
-        } else {
-            None
-        };
-        req.guarded = Some(GuardedAdmission { expected, context: Arc::clone(&app.guarded_context), ticket_target });
+        req.guarded = Some(GuardedAdmission { expected, context: Arc::clone(&app.guarded_context) });
     }
     Ok(())
 }

@@ -315,29 +315,10 @@ pub fn system_note(instructions: &str) -> String {
     format!("{SYSTEM_NOTE}\n\nThe user's custom instructions, set in Intcad's preferences:\n{text}")
 }
 
-/// [`system_note`] with the Tickets block after the app's own note, before the custom
-/// instructions, while part tickets are on (`crate::tickets::session_block`): the rules for
-/// tickets go where they stay the same for the whole chat, and every message then carries only the
-/// tickets' state. `None` or a blank block: the note as [`system_note`] makes it.
-pub fn session_note(instructions: &str, tickets: Option<&str>) -> String {
-    let note = system_note(instructions);
-    match tickets.map(str::trim).filter(|block| !block.is_empty()) {
-        Some(block) => note.replacen(SYSTEM_NOTE, &format!("{SYSTEM_NOTE}\n\n{block}"), 1),
-        None => note,
-    }
-}
-
-/// The part tickets' own tools (`solidcraft_mcp` ticket tools): offered only to a session that has
-/// the Tickets block.
-pub fn ticket_tool(name: &str) -> bool {
-    name.starts_with("ticket_") || name.starts_with("goal_")
-}
-
-/// The design's tools a session is handed (`_meta.intcad.cadBridge`): all of them, the part
-/// tickets' only with `tickets` (the session has the Tickets block).
+/// The design's tools a session is handed (`_meta.intcad.cadBridge`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn bridge_tools(tickets: bool) -> Vec<Value> {
-    solidcraft_mcp::tool_definitions().into_iter().filter(|tool| tickets || !tool["name"].as_str().is_some_and(ticket_tool)).collect()
+pub fn bridge_tools() -> Vec<Value> {
+    solidcraft_mcp::tool_definitions()
 }
 
 /// INT-1651: keep only what one account-charged bridge call can do. A charged call cannot yet

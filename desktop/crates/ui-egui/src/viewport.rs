@@ -596,14 +596,6 @@ pub fn view_bounds(app: &SolveApp) -> solidcraft_engine::geom::Aabb3 {
     crate::edit_in_place::bounds(app).map_or(own, |context| if own.is_empty() { context } else { own.union(&context) })
 }
 
-/// Work Items alternates orbit a detached camera, with no editor input or session.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn orbit_snapshot_camera(camera: &mut solidcraft_engine::render::Camera, dx: f64, dy: f64) {
-    if dx.is_finite() && dy.is_finite() {
-        camera.orbit(dx.clamp(-120.0, 120.0), dy.clamp(-120.0, 120.0));
-    }
-}
-
 /// The middle of the shown bodies the view shows part of: what a cursor orbit begun over empty
 /// space turns about. The middle of everything shown can be far off screen when the part in
 /// view is far from other geometry (a part far from the origin and a sketch at it, #2616), and
@@ -5670,14 +5662,9 @@ fn quick_measure_readout(app: &mut SolveApp, ui: &egui::Ui, viewport: Rect) -> O
 pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Rect, readout: Option<Rect>) -> Vec<Rect> {
     let placement_hint =
         app.tool.as_ref().filter(|tool| matches!(tool.cmd, "canvas.insert" | "canvas.decal")).map(|tool| crate::tools::hint(tool.cmd));
-    #[cfg(not(target_arch = "wasm32"))]
-    let design_notice = crate::tickets::design_notice_message(app);
-    #[cfg(target_arch = "wasm32")]
-    let design_notice: Option<&str> = None;
     // Nothing to show or time: an idle window skips the layout. The offer is checked too, as its clock
     // runs from the frames `due` sees.
     if placement_hint.is_none()
-        && design_notice.is_none()
         && app.status.is_none()
         && app.computing_since().is_none()
         && app.agent_computing().is_none()
@@ -5766,22 +5753,6 @@ pub(crate) fn transient_messages(app: &mut SolveApp, ui: &egui::Ui, viewport: Re
         crate::scenario::publish_rect("toast:placement", r);
         obstacles.push(r);
         free.max.y = r.top() - t.space_8;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(message) = design_notice
-        && let Some(toast) = paint_toast_ext(
-            ui, free, crate::i18n::format(message, &[]), ToastLead::Dot(true), &[],
-            ToastExtras { close: Some("toast:cancelled_delivery:close"), ..Default::default() },
-        )
-    {
-        let r = toast.rect;
-        obstacles.push(r);
-        free.max.y = r.top() - t.space_8;
-        shown.push(r);
-        if toast.closed {
-            crate::tickets::dismiss_design_notice(app);
-            ui.ctx().request_repaint();
-        }
     }
     if let Some((msg, at, error)) = app.status.clone() {
         let shown_ms = crate::now_ms() - at;

@@ -1,14 +1,6 @@
 //! The right rail (Preferences › Interface › Right rail; on by default): a narrow strip along the
 //! window's right edge. The Assistant's entry stands first, over a rule: it opens and closes the
-//! Assistant, which stays a panel of its own. Then come the items. Files and Tickets are for what
-//! is in the design's project; when `unreleased_features` is on, Review, Simulation and Autocomplete
-//! follow under a rule. While that switch is off those three are hidden (a stored
-//! `right_rail_open` naming one opens nothing) and the rail keeps only the accepted items. The
-//! Tickets panel is a web page (the tickets view of the Assistant's page) laid over the whole
-//! panel by the host; the panel itself draws only what shows where no web view can be made
-//! (experiment `experiment/part-tickets`). An item opens its panel beside the rail, one panel at a
-//! time; the same item closes it again. The panel can be dragged wider, and its width and the
-//! open item are remembered.
+//! Assistant. Files lists the project's files. Other panels require unreleased features.
 //!
 //! The rail is window chrome like the application bar and the status bar: it is allocated before
 //! the workspace in either layout, so the view, the ribbon and every panel and overlay anchored to
@@ -19,10 +11,6 @@
 //! name under it, quiet until it is pointed at, and the open one stands on a neutral fill, not
 //! the selection colour. A panel is a title over a rule and, while it has nothing to list, one
 //! centred block: the item's drawing, what is missing, and a sentence on what will be listed.
-//!
-//! Each accepted item fills its own panel: Files lists the project's files, Tickets shows the
-//! project's tickets page, and the held-back panels (Review, Simulation, Autocomplete) keep their
-//! own contents for when the switch is on. Simulation still shows only its empty block.
 
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
@@ -47,9 +35,6 @@ const EMPTY_TEXT: f32 = 320.0;
 pub(crate) const MIN_PANEL: f32 = 280.0;
 pub(crate) const MAX_PANEL: f32 = 560.0;
 pub(crate) const DEFAULT_PANEL: f32 = 320.0;
-/// The Tickets panel's first width, room for a ticket's title as in its designs. It opens at it
-/// while the stored width is still the first one, which a width never dragged cannot be told from.
-pub(crate) const TICKETS_PANEL: f32 = 400.0;
 /// The width the view keeps beside the panel. In a window too narrow for both, the panel is not
 /// drawn and the rail still marks its item, so the view never shrinks to nothing.
 pub(crate) const MIN_VIEW: f32 = 240.0;
@@ -58,20 +43,18 @@ pub(crate) const MIN_VIEW: f32 = 240.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Item {
     Files,
-    Tickets,
     Review,
     Simulation,
     Autocomplete,
 }
 
 impl Item {
-    pub(crate) const ALL: [Item; 5] = [Item::Files, Item::Tickets, Item::Review, Item::Simulation, Item::Autocomplete];
+    pub(crate) const ALL: [Item; 4] = [Item::Files, Item::Review, Item::Simulation, Item::Autocomplete];
 
     /// The name the open item is stored by.
     pub(crate) fn id(self) -> &'static str {
         match self {
             Item::Files => "files",
-            Item::Tickets => "tickets",
             Item::Review => "review",
             Item::Simulation => "simulation",
             Item::Autocomplete => "autocomplete",
@@ -88,7 +71,6 @@ impl Item {
     pub(crate) fn name(self) -> &'static str {
         tr(match self {
             Item::Files => "rail.files",
-            Item::Tickets => "rail.tickets",
             Item::Review => "rail.review",
             Item::Simulation => "rail.simulation",
             Item::Autocomplete => "rail.autocomplete",
@@ -99,7 +81,6 @@ impl Item {
     pub(crate) fn title(self) -> &'static str {
         tr(match self {
             Item::Files => "rail.files_title",
-            Item::Tickets => "rail.tickets_title",
             Item::Review => "rail.review_title",
             Item::Simulation => "rail.simulation_title",
             Item::Autocomplete => "rail.autocomplete_title",
@@ -110,7 +91,6 @@ impl Item {
     pub(crate) fn empty(self) -> &'static str {
         tr(match self {
             Item::Files => "rail.files_empty",
-            Item::Tickets => "rail.tickets_empty",
             Item::Review => "rail.review_empty",
             Item::Simulation => "rail.simulation_empty",
             Item::Autocomplete => "rail.autocomplete_empty",
@@ -121,7 +101,6 @@ impl Item {
     pub(crate) fn note(self) -> &'static str {
         tr(match self {
             Item::Files => "rail.files_note",
-            Item::Tickets => "rail.tickets_note",
             Item::Review => "rail.review_note",
             Item::Simulation => "rail.simulation_note",
             Item::Autocomplete => "rail.autocomplete_note",
@@ -133,7 +112,7 @@ impl Item {
 /// application's own window. Home has no design to look at, the Render workspace has its own
 /// panels on that edge, and an embed has no chrome.
 pub(crate) fn shown(app: &SolveApp) -> bool {
-    app.work_item_editor.is_none() && app.preferences.right_rail && !app.embedded && !app.embed_editor && !app.home.open && !crate::render_workspace::active(app)
+    app.preferences.right_rail && !app.embedded && !app.embed_editor && !app.home.open && !crate::render_workspace::active(app)
 }
 
 /// The Assistant's button is the rail's first row and not the application bar's, wherever the
@@ -143,11 +122,8 @@ pub(crate) fn holds_assistant(app: &SolveApp) -> bool {
     app.preferences.right_rail && !crate::render_workspace::active(app)
 }
 
-/// Whether the rail has `item`: Tickets with both the release and layout switches on; Review, Simulation
-/// and Autocomplete only while unreleased features are shown.
 pub(crate) fn has(app: &SolveApp, item: Item) -> bool {
     match item {
-        Item::Tickets => crate::tickets::enabled(app),
         Item::Files => true,
         Item::Review | Item::Simulation | Item::Autocomplete => crate::unreleased::shown(app),
     }
@@ -162,19 +138,7 @@ pub(crate) fn open(app: &SolveApp) -> Option<Item> {
 pub(crate) fn toggle(app: &mut SolveApp, item: Item) {
     let previous = open(app);
     let next = if previous == Some(item) { String::new() } else { item.id().to_string() };
-    app.preferences.right_rail_open = next.clone();
-    #[cfg(not(target_arch = "wasm32"))]
-    if previous == Some(Item::Tickets) && next.is_empty() {
-        // An explicit close ends the human entry. Switching to another panel (or opening the
-        // Assistant) keeps the loaded page hidden and usable.
-        crate::tickets::page_closed(app);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if next == Item::Tickets.id() && previous != Some(Item::Tickets) {
-        // Showing Tickets again goes through the one reactivation path; readiness waits for the
-        // page's own ready handshake after the host reloads it.
-        crate::tickets::page_reopened(app);
-    }
+    app.preferences.right_rail_open = next;
 }
 
 /// The stored panel width, in range: a preferences file can hold anything.
@@ -232,7 +196,7 @@ pub(crate) fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
     let widest = MAX_PANEL.min(room);
     let stored = panel_width(app);
-    let want = if item == Item::Tickets && stored == DEFAULT_PANEL { TICKETS_PANEL } else { stored }.min(widest);
+    let want = stored.min(widest);
     // The preference is the one memory of the width. The panel is laid out from it on every
     // frame, so a width set from outside (the control channel, a restored preferences file)
     // shows at once, and a panel squeezed by a narrow window has its chosen width back in a
@@ -370,15 +334,6 @@ fn drawing(painter: &egui::Painter, item: Item, centre: Pos2, side: f32, ink: Co
     match item {
         // A folder: its tab and its body.
         Item::Files => line(&[(1.5, 3.5), (6.0, 3.5), (7.75, 5.5), (14.5, 5.5), (14.5, 12.5), (1.5, 12.5)], true),
-        // A ticket: a card with a torn-off stub, and two lines of what it asks for.
-        Item::Tickets => {
-            painter.rect_stroke(Rect::from_min_max(at(1.5, 3.5), at(14.5, 12.5)), 1.5 * unit, stroke, egui::StrokeKind::Middle);
-            for y in [5.5, 8.0, 10.5] {
-                painter.circle_filled(at(10.5, y), 0.6 * unit.max(1.0), ink);
-            }
-            line(&[(4.0, 6.5), (8.0, 6.5)], false);
-            line(&[(4.0, 9.5), (7.0, 9.5)], false);
-        }
         // A sheet on a clipboard with a tick: something looked over.
         Item::Review => {
             painter.rect_stroke(Rect::from_min_max(at(3.0, 3.5), at(13.0, 14.0)), 1.5 * unit, stroke, egui::StrokeKind::Middle);
@@ -403,16 +358,6 @@ fn drawing(painter: &egui::Painter, item: Item, centre: Pos2, side: f32, ink: Co
 fn panel(app: &mut SolveApp, ui: &mut egui::Ui, item: Item) {
     let t = Tokens::get();
     let full = ui.max_rect();
-    // The tickets view is a web page over the whole panel, its own title row included; where the
-    // host has no web view, the panel says so in its empty block.
-    if item == Item::Tickets {
-        crate::tickets::place(app, ui, full);
-        if app.tickets.web_host == Some(false) {
-            empty(ui, full, item);
-        }
-        ui.allocate_rect(full, Sense::hover());
-        return;
-    }
     let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER.min(full.height())));
     // Files is named after the folder it browses; the other panels keep their own name.
     let title = if item == Item::Files {

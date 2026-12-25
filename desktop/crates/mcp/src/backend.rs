@@ -32,13 +32,6 @@ pub trait Backend {
     /// True when a real window is attached (`ui.screenshot` can capture it).
     fn has_ui(&self) -> bool;
     fn describe(&self) -> String;
-    /// Whether part tickets are on for this side, so `tools/list` offers the ticket tools: the
-    /// environment's switch, or inside the app (its bridges) the app's preference; a headless
-    /// session's own switch; for a running app reached over its control port, its preference as
-    /// its control channel tells it.
-    fn part_tickets(&mut self) -> bool {
-        intcad_project::project::tickets::switched_on_by_env() || intcad_project::project::tickets::switch_noted()
-    }
     /// The open design's file, when this side knows it (its folder joins the agent's folders,
     /// see `vfs::PathScope::with_design`). A running app adds its own, so `Remote` says nothing.
     fn design_path(&self) -> Option<String> {
@@ -74,12 +67,6 @@ pub trait Backend {
     fn begin_tool_call(&mut self, _context: Option<&crate::ToolCallContext>, _helper: Option<&str>) {}
     /// The request using this context has ended. A backend must not forward it again.
     fn end_tool_call(&mut self) {}
-
-    /// Extra tools on a host-owned lane. Standalone MCP backends have none.
-    fn host_tools(&self) -> Vec<Value> { Vec::new() }
-
-    /// The host owns authorization and settlement for its own tools.
-    fn call_host_tool(&mut self, _name: &str, _args: &Value) -> Option<Value> { None }
 }
 
 /// Longest reply line accepted from the app.
@@ -968,7 +955,6 @@ impl Remote {
 
 impl Backend for Remote {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        refuse_held_ticket_write(method, &params)?;
         refuse_legacy_guard(&params)?;
         match method {
             "control.pending" => self.pending_status(),
@@ -979,9 +965,6 @@ impl Backend for Remote {
         }
     }
     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
-        if let Some(id) = crate::document_guard::held_ticket_write(method, &params) {
-            return Err(unsupported(&id));
-        }
         self.check_unknown()?;
         validate_request(method, &params)?;
         self.guarded_level(&params)?;
@@ -994,15 +977,6 @@ impl Backend for Remote {
     }
     fn has_ui(&self) -> bool {
         true
-    }
-    fn part_tickets(&mut self) -> bool {
-        if intcad_project::project::tickets::switched_on_by_env() {
-            return true;
-        }
-        // Answered at once, like `control.running`; an app that does not say is taken as off.
-        let line = self.request_line("control.capabilities", json!({}));
-        let reply = self.roundtrip(&line).ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
-        matches!(reply.as_ref().map(outcome), Some(Ok(c)) if c["partTickets"].as_bool() == Some(true))
     }
     fn describe(&self) -> String {
         if self.conn.is_some() {
@@ -1021,7 +995,6 @@ impl Backend for Remote {
 /// An in-process headless session (no window); renders with the CPU rasterizer.
 pub struct Headless {
     pub session: Session,
-    part_tickets: bool,
     /// Orientation for renders; the camera is refitted to the model every time.
     pub view: StandardView,
     /// Application layout persists across calls, outside Session/document undo.
@@ -1037,7 +1010,6 @@ impl Default for Headless {
 impl Headless {
     pub fn new(mut session: Session) -> Self {
         // Headless has no window preferences; keep the switch outside Engine.
-        let part_tickets = intcad_project::project::tickets::switched_on_by_env();
         match solidcraft_engine::render::job::CpuHost::for_platform() {
             Ok(host) => {
                 if let Err(e) = session.set_render_job_host(Some(host)) {
@@ -1046,7 +1018,7 @@ impl Headless {
             }
             Err(e) => session.log.push(format!("image host unavailable: {e}")),
         }
-        Headless { session, part_tickets, view: StandardView::Iso, panels: solidcraft_engine::panels::commands::InMemoryPanelBackend::empty() }
+        Headless { session, view: StandardView::Iso, panels: solidcraft_engine::panels::commands::InMemoryPanelBackend::empty() }
     }
     pub fn with_panels(mut self, panels: solidcraft_engine::panels::commands::InMemoryPanelBackend) -> Self {
         self.panels = Ok(panels);
@@ -1186,7 +1158,6 @@ impl Headless {
 }
 impl Backend for Headless {
     fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
-        refuse_held_ticket_write(method, &p)?;
         refuse_legacy_guard(&p)?;
         let own = self.session.param_check;
         if matches!(method, "engine.execute" | "command" | "engine.batch" | "engine.script")
@@ -1199,9 +1170,6 @@ impl Backend for Headless {
         reply
     }
     fn call_guarded(&mut self, method: &str, p: Value) -> Result<GuardedReply, GuardedCallError> {
-        if let Some(id) = crate::document_guard::held_ticket_write(method, &p) {
-            return Err(unsupported(&id));
-        }
         let expected = parse_expected_document(&p)?.ok_or_else(|| invalid("expectedDocument", "call_guarded requires expectedDocument"))?;
         check_supported(method, &p)?;
         let own = self.session.param_check;
@@ -1256,9 +1224,6 @@ impl Backend for Headless {
     fn describe(&self) -> String {
         "headless in-process Intcad session".into()
     }
-    fn part_tickets(&mut self) -> bool {
-        self.part_tickets
-    }
     fn design_path(&self) -> Option<String> {
         self.session.path.clone()
     }
@@ -1306,7 +1271,6 @@ impl Auto {
 
 impl Backend for Auto {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        refuse_held_ticket_write(method, &params)?;
         refuse_legacy_guard(&params)?;
         if self.remote.is_none() {
             self.look_for_app();
@@ -1318,9 +1282,6 @@ impl Backend for Auto {
         }
     }
     fn call_guarded(&mut self, method: &str, params: Value) -> Result<GuardedReply, GuardedCallError> {
-        if let Some(id) = crate::document_guard::held_ticket_write(method, &params) {
-            return Err(unsupported(&id));
-        }
         if self.remote.is_none() {
             self.look_for_app();
         }
@@ -1332,13 +1293,6 @@ impl Backend for Auto {
     }
     fn has_ui(&self) -> bool {
         self.remote.is_some()
-    }
-    fn part_tickets(&mut self) -> bool {
-        match (&mut self.remote, &mut self.headless) {
-            (Some(remote), _) => remote.part_tickets(),
-            (None, Some(headless)) => headless.part_tickets(),
-            (None, None) => false,
-        }
     }
     fn describe(&self) -> String {
         match (&self.remote, &self.headless) {
@@ -1372,11 +1326,4 @@ impl Backend for Auto {
                 .to_owned()
         })
     }
-}
-
-fn refuse_held_ticket_write(method: &str, params: &Value) -> Result<(), String> {
-    if let Some(id) = crate::document_guard::held_ticket_write(method, params) {
-        return Err(format!("ticket writes are not available in this Client candidate ({id})"));
-    }
-    Ok(())
 }

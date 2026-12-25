@@ -1,4 +1,4 @@
-//! Directory ownership shared by the Work Items unit, integration and Assistant host tests.
+//! Directory ownership shared by the project integration tests.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ impl Temp {
     /// long as its path is used: `Temp::new(..).join(..)` drops it at the end of that statement.
     pub fn new(label: &str) -> Self {
         let unique = format!(
-            "intcad-work-items-{label}-{}-{}-{}",
+            "intcad-project-test-{label}-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

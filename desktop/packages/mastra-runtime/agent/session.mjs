@@ -111,16 +111,9 @@ export const LANGUAGE = "Answer in the language of the person's own message, als
 export const NO_PROJECT =
   "This chat has no project folder, so you cannot write the project's files. When the user asks to change project files (the Spec: requirements, design intent), tell them to create or open the project, then start a New chat.";
 
-/**
- * What every session is told about a refused tool. A real window (2026-12-15) answered a refused
- * goal with tool names and their error text, said its access would work again, and never named
- * how a Work Items goal starts. The ticket tools this agent carries are held by design, so
- * "works again" is not true; the person starts the goal and hands it over.
- */
 export const REFUSALS = [
   "## When a tool is refused",
-  "- A refused tool: say in plain words what could not be done and what the person can do. Never quote tool names, error codes or error text.",
-  "- When no goal has been handed over to this chat and the person asks to create or track one: a Work Items goal is the person's to start — Tickets › New goal (工单 › 新目标), fill it in, then Hand to the assistant (交给助手). That saves the goal but cannot open the Assistant from a chat that already has messages, so then start a New chat (新对话) and press Open Assistant (打开助手) on the saved goal. Point them there; do not try to save it yourself.",
+  "- A refused tool: say in plain words what could not be done and what the person can do. Do not repeat the refused operation. Never quote tool names, error codes or error text.",
   "- When a refusal needs the Intcad account, ask the person to sign in to Intcad.",
   "- Do not say access will work again unless the refusal says it is temporary.",
 ].join("\n");

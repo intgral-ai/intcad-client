@@ -938,10 +938,6 @@ pub fn save(app: &mut SolveApp) {
         return;
     }
     if app.session.path.is_some() {
-        if let Some(reason) = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({})) {
-            app.set_status(crate::i18n::format(reason, &[]), true);
-            return;
-        }
         // Read-only, or changed on disk since it was opened: Save As, or a question, instead.
         if crate::open_elsewhere::check_save(app) {
             crate::save_job::start(app, "file.save", json!({}));
@@ -953,11 +949,6 @@ pub fn save(app: &mut SolveApp) {
 
 pub(crate) fn save_as(app: &mut SolveApp) {
     save_as_with_extension(app, solidcraft_engine::io::DESIGN_EXT);
-}
-
-#[cfg(feature = "test-support")]
-pub fn test_save_as_action(app: &mut SolveApp) {
-    save_as(app);
 }
 
 /// Save As offering a copy's name ("Bracket copy"), so the file it is a copy of is kept.
@@ -973,11 +964,6 @@ fn save_as_with_extension(app: &mut SolveApp, extension: &str) {
 }
 
 fn save_as_named(app: &mut SolveApp, name: &str, extension: &str) {
-    if let Some(reason) = crate::tickets::save_as_picker_block_reason(app) {
-        app.set_status(crate::i18n::format(reason, &[]), true);
-        crate::documents::saved_for_close(app);
-        return;
-    }
     let name = format!("{name}.{extension}");
     app.pick_save(&name, &[solidcraft_engine::io::DESIGN_EXT, "json"], |app, path| {
         // A save under way answers a closing tab when it ends.
@@ -3505,24 +3491,6 @@ pub fn shortcuts(app: &mut SolveApp, ctx: &egui::Context) {
         app.viewport.key_hold = None;
     }
     if app.file_load.busy() {
-        // A save during a Work Items write, or the reload that write queued, is refused by the
-        // owner. The key would otherwise be dropped with every other shortcut while a file load
-        // runs, so the window showed no reason at all. Name the wait; the refusal stays.
-        let owner_blocks_save = !app.embed_editor
-            && (crate::tickets::work_items_save_blocked(app, "file.save", &json!({}))
-                || app.file_load.busy_paths().any(|path| {
-                    crate::tickets::work_items_save_blocked(app, "file.save_as", &json!({ "path": path }))
-                }));
-        let save_key = ctx.input(|input| input.events.iter().chain(input.raw.events.iter()).any(|event| matches!(
-            event,
-            egui::Event::Key { key: egui::Key::S, pressed: true, repeat: false, modifiers, .. }
-                if modifiers.command
-        )));
-        if owner_blocks_save && save_key {
-            let reason = crate::tickets::work_items_save_block_reason(app, "file.save", &json!({}))
-                .unwrap_or("ui.work_items_owner_operation_save");
-            app.set_status(crate::i18n::format(reason, &[]), true);
-        }
         return;
     }
     if crate::viewport_status::enabled(app)

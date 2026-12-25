@@ -425,7 +425,7 @@ struct Counting<'a> {
 
 fn execute_counting(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
     c.now.fetch_add(1, Ordering::Relaxed);
-    let value = crate::execution_guard::RequestedCommand(id).execute(c.session, &params)?;
+    let value = c.session.execute(id, &params).map_err(|e| e.to_string())?;
     if changes_the_design(id, &params) {
         c.ran.push(Step::new(id, params, Some(value.clone())));
     }
@@ -442,14 +442,14 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             let Some(id) = crate::control::execute_command(p) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             now.store(1, Ordering::Relaxed);
-            match crate::execution_guard::RequestedCommand(id).execute(&mut copy.session, &params) {
+            match copy.session.execute(id, &params) {
                 Ok(v) => {
                     if changes_the_design(id, &params) {
                         copy.record(id, &params, Some(&v));
                     }
                     ok(v)
                 }
-                Err(e) => err(e),
+                Err(e) => err(e.to_string()),
             }
         }
         "engine.batch" => {
@@ -899,7 +899,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     });
     let checkpoint = app.session.checkpoint();
     for (i, (command, params)) in steps.iter().enumerate() {
-        if let Err(e) = app.run_requested(crate::execution_guard::RequestedCommand(command), params.clone()) {
+        if let Err(e) = app.run(command, params.clone()) {
             let _ = app.session.restore_checkpoint(checkpoint);
             let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);

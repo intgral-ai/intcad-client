@@ -4,22 +4,9 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use common::Temp;
 use intcad_project::project::{self, NameRule, ProjectError, Refusal};
-
-fn git(directory: &Path, args: &[&str]) {
-    let output = Command::new("git").current_dir(directory).args(args).output().unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-}
-
-fn toplevel(directory: &Path) -> String {
-    let output = Command::new("git").current_dir(directory).args(["rev-parse", "--show-toplevel"]).output().unwrap();
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
 
 #[test]
 fn create_and_attach_decide_each_refusal_by_type() {
@@ -55,38 +42,6 @@ fn create_and_attach_decide_each_refusal_by_type() {
         assert_eq!(error.refusal(), Refusal::Name { rule }, "{name:?}/{design:?}");
     }
 
-    let repo = temp.join("versioned");
-    fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    let top = toplevel(&repo);
-    let refused = project::create(&repo, "Inner", "Inner").unwrap_err();
-    assert_eq!(refused.refusal(), Refusal::InsideVersionHistory { folder: top.clone() }, "{refused}");
-    assert!(refused.to_string().contains("inside another Git repository"), "{refused}");
-    let sub = repo.join("designs");
-    fs::create_dir(&sub).unwrap();
-    let refused = project::create(&sub, "Inner", "Inner").unwrap_err();
-    assert_eq!(refused.refusal(), Refusal::InsideVersionHistory { folder: top.clone() }, "a folder above the target");
-
-    // A design at the versioned folder's top level is its own project; one below it is not.
-    let design = repo.join("Part.sc");
-    fs::write(&design, b"design").unwrap();
-    let attached = project::attach(&design).unwrap();
-    assert_eq!(attached.project.root(), repo);
-
-    // A design below a versioned folder that has no project files yet is refused as version
-    // history, before `.intcad/` or a Spec file is written.
-    let plain_repo = temp.join("versioned-without-project");
-    fs::create_dir(&plain_repo).unwrap();
-    git(&plain_repo, &["init", "-q", "-b", "main"]);
-    let plain_top = toplevel(&plain_repo);
-    let plain_sub = plain_repo.join("designs");
-    fs::create_dir(&plain_sub).unwrap();
-    let sub_design = plain_sub.join("Sub.sc");
-    fs::write(&sub_design, b"design").unwrap();
-    let refused = project::attach(&sub_design).unwrap_err();
-    assert_eq!(refused.refusal(), Refusal::InsideVersionHistory { folder: plain_top.clone() }, "{refused}");
-    assert!(!plain_sub.join(".intcad").exists());
-
     let in_project = outer_root.join("Outer.sc");
     let refused = project::attach(&in_project).unwrap_err();
     assert_eq!(refused.refusal(), Refusal::AlreadyInProject { folder: outer_root.display().to_string() });
@@ -119,21 +74,11 @@ fn create_and_attach_decide_each_refusal_by_type() {
     let io = project::create(&missing, "Inner", "Inner").unwrap_err();
     assert_eq!(io.refusal(), Refusal::Other);
     assert!(!missing.join("Inner").exists());
-
-    // A broken `.git` file is an inspection failure with its own text, not guessed as a folder
-    // that keeps version history.
-    let broken = temp.join("broken");
-    fs::create_dir(&broken).unwrap();
-    fs::write(broken.join(".git"), b"not a git directory\n").unwrap();
-    let refused = project::create(&broken, "Inner", "Inner").unwrap_err();
-    assert_eq!(refused.refusal(), Refusal::Other, "{refused}");
-    assert!(refused.to_string().contains("could not inspect the Git repository"), "{refused}");
-    assert!(!broken.join("Inner").exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_symlinked_parent_is_not_misclassified_as_version_history() {
+fn a_symlinked_parent_is_not_misdescribed() {
     use std::os::unix::fs::symlink;
 
     let plain_owner = Temp::new("plain-parent");
@@ -143,7 +88,6 @@ fn a_symlinked_parent_is_not_misclassified_as_version_history() {
     match project::create(&link, "Inner", "Inner") {
         Ok(made) => assert!(made.project.root().join(".intcad/project.toml").is_file()),
         Err(error) => {
-            assert!(!matches!(error.refusal(), Refusal::InsideVersionHistory { .. }), "{error}");
             assert!(matches!(error, ProjectError::Io { .. } | ProjectError::Invalid { .. }), "{error}");
         }
     }

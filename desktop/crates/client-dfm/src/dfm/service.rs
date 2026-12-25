@@ -1053,7 +1053,7 @@ mod tests {
         }
 
         fn run(session: &mut Session, id: &str, params: Value) -> Value {
-            let reply = match intcad_project::command::execute(session, &crate::project::tickets::Host::default(), id, &params) {
+            let reply = match intcad_project::command::execute(session, id, &params) {
                 Some(reply) => reply,
                 None => crate::dispatch::execute(session, id, &params),
             };
