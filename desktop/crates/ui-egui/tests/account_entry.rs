@@ -366,6 +366,8 @@ fn open_chat(h: &mut Harness) {
 
 /// Open Review's panel beside the right rail.
 fn open_review(h: &mut Harness) {
+    // Review is hidden by default. Only these scenarios exercise its account prompts.
+    h.app.preferences.unreleased_features = true;
     h.app.preferences.right_rail = true;
     h.app.preferences.right_rail_open = "review".into();
     tick(h, 3);
