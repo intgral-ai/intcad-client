@@ -117,8 +117,7 @@ ARTIFACT_NAMES = MappingProxyType({
 })
 FLATPAK_EVIDENCE_KEYS = ("runtimeAbi", "toolchain")
 FLATPAK_RUNTIME_ARTIFACT = "intcad-flatpak-runtime-check"
-FLATPAK_GIT_SOURCE_ARTIFACT = "intcad-git-source"
-FLATPAK_RUNTIME_MEMBERS = frozenset({"runtime.json", "extra.tar"})
+FLATPAK_RUNTIME_MEMBERS = frozenset({"runtime.json"})
 AUXILIARY_MEMBER = "auxiliary.zip"
 MANIFEST_MEMBER = "stage-manifest.json"
 EVIDENCE_LIMIT = 64 * 1024 * 1024
@@ -262,11 +261,8 @@ def upload_limit(lane):
     return sum(limits.values()) + 1024 * 1024
 
 
-def _validate_flatpak_pins(document, tools_lock):
-    import flatpak_git
-
+def _validate_flatpak_pins(document):
     upload = document["upload"]
-    source_tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
     _require(intake._matches(intake.SHA, document["bindingSha256"])
              and type(document["version"]) is str
              and STABLE.fullmatch(document["version"]) is not None
@@ -383,29 +379,6 @@ def _validate_flatpak_pins(document, tools_lock):
              and all(intake._matches(intake.SHA, value)
                      for value in runtime["members"].values()),
              "invalid Flatpak inputs pins runtime check identity")
-    git_source = document["gitSource"]
-    _require(type(git_source) is dict
-             and set(git_source) == {
-                 "tool", "version", "member", "memberSha256", "bytes",
-                 "upload"}
-             and git_source["tool"] == flatpak_git.SOURCE_TOOL
-             and git_source["version"] == flatpak_git.GIT_VERSION
-             and git_source["version"] == source_tool.version
-             and git_source["member"]
-             == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
-             and git_source["memberSha256"] == source_tool.sha256
-             and type(git_source["bytes"]) is int
-             and git_source["bytes"] == source_tool.bytes,
-             "invalid Flatpak inputs pins Git source")
-    git_upload = git_source["upload"]
-    _require(type(git_upload) is dict
-             and set(git_upload) == {"artifactName", "artifactId", "digest"}
-             and git_upload["artifactName"] == FLATPAK_GIT_SOURCE_ARTIFACT
-             and type(git_upload["artifactId"]) is int
-             and 0 < git_upload["artifactId"] < 10**20
-             and intake._matches(intake.SHA, git_upload["digest"])
-             and git_upload["artifactId"] != upload["artifactId"],
-             "invalid Flatpak inputs pins Git source upload identity")
     return document
 
 
@@ -436,7 +409,7 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
             "schemaVersion", "kind", "lane", "run", "version",
             "bindingSha256", "source", "sourceDateEpoch",
             "toolLockSha256", "artifacts", "agent", "members",
-            "formats", "upload", "linux", "runtimeCheck", "gitSource",
+            "formats", "upload", "linux", "runtimeCheck",
         }
         if type(document) is dict and "reuse" in document:
             import payload_reuse
@@ -477,7 +450,7 @@ def parse_input_pins(raw_text, lane, context, tools_lock):
              and run["workflowSha"] == context["workflow_sha"],
              f"trusted {lane} inputs pins name another run")
     if lane == "flatpak":
-        _validate_flatpak_pins(document, tools_lock)
+        _validate_flatpak_pins(document)
     else:
         handoff = {key: value for key, value in document.items()
                    if key != "upload"}

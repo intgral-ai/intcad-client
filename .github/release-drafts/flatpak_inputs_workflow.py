@@ -6,22 +6,17 @@ content.  A token-bearing ``prepare`` step downloads the exact same-run Linux
 inputs, exports the admitted candidate as Git data, reconstructs the staged
 Linux tree and the predicted tarball, requires them to match the trusted
 ``inputs_linux`` pins, and writes a bounded prepare handoff.  The following
-credential-free ``runtime`` step verifies that handoff and staged tree, builds
-Git in the pinned Sdk with ``build_git_tree``, and runs the staged Node, its
-native add-ons and the verified Git binary (through a read-only tree mount)
-inside the pinned runtime with ``check_flatpak_runtime``.  Its result is
-self-attested: it uploads exactly ``runtime.json`` and ``extra.tar``, and only
-the artifact locators leave the job as outputs.
+credential-free ``runtime`` step verifies that handoff and staged tree and
+runs the staged Node and its native add-ons inside the pinned runtime with
+``check_flatpak_runtime``.  Its result is self-attested: it uploads exactly
+``runtime.json``, and only the artifact locators leave the job as outputs.
 
 The control job ``inputs_flatpak`` independently checks the successful job and
 the unique live runtime artifact, verifies its exact members and record,
-re-measures ``extra.tar`` with ``flatpak_git.read_git_archive``, reconstructs
-the same staged tree and predicted tarball, validates the strict T7.3
-``RuntimeCheck`` and assembles the Flatpak inputs.  It publishes the explicit
-approval ZIP and evidence plus the T8 pins, and separately fetches the pinned
-Git corresponding-source archive through ``package_tools.fetch_tool`` and
-uploads its original bytes as ``git-2.56.1.tar.xz`` in ``intcad-git-source``.
-Nothing runs candidate code or a host Git in this control job.
+reconstructs the same staged tree and predicted tarball, validates the strict
+T7.3 ``RuntimeCheck`` and assembles the Flatpak inputs.  It publishes the
+explicit approval ZIP and evidence plus the T8 pins.  Nothing runs candidate
+code in this control job.
 
 Exact downloaded ZIP bytes (the outer upload wrappers and the pinned inner
 archives) are validated against the pins' member digests; reconstructed content
@@ -44,8 +39,6 @@ from types import MappingProxyType
 from zipfile import ZipFile
 
 import agent_inputs
-import flatpak_git
-import linux_tar_formats as formats
 import linux_tarball_workflow as intake
 import release_rehearsal as rehearsal
 import make_linux_tarball as producer
@@ -63,31 +56,25 @@ Refused = intake.Refused
 RUNTIME_JOB_NAME = package_inputs.CALLER_PREFIX + (
     "Check the staged Linux tree in the pinned Flatpak runtime")
 INPUTS_JOB_NAME = package_inputs.CALLER_PREFIX + (
-    "Assemble the same-run Flatpak inputs and Git source")
+    "Assemble the same-run Flatpak inputs")
 LINUX_INPUTS_JOB_NAME = package_inputs.CALLER_PREFIX + (
     "Assemble the same-run Linux package inputs")
 
 ARTIFACT_NAME = "intcad-package-inputs-flatpak"
 RUNTIME_ARTIFACT_NAME = "intcad-flatpak-runtime-check"
-GIT_SOURCE_ARTIFACT_NAME = "intcad-git-source"
-GIT_SOURCE_MEMBER = f"{flatpak_git.SOURCE_ROOT}.tar.xz"
 RUNTIME_RECORD_MEMBER = "runtime.json"
-RUNTIME_ARCHIVE_MEMBER = formats.EXTRA_MEMBER
 
 FLATPAK_MEMBERS = frozenset({
     "approval-flatpak.zip",
     "evidence-flatpak-runtimeAbi.json",
     "evidence-flatpak-toolchain.json",
 })
-RUNTIME_MEMBERS = frozenset({RUNTIME_RECORD_MEMBER, RUNTIME_ARCHIVE_MEMBER})
-GIT_SOURCE_MEMBERS = frozenset({GIT_SOURCE_MEMBER})
+RUNTIME_MEMBERS = frozenset({RUNTIME_RECORD_MEMBER})
 
 LINUX_PINS_ENV = "INTCAD_FLATPAK_LINUX_PINS"
 PREPARE_SHA_ENV = "INTCAD_FLATPAK_PREPARE_SHA256"
 RUNTIME_ARTIFACT_ID_ENV = "INTCAD_FLATPAK_RUNTIME_ARTIFACT_ID"
 RUNTIME_ARTIFACT_DIGEST_ENV = "INTCAD_FLATPAK_RUNTIME_ARTIFACT_DIGEST"
-GIT_UPLOAD_ID_ENV = "INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_ID"
-GIT_UPLOAD_DIGEST_ENV = "INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_DIGEST"
 TOKEN_ENV = inputs_workflow.TOKEN_ENV
 CONTROL_ENV = inputs_workflow.CONTROL_ENV
 REPOSITORY_ENV = inputs_workflow.REPOSITORY_ENV
@@ -111,7 +98,6 @@ def _refusal_message(error):
 MAX_HANDOFF_BYTES = 1024 * 1024
 MAX_PREPARE_HANDOFF_BYTES = 16 * 1024 * 1024
 MAX_RUNTIME_RECORD_BYTES = 64 * 1024
-MAX_RUNTIME_ARCHIVE_BYTES = fanout.MAX_TOOL_BYTES
 MAX_RUNTIME_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_PROGRAM_BYTES = 128 * 1024 * 1024
 
@@ -548,8 +534,6 @@ def prepare_from_environment(environ=None, *, reader=None, image=None, now=None,
                              "bytes": predicted.bytes},
         "runtime": {"ref": fanout.FLATPAK_RUNTIME,
                     "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
-        "sdk": {"ref": fanout.FLATPAK_SDK,
-                "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
     }
     _validate_prepare_handoff(handoff, context)
     raw, digest = _write_handoff(
@@ -565,7 +549,7 @@ def _validate_prepare_handoff(handoff, context):
                  "schemaVersion", "kind", "run", "version", "bindingSha256",
                  "source", "sourceDateEpoch", "toolLockSha256",
                  "linuxPinsSha256", "stage", "predictedTarball",
-                 "runtime", "sdk"},
+                 "runtime"},
              "invalid Flatpak runtime prepare handoff")
     _require(type(handoff["schemaVersion"]) is int
              and handoff["schemaVersion"] == 1
@@ -626,21 +610,13 @@ def _validate_prepare_handoff(handoff, context):
         "ref": fanout.FLATPAK_RUNTIME,
         "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
         "prepare handoff names another runtime commit")
-    _require(handoff["sdk"] == {
-        "ref": fanout.FLATPAK_SDK,
-        "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
-        "prepare handoff names another Sdk commit")
 
 
-def _runtime_document(record, *, handoff, git_tree):
+def _runtime_document(record, *, handoff):
     _require(type(record) is fanout.RuntimeCheck
              and record.subject == "staged-tree"
-             and record.bundle_sha256 is None
-             and record.sdk_commit == fanout.FLATPAK_RUNTIME_COMMITS["sdk"]
-             and record.git_version == flatpak_git.GIT_VERSION
-             and record.git_archive_sha256 == git_tree.archive_sha256
-             and type(git_tree.archive_bytes) is int and git_tree.archive_bytes > 0,
-             "runtime check did not bind the verified Git tree")
+             and record.bundle_sha256 is None,
+             "runtime check did not bind the staged tree")
     return {
         "schemaVersion": 1,
         "kind": "intcad-client-flatpak-runtime-check",
@@ -649,10 +625,6 @@ def _runtime_document(record, *, handoff, git_tree):
         "version": handoff["version"],
         "stage": {"identity": record.staged_identity},
         "runtime": handoff["runtime"],
-        "sdk": handoff["sdk"],
-        "git": {"version": record.git_version,
-                "archiveSha256": record.git_archive_sha256,
-                "bytes": git_tree.archive_bytes},
         "nodeVersion": record.node_version,
         "nativeAddons": record.native_addons,
         "flatpakSha256": record.flatpak_sha256,
@@ -661,7 +633,6 @@ def _runtime_document(record, *, handoff, git_tree):
         "checks": {
             "nodeRunsInRuntime": "PASS",
             "nativeAddonsLoadInRuntime": "PASS",
-            "gitRunsInRuntime": "PASS",
             "agentSmokeInRuntime": "NOT_RUN",
         },
     }
@@ -702,9 +673,8 @@ def _load_runtime_handoff(env, root, context, tools_lock):
 
 
 def runtime_from_environment(environ=None, *, runner=None, flatpak=FLATPAK_BIN,
-                             host_check=None, build_git_tree=None,
-                             check_runtime=None):
-    """Credential-free runtime check; publish only the record and Git archive."""
+                             host_check=None, check_runtime=None):
+    """Credential-free runtime check; publish only the record."""
     env = dict(os.environ if environ is None else environ)
     _require(TOKEN_ENV not in env,
              "credential-free runtime step received a read token")
@@ -719,17 +689,12 @@ def runtime_from_environment(environ=None, *, runner=None, flatpak=FLATPAK_BIN,
         host_check(tools_lock)
     home = root / "flatpak-home"
     _require(not home.exists(), "Flatpak runtime home already exists")
-    build = build_git_tree or fanout.build_git_tree
     check = check_runtime or fanout.check_flatpak_runtime
-    git_tree = build(
-        tools_lock, home, root / "git-build",
-        runner=fanout._host_run if runner is None else runner,
-        flatpak=flatpak)
     record = check(
         staged, tools_lock, home,
         runner=fanout._host_run if runner is None else runner,
-        flatpak=flatpak, git_tree=git_tree)
-    document = _runtime_document(record, handoff=handoff, git_tree=git_tree)
+        flatpak=flatpak)
+    document = _runtime_document(record, handoff=handoff)
     record_raw = (json.dumps(document, sort_keys=True, separators=(",", ":"))
                   + "\n").encode("utf-8")
     _require(0 < len(record_raw) <= MAX_RUNTIME_RECORD_BYTES,
@@ -741,10 +706,6 @@ def runtime_from_environment(environ=None, *, runner=None, flatpak=FLATPAK_BIN,
     publisher.add_file(
         RUNTIME_RECORD_MEMBER, record_path, expected=intake._sha(record_raw),
         limit=MAX_RUNTIME_RECORD_BYTES, label="runtime record")
-    publisher.add_file(
-        RUNTIME_ARCHIVE_MEMBER, git_tree.archive,
-        expected=git_tree.archive_sha256, limit=MAX_RUNTIME_ARCHIVE_BYTES,
-        label="Git tree archive")
     members = publisher.finish()
     _require(set(members) == RUNTIME_MEMBERS,
              "runtime publish members differ from their allowlist")
@@ -785,14 +746,13 @@ def _verify_runtime_artifact(reader, context, artifact_id, digest, destination,
         expected_size=size)
     members = intake._read_zip_entries(destination, {
         RUNTIME_RECORD_MEMBER: MAX_RUNTIME_RECORD_BYTES,
-        RUNTIME_ARCHIVE_MEMBER: MAX_RUNTIME_ARCHIVE_BYTES,
     })
     _require(set(members) == RUNTIME_MEMBERS,
              "runtime check artifact members differ from their allowlist")
     return record, members
 
 
-def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
+def _validate_runtime_record(raw, *, context, lane_input, staged,
                              tools_lock):
     document = intake._json(raw, "Flatpak runtime record")
     canonical = (json.dumps(document, sort_keys=True, separators=(",", ":"))
@@ -801,9 +761,8 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
     _require(type(document) is dict
              and set(document) == {
                  "schemaVersion", "kind", "run", "bindingSha256", "version",
-                 "stage", "runtime", "sdk", "git", "nodeVersion",
-                 "nativeAddons", "flatpakSha256", "subject", "bundleSha256",
-                 "checks"},
+                 "stage", "runtime", "nodeVersion", "nativeAddons",
+                 "flatpakSha256", "subject", "bundleSha256", "checks"},
              "invalid Flatpak runtime record fields")
     _require(type(document["schemaVersion"]) is int
              and document["schemaVersion"] == 1,
@@ -849,24 +808,6 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
              and type(runtime["commit"]) is str
              and runtime["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["runtime"],
              "Flatpak runtime record names another runtime commit")
-    sdk = document["sdk"]
-    _require(type(sdk) is dict and set(sdk) == {"ref", "commit"}
-             and type(sdk["ref"]) is str
-             and sdk["ref"] == fanout.FLATPAK_SDK
-             and type(sdk["commit"]) is str
-             and sdk["commit"] == fanout.FLATPAK_RUNTIME_COMMITS["sdk"],
-             "Flatpak runtime record names another Sdk commit")
-    git = document["git"]
-    _require(type(git) is dict
-             and set(git) == {"version", "archiveSha256", "bytes"}
-             and type(git["version"]) is str
-             and git["version"] == flatpak_git.GIT_VERSION
-             and type(git["archiveSha256"]) is str
-             and intake._matches(intake.SHA, git["archiveSha256"])
-             and git["archiveSha256"] == git_tree.archive_sha256
-             and type(git["bytes"]) is int
-             and git["bytes"] == git_tree.archive_bytes,
-             "Flatpak runtime record Git result differs from the verified tree")
     agent = staged.stage / assemble.AGENT.rstrip("/")
     try:
         with producer._regular(agent / "agent.json") as stream:
@@ -897,7 +838,6 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
     expected_checks = {
         "nodeRunsInRuntime": "PASS",
         "nativeAddonsLoadInRuntime": "PASS",
-        "gitRunsInRuntime": "PASS",
         "agentSmokeInRuntime": "NOT_RUN",
     }
     _require(type(checks) is dict
@@ -911,10 +851,7 @@ def _validate_runtime_record(raw, *, context, lane_input, staged, git_tree,
         runtime_commit=document["runtime"]["commit"],
         node_version=document["nodeVersion"],
         native_addons=document["nativeAddons"],
-        flatpak_sha256=document["flatpakSha256"], bundle_sha256=None,
-        sdk_commit=document["sdk"]["commit"],
-        git_version=document["git"]["version"],
-        git_archive_sha256=document["git"]["archiveSha256"])
+        flatpak_sha256=document["flatpakSha256"], bundle_sha256=None)
 
 
 def _validate_flatpak_format(record, members):
@@ -948,7 +885,7 @@ def _validate_flatpak_handoff(handoff):
         "schemaVersion", "kind", "run", "version", "bindingSha256",
         "source", "sourceDateEpoch", "toolLockSha256",
         "linuxPinsSha256", "linux", "artifacts", "agent", "runtime",
-        "members", "formats", "gitSource"}
+        "members", "formats"}
     reuse = None
     if type(handoff) is dict and "reuse" in handoff:
         import payload_reuse
@@ -1038,17 +975,6 @@ def _validate_flatpak_handoff(handoff):
     _require(type(formats) is dict and set(formats) == {"flatpak"},
              "invalid Flatpak inputs handoff formats")
     _validate_flatpak_format(formats["flatpak"], members)
-    git_source = handoff["gitSource"]
-    tool = flatpak_git.SOURCE_TOOL
-    _require(type(git_source) is dict
-             and set(git_source) == {
-                 "tool", "version", "member", "memberSha256", "bytes"}
-             and git_source["tool"] == tool
-             and git_source["version"] == flatpak_git.GIT_VERSION
-             and git_source["member"] == GIT_SOURCE_MEMBER
-             and intake._matches(intake.SHA, git_source["memberSha256"])
-             and type(git_source["bytes"]) is int and git_source["bytes"] > 0,
-             "invalid Flatpak inputs handoff Git source")
     return handoff
 
 
@@ -1070,15 +996,10 @@ def _publish_directory(path, expected):
     return hashes, sizes
 
 
-def _validate_publish_dirs(handoff, flatpak_publish, git_publish):
+def _validate_publish_dirs(handoff, flatpak_publish):
     flatpak_hashes, _ = _publish_directory(flatpak_publish, FLATPAK_MEMBERS)
     _require(flatpak_hashes == handoff["members"],
              "Flatpak input publish members differ from their pins")
-    git_hashes, git_sizes = _publish_directory(git_publish, GIT_SOURCE_MEMBERS)
-    _require(git_hashes == {
-        GIT_SOURCE_MEMBER: handoff["gitSource"]["memberSha256"]}
-        and git_sizes[GIT_SOURCE_MEMBER] == handoff["gitSource"]["bytes"],
-        "Git source publish member differs from its pin")
     approval = intake._read_zip_member(
         flatpak_publish / "approval-flatpak.zip", "approval.json",
         fanout.MAX_APPROVAL_BYTES)
@@ -1121,14 +1042,21 @@ def _validate_publish_dirs(handoff, flatpak_publish, git_publish):
                      == handoff["linux"]["stage"]["predictedTarball"]["sha256"],
                      "flatpak toolchain evidence differs from the handoff")
     abi = intake._json(runtime_abi, "flatpak runtime ABI evidence")
-    measured = abi.get("measured", {})
-    _require(abi.get("checks", {}).get("gitRunsInRuntime") == "PASS"
-             and measured.get("gitVersion") == flatpak_git.GIT_VERSION
-             and measured.get("sdkCommit")
-             == fanout.FLATPAK_RUNTIME_COMMITS["sdk"]
-             and measured.get("gitArchiveSha256")
-             == handoff["runtime"]["members"][RUNTIME_ARCHIVE_MEMBER],
-             "flatpak runtime ABI evidence lacks the measured Git result")
+    _require(abi.get("checks") == {
+        "nodeRunsInRuntime": "PASS",
+        "nativeAddonsLoadInRuntime": "PASS",
+        "agentSmokeInRuntime": "NOT_RUN"},
+        "flatpak runtime ABI evidence does not report the expected runtime checks")
+    measured = abi.get("measured")
+    _require(type(measured) is dict
+             and measured.get("runtimeCommit")
+             == fanout.FLATPAK_RUNTIME_COMMITS["runtime"]
+             and type(measured.get("nodeVersion")) is str
+             and measured["nodeVersion"].startswith("v")
+             and type(measured.get("nativeAddons")) is int
+             and measured["nativeAddons"] > 0
+             and intake._matches(intake.SHA, measured.get("flatpakSha256")),
+             "flatpak runtime ABI evidence lacks the measured runtime result")
 
 
 def assemble_from_environment(environ=None, *, reader=None, opener=None,
@@ -1155,22 +1083,17 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
     runtime_record, runtime_members = _verify_runtime_artifact(
         reader, context, runtime_id, runtime_digest,
         root / "runtime-check-artifact.zip", now=now)
-    extra = root / "runtime-check" / RUNTIME_ARCHIVE_MEMBER
-    extra.parent.mkdir(mode=0o700)
-    intake._write_private(extra, runtime_members[RUNTIME_ARCHIVE_MEMBER])
-    git_work = root / "git-tree"
-    git_tree = flatpak_git.read_git_archive(extra, git_work)
     runtime_check = _validate_runtime_record(
         runtime_members[RUNTIME_RECORD_MEMBER], context=context,
         lane_input=parts["lane_input"], staged=parts["staged"],
-        git_tree=git_tree, tools_lock=parts["tools_lock"])
+        tools_lock=parts["tools_lock"])
     if opener is None:
         opener = package_tools.tool_opener()
     artifacts = assemble.assemble(
         "flatpak", parts["lane_input"], parts["agent"], parts["tools_lock"],
         root / "asm-flatpak", source=parts["candidate"], staged=parts["staged"],
         tarball=parts["predicted"], runtime_check=runtime_check,
-        git_tree=git_tree, opener=opener, image=parts["image"])
+        opener=opener, image=parts["image"])
     partial = root / "publish.partial"
     publisher = inputs_workflow._Publisher(partial)
     record = inputs_workflow._format_record(
@@ -1193,33 +1116,6 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
     _require(not os.path.lexists(publish),
              "Flatpak input publish directory already exists")
     os.rename(partial, publish)
-
-    source_root = package_tools.fetch_tool(
-        parts["tools_lock"], flatpak_git.SOURCE_TOOL, root, opener)
-    source_tool = parts["tools_lock"].tool(flatpak_git.SOURCE_TOOL)
-    _require(source_tool.version == flatpak_git.GIT_VERSION
-             and source_tool.url.endswith("/" + GIT_SOURCE_MEMBER)
-             and intake._matches(intake.SHA, source_tool.sha256)
-             and type(source_tool.bytes) is int and source_tool.bytes > 0,
-             "invalid Git source archive pin")
-    _require((source_root / flatpak_git.SOURCE_ROOT / "COPYING").is_file(),
-             "Git source archive has no COPYING")
-    archive = root / flatpak_git.SOURCE_TOOL / "archive"
-    git_partial = root / "publish-git-source.partial"
-    git_publisher = inputs_workflow._Publisher(git_partial)
-    git_size, git_digest = git_publisher.add_file(
-        GIT_SOURCE_MEMBER, archive, expected=source_tool.sha256,
-        limit=source_tool.bytes, label="Git source archive")
-    _require(git_size == source_tool.bytes
-             and git_digest == source_tool.sha256,
-             "Git source archive differs from the pinned tool")
-    git_members = git_publisher.finish()
-    _require(set(git_members) == GIT_SOURCE_MEMBERS,
-             "Git source publish members differ from their allowlist")
-    git_publish = root / "publish-git-source"
-    _require(not os.path.lexists(git_publish),
-             "Git source publish directory already exists")
-    os.rename(git_partial, git_publish)
 
     handoff = {
         "schemaVersion": 1,
@@ -1244,30 +1140,20 @@ def assemble_from_environment(environ=None, *, reader=None, opener=None,
             "members": {
                 RUNTIME_RECORD_MEMBER: intake._sha(
                     runtime_members[RUNTIME_RECORD_MEMBER]),
-                RUNTIME_ARCHIVE_MEMBER: intake._sha(
-                    runtime_members[RUNTIME_ARCHIVE_MEMBER]),
             },
         },
         "members": members,
         "formats": {"flatpak": record},
-        "gitSource": {
-            "tool": flatpak_git.SOURCE_TOOL,
-            "version": flatpak_git.GIT_VERSION,
-            "member": GIT_SOURCE_MEMBER,
-            "memberSha256": git_digest,
-            "bytes": git_size,
-        },
     }
     if parts["lane_input"].reuse is not None:
         handoff["reuse"] = parts["lane_input"].reuse
     _validate_flatpak_handoff(handoff)
-    _validate_publish_dirs(handoff, publish, git_publish)
+    _validate_publish_dirs(handoff, publish)
     _, digest = _write_handoff(
         root / "handoff.json", handoff, MAX_HANDOFF_BYTES,
         "Flatpak inputs handoff")
     inputs_workflow._write_outputs(env, {
         "publish": str(publish),
-        "publish_git_source": str(git_publish),
         "handoff_sha256": digest,
     })
     return handoff
@@ -1284,7 +1170,7 @@ def _upload_identity_from(environ, id_name, digest_name, label):
 
 
 def emit_pins_from_environment(environ=None):
-    """Validate both upload identities and emit compact Flatpak pins."""
+    """Validate the upload identity and emit compact Flatpak pins."""
     env = os.environ if environ is None else environ
     _require(TOKEN_ENV not in env,
              "credential-free pins step received a read token")
@@ -1321,22 +1207,11 @@ def emit_pins_from_environment(environ=None):
     tools_lock = agent_inputs._control_tool_lock(control, context["workflow_sha"])
     _require(handoff["toolLockSha256"] == tools_lock.sha256,
              "Flatpak inputs handoff names another tool lock")
-    source_tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
-    _require(handoff["gitSource"]["tool"] == source_tool.name
-             and handoff["gitSource"]["version"] == source_tool.version
-             and handoff["gitSource"]["memberSha256"] == source_tool.sha256
-             and handoff["gitSource"]["bytes"] == source_tool.bytes,
-             "Git source pin differs from the control tool lock")
     publish = root / "publish"
-    git_publish = root / "publish-git-source"
-    _validate_publish_dirs(handoff, publish, git_publish)
+    _validate_publish_dirs(handoff, publish)
     upload_id, upload_digest = _upload_identity_from(
         env, inputs_workflow.UPLOAD_ID_ENV,
         inputs_workflow.UPLOAD_DIGEST_ENV, "Flatpak inputs")
-    git_id, git_digest = _upload_identity_from(
-        env, GIT_UPLOAD_ID_ENV, GIT_UPLOAD_DIGEST_ENV, "Git source")
-    _require(upload_id != git_id,
-             "Flatpak inputs and Git source uploads must be independent artifacts")
     pins = {
         "schemaVersion": 1,
         "kind": "intcad-client-package-inputs-pins",
@@ -1362,18 +1237,6 @@ def emit_pins_from_environment(environ=None):
             "stage": handoff["linux"]["stage"],
         },
         "runtimeCheck": handoff["runtime"],
-        "gitSource": {
-            "tool": handoff["gitSource"]["tool"],
-            "version": handoff["gitSource"]["version"],
-            "member": handoff["gitSource"]["member"],
-            "memberSha256": handoff["gitSource"]["memberSha256"],
-            "bytes": handoff["gitSource"]["bytes"],
-            "upload": {
-                "artifactName": GIT_SOURCE_ARTIFACT_NAME,
-                "artifactId": git_id,
-                "digest": git_digest,
-            },
-        },
     }
     if "reuse" in handoff:
         pins["reuse"] = handoff["reuse"]

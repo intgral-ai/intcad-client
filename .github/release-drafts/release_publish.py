@@ -20,7 +20,7 @@ Commands:
   validates the embedded candidate key, the control constant and the exact
   trusted comment.
 - ``publish`` repeats the preflight including drafts, creates a draft from the
-  Python-written JSON body, uploads the 18 assets, reads each back by metadata
+  Python-written JSON body, uploads the 17 assets, reads each back by metadata
   and bytes, verifies the signature again, publishes as latest, reads back the
   release, latest release and tag, and writes the release record.
 - ``cleanup`` deletes only the draft recorded by this job and only while it is
@@ -69,7 +69,6 @@ if str(SCRIPTS) not in sys.path:
 import build_info_record  # noqa: E402
 import client_release_contract as contract_module  # noqa: E402
 import control_git  # noqa: E402
-import flatpak_git  # noqa: E402
 import linux_build_payload as payload  # noqa: E402
 import linux_tarball_workflow as intake  # noqa: E402
 from native_package_workflow import ClientArtifactRedirect  # noqa: E402
@@ -1216,7 +1215,7 @@ def load_release_key(control, candidate, workflow_sha, source_revision):
     return {"key": control_key, "keyId": key_id.hex(), "keyIdBytes": key_id}
 
 
-def _expected_release_map(contract_raw, tools_lock, version):
+def _expected_release_map(contract_raw, version):
     try:
         contract = contract_module.load_contract(contract_raw)
     except contract_module.ReleaseContractError as error:
@@ -1245,15 +1244,7 @@ def _expected_release_map(contract_raw, tools_lock, version):
     zsync = appimage + ".zsync"
     _require(zsync not in expected, "duplicate zsync name")
     expected[zsync] = {"role": "zsync", "member": zsync}
-    tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
-    _require(tool.name == flatpak_git.SOURCE_TOOL
-             and tool.version == flatpak_git.GIT_VERSION
-             and tool.version == flatpak_git.GIT_VERSION == "2.56.1",
-             "Git source tool differs from the release lock")
-    git_name = f"{flatpak_git.SOURCE_ROOT}.tar.xz"
-    _require(git_name not in expected, "duplicate Git source name")
-    expected[git_name] = {"role": "source", "member": git_name}
-    _require(len(expected) == 15, "release expected file set is not 15")
+    _require(len(expected) == 14, "release expected file set is not 14")
     return expected
 
 
@@ -1326,7 +1317,7 @@ def _read_measured_members(archive, limits, label):
 
 
 def _validate_state_files(files):
-    _require(type(files) is list and len(files) == 15,
+    _require(type(files) is list and len(files) == 14,
              "release publish state files are invalid")
     names = []
     roles = set()
@@ -1814,8 +1805,7 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
         raise Refused("admitted candidate release notes are unavailable") from None
     contract_raw = _control_blob(
         control, context["workflow_sha"], CONTRACT_RELATIVE, 64 * 1024)
-    tools_lock = _load_tools_lock(control, context["workflow_sha"])
-    expected_map = _expected_release_map(contract_raw, tools_lock, version)
+    expected_map = _expected_release_map(contract_raw, version)
     root = _work_root(env, create=True)
     downloads = _new_directory(root / "downloads")
     publish = _new_directory(root / "publish")
@@ -1907,7 +1897,7 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
         member = next(iter(members_used))
         canonical = by_name.get(member)
         _require(canonical is not None and canonical["role"] in (
-            "package", "zsync", "source"),
+            "package", "zsync"),
             "release manifest source member is not a canonical file")
         for entry in group["entries"]:
             _require(entry["sha256"] == canonical["sha256"]
@@ -1956,7 +1946,7 @@ def prepare_from_environment(environ=None, *, transport=None, sleep=None,
                 entry["sha256"], entry["name"])
     expected_names = set(expected_map)
     _require({path.name for path in publish.iterdir()} == expected_names,
-             "rebuilt release folder differs from the exact 15 files")
+             "rebuilt release folder differs from the exact 14 files")
     for name, row in by_name.items():
         _hash_verify(publish / name, row["bytes"], row["sha256"],
                      f"release file {name}")
@@ -2532,7 +2522,7 @@ def publish_from_environment(environ=None, *, transport=None,
                       version=version, draft=True, body=marked_body)
     asset_rows = _list_release_assets(api, draft_id)
     _require(len(asset_rows) == len(expected_names),
-             "release asset metadata count differs from 18")
+             "release asset metadata count differs from 17")
     asset_by_name = {}
     seen_asset_ids = set()
     for row in asset_rows:

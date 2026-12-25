@@ -28,7 +28,6 @@ VALIDATOR = "/usr/libexec/flatpak-validate-icon"
 OTHER_SKIPS = {
     "test_linux_tar_smoke_runner.py": "set INTCAD_TEST_BWRAP=/usr/bin/bwrap",
     "test_package_assemble_fanout.py": "needs INTCAD_REAL_AGENT and INTCAD_FLATPAK_RUNTIME_HOME",
-    "test_flatpak_git.py": "needs INTCAD_FLATPAK_RUNTIME_HOME",
     "test_native_package_readback.py": "this file system takes no user extended attributes",
     "test_linux_appimage_zsync.py": "optional real AppImage test requires ",
 }
@@ -104,19 +103,6 @@ class MissingPinnedToolTests(unittest.TestCase):
             self.assert_skips_then_fails(
                 test_linux_real_tools.RealToolTests("test_flatpak_through_the_pinned_flatpak_and_ostree"),
                 "bwrap may create a user namespace")
-
-    def test_flatpak_for_the_git_build_absent(self):
-        import test_flatpak_git
-        lock = SimpleNamespace(tool=lambda name: SimpleNamespace(
-            name=name, version="0", executable_sha256="sha256:" + "0" * 64, sha256=None))
-        home = tempfile.TemporaryDirectory()
-        self.addCleanup(home.cleanup)
-        with patch.object(test_flatpak_git, "LOCK", lock), \
-                patch.dict(os.environ, {"INTCAD_FLATPAK_RUNTIME_HOME": home.name}):
-            self.assert_skips_then_fails(
-                test_flatpak_git.RealGitTests(
-                    "test_pinned_git_builds_twice_and_runs_work_items_commands_in_the_bundle"),
-                "needs the pinned flatpak")
 
     def test_dpkg_deb_absent(self):
         with patch.object(test_linux_format_readback.shutil, "which", return_value=None):

@@ -7,11 +7,8 @@ document, ``approval.json``, that names the release binding, the tarball's
 SHA-256 and the lane's tools, and beside it the tools themselves:
 
 * Arch: the pinned ``zstd``; the document lists the package dependencies.
-* Flatpak: the pinned ``flatpak`` and ``ostree``, the ``metadata`` file
-  written here and ``extra.tar``, the Git tree built in the pinned Sdk
-  (``build_git_tree``, ``flatpak_git.py``); the document carries the digest
-  of ``runtime-abi.json`` and the tree's inventory (``extraFiles``), which
-  the lane installs under ``/app`` and reads back from the bundle.
+* Flatpak: the pinned ``flatpak`` and ``ostree`` and the ``metadata`` file
+  written here; the document carries the digest of ``runtime-abi.json``.
 
 The tarball does not exist when the inputs are assembled, so its digest is
 predicted: ``predict_tarball`` runs the tar lane's own producer
@@ -31,9 +28,8 @@ and ``/app/lib/intcad/mastra-agent``.
 Reviewed values that the admitted tree does not carry are constants here:
 the Arch dependencies (the Arch names of the admitted recipe's DEB
 dependencies; see ``DEB_TO_ARCH``), the Flatpak permissions of the published v0.1.3
-package with network access added for the built-in agent, the environment
-that tells the bundled Git where its helpers and templates are (no
-permission), and one GNOME 51 runtime and SDK commit.
+package with network access added for the built-in agent, and one GNOME 51
+runtime and SDK commit.
 
 A ``.flatpak`` bundle cannot bind a runtime commit. It names the runtime
 branch, which the lane fixes (``linux_tar_formats.produce_flatpak``), and a
@@ -64,7 +60,6 @@ import tarfile
 from types import MappingProxyType
 from typing import Mapping
 
-import flatpak_git
 import linux_format_readback as readback
 import linux_tar_formats as formats
 import linux_tarball_workflow as intake
@@ -120,17 +115,13 @@ DEB_RECOMMENDS_TO_ARCH = MappingProxyType({
 # The finish-args of the v0.1.3 manifest
 # (packaging/linux/flatpak/ai.intgral.intcad.bundle.yml), and network access,
 # which v0.1.3 withheld: the built-in agent has to reach the model service.
-# Then the bundled Git's environment (flatpak_git.ENVIRONMENT): not a permission.
 FLATPAK_FINISH_ARGS = (
     "--socket=wayland", "--socket=x11", "--share=ipc", "--device=dri",
     "--filesystem=xdg-documents",
     "--filesystem=~/.var/app/ai.storyteller.solidcraft:ro",
     "--filesystem=~/.var/app/ai.storyteller.solvecraft:ro",
     "--share=network",
-    "--env=GIT_EXEC_PATH=/app/libexec/git-core",
-    "--env=GIT_TEMPLATE_DIR=/app/share/git-core/templates",
 )
-FLATPAK_ENVIRONMENT = flatpak_git.ENVIRONMENT
 # The same permissions as Flatpak writes them in an application's metadata.
 FLATPAK_CONTEXT = (
     ("shared", ("network", "ipc")),
@@ -140,30 +131,26 @@ FLATPAK_CONTEXT = (
                      "~/.var/app/ai.storyteller.solvecraft:ro")),
 )
 FLATPAK_RUNTIME = "org.gnome.Platform/x86_64/51"
-FLATPAK_SDK = flatpak_git.SDK_REF
+FLATPAK_SDK = "org.gnome.Sdk/x86_64/51"
 # Flathub's commits of the two refs on 2026-12-14 (GNOME 51.2, built
 # 2026-12-12), read with ``flatpak remote-info --show-commit`` from the
-# GPG-verified remote. ``check_flatpak_runtime`` deploys the runtime commit
-# and ``build_git_tree`` the Sdk commit, the build input of the bundled Git;
+# GPG-verified remote. ``check_flatpak_runtime`` deploys the runtime commit;
 # nothing here says the check was run (see the module text above).
 FLATPAK_RUNTIME_COMMITS = MappingProxyType({
     "runtime": "18d6cb3c63a9e3578f1ae8607f67c8889bce00df7d7b57b60b282a9947a3bc1a",
-    "sdk": flatpak_git.SDK_COMMIT,
+    "sdk": "a85a0c893626c65b93e03268a8e869fc179315687d179f8d6807660f1cadc23f",
 })
 FLATPAK_REMOTE = MappingProxyType({
     "url": "https://dl.flathub.org/repo/", "collection": "org.flathub.Stable"})
 MAX_APPROVAL_BYTES = 64 * 1024
 MAX_METADATA_BYTES = 64 * 1024
 MAX_TOOL_BYTES = 128 * 1024 * 1024
-# Kit members per kind: member -> tool lock entry (None: written here; BUILT:
-# the Git tree's archive). The limits above are linux_tar_formats.prepare_format's.
-BUILT = "built"
+# Kit members per kind: member -> tool lock entry (None: written here). The
+# limits above are linux_tar_formats.prepare_format's.
 KIT = MappingProxyType({
     "arch": {"zstd": "zstd"},
-    "flatpak": {"flatpak": "flatpak", "ostree": "ostree", "metadata": None,
-                formats.EXTRA_MEMBER: BUILT},
+    "flatpak": {"flatpak": "flatpak", "ostree": "ostree", "metadata": None},
 })
-GIT_BUILD_TIMEOUT = 3600
 
 
 @dataclass(frozen=True)
@@ -178,11 +165,7 @@ class Tarball:
 
 @dataclass(frozen=True)
 class RuntimeCheck:
-    """What ``check_flatpak_runtime`` measured in the pinned runtime.
-
-    The three Git fields bind the runtime result to the verified Git tree and
-    pinned Sdk commit and are required for same-run assembly.
-    """
+    """What ``check_flatpak_runtime`` measured in the pinned runtime."""
 
     subject: str
     staged_identity: str
@@ -191,9 +174,6 @@ class RuntimeCheck:
     native_addons: int
     flatpak_sha256: str
     bundle_sha256: str | None
-    sdk_commit: str | None = None
-    git_version: str | None = None
-    git_archive_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -286,128 +266,10 @@ RUNTIME_INSTALL_TIMEOUT = 3600
 RUNTIME_RUN_TIMEOUT = 300
 
 
-def _pinned_flatpak(tools, flatpak):
-    """Return the digest of the host's flatpak, which must be the tool lock's bytes."""
-    try:
-        with producer._regular(flatpak) as stream:
-            digest = producer._measure(stream)[1]
-    except (OSError, producer.Refused):
-        digest = None
-    intake._require(digest == tools.tool("flatpak").executable_sha256,
-                    "the host's flatpak is not the pinned flatpak")
-    return digest
-
-
-def _flatpak_home(home):
-    """Create the user installation's runtime folder; return the commands' environment."""
-    try:
-        (home / "run").mkdir(parents=True, exist_ok=True)
-        os.chmod(home / "run", 0o700)
-    except OSError:
-        raise Refused("Flatpak home cannot be created") from None
-    return {"HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run"),
-            "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-
-
-def _flatpak_runner(runner, env):
-    def run(label, *argv, timeout=RUNTIME_INSTALL_TIMEOUT):
-        status, output = runner([str(part) for part in argv], env=dict(env),
-                                timeout=timeout)
-        intake._require(status == 0, f"{label} failed")
-        return output.decode("utf-8", "replace").strip()
-    return run
-
-
-def deploy_flatpak_runtime(home: Path, ref: str, commit: str, *, runner=_host_run,
-                           flatpak: Path = Path("/usr/bin/flatpak")) -> str:
-    """Deploy exactly ``commit`` of the runtime ``ref`` into the user installation at ``home``.
-
-    Installs from Flathub when the ref is missing, moves it to ``commit``
-    when another commit is deployed, and reads the deployed commit back.
-    Nothing is downloaded when ``commit`` is already deployed.
-    """
-    intake._require(isinstance(home, Path) and home.is_absolute(),
-                    "Flatpak home must be absolute")
-    label = "Sdk" if ref == FLATPAK_SDK else "runtime"
-    env = _flatpak_home(home)
-    run = _flatpak_runner(runner, env)
-    quiet = ("--user", "-y", "--noninteractive")
-    info = (flatpak, "info", "--user", "--show-commit", ref)
-    status, output = runner([str(part) for part in info], env=dict(env),
-                            timeout=RUNTIME_RUN_TIMEOUT)
-    if status != 0:
-        run("flatpak remote-add", flatpak, "remote-add", "--user", "--if-not-exists",
-            "flathub", formats.RUNTIME_REPO)
-        run(f"flatpak install of the {label}", flatpak, "install", *quiet, "--no-related",
-            "flathub", "runtime/" + ref)
-    if status != 0 or output.decode("utf-8", "replace").strip() != commit:
-        run(f"flatpak update to the pinned {label} commit", flatpak, "update", *quiet,
-            "--no-related", f"--commit={commit}", "runtime/" + ref)
-    deployed = run("flatpak info", *info, timeout=RUNTIME_RUN_TIMEOUT)
-    intake._require(deployed == commit,
-                    f"deployed {label} commit is not the pinned {label} commit")
-    return deployed
-
-
-def build_git_tree(tools: package_tools.ToolLock, home: Path, work: Path, *,
-                   runner=_host_run, flatpak: Path = Path("/usr/bin/flatpak"),
-                   opener=None, jobs: int | None = None) -> flatpak_git.GitTree:
-    """Build the Flatpak's Git in the pinned Sdk and require the pinned tree.
-
-    The control-code step of the dedicated Git job (``flatpak_git.py``). The
-    release archive is fetched and verified from the tool lock into the new
-    folder ``work``; the host's flatpak, which must be the lock's bytes,
-    deploys ``FLATPAK_RUNTIME_COMMITS["sdk"]`` into the user installation at
-    ``home``; ``flatpak_git.RECIPE`` runs in that Sdk without network and
-    with only ``flatpak_git.BUILD_ENVIRONMENT``. The shipped files are copied
-    out (``flatpak_git.compose_tree``), written to ``work/extra.tar``, and the
-    result must be exactly ``flatpak_git.GIT_FILES``.
-
-    This needs the network (kernel.org once, Flathub: about 1 GB for the Sdk
-    once), the Flatpak package, a system bus, ``dbus-run-session`` and a host
-    where ``bwrap`` may create its sandbox.
-    """
-    intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
-    intake._require(isinstance(work, Path) and work.is_absolute(),
-                    "Git work folder must be absolute")
-    source_tool = tools.tool(flatpak_git.SOURCE_TOOL)
-    _pinned_flatpak(tools, flatpak)
-    base._new_directory(work)
-    opener = package_tools.tool_opener() if opener is None else opener
-    unpacked = package_tools.fetch_tool(tools, flatpak_git.SOURCE_TOOL, work / "tools", opener)
-    source = unpacked / flatpak_git.SOURCE_ROOT
-    intake._require(source.is_dir() and not source.is_symlink(),
-                    "Git release archive has no source folder")
-    deploy_flatpak_runtime(home, FLATPAK_SDK, FLATPAK_RUNTIME_COMMITS["sdk"],
-                           runner=runner, flatpak=flatpak)
-    install = work / "install"
-    base._mkdir(install)
-    if jobs is None:
-        jobs = os.cpu_count() or 1
-    intake._require(type(jobs) is int and 0 < jobs <= 256, "invalid Git build jobs")
-    argv = ["/usr/bin/dbus-run-session", "--", flatpak, "run", "--user", "--no-a11y-bus",
-            "--no-documents-portal", "--unshare=network", f"--filesystem={work}",
-            "--command=/usr/bin/env", FLATPAK_SDK, "-i", *flatpak_git.BUILD_ENVIRONMENT,
-            "/bin/sh", "-euc", flatpak_git.RECIPE, "sh", source, install, str(jobs)]
-    status, output = runner([str(part) for part in argv], env=_flatpak_home(home),
-                            timeout=GIT_BUILD_TIMEOUT)
-    tail = output.decode("utf-8", "replace")[-600:]
-    intake._require(status == 0, f"Git build in the pinned Sdk failed: {tail}")
-    files = flatpak_git.compose_tree(install / "app", source, work / "tree", source_tool)
-    archive = work / formats.EXTRA_MEMBER
-    flatpak_git.write_archive(work / "tree", files, archive)
-    size, digest = intake._hash_path(archive)
-    tree = flatpak_git.GitTree(root=work / "tree", files=MappingProxyType(files),
-                               archive=archive, archive_sha256=digest, archive_bytes=size)
-    flatpak_git.verify_git_tree(tree)
-    return tree
-
-
 def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
                           home: Path, *, bundle: Path | None = None,
                           runner=_host_run,
-                          flatpak: Path = Path("/usr/bin/flatpak"),
-                          git_tree: flatpak_git.GitTree | None = None) -> RuntimeCheck:
+                          flatpak: Path = Path("/usr/bin/flatpak")) -> RuntimeCheck:
     """Run the bundled Node and its native add-ons inside the pinned runtime.
 
     The host's ``flatpak``, which must be the tool lock's bytes, deploys the
@@ -421,29 +283,21 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
     the produced bundle is installed and its own ``/app`` agent is run; that
     record cannot enter the evidence the bundle was made from.
 
-    When ``git_tree`` is given (the verified tree built by
-    ``build_git_tree``), the tree is also mounted read-only in the same
-    runtime and its exact ``bin/git`` binary is executed, requiring
-    ``git version 2.56.1``; the record then binds the tree archive digest,
-    the Sdk commit and the measured version. This is a staged-tree check:
-    a bundle check does not take a Git tree.
-
     This needs the network (Flathub, about 435 MB once), the Flatpak package,
     a system bus, ``dbus-run-session`` and a host where ``bwrap`` may create
     its sandbox. It does not start the application or reach a model service.
     """
-    intake._require(git_tree is None or bundle is None,
-                    "a bundle check does not take a Git tree")
-    if git_tree is not None:
-        git_archive = flatpak_git.verify_git_tree(git_tree)
-        git_archive_sha256 = intake._sha(git_archive)
-        intake._require(git_archive_sha256 == git_tree.archive_sha256,
-                        "Git tree archive differs from its recorded digest")
     intake._require(type(staged) is base.Staged, "invalid staged tree")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     intake._require(isinstance(home, Path) and home.is_absolute(),
                     "Flatpak home must be absolute")
-    digest = _pinned_flatpak(tools, flatpak)
+    try:
+        with producer._regular(flatpak) as stream:
+            digest = producer._measure(stream)[1]
+    except (OSError, producer.Refused):
+        digest = None
+    intake._require(digest == tools.tool("flatpak").executable_sha256,
+                    "the host's flatpak is not the pinned flatpak")
     agent = staged.stage / base.AGENT.rstrip("/")
     addons = sum(1 for name in staged.files
                  if name.startswith(base.AGENT + "node_modules/") and name.endswith(".node"))
@@ -458,18 +312,42 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
         intake._sha(raw) == staged.files[base.AGENT + "agent.json"]["sha256"]
         and type(manifest) is dict and type(manifest.get("node")) is str,
         "staged agent manifest differs from its inventory or names no Node")
-    env = _flatpak_home(home)
-    run = _flatpak_runner(runner, env)
+    try:
+        (home / "run").mkdir(parents=True, exist_ok=True)
+        os.chmod(home / "run", 0o700)
+    except OSError:
+        raise Refused("Flatpak home cannot be created") from None
+    env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home / "run"),
+           "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    ref = "runtime/" + FLATPAK_RUNTIME
+    commit = FLATPAK_RUNTIME_COMMITS["runtime"]
+
+    def run(label, *argv, timeout=RUNTIME_INSTALL_TIMEOUT):
+        status, output = runner([str(part) for part in argv], env=dict(env),
+                                timeout=timeout)
+        intake._require(status == 0, f"{label} failed")
+        return output.decode("utf-8", "replace").strip()
+
     quiet = ("--user", "-y", "--noninteractive")
-    deployed = deploy_flatpak_runtime(home, FLATPAK_RUNTIME, FLATPAK_RUNTIME_COMMITS["runtime"],
-                                      runner=runner, flatpak=flatpak)
+    info = (flatpak, "info", "--user", "--show-commit", FLATPAK_RUNTIME)
+    status, output = runner([str(part) for part in info], env=dict(env),
+                            timeout=RUNTIME_RUN_TIMEOUT)
+    if status != 0:
+        run("flatpak remote-add", flatpak, "remote-add", "--user", "--if-not-exists",
+            "flathub", formats.RUNTIME_REPO)
+        run("flatpak install of the runtime", flatpak, "install", *quiet, "--no-related",
+            "flathub", ref)
+    if status != 0 or output.decode("utf-8", "replace").strip() != commit:
+        run("flatpak update to the pinned runtime commit", flatpak, "update", *quiet,
+            "--no-related", f"--commit={commit}", ref)
+    deployed = run("flatpak info", *info, timeout=RUNTIME_RUN_TIMEOUT)
+    intake._require(deployed == commit,
+                    "deployed runtime commit is not the pinned runtime commit")
     session = ("/usr/bin/dbus-run-session", "--", flatpak, "run", "--user",
                "--no-a11y-bus", "--no-documents-portal")
     if bundle is None:
         node, inside, target = agent / "node", agent, FLATPAK_RUNTIME
         session += (f"--filesystem={staged.stage}:ro",)
-        if git_tree is not None:
-            session += (f"--filesystem={git_tree.root}:ro",)
         bundle_digest = None
     else:
         bundle_digest = intake._hash_path(bundle)[1]
@@ -491,43 +369,21 @@ def check_flatpak_runtime(staged: base.Staged, tools: package_tools.ToolLock,
         raise Refused("native add-ons gave no answer in the runtime") from None
     intake._require(failed == [] and count == addons,
                     f"native add-ons did not all load in the runtime: {failed!r}"[:600])
-    if git_tree is not None:
-        # The verified binary is reached only through the read-only mount,
-        # never through the host's PATH or /usr/bin/git.
-        git_binary = git_tree.root / "bin" / "git"
-        reported = run(
-            "sandbox run of the verified Git binary", *session,
-            f"--command={git_binary}", target, "--version",
-            timeout=RUNTIME_RUN_TIMEOUT)
-        expected = f"git version {flatpak_git.GIT_VERSION}"
-        intake._require(reported == expected,
-                        "verified Git binary did not report git version 2.56.1 in the runtime")
-        git_fields = {
-            "sdk_commit": FLATPAK_RUNTIME_COMMITS["sdk"],
-            "git_version": flatpak_git.GIT_VERSION,
-            "git_archive_sha256": git_archive_sha256,
-        }
-    else:
-        git_fields = {}
     return RuntimeCheck(
         subject="staged-tree" if bundle is None else "bundle",
         staged_identity=staged.identity, runtime_commit=deployed, node_version=version,
-        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest,
-        **git_fields)
+        native_addons=count, flatpak_sha256=digest, bundle_sha256=bundle_digest)
 
 
 def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarball,
-                    opener, image, zstd, local_reference, runtime_check=None,
-                    git_tree=None):
+                    opener, image, zstd, local_reference, runtime_check=None):
     """Write one fan-out lane's document, kit and evidence.
 
     Called by ``package_assemble.assemble`` for ``arch`` and ``flatpak``, with
     its arguments. ``release``/``agent`` are the verified same-run
     ``LinuxInputs``/``AgentInputs`` pair. ``staged`` is the tree
     ``package_assemble.stage`` wrote and ``tarball`` what ``predict_tarball``
-    returned; both are required. The Flatpak also requires ``git_tree``, what
-    ``build_git_tree`` returned (or its artifact, read back): it must be
-    exactly ``flatpak_git.GIT_FILES``.
+    returned; both are required.
     """
     intake._require(kind in KIT, f"unknown package kind {kind!r}")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
@@ -549,14 +405,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
     intake._require(version == producer.payload.PRODUCT_VERSION,
                     "release version is not the build policy's product version, "
                     "whose tarball the fan-out lanes look for")
-    if kind == "flatpak":
-        intake._require(git_tree is not None,
-                        "the Flatpak needs the Git tree built in the pinned Sdk")
-        git_archive = flatpak_git.verify_git_tree(git_tree)
-    else:
-        intake._require(git_tree is None, "only the Flatpak takes a Git tree")
-        git_archive = None
-    members = _kit_plan(kind, tools, git_archive)
+    members = _kit_plan(kind, tools)
     optional = _arch_dependencies(candidate) if kind == "arch" else None
     if image is None:
         image = package_tools.host_image(tools)
@@ -564,8 +413,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         staged, base._identity(context, agent_build, rows, candidate,
                                local_reference, pins=pins, facts=facts))
     base._check_stage_build_info(context, "linux", staged.stage)
-    _require_runtime_check(kind, staged, tools, runtime_check,
-                           git_tree=git_tree)
+    _require_runtime_check(kind, staged, tools, runtime_check)
     files = dict(staged.files)
     _verify_tarball(tarball, f"intcad-{version}-linux-x86_64", files)
 
@@ -600,21 +448,20 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
            if kind == "arch" else {}),
         members=[{"member": name, "sha256": digests[name],
                   "bytes": len(member["raw"]), "mode": f"{member['mode']:04o}",
-                  **_member_origin(member, tools, git_tree)}
+                  **({"origin": "generated"} if member["tool"] is None else
+                     {"origin": "tool", "tool": member["tool"].name,
+                      **base._tool_pin(member["tool"])})}
                  for name, member in members.items()])}
     if kind == "flatpak":
         documents["runtimeAbi"] = document(
             "runtime-abi", metadataSha256=digests["metadata"],
             finishArgs=list(FLATPAK_FINISH_ARGS),
-            environment=dict(FLATPAK_ENVIRONMENT),
             runtime={"ref": "runtime/" + FLATPAK_RUNTIME,
                      "commit": FLATPAK_RUNTIME_COMMITS["runtime"]},
             sdk={"ref": "runtime/" + FLATPAK_SDK,
                  "commit": FLATPAK_RUNTIME_COMMITS["sdk"]},
             remote=dict(FLATPAK_REMOTE),
             agentInstalledAt="/app/" + base.AGENT.rstrip("/"),
-            git={"version": flatpak_git.GIT_VERSION, "installedAt": "/app",
-                 "files": len(git_tree.files)},
             **_runtime_checks(runtime_check))
     base._mkdir(evidence)
     paths = {}
@@ -629,7 +476,6 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         approval["dependencies"] = list(ARCH_DEPENDENCIES)
     else:
         approval["runtimeAbiSha256"] = intake._sha(paths["runtimeAbi"].read_bytes())
-        approval["extraFiles"] = {name: dict(row) for name, row in git_tree.files.items()}
     raw = (json.dumps(approval, sort_keys=True, separators=(",", ":")) + "\n").encode()
     intake._require(len(raw) <= MAX_APPROVAL_BYTES,
                     "package document exceeds the lane's size limit")
@@ -666,8 +512,7 @@ def assemble_fanout(kind, release, agent, tools, work, *, source, staged, tarbal
         total_bytes=sum(row["size"] for row in files.values()))
 
 
-def _require_runtime_check(kind, staged, tools, runtime_check,
-                           *, git_tree=None):
+def _require_runtime_check(kind, staged, tools, runtime_check):
     """Require the Flatpak runtime evidence to be a full match."""
     if kind != "flatpak":
         intake._require(runtime_check is None,
@@ -709,13 +554,6 @@ def _require_runtime_check(kind, staged, tools, runtime_check,
     intake._require(
         runtime_check.node_version == "v" + manifest["node"],
         "runtime check Node version differs from the staged agent")
-    intake._require(
-        type(git_tree) is flatpak_git.GitTree
-        and runtime_check.sdk_commit == FLATPAK_RUNTIME_COMMITS["sdk"]
-        and runtime_check.git_version == flatpak_git.GIT_VERSION
-        and intake._matches(intake.SHA, runtime_check.git_archive_sha256)
-        and runtime_check.git_archive_sha256 == git_tree.archive_sha256,
-        "runtime check does not bind the verified Git tree and pinned Sdk commit")
 
 
 def _runtime_checks(record):
@@ -725,55 +563,23 @@ def _runtime_checks(record):
                            "nativeAddonsLoadInRuntime": "NOT_RUN",
                            "agentSmokeInRuntime": "NOT_RUN"},
                 "checksReason": "the runtime check was not run for this assembly"}
-    checks = {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-              # The check runs Node and loads the add-ons; no smoke.
-              "agentSmokeInRuntime": "NOT_RUN"}
-    measured = {"runtimeCommit": record.runtime_commit,
-                "nodeVersion": record.node_version,
-                "nativeAddons": record.native_addons,
-                "flatpakSha256": record.flatpak_sha256}
-    if record.git_version is not None or record.git_archive_sha256 is not None \
-            or record.sdk_commit is not None:
-        checks["gitRunsInRuntime"] = "PASS"
-        measured.update({
-            "sdkCommit": record.sdk_commit,
-            "gitVersion": record.git_version,
-            "gitArchiveSha256": record.git_archive_sha256,
-        })
-    return {"checks": checks, "measured": measured}
+    return {"checks": {"nodeRunsInRuntime": "PASS",
+                       "nativeAddonsLoadInRuntime": "PASS",
+                       # The check runs Node and loads the add-ons; no smoke.
+                       "agentSmokeInRuntime": "NOT_RUN"},
+            "measured": {"runtimeCommit": record.runtime_commit,
+                         "nodeVersion": record.node_version,
+                         "nativeAddons": record.native_addons,
+                         "flatpakSha256": record.flatpak_sha256}}
 
 
-def _member_origin(member, tools, git_tree):
-    """Say where one kit member came from, for the toolchain evidence."""
-    if member["origin"] == "generated":
-        return {"origin": "generated"}
-    if member["origin"] == BUILT:
-        source = tools.tool(flatpak_git.SOURCE_TOOL)
-        return {"origin": BUILT, "build": {
-            "git": flatpak_git.GIT_VERSION,
-            "source": {"tool": source.name, **base._tool_pin(source)},
-            "sdk": {"ref": "runtime/" + FLATPAK_SDK, "commit": FLATPAK_RUNTIME_COMMITS["sdk"]},
-            "recipeSha256": intake._sha(flatpak_git.RECIPE.encode()),
-            "files": len(git_tree.files),
-            "bytes": sum(row["size"] for row in git_tree.files.values())}}
-    return {"origin": "tool", "tool": member["tool"].name, **base._tool_pin(member["tool"])}
-
-
-def _kit_plan(kind, tools, git_archive=None):
+def _kit_plan(kind, tools):
     """Resolve every kit member's pin or bytes before anything is fetched."""
     members = {}
     for name, entry in sorted(KIT[kind].items()):
         if entry is None:
             members[name] = {"origin": "generated", "tool": None, "mode": 0o644,
                              "limit": MAX_METADATA_BYTES, "raw": _flatpak_metadata()}
-            continue
-        if entry == BUILT:
-            # The source pin must be in the lock: publication attaches it.
-            tools.tool(flatpak_git.SOURCE_TOOL)
-            intake._require(type(git_archive) is bytes and 0 < len(git_archive) <= MAX_TOOL_BYTES,
-                            "the Flatpak needs the Git tree built in the pinned Sdk")
-            members[name] = {"origin": BUILT, "tool": None, "mode": 0o644,
-                             "limit": MAX_TOOL_BYTES, "raw": git_archive}
             continue
         tool = tools.tool(entry)
         intake._require(tool.executable_path is not None,
@@ -822,19 +628,15 @@ def _flatpak_metadata():
              f"sdk={FLATPAK_SDK}", "command=intcad", "", "[Context]"]
     lines += [f"{key}={''.join(value + ';' for value in values)}"
               for key, values in FLATPAK_CONTEXT]
-    lines += ["", "[Environment]", *(f"{key}={value}" for key, value in FLATPAK_ENVIRONMENT)]
     raw = ("\n".join(lines) + "\n").encode()
-    # Every finish-arg is in the context or the environment, and they hold
-    # nothing else.
+    # Every finish-arg is in the context and the context holds nothing else.
     keys = {"share": "shared", "socket": "sockets", "device": "devices",
             "filesystem": "filesystems"}
-    arguments = [argument[2:].split("=", 1) for argument in FLATPAK_FINISH_ARGS]
-    declared = {(keys[name], value) for name, value in arguments if name != "env"}
-    environment = [tuple(value.split("=", 1)) for name, value in arguments if name == "env"]
+    declared = {(keys[name], value) for name, value in (
+        argument[2:].split("=", 1) for argument in FLATPAK_FINISH_ARGS)}
     intake._require(
         declared == {(key, value) for key, values in FLATPAK_CONTEXT for value in values}
-        and len(declared) + len(environment) == len(FLATPAK_FINISH_ARGS)
-        and tuple(environment) == tuple(FLATPAK_ENVIRONMENT),
+        and len(declared) == len(FLATPAK_FINISH_ARGS),
         "Flatpak permissions and finish-args disagree")
     # The lane's own check of the application group (produce_flatpak).
     parsed = configparser.ConfigParser(interpolation=None)

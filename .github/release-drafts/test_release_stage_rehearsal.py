@@ -55,7 +55,6 @@ class RehearsalStageTests(RehearsalStageFixture):
             "intcad-linux-x86_64.rpm",
             "intcad-linux-x86_64.flatpak",
             self.zsync_name,
-            self.git_name,
         }
         self.assertEqual(names, expected | {
             "manifest.json", "SHA256SUMS", "SHA256SUMS.txt",
@@ -65,13 +64,13 @@ class RehearsalStageTests(RehearsalStageFixture):
         manifest = json.loads(manifest_raw)
         self.assertEqual(
             manifest["kind"], release_stage.REHEARSAL_MANIFEST_KIND)
-        self.assertEqual(len(manifest["files"]), 12)
+        self.assertEqual(len(manifest["files"]), 11)
         self.assertEqual({row["name"] for row in manifest["files"]}, expected)
         roles = [row["role"] for row in manifest["files"]]
         self.assertEqual(roles.count("package"), 6)
         self.assertEqual(roles.count("alias"), 4)
         self.assertEqual(roles.count("zsync"), 1)
-        self.assertEqual(roles.count("source"), 1)
+        self.assertNotIn("source", roles)
         # The rehearsal manifest is not a release manifest and is refused by
         # the release manifest validator before it could ever be published.
         with self.assertRaises(release_stage.Refused):
@@ -90,7 +89,7 @@ class RehearsalStageTests(RehearsalStageFixture):
                 },
                 set(names))
         sums = (publish / "SHA256SUMS.txt").read_text(encoding="ascii")
-        self.assertEqual(len(sums.splitlines()), 12)
+        self.assertEqual(len(sums.splitlines()), 11)
         self.assertEqual((publish / "SHA256SUMS").read_bytes(),
                          (publish / "SHA256SUMS.txt").read_bytes())
 

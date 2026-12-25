@@ -16,16 +16,15 @@ import test_verify_release_bytes as fixtures
 
 
 AGGREGATE = Path(__file__).with_name("aggregate_release_draft.py").resolve()
-# Runs the aggregate with the fixture's trusted contract and tool lock in place
-# of the shipped ones (which pin the real Git source archive): argv[1] and
-# argv[2] are those files, the rest is the aggregate's own command line.
+# Runs the aggregate with the fixture's trusted contract in place of the
+# shipped one: argv[1] is that file, the rest is the aggregate's own command line.
 WITH_FIXTURE_CONTROL = (
     "import sys\n"
     "from pathlib import Path\n"
     "sys.path.insert(0, %r)\n"
     "import aggregate_release_draft as aggregate\n"
-    "aggregate.CONTRACT, aggregate.TOOL_LOCK = Path(sys.argv[1]), Path(sys.argv[2])\n"
-    "sys.argv = [%r, *sys.argv[3:]]\n"
+    "aggregate.CONTRACT = Path(sys.argv[1])\n"
+    "sys.argv = [%r, *sys.argv[2:]]\n"
     "aggregate.main()\n" % (str(AGGREGATE.parent), str(AGGREGATE)))
 JOBS = {
     "windows_msi": "msi", "macos_dmg": "dmg", "linux_deb": "deb", "linux_rpm": "rpm",
@@ -231,7 +230,7 @@ class DraftAggregateTests(unittest.TestCase):
             self.publish_authority()
         return subprocess.run(
             [sys.executable, "-B", "-c", WITH_FIXTURE_CONTROL, str(self.fixture.contract),
-             str(self.fixture.tool_lock), "--stage", str(self.stage),
+             "--stage", str(self.stage),
              "--producer", str(producer_path or self.producer),
              "--scheduler", str(scheduler_path or self.scheduler),
              "--controller", str(controller_path or self.controller),
@@ -242,8 +241,7 @@ class DraftAggregateTests(unittest.TestCase):
         )
 
     def run_aggregate(self, clock):
-        with mock.patch.object(aggregate_module, "CONTRACT", self.fixture.contract), \
-                mock.patch.object(aggregate_module, "TOOL_LOCK", self.fixture.tool_lock):
+        with mock.patch.object(aggregate_module, "CONTRACT", self.fixture.contract):
             return aggregate_module.aggregate(
                 self.stage, self.producer, self.scheduler, self.controller,
                 self.authority, self.promotion, self.environment(), clock=clock,
@@ -261,23 +259,20 @@ class DraftAggregateTests(unittest.TestCase):
         self.assertNotEqual(self.workflow, self.decision["workflowSha"])
         result = self.readback()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("8/8 producer receipts; 8 packages, 3 transports and 1 supplemental file", result.stdout)
+        self.assertIn("8/8 producer receipts; 8 packages, 3 transports and 0 supplemental files", result.stdout)
         self.assertIn("producer run 9101/1", result.stdout)
         self.assertIn("current decision run 9200/1", result.stdout)
         self.assertIn("promotion gate satisfied", result.stdout)
         self.assertIn("frozen source", result.stdout)
         self.assertIn("no signing, publication or release authorization", result.stdout)
 
-    def test_the_flatpak_git_source_archive_is_required_and_locked(self):
-        archive = self.fixture.git_source
-        content = archive.read_bytes()
-        archive.unlink()
+    def test_the_supplemental_stage_directory_must_be_empty(self):
+        extra = self.fixture.supplemental / "extra.tar.xz"
+        extra.write_bytes(b"any extra attachment")
         self.blocked("supplemental file set mismatch")
-        archive.write_bytes(content)
-        # The contract's archive must be the control checkout's tool lock entry.
-        import test_verify_release_bytes as byte_fixtures
-        self.fixture.tool_lock.write_bytes(byte_fixtures.fixture_lock(content + b"other"))
-        self.blocked("tool lock")
+        extra.unlink()
+        result = self.readback()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_second_attempt_producer_blocks_even_with_coherent_metadata(self):
         self.configure(attempt=2)

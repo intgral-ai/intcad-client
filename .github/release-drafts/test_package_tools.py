@@ -213,7 +213,7 @@ class LockTests(Case):
                      "tar", "gzip", "dpkg-deb", "rpm", "rpm2cpio", "unsquashfs",
                      "zstd", "flatpak", "ostree", "nfpm", "appimagetool",
                      "type2-runtime", "wix", "wixtoolset.ui.wixext",
-                     "wixtoolset.util.wixext", "git-source"):
+                     "wixtoolset.util.wixext"):
             tool = lock.tool(name)
             self.assertTrue(tool.url.startswith("https://"), name)
             self.assertRegex(tool.sha256, r"\Asha256:[0-9a-f]{64}\Z")

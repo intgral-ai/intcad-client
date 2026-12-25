@@ -29,7 +29,6 @@ if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
 import build_info_fixture as info  # noqa: E402
 import agent_inputs
-import flatpak_git as git_module
 import linux_tarball_workflow as intake
 import make_linux_tarball as producer
 import native_package_readback as native
@@ -68,14 +67,6 @@ MACHO = b"\xcf\xfa\xed\xfe"
 WINDOWS = "x86_64-pc-windows-msvc"
 MACOS = "aarch64-apple-darwin"
 FANOUT = ("arch", "flatpak")
-GIT_TREE = {
-    "bin/git": (b"\x7fELF fixture git\n", "0755"),
-    "libexec/git-core/git-upload-pack": (b"\x7fELF fixture git\n", "0755"),
-    "libexec/git-core/git-remote-https": (b"\x7fELF remote\n", "0755"),
-    "share/git-core/templates/description": (b"Unnamed repository\n", "0644"),
-    "share/doc/intcad/GIT-COPYING.txt": (b"GPL v2\n", "0644"),
-}
-
 
 class SameRunAssemblyFixture(agent_fixture.AgentFixture):
     """One complete same-run release with real lane and agent loader results."""
@@ -247,33 +238,11 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
         return fanout_module.Tarball(
             path=path, name=path.name, sha256=sha(raw), bytes=len(raw))
 
-    def git_tree(self, name="git"):
-        root = self.directory / name / "tree"
-        for path, (raw, mode) in GIT_TREE.items():
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_bytes(raw)
-            (root / path).chmod(int(mode, 8))
-        inventory = {
-            path: {"size": len(raw), "mode": mode, "sha256": sha(raw)}
-            for path, (raw, mode) in GIT_TREE.items()}
-        archive_path = self.directory / name / "extra.tar"
-        git_module.write_archive(root, inventory, archive_path)
-        return git_module.GitTree(
-            root=root, files=inventory, archive=archive_path,
-            archive_sha256=sha(archive_path.read_bytes()),
-            archive_bytes=archive_path.stat().st_size)
-
     def pin(self, value):
         return {"name": value.name, "artifactId": value.artifact_id,
                 "digest": value.digest, "size": value.size}
 
-    def git_archive_digest(self):
-        if not hasattr(self, "_git_archive_digest"):
-            self._git_archive_digest = self.git_tree(
-                name="git-identity").archive_sha256
-        return self._git_archive_digest
-
-    def staged_runtime_check(self, staged, *, git_tree=None, **changes):
+    def staged_runtime_check(self, staged, **changes):
         """A RuntimeCheck measured from the staged Linux tree, or a refusal case."""
         agent_root = staged.stage / assemble_module.AGENT.rstrip("/")
         manifest = json.loads((agent_root / "agent.json").read_bytes())
@@ -289,10 +258,6 @@ class SameRunAssemblyFixture(agent_fixture.AgentFixture):
             "native_addons": addons,
             "flatpak_sha256": sha(TOOL_BYTES["flatpak"]),
             "bundle_sha256": None,
-            "sdk_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
-            "git_version": git_module.GIT_VERSION,
-            "git_archive_sha256": (git_tree.archive_sha256 if git_tree is not None
-                                   else self.git_archive_digest()),
         }
         values.update(changes)
         return fanout_module.RuntimeCheck(**values)
@@ -409,10 +374,6 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
         lane, agent = self.inputs("linux")
         staged = self.stage(lane, agent)
         tarball = self.tar_from_staged(staged)
-        git_tree = self.git_tree()
-        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
-        pin.start()
-        self.addCleanup(pin.stop)
         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
         version.start()
         self.addCleanup(version.stop)
@@ -420,7 +381,6 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
             with self.subTest(kind=kind):
                 options = {"staged": staged, "tarball": tarball}
                 if kind == "flatpak":
-                    options["git_tree"] = git_tree
                     options["runtime_check"] = self.staged_runtime_check(staged)
                 artifacts = self.assemble_lane(
                     kind, lane, agent, self.work_dir(kind), **options)
@@ -428,30 +388,19 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
                     artifacts.evidence["toolchain"].read_bytes())
                 self.assertIn("artifactPins", toolchain)
                 self.assertEqual(artifacts.tarball, tarball)
-                if kind == "flatpak":
-                    self.assertEqual(
-                        json.loads(artifacts.approval.read_bytes())["extraFiles"],
-                        dict(git_tree.files))
 
-    def test_linux_fanout_requires_git_tree_runtime_check_and_tar_prediction(self):
+    def test_linux_fanout_requires_runtime_check_and_tar_prediction(self):
         lane, agent = self.inputs("linux")
         staged = self.stage(lane, agent)
         tarball = self.tar_from_staged(staged)
-        git_tree = self.git_tree()
-        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
-        pin.start()
-        self.addCleanup(pin.stop)
         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
         version.start()
         self.addCleanup(version.stop)
-        with self.assertRaisesRegex(assemble_module.Refused, "Git tree"):
-            self.assemble_lane("flatpak", lane, agent, self.work_dir("no-git"),
-                               staged=staged, tarball=tarball, git_tree=None)
         record = self.staged_runtime_check(staged)
         self.assertGreater(record.native_addons, 0)
         artifacts = self.assemble_lane(
             "flatpak", lane, agent, self.work_dir("runtime"),
-            staged=staged, tarball=tarball, git_tree=git_tree,
+            staged=staged, tarball=tarball,
             runtime_check=record)
         self.assertIn("runtimeAbi", artifacts.evidence)
         with self.assertRaisesRegex(assemble_module.Refused, "runtime check"):
@@ -481,38 +430,28 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
         lane, agent = self.inputs("linux")
         staged = self.stage(lane, agent)
         tarball = self.tar_from_staged(staged)
-        git_tree = self.git_tree()
-        pin = patch.object(git_module, "GIT_FILES", dict(git_tree.files))
-        pin.start()
-        self.addCleanup(pin.stop)
         version = patch.object(producer.payload, "PRODUCT_VERSION", "0.1.4")
         version.start()
         self.addCleanup(version.stop)
-        valid = self.staged_runtime_check(staged, git_tree=git_tree)
+        valid = self.staged_runtime_check(staged)
         cases = {
             "missing": None,
             "bundle record": self.staged_runtime_check(
-                staged, git_tree=git_tree, bundle_sha256=sha(b"bundle")),
+                staged, bundle_sha256=sha(b"bundle")),
             "wrong subject": self.staged_runtime_check(
-                staged, git_tree=git_tree, subject="bundle"),
+                staged, subject="bundle"),
             "staged identity": self.staged_runtime_check(
-                staged, git_tree=git_tree, staged_identity="0" * 64),
+                staged, staged_identity="0" * 64),
             "runtime commit": self.staged_runtime_check(
-                staged, git_tree=git_tree, runtime_commit="0" * 64),
+                staged, runtime_commit="0" * 64),
             "node version": self.staged_runtime_check(
-                staged, git_tree=git_tree, node_version="v0.0.0"),
+                staged, node_version="v0.0.0"),
             "zero addons": self.staged_runtime_check(
-                staged, git_tree=git_tree, native_addons=0),
+                staged, native_addons=0),
             "addon count": self.staged_runtime_check(
-                staged, git_tree=git_tree, native_addons=valid.native_addons + 1),
+                staged, native_addons=valid.native_addons + 1),
             "flatpak digest": self.staged_runtime_check(
-                staged, git_tree=git_tree, flatpak_sha256="sha256:" + "0" * 64),
-            "git sdk commit": self.staged_runtime_check(
-                staged, git_tree=git_tree, sdk_commit="0" * 64),
-            "git version": self.staged_runtime_check(
-                staged, git_tree=git_tree, git_version="2.56.0"),
-            "git archive": self.staged_runtime_check(
-                staged, git_tree=git_tree, git_archive_sha256="sha256:" + "0" * 64),
+                staged, flatpak_sha256="sha256:" + "0" * 64),
             "wrong type": {"checks": "PASS"},
         }
         for label, record in cases.items():
@@ -522,7 +461,7 @@ class SameRunLinuxTests(SameRunAssemblyFixture):
                     self.assemble_lane(
                         "flatpak", lane, agent,
                         self.work_dir("bad-check-" + label.replace(" ", "-")),
-                        staged=staged, tarball=tarball, git_tree=git_tree,
+                        staged=staged, tarball=tarball,
                         runtime_check=record)
 
     def test_same_run_payload_pin_stage_drift_and_wrong_gui_record(self):

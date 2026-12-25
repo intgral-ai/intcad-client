@@ -22,7 +22,6 @@ from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import client_release_contract as contract_module
-import flatpak_git
 import linux_build_payload as payload
 import linux_appimage_zsync as zsync
 import linux_tar_smoke_host as smoke_host
@@ -108,11 +107,6 @@ class ReleaseStageFixture(unittest.TestCase):
             smoke_control_raw.decode("utf-8"))
         self.smoke_control_digest = sha(smoke_control_raw)
         lock = json.loads((HERE / "package_tools.lock.json").read_text(encoding="utf-8"))
-        self.git_archive = b"synthetic git-2.56.1 source archive fixture\n"
-        for row in lock["tools"]:
-            if row["name"] == flatpak_git.SOURCE_TOOL:
-                row["sha256"] = sha(self.git_archive)
-                row["bytes"] = len(self.git_archive)
         lock_raw = (json.dumps(lock, indent=2) + "\n").encode("utf-8")
         for relative, raw in (
             (CONTRACT_RELATIVE, contract_raw),
@@ -127,7 +121,6 @@ class ReleaseStageFixture(unittest.TestCase):
         git(self.control, "commit", "-qm", "control fixture")
         self.workflow_sha = git(self.control, "rev-parse", "HEAD")
         self.tools_lock = package_tools.load_tool_lock(self.control / LOCK_RELATIVE)
-        self.source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
         self.binding = sha(b"synthetic release binding")
         self.qualification = sha(b"synthetic qualification")
         self.lock_sha = sha(b"synthetic source lock")
@@ -295,11 +288,6 @@ class ReleaseStageFixture(unittest.TestCase):
             "intcad-linux-appimage-zsync",
             zip_archive({self.zsync_name: self.zsync_raw}),
             artifact_ids_key="zsync")
-        self.git_name = "git-2.56.1.tar.xz"
-        self.add_artifact(
-            "intcad-git-source",
-            zip_archive({self.git_name: self.git_archive}),
-            artifact_ids_key="git")
         self.smoke_evidence = self.make_smoke_evidence()
         self.smoke_evidence_raw = self.canonical_evidence(self.smoke_evidence)
         self.add_artifact(
@@ -395,7 +383,6 @@ class ReleaseStageFixture(unittest.TestCase):
             "evidence-flatpak-toolchain.json": sha(b"toolchain"),
         }
         platform, target = package_assemble.LANE_PLATFORMS["linux"]
-        git_record = self.artifacts[self.artifact_ids["git"]]
         return {
             "schemaVersion": 1,
             "kind": inputs_flow.PINS_KIND,
@@ -470,19 +457,6 @@ class ReleaseStageFixture(unittest.TestCase):
                 "digest": sha(b"runtime outer"),
                 "members": {
                     "runtime.json": sha(b"runtime json"),
-                    "extra.tar": sha(b"extra tar"),
-                },
-            },
-            "gitSource": {
-                "tool": flatpak_git.SOURCE_TOOL,
-                "version": flatpak_git.GIT_VERSION,
-                "member": self.git_name,
-                "memberSha256": self.source_tool.sha256,
-                "bytes": self.source_tool.bytes,
-                "upload": {
-                    "artifactName": "intcad-git-source",
-                    "artifactId": git_record["id"],
-                    "digest": git_record["digest"],
                 },
             },
         }
@@ -592,7 +566,7 @@ class ReleaseStageFixture(unittest.TestCase):
             for _, _, format_name, _ in PACKAGE_LANES
         }
         names |= set(ALIASES.values())
-        names |= {self.zsync_name, self.git_name}
+        names |= {self.zsync_name}
         return names
 
 
@@ -610,7 +584,7 @@ class PositiveStageTests(ReleaseStageFixture):
             "notes": str(publish / f"release-notes-{VERSION}.md"),
         })
         expected = self.expected_published_names()
-        self.assertEqual(len(expected), 15)
+        self.assertEqual(len(expected), 14)
         all_members = {path.name for path in publish.iterdir()}
         self.assertEqual(all_members, expected | {
             "SHA256SUMS", "SHA256SUMS.txt", "manifest.json",
@@ -627,8 +601,6 @@ class PositiveStageTests(ReleaseStageFixture):
                 self.package_contents[format_name])
         # The zsync bytes are the verified fixture bytes.
         self.assertEqual((publish / self.zsync_name).read_bytes(), self.zsync_raw)
-        # The Git source archive is staged under its upstream name.
-        self.assertEqual((publish / self.git_name).read_bytes(), self.git_archive)
         # Notes come from the admitted Git blob.
         notes_path = publish / f"release-notes-{VERSION}.md"
         self.assertEqual(notes_path.read_bytes(), SAFE_NOTES)
@@ -639,8 +611,8 @@ class PositiveStageTests(ReleaseStageFixture):
         self.assertNotIn(b"\r", sums)
         self.assertTrue(sums.endswith(b"\n"))
         lines = sums.decode("ascii").splitlines()
-        self.assertEqual(len(lines), 15)
-        self.assertEqual(sums.decode("ascii").count("\n"), 15)
+        self.assertEqual(len(lines), 14)
+        self.assertEqual(sums.decode("ascii").count("\n"), 14)
         parsed = []
         for line in lines:
             digest, name = line.split("  ")
@@ -698,7 +670,7 @@ class PositiveStageTests(ReleaseStageFixture):
             self.assertEqual(row["bytes"], path.stat().st_size)
             self.assertEqual(row["sha256"], sha(path.read_bytes()))
         self.assertEqual(roles, {
-            "package": 8, "alias": 5, "zsync": 1, "source": 1})
+            "package": 8, "alias": 5, "zsync": 1})
         by_name = {row["name"]: row for row in files}
         deb_row = by_name[self.package_name("deb")]
         self.assertEqual(deb_row["sourceArtifact"], {
@@ -715,19 +687,13 @@ class PositiveStageTests(ReleaseStageFixture):
             "outerDigest": self.artifacts[self.artifact_ids["zsync"]]["digest"],
             "member": self.zsync_name,
         })
-        self.assertEqual(by_name[self.git_name]["sourceArtifact"], {
-            "name": "intcad-git-source",
-            "artifactId": self.artifact_ids["git"],
-            "outerDigest": self.artifacts[self.artifact_ids["git"]]["digest"],
-            "member": self.git_name,
-        })
         # Only by-ID artifact routes were read; the token never appears in output.
         self.assertIn(
             f"repos/{REPOSITORY}/actions/runs/{RUN_ID}/artifacts"
             "?per_page=100&page=1", reader.requests)
         for value in values.values():
             self.assertNotIn(TOKEN, str(value))
-        # Smoke evidence was read by ID/digest and is not part of the 15 files.
+        # Smoke evidence was read by ID/digest and is not part of the 14 files.
         self.assertIn(
             f"repos/{REPOSITORY}/actions/artifacts/"
             f"{self.artifact_ids['smoke']}/zip", reader.requests)
@@ -742,10 +708,7 @@ class PositiveStageTests(ReleaseStageFixture):
         # The publish verifier accepts the real staged manifest and file rows.
         release_publish._validate_state_files(manifest["files"])
         expected_map = release_publish._expected_release_map(
-            (self.control / CONTRACT_RELATIVE).read_bytes(),
-            package_tools.load_tool_lock(self.control / LOCK_RELATIVE),
-            VERSION,
-        )
+            (self.control / CONTRACT_RELATIVE).read_bytes(), VERSION)
         release_publish._validate_manifest_roles(manifest, expected_map)
 
     def test_stage_refuses_missing_lane_output_before_any_reader_request(self):
@@ -923,35 +886,6 @@ class PositiveStageTests(ReleaseStageFixture):
         with self.assertRaisesRegex(release_stage.Refused, "AppImage"):
             release_stage.stage_from_environment(
                 env, reader=self.new_reader(), now=NOW)
-
-    def test_stage_refuses_wrong_git_archive_and_lock_mismatch(self):
-        wrong = b"wrong Git source archive fixture bytes\n"
-        artifact_id = self.artifact_ids["git"]
-        record = self.replace_artifact(
-            artifact_id, zip_archive({self.git_name: wrong}))
-        self.refresh_pins_and_env()
-        # Outer digest in pins must be updated to the replaced artifact while
-        # the pinned member digest/size still comes from the tool lock.
-        self.pins["gitSource"]["upload"]["digest"] = record["digest"]
-        self.refresh_pins_and_env()
-        env, runner, output = self.fresh_environment()
-        with self.assertRaisesRegex(release_stage.Refused, "digest|size"):
-            release_stage.stage_from_environment(
-                env, reader=self.new_reader(), now=NOW)
-        # A pins Git source pin that disagrees with the tool lock is refused
-        # before any artifact read.
-        self.build_artifacts()
-        self.refresh_pins_and_env()
-        pins = deepcopy(self.pins)
-        pins["gitSource"]["memberSha256"] = sha(b"other lock digest")
-        env, runner, output = self.fresh_environment(
-            INPUTS_FLATPAK_PINS=json.dumps(
-                pins, sort_keys=True, separators=(",", ":")))
-        reader = self.new_reader()
-        with self.assertRaisesRegex(
-                release_stage.Refused, "Git source|tool lock"):
-            release_stage.stage_from_environment(env, reader=reader, now=NOW)
-        self.assertEqual(reader.requests, [])
 
     def test_stage_refuses_duplicate_alias(self):
         duplicated = tuple(release_stage.ALIASES) + (
@@ -1193,7 +1127,6 @@ class ChecksumListTests(unittest.TestCase):
             "intcad-0.1.4-linux-x86_64.tar.gz",
             "intcad-0.1.4-macos-aarch64.dmg",
             "intcad-0.1.4-windows-x64.msi",
-            "git-2.56.1.tar.xz",
         ]
         names.sort()
         return {

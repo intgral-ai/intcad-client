@@ -17,7 +17,6 @@ import tarfile
 import unittest
 from unittest.mock import patch
 
-import flatpak_git as git_module
 import linux_tar_formats as formats
 import linux_tarball_workflow as intake
 import make_linux_tarball as producer
@@ -28,8 +27,6 @@ from test_linux_format_readback import RECIPE
 from test_package_assemble import Case, TOOL_BYTES, sha, tree_digest
 
 NFPM = "desktop/packaging/linux/nfpm.yaml"
-# The reviewed pin, before a test replaces it with a fixture's.
-REVIEWED_GIT_FILES = git_module.GIT_FILES
 
 FANOUT = ("arch", "flatpak")
 # The DEB dependencies of the candidate's own recipe (nfpm.yaml:36-55).
@@ -58,18 +55,6 @@ V013_FINISH_ARGS = [
     "--filesystem=~/.var/app/ai.storyteller.solidcraft:ro",
     "--filesystem=~/.var/app/ai.storyteller.solvecraft:ro",
 ]
-# Where the bundled Git finds its helpers and templates: environment only.
-GIT_ENV_ARGS = ["--env=GIT_EXEC_PATH=/app/libexec/git-core",
-                "--env=GIT_TEMPLATE_DIR=/app/share/git-core/templates"]
-# A stand-in for the built Git tree: path -> (bytes, mode).
-GIT_TREE = {
-    "bin/git": (b"\x7fELF fixture git\n", "0755"),
-    "libexec/git-core/git-upload-pack": (b"\x7fELF fixture git\n", "0755"),
-    "libexec/git-core/git-remote-https": (b"\x7fELF fixture remote\n", "0755"),
-    "share/git-core/templates/description": (b"Unnamed repository\n", "0644"),
-    "share/doc/intcad/GIT-COPYING.txt": (b"GPL v2\n", "0644"),
-}
-
 
 def tar_gz(root, tree, files, *, mtime=0, extra=None):
     """A tar.gz in the tar lane's shape: one root, folders, files, owner 0."""
@@ -114,15 +99,9 @@ class FanoutCase(Case):
         self.staged = assemble_module.stage(self.release, self.agent(),
                                             self.root / "shared", source=self.source)
         self.tarball = self.write_tarball("tarball")
-        # A stand-in for the Git tree built in the pinned Sdk, and its pin.
-        self.git_tree = self.write_git_tree("git")
-        pin = patch.object(git_module, "GIT_FILES", dict(self.git_tree.files))
-        pin.start()
-        self.addCleanup(pin.stop)
 
-    def runtime_record(self, staged=None, git_tree=None, **changes):
+    def runtime_record(self, staged=None, **changes):
         staged = self.staged if staged is None else staged
-        git_tree = self.git_tree if git_tree is None else git_tree
         agent_root = staged.stage / assemble_module.AGENT.rstrip("/")
         manifest = json.loads((agent_root / "agent.json").read_bytes())
         addons = sum(
@@ -137,26 +116,9 @@ class FanoutCase(Case):
             "native_addons": addons,
             "flatpak_sha256": sha(TOOL_BYTES["flatpak"]),
             "bundle_sha256": None,
-            "sdk_commit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
-            "git_version": git_module.GIT_VERSION,
-            "git_archive_sha256": git_tree.archive_sha256,
         }
         values.update(changes)
         return fanout_module.RuntimeCheck(**values)
-
-    def write_git_tree(self, name, files=GIT_TREE):
-        root = self.root / name / "tree"
-        for path, (raw, mode) in files.items():
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_bytes(raw)
-            (root / path).chmod(int(mode, 8))
-        inventory = {path: {"size": len(raw), "mode": mode, "sha256": sha(raw)}
-                     for path, (raw, mode) in files.items()}
-        archive = self.root / name / "extra.tar"
-        git_module.write_archive(root, inventory, archive)
-        return git_module.GitTree(root=root, files=inventory, archive=archive,
-                                  archive_sha256=sha(archive.read_bytes()),
-                                  archive_bytes=archive.stat().st_size)
 
     def write_tarball(self, name, **options):
         root = "intcad-99.0.0-linux-x86_64"
@@ -169,14 +131,10 @@ class FanoutCase(Case):
 
     def fanout(self, kind, work="fan", **changes):
         options = {"staged": self.staged, "tarball": self.tarball, "rebind": False}
-        if kind == "flatpak":
-            options["git_tree"] = self.git_tree
         options.update(changes)
         if (kind == "flatpak" and "runtime_check" not in changes
-                and type(options.get("git_tree")) is git_module.GitTree
                 and type(options.get("staged")) is assemble_module.Staged):
-            options["runtime_check"] = self.runtime_record(
-                staged=options["staged"], git_tree=options["git_tree"])
+            options["runtime_check"] = self.runtime_record(staged=options["staged"])
         return self.assemble(kind, work, **options)
 
     def refuses(self, message, kind="arch", **changes):
@@ -219,7 +177,7 @@ class FanoutTests(FanoutCase):
                                  sorted(["approval.json", *formats.TOOLS[kind]]))
                 self.assertEqual(sha(artifacts.kit_archive.read_bytes()),
                                  artifacts.kit_archive_sha256)
-                for name in set(formats.TOOLS[kind]) - {"metadata", formats.EXTRA_MEMBER}:
+                for name in set(formats.TOOLS[kind]) - {"metadata"}:
                     self.assertEqual((artifacts.kit / name).read_bytes(), TOOL_BYTES[name])
                 toolchain = json.loads(artifacts.evidence["toolchain"].read_bytes())
                 self.assertEqual({row["member"] for row in toolchain["members"]},
@@ -282,11 +240,11 @@ class FanoutTests(FanoutCase):
         # The same list in another order, or without recommendations, is the same.
         self.fanout("arch", "reordered", **changed(depends=DEB_DEPENDS[::-1], recommends=[]))
 
-    def test_flatpak_metadata_adds_only_network_and_git_environment(self):
+    def test_flatpak_metadata_adds_only_network(self):
         artifacts = self.fanout("flatpak")
         pins, work = self.lane(artifacts)
         self.assertEqual(set(pins), {"format", "bindingSha256", "tarballSha256", "tools",
-                                     "runtimeAbiSha256", "extraFiles"})
+                                     "runtimeAbiSha256"})
         parsed = configparser.ConfigParser(interpolation=None)
         parsed.optionxform = str
         parsed.read_string((work / "metadata").read_text(encoding="utf-8"))
@@ -297,21 +255,13 @@ class FanoutTests(FanoutCase):
             "shared": "network;ipc;", "sockets": "x11;wayland;", "devices": "dri;",
             "filesystems": "xdg-documents;~/.var/app/ai.storyteller.solidcraft:ro;"
                            "~/.var/app/ai.storyteller.solvecraft:ro;"})
-        # Environment only: no permission is added for Git.
-        self.assertEqual(dict(parsed["Environment"]), {
-            "GIT_EXEC_PATH": "/app/libexec/git-core",
-            "GIT_TEMPLATE_DIR": "/app/share/git-core/templates"})
-        self.assertEqual(parsed.sections(), ["Application", "Context", "Environment"])
+        self.assertEqual(parsed.sections(), ["Application", "Context"])
         self.assertEqual(fanout_module.FLATPAK_FINISH_ARGS,
-                         (*V013_FINISH_ARGS, "--share=network", *GIT_ENV_ARGS))
+                         (*V013_FINISH_ARGS, "--share=network"))
         abi = json.loads(artifacts.evidence["runtimeAbi"].read_bytes())
         self.assertEqual(pins["runtimeAbiSha256"],
                          sha(artifacts.evidence["runtimeAbi"].read_bytes()))
-        self.assertEqual(abi["finishArgs"], [*V013_FINISH_ARGS, "--share=network",
-                                             *GIT_ENV_ARGS])
-        self.assertEqual(abi["environment"], {
-            "GIT_EXEC_PATH": "/app/libexec/git-core",
-            "GIT_TEMPLATE_DIR": "/app/share/git-core/templates"})
+        self.assertEqual(abi["finishArgs"], [*V013_FINISH_ARGS, "--share=network"])
         self.assertEqual(abi["metadataSha256"], pins["tools"]["metadata"])
         self.assertEqual(abi["runtime"], {
             "ref": "runtime/org.gnome.Platform/x86_64/51",
@@ -324,7 +274,7 @@ class FanoutTests(FanoutCase):
         self.assertEqual(abi["agentInstalledAt"], "/app/lib/intcad/mastra-agent")
         self.assertEqual(abi["checks"], {
             "nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-            "agentSmokeInRuntime": "NOT_RUN", "gitRunsInRuntime": "PASS"})
+            "agentSmokeInRuntime": "NOT_RUN"})
 
     def test_output_is_byte_identical_across_runs(self):
         for kind in FANOUT:
@@ -404,62 +354,12 @@ class FanoutTests(FanoutCase):
         with self.assertRaisesRegex(assemble_module.Refused, "only a fan-out lane"):
             self.assemble("tar", "tar-with-tarball", tarball=self.tarball)
 
-    def test_flatpak_carries_the_pinned_git_tree_for_the_lane(self):
-        artifacts = self.fanout("flatpak")
-        pins, work = self.lane(artifacts)
-        tree = self.git_tree
-        self.assertEqual(pins["extraFiles"], dict(tree.files))
-        self.assertEqual(pins["tools"][formats.EXTRA_MEMBER], tree.archive_sha256)
-        self.assertEqual((work / formats.EXTRA_MEMBER).read_bytes(), tree.archive.read_bytes())
-        # The lane's own reader installs exactly the approved files from the kit.
-        formats.install_extra_tree(work / formats.EXTRA_MEMBER, work / "extra",
-                                   pins["extraFiles"])
-        for name, (raw, _) in GIT_TREE.items():
-            self.assertEqual((work / "extra" / name).read_bytes(), raw)
-        toolchain = json.loads(artifacts.evidence["toolchain"].read_bytes())
-        member = next(row for row in toolchain["members"]
-                      if row["member"] == formats.EXTRA_MEMBER)
-        source = self.lock.tool("git-source")
-        self.assertEqual(member["origin"], "built")
-        self.assertEqual(member["sha256"], tree.archive_sha256)
-        self.assertEqual(member["build"]["git"], "2.56.1")
-        self.assertEqual(member["build"]["source"]["url"], source.url)
-        self.assertEqual(member["build"]["source"]["archiveSha256"], source.sha256)
-        self.assertEqual(member["build"]["sdk"], {
-            "ref": "runtime/org.gnome.Sdk/x86_64/51",
-            "commit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"]})
-        self.assertEqual(member["build"]["recipeSha256"], sha(git_module.RECIPE.encode()))
-        self.assertEqual(member["build"]["files"], len(GIT_TREE))
-        abi = json.loads(artifacts.evidence["runtimeAbi"].read_bytes())
-        self.assertEqual(abi["git"], {"version": "2.56.1", "installedAt": "/app",
-                                      "files": len(GIT_TREE)})
-
-    def test_flatpak_refuses_a_git_tree_that_is_not_the_pinned_build(self):
-        self.refuses("Git tree", kind="flatpak", git_tree=None)
-        self.refuses("Git tree", kind="flatpak", git_tree={"files": {}})
-        unexpected = self.write_git_tree("unexpected", {
-            **GIT_TREE, "libexec/git-core/git-new-helper": (b"x", "0755")})
-        self.refuses("pinned", kind="flatpak", git_tree=unexpected)
-        changed = self.write_git_tree("changed", {
-            **GIT_TREE, "bin/git": (b"\x7fELF fixture gix\n", "0755")})
-        self.refuses("pinned", kind="flatpak", git_tree=changed)
-        (self.git_tree.root / "bin/git").write_bytes(b"\x7fELF fixture gix\n")
-        self.refuses("Git tree", kind="flatpak")
-        self.refuses("only the Flatpak", kind="arch", git_tree=self.git_tree)
-
     def test_refuses_tools_that_are_not_in_the_lock(self):
         rows = [row for row in json.loads(
             (self.root / "lock.json").read_bytes())["tools"] if row["name"] != "ostree"]
         import package_tools
         from test_package_tools import lock_bytes
         path = self.root / "short-lock.json"
-        path.write_bytes(lock_bytes(rows))
-        self.refuses("not in the tool lock", kind="flatpak",
-                     tools=package_tools.load_tool_lock(path))
-        # The Git source is the corresponding source publication attaches.
-        rows = [row for row in json.loads(
-            (self.root / "lock.json").read_bytes())["tools"] if row["name"] != "git-source"]
-        path = self.root / "no-git-source-lock.json"
         path.write_bytes(lock_bytes(rows))
         self.refuses("not in the tool lock", kind="flatpak",
                      tools=package_tools.load_tool_lock(path))
@@ -474,7 +374,6 @@ class FakeFlatpak:
     def __init__(self, case, **changes):
         self.case, self.calls = case, []
         self.answers = {"commit": PIN, "version": "v22.23.4",
-                        "gitVersion": "git version 2.56.1",
                         "addons": {"loaded": 1, "failed": []}, "fail": None}
         self.answers.update(changes)
         self.deployed = self.answers.pop("deployed", False)
@@ -492,10 +391,6 @@ class FakeFlatpak:
             return (0, (self.answers["commit"] + "\n").encode()) if self.deployed \
                 else (1, b"")
         if "--version" in argv:
-            command = next((part.split("=", 1)[1] for part in argv
-                            if part.startswith("--command=")), "")
-            if command.endswith("/bin/git"):
-                return 0, (self.answers["gitVersion"] + "\n").encode()
             return 0, (self.answers["version"] + "\n").encode()
         if "-e" in argv:
             return 0, json.dumps(self.answers["addons"]).encode() + b"\n"
@@ -572,32 +467,6 @@ class RuntimeCheckTests(FanoutCase):
         with self.assertRaisesRegex(assemble_module.Refused, "native add-on"):
             self.check(FakeFlatpak(self, addons={"loaded": 0, "failed": []}))
 
-    def test_git_tree_check_runs_the_verified_git_binary_read_only(self):
-        staged = self.staged_with_addon()
-        runner = FakeFlatpak(self)
-        record = self.check(runner, staged=staged, git_tree=self.git_tree)
-        self.assertEqual(record.git_version, "2.56.1")
-        self.assertEqual(record.sdk_commit,
-                         fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"])
-        self.assertEqual(record.git_archive_sha256, self.git_tree.archive_sha256)
-        joined = [" ".join(argv) for argv in runner.calls]
-        git_line = next(line for line in joined
-                        if f"--command={self.git_tree.root}/bin/git" in line)
-        self.assertIn(f"--filesystem={self.git_tree.root}:ro", git_line)
-        self.assertIn("--version", git_line)
-        self.assertNotIn("/usr/bin/git", git_line)
-        wrong = FakeFlatpak(self, gitVersion="git version 2.56.0")
-        with self.assertRaisesRegex(assemble_module.Refused, "git version"):
-            self.check(wrong, staged=staged, git_tree=self.git_tree)
-        bundle = self.root / "with-git.flatpak"
-        bundle.write_bytes(b"flatpak\0bundle")
-        with self.assertRaisesRegex(assemble_module.Refused, "bundle"):
-            self.check(FakeFlatpak(self), staged=staged, bundle=bundle,
-                       git_tree=self.git_tree)
-        tree = dataclasses.replace(self.git_tree, archive_sha256=sha(b"other"))
-        with self.assertRaises(assemble_module.Refused):
-            self.check(FakeFlatpak(self), staged=staged, git_tree=tree)
-
     def test_bundle_check_runs_the_installed_application(self):
         staged = self.staged_with_addon()
         bundle = self.root / "intcad.flatpak"
@@ -624,26 +493,21 @@ class RuntimeCheckTests(FanoutCase):
         path.write_bytes(raw)
         tarball = fanout_module.Tarball(path=path, name=path.name, sha256=sha(raw),
                                         bytes=len(raw))
-        record = self.check(FakeFlatpak(self), staged=staged,
-                            git_tree=self.git_tree)
+        record = self.check(FakeFlatpak(self), staged=staged)
         artifacts = self.fanout("flatpak", "checked", staged=staged, tarball=tarball,
                                 runtime_check=record)
         abi = json.loads(artifacts.evidence["runtimeAbi"].read_bytes())
         self.assertEqual(abi["checks"], {
             "nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS",
-            "agentSmokeInRuntime": "NOT_RUN", "gitRunsInRuntime": "PASS"})
+            "agentSmokeInRuntime": "NOT_RUN"})
         self.assertEqual(abi["measured"], {
             "runtimeCommit": PIN, "nodeVersion": "v22.23.4", "nativeAddons": 1,
-            "flatpakSha256": sha(TOOL_BYTES["flatpak"]),
-            "sdkCommit": fanout_module.FLATPAK_RUNTIME_COMMITS["sdk"],
-            "gitVersion": git_module.GIT_VERSION,
-            "gitArchiveSha256": self.git_tree.archive_sha256})
+            "flatpakSha256": sha(TOOL_BYTES["flatpak"])})
         # The same-run path requires a matching staged-tree record; no
         # unchecked assembly is accepted.
         self.refuses("runtime check", kind="flatpak", staged=staged,
                      tarball=tarball, runtime_check=None)
-        wrong = self.runtime_record(staged=self.staged, git_tree=self.git_tree,
-                                    staged_identity="0" * 64)
+        wrong = self.runtime_record(staged=self.staged, staged_identity="0" * 64)
         self.refuses("runtime check", kind="flatpak", runtime_check=wrong)
         self.refuses("runtime check", kind="flatpak", runtime_check={"checks": "PASS"})
         self.refuses("runtime check", kind="arch", staged=staged, tarball=tarball,
@@ -724,12 +588,8 @@ class RuntimeRealTests(FanoutCase):
         self.assertGreaterEqual(record.native_addons, 3)
         tar = self.assemble("tar", "real-tar", staged=staged, rebind=False)
         tarball = fanout_module.predict_tarball(tar, self.release, self.root / "real-predict")
-        git_pin = patch.object(git_module, "GIT_FILES", REVIEWED_GIT_FILES)
-        git_pin.start()  # the reviewed pin itself, not the fixture's
-        self.addCleanup(git_pin.stop)
-        git_tree = fanout_module.build_git_tree(lock, Path(home), self.root / "real-git")
         artifacts = self.fanout("flatpak", "real-flatpak", staged=staged, tarball=tarball,
-                                runtime_check=record, git_tree=git_tree)
+                                runtime_check=record)
         abi = json.loads(artifacts.evidence["runtimeAbi"].read_bytes())
         self.assertEqual(abi["measured"]["runtimeCommit"], PIN)
         self.assertEqual(abi["checks"]["nativeAddonsLoadInRuntime"], "PASS")
@@ -741,12 +601,9 @@ class RuntimeRealTests(FanoutCase):
         inventory = {row["path"]: {key: value for key, value in row.items() if key != "path"}
                      for row in installed["files"]}
         assets = {**programs, "metadata": artifacts.kit / "metadata"}
-        formats.install_extra_tree(artifacts.kit / formats.EXTRA_MEMBER, work / "extra",
-                                   dict(git_tree.files))
         bundle = formats.produce_flatpak(
             work / "stage", inventory, assets=assets, version="99.0.0",
             pins={name: sha(path.read_bytes()) for name, path in assets.items()},
-            extra=(work / "extra", dict(git_tree.files)),
             output=work / "intcad-99.0.0-linux-x86_64.flatpak")
         inside = fanout_module.check_flatpak_runtime(staged, lock, Path(home), bundle=bundle)
         self.assertEqual((inside.subject, inside.runtime_commit, inside.node_version,
