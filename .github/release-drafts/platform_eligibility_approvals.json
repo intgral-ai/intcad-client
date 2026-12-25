@@ -3,27 +3,27 @@
     {
       "source": {
         "ref": "refs/heads/release-candidate/0.1.4",
-        "revision": "ff380df29064d454d11f83c052d12ffd19aba783",
-        "tree": "a6f16730571ac3179c71ed8ef1a50aa1aa249294",
-        "lockSha256": "sha256:070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
+        "revision": "304a54a364f0def819e770972299980ba034a5f7",
+        "tree": "05f51c0ff0793ad5ad871629fbd583a9f5485d51",
+        "lockSha256": "sha256:86f5d9988988a258897e9dbd03e9d53d16fee5f3a1b3518d96fdd756fb94acc8"
       },
       "release": {
         "version": "0.1.4",
-        "contractSha256": "sha256:7d8eba61aaac2254987bdb00a6200bb5a407b172f684e986c1f7a2fcddf6bc00"
+        "contractSha256": "sha256:0a60a719c8ccf082f7a78d55596fcacea2fab25657d994bfe0bdb9d54d827944"
       },
       "platform": {
         "workflowId": 442788727,
-        "gateJobId": 154870721616,
-        "artifactId": 17190417778,
-        "archiveSha256": "sha256:4ac02d3e7dd5d35916dc9c5676f2da8dd3d39b4b23159c2aec9e96f2c1711512",
+        "gateJobId": 157876762597,
+        "artifactId": 17575620998,
+        "archiveSha256": "sha256:664b58bdb25dd87c1670f9db39bef80f9140befc4bfc219a26dca39b7c266c17",
         "record": {
-          "controlSha": "caf589440c2c6bdaab3a5d473dd3fb181123252d",
-          "runId": 50209702960,
-          "policySha256": "e79c6948bfe0eea72e16937299d2a6c0a9f91b7d715152867213ac74d23274bd",
-          "sourceRevision": "e8c576e144d40e69d2875eac7c4b4da5d28adede",
-          "sourceTree": "2efa85c766d2f8210b43e6c76f1912c423da881c",
+          "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+          "runId": 51110723708,
+          "policySha256": "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804",
+          "sourceRevision": "a8afbe1e4edaeecb3e6331c102b0e58996a3737a",
+          "sourceTree": "05dda9e73b4cab6fb45feba8b3f1246df496e6b1",
           "sourceLockSha256": "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1",
-          "recordSha256": "sha256:eb1ae4f4fa92bb9dd832f785a66497874d9fdd2fdf61d1011b179d95a45d241a"
+          "recordSha256": "sha256:be3d8369cfabe312ed7e259007afd07e748e5a5b5c5602e0145e05d4452fe6ea"
         }
       }
     }

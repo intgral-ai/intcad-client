@@ -58,7 +58,7 @@ AUX_FILES = dict(REQUIRED_AUX)
 PAYLOAD_KIND = "intcad-client-linux-build-payload"
 PAYLOAD_ARTIFACT = "intcad-desktop-build-jammy-x86_64"
 PAYLOAD_TARGET = "x86_64-unknown-linux-gnu"
-ENGINE_REVISION = "e8c576e144d40e69d2875eac7c4b4da5d28adede"
+ENGINE_REVISION = "a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
 REPOSITORY_ID = 1472230509
 
 

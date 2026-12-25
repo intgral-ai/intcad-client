@@ -1,0 +1,53 @@
+{
+  "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+  "kind": "platform-release-eligibility",
+  "lanes": {
+    "aarch64-apple-darwin": {
+      "artifactId": 17575860807,
+      "artifactSha256": "sha256:d720c64006e89db879859c6d3247e7b4bd32663766c36a88fb078ee9c773499f",
+      "conclusion": "success",
+      "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+      "jobId": 157830051328,
+      "policySha256": "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804",
+      "recordSha256": "41559998e0409023ae0a2facd75b7fac59c6cd4936bb52ddc2384a8efd353c5b",
+      "runAttempt": 1,
+      "runId": 51110723708,
+      "target": "aarch64-apple-darwin"
+    },
+    "x86_64-pc-windows-msvc": {
+      "artifactId": 17574415830,
+      "artifactSha256": "sha256:a5e6597b7ddea79230be86efa32df051aa61591fdff17f33615812ba405e8760",
+      "conclusion": "success",
+      "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+      "jobId": 157830051313,
+      "policySha256": "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804",
+      "recordSha256": "7f1c1b14b62d9e001ef25c62f76a3cb6c4d1825245682cff2ca89fdff5786ce3",
+      "runAttempt": 1,
+      "runId": 51110723708,
+      "target": "x86_64-pc-windows-msvc"
+    },
+    "x86_64-unknown-linux-gnu": {
+      "artifactId": 17572166721,
+      "artifactSha256": "sha256:e2916a1aeb84aad6c194c714d4239cecaceb724646950dd5c51bbb7532e18b75",
+      "conclusion": "success",
+      "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+      "jobId": 157830050495,
+      "policySha256": "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804",
+      "recordSha256": "2b8b9722c2514375f95c4797a9ca0c5a25349fe967a3db6b95310633eedfec83",
+      "runAttempt": 1,
+      "runId": 51110723708,
+      "target": "x86_64-unknown-linux-gnu"
+    }
+  },
+  "policySha256": "bf95741a4a88ffcabb8ae264645e591d84d73c53d1eb52a6593c9387e97e7804",
+  "repositoryId": 1472230006,
+  "runAttempt": 1,
+  "runId": 51110723708,
+  "schemaVersion": 1,
+  "source": {
+    "lockSha256": "194a99fa3929a15b8bad1bd14f38192df0d9954fdaeba5d174c720e88263e0e1",
+    "revision": "a8afbe1e4edaeecb3e6331c102b0e58996a3737a",
+    "tree": "05dda9e73b4cab6fb45feba8b3f1246df496e6b1"
+  },
+  "workflowRef": "intgral-ai/intcad-platform/.github/workflows/release-eligibility.yml@refs/heads/main"
+}
