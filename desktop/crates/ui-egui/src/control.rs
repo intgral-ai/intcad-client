@@ -1093,6 +1093,12 @@ pub mod disposal_test {
         assert!(app.offload_control(&egui::Context::default(), req).is_none());
     }
 
+    /// What the off-thread path does with `req`: `Some` hands it back to the window thread.
+    pub fn offload_or_keep(app: &mut SolveApp, req: ControlRequest) -> Option<ControlRequest> {
+        app.apply_off_thread = Some(Duration::from_secs(1));
+        app.offload_control(&egui::Context::default(), req)
+    }
+
     pub fn copy_or_load(app: &mut SolveApp, req: ControlRequest, copy: bool) {
         if copy {
             app.apply_off_thread = Some(Duration::from_secs(1));

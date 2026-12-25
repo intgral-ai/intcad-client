@@ -157,6 +157,28 @@ fn a_stale_document_before_the_held_pop_releases_the_admission_once() {
     assert_eq!(releases.load(Ordering::Relaxed), 1, "a request that was never admitted is not released");
 }
 
+/// The whole path the signed-in Assistant takes for `inspect_design` (it measures by default):
+/// with work off the window thread enabled, the admitted read is answered with the design, not
+/// refused for lacking a commit path on a worker.
+#[test]
+fn an_admitted_assistant_read_that_measures_is_answered_with_the_design() {
+    for (method, params) in [
+        ("document.inspect", json!({"measure": true})),
+        ("engine.execute", json!({"command":"inspect.measure","params":{}})),
+    ] {
+        let mut h = Harness::new();
+        let releases = install_admission(&mut h.app);
+        h.app.apply_off_thread = Some(Duration::from_secs(1));
+        h.app.run("solid.box", json!({"length":2,"width":3,"height":4})).unwrap();
+        let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, method, params, true);
+        h.frames(3);
+        let reply = reply.try_recv().unwrap_or_else(|_| panic!("{method}: the read is answered"));
+        assert_eq!(reply["ok"], true, "{method}: {reply}");
+        assert!(reply.to_string().contains("24"), "{method}: the 2 x 3 x 4 box is measured: {reply}");
+        assert_eq!(releases.load(Ordering::Relaxed), 0, "{method}: a completed read releases nothing");
+    }
+}
+
 mod disposal {
     use super::*;
     use intcad_entitlement::BillingResult;
@@ -359,18 +381,32 @@ mod disposal {
     }
 
     #[test]
-    fn a_rejected_native_loader_or_worker_copy_releases_only_unstarted_work() {
-        for copy in [false, true] {
-            each_disposal(|h, mut req, reply| {
-                if copy {
-                    req.method = "document.inspect".into();
-                    req.params = json!({});
-                } else {
-                    req.params = json!({"command":"doc.open","params":{"path":"unused.sc"}});
-                }
-                seam::copy_or_load(&mut h.app, req, copy);
-                assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UnsafeToStart");
-            });
+    fn a_rejected_native_loader_releases_only_unstarted_work() {
+        each_disposal(|h, mut req, reply| {
+            req.params = json!({"command":"doc.open","params":{"path":"unused.sc"}});
+            seam::copy_or_load(&mut h.app, req, false);
+            assert_eq!(reply.try_recv().unwrap()["errorDetails"]["code"], "UnsafeToStart");
+        });
+    }
+
+    /// The signed-in Assistant reads the design (`inspect_design` measures by default). Off the
+    /// window thread that read has no admission path, so it stays on the window thread: not
+    /// refused and nothing released.
+    #[test]
+    fn a_controlled_read_stays_on_the_window_thread_instead_of_being_refused() {
+        for (method, params) in [
+            ("document.inspect", json!({"measure": true})),
+            ("engine.execute", json!({"command":"inspect.measure","params":{}})),
+        ] {
+            let mut h = Harness::new();
+            let authority = install(&mut h.app, "fixture-account", "fixture-session");
+            let (mut req, reply) = request();
+            req.method = method.into();
+            req.params = params;
+            let kept = seam::offload_or_keep(&mut h.app, req).expect("a controlled read is handed back, not refused");
+            assert_eq!(kept.method, method);
+            assert!(reply.try_recv().is_err(), "{method}: no refusal was sent");
+            assert_eq!(authority.releases.load(Ordering::Relaxed), 0);
         }
     }
 
