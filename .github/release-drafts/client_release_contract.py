@@ -3,12 +3,10 @@
 The contract is a data-only table; this module checks consistency between it, an
 untrusted release inventory and independently supplied release expectations.
 
-One row carries a supplemental file: the Flatpak bundles Git, so the release
-that publishes it must publish Git's GPL-2.0 corresponding source beside it,
-the exact archive the tool lock's ``git-source`` entry pins
-(``check_supplemental_source``). No other supplemental file is accepted.
-``required_supplemental`` names the files a release of given formats must
-carry: the archive with the Flatpak, and nothing without it.
+Every format declares an empty ``supplemental`` list. No release format carries
+supplemental files, and any proposed attachment is rejected.
+``required_supplemental`` validates the released format set and returns no
+files for any release.
 
 It deliberately checks no remote origin, signer identity, artifact bytes, package
 installation, upgrade result or publishing approval. A passing call is not trust
@@ -70,11 +68,6 @@ _REQUIRED_EVIDENCE = frozenset({"install", "launch", "upgrade"})
 
 _CONTRACT_KEYS = frozenset({"schemaVersion", "kind", "formats"})
 _CONTRACT_ROW_KEYS = frozenset({"target", "format", "asset", "supplemental"})
-_SUPPLEMENTAL_KEYS = frozenset({"name", "bytes", "sha256"})
-# The one row with a supplemental file, and its name: Git's release archive.
-_SOURCE_ROW = (_LINUX, "flatpak")
-_GIT_SOURCE = re.compile(r"git-[0-9]+\.[0-9]+\.[0-9]+\.tar\.xz")
-_GIT_SOURCE_TOOL = "git-source"
 _INVENTORY_KEYS = frozenset(
     {
         "schemaVersion",
@@ -240,43 +233,13 @@ def _identity(target: object, format_: object, label: str) -> tuple[str, str]:
     return identity
 
 
-@dataclass(frozen=True)
-class Supplemental:
-    """A file published beside one format's package, pinned by size and digest."""
-
-    name: str
-    bytes: int
-    sha256: str
-
-    def __post_init__(self) -> None:
-        _require(
-            type(self.name) is str and _GIT_SOURCE.fullmatch(self.name) is not None,
-            "a supplemental file must be Git's source archive git-<x.y.z>.tar.xz",
-        )
-        _require(
-            type(self.bytes) is int and self.bytes > 0,
-            "a supplemental file size must be a positive integer",
-        )
-        _require(
-            type(self.sha256) is str and _SHA256.fullmatch(self.sha256) is not None,
-            "a supplemental file digest must be a sha256 digest",
-        )
-
-
-def _check_supplemental(identity: tuple[str, str], supplemental: object, label: str) -> None:
-    """Only the Flatpak row has a supplemental file: exactly Git's source archive."""
+def _check_supplemental(supplemental: object, label: str) -> None:
+    """No format carries supplemental files: the tuple must be empty."""
     _require(type(supplemental) is tuple, f"{label} supplemental must be a tuple")
-    if identity == _SOURCE_ROW:
-        _require(
-            len(supplemental) == 1 and isinstance(supplemental[0], Supplemental),
-            f"{label} supplemental must be exactly Git's source archive",
-        )
-        Supplemental.__post_init__(supplemental[0])
-    else:
-        _require(
-            supplemental == (),
-            f"{label} supplemental files are denied for this format",
-        )
+    _require(
+        supplemental == (),
+        f"{label} supplemental files are denied for this format",
+    )
 
 
 @dataclass(frozen=True)
@@ -286,16 +249,16 @@ class FormatRow:
     target: str
     format: str
     asset: str
-    supplemental: tuple[Supplemental, ...]
+    supplemental: tuple[()]
 
     def __post_init__(self) -> None:
-        identity = _identity(self.target, self.format, "contract row")
+        _identity(self.target, self.format, "contract row")
         _asset_template(self.asset, "contract row asset")
         _require(
             self.asset == _canonical_template((self.target, self.format)),
             "contract row asset is not the canonical versioned name",
         )
-        _check_supplemental(identity, self.supplemental, "contract row")
+        _check_supplemental(self.supplemental, "contract row")
 
 
 @dataclass(frozen=True)
@@ -336,7 +299,7 @@ def _contract_rows(contract: Contract) -> dict[tuple[str, str], FormatRow]:
             row.asset == _canonical_template(identity),
             f"contract rows[{index}] asset is not the canonical versioned name",
         )
-        _check_supplemental(identity, row.supplemental, f"contract rows[{index}]")
+        _check_supplemental(row.supplemental, f"contract rows[{index}]")
         rows[identity] = row
     _require(
         set(rows) == set(_SUPPORTED_IDENTITIES),
@@ -348,11 +311,10 @@ def _contract_rows(contract: Contract) -> dict[tuple[str, str], FormatRow]:
 def load_contract(raw: bytes) -> Contract:
     """Parse and validate the versioned release contract, or raise.
 
-    This validates contract shape, canonical identities and that the only
-    supplemental file is the Flatpak row's Git source archive, named and
-    pinned by size and digest. ``check_supplemental_source`` ties that pin to
-    the tool lock. It does not establish that any named asset exists or that
-    a publisher will produce it.
+    This validates contract shape, canonical identities and that every
+    supplemental list is empty, so no attachment can be declared or pinned.
+    It does not establish that any named asset exists or that a publisher will
+    produce it.
     """
     data = _parse_json(raw, "contract")
     _require(set(data) == _CONTRACT_KEYS, "contract has missing or unknown fields")
@@ -382,19 +344,11 @@ def load_contract(raw: bytes) -> Contract:
             f"{label} asset is not the canonical versioned name",
         )
         _require(
-            type(item["supplemental"]) is list,
-            f"{label} supplemental must be a list",
+            item["supplemental"] == [],
+            f"{label} supplemental must be an empty list",
         )
-        supplemental = []
-        for entry in item["supplemental"]:
-            _require(
-                type(entry) is dict and set(entry) == _SUPPLEMENTAL_KEYS,
-                f"{label} supplemental entry must name a file, its bytes and sha256",
-            )
-            supplemental.append(Supplemental(entry["name"], entry["bytes"], entry["sha256"]))
-        _check_supplemental(identity, tuple(supplemental), label)
         seen.add(identity)
-        rows.append(FormatRow(identity[0], identity[1], asset, tuple(supplemental)))
+        rows.append(FormatRow(identity[0], identity[1], asset, ()))
 
     _require(
         seen == set(_SUPPORTED_IDENTITIES),
@@ -653,44 +607,14 @@ def check_inventory(
     return None
 
 
-def required_supplemental(contract: Contract, formats: object) -> dict[str, Supplemental]:
+def required_supplemental(contract: Contract, formats: object) -> dict[str, str]:
     """Return the supplemental files a release of exactly ``formats`` must carry.
 
-    A release with the Flatpak carries Git's source archive; one without the
-    Flatpak carries none.
+    No format requires a supplemental file, so the result is always empty.
     """
-    rows = _contract_rows(contract)
+    _contract_rows(contract)
     _require(
         isinstance(formats, (set, frozenset)) and formats <= _SUPPORTED_FORMATS,
         "released formats must be a set of supported formats",
     )
-    files: dict[str, Supplemental] = {}
-    for (_, format_), row in rows.items():
-        if format_ in formats:
-            for item in row.supplemental:
-                _require(item.name not in files, f"supplemental file {item.name} repeats")
-                files[item.name] = item
-    return files
-
-
-def check_supplemental_source(contract: Contract, lock_bytes: bytes) -> None:
-    """Require the Flatpak's Git source archive to be the tool lock's ``git-source``.
-
-    ``lock_bytes`` is ``package_tools.lock.json`` from the same trusted
-    control revision. Its entry's file name (the last part of its address),
-    size and SHA-256 must equal the contract's pin.
-    """
-    (archive,) = _contract_rows(contract)[_SOURCE_ROW].supplemental
-    lock = _parse_json(lock_bytes, "tool lock")
-    tools = lock.get("tools")
-    _require(type(tools) is list, "tool lock has no tool list")
-    entries = [row for row in tools if type(row) is dict and row.get("name") == _GIT_SOURCE_TOOL]
-    _require(len(entries) == 1, "tool lock has no single git-source entry")
-    entry = entries[0]
-    url = entry.get("url")
-    _require(type(url) is str, "tool lock git-source entry has no address")
-    _require(
-        (url.rsplit("/", 1)[-1], entry.get("bytes"), entry.get("sha256"))
-        == (archive.name, archive.bytes, archive.sha256),
-        "the Flatpak's Git source archive differs from the tool lock's git-source entry",
-    )
+    return {}

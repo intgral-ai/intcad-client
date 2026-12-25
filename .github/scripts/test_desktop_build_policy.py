@@ -12,11 +12,11 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
-SOURCE = "ff380df29064d454d11f83c052d12ffd19aba783"
-TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
+SOURCE = "304a54a364f0def819e770972299980ba034a5f7"
+TREE = "05f51c0ff0793ad5ad871629fbd583a9f5485d51"
 REF = "refs/heads/release-candidate/0.1.4"
 CONTROL = "a" * 40
-ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=e8c576e144d40e69d2875eac7c4b4da5d28adede#e8c576e144d40e69d2875eac7c4b4da5d28adede"
+ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=a8afbe1e4edaeecb3e6331c102b0e58996a3737a#a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
 
 
 class DesktopBuildPolicyTests(unittest.TestCase):
@@ -159,7 +159,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "070424355744486e9e0b0de34f245f0f97a1e024534ba64d404c6abddbf6e18e"
+        lock = "86f5d9988988a258897e9dbd03e9d53d16fee5f3a1b3518d96fdd756fb94acc8"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):
@@ -187,12 +187,12 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.require_qualification(record + b"\n")
         artifact = {
-            "id": 17191465457,
-            "name": "qualification-record-d98a05eecd86470fd178596f745a17180918abc3d9fb9c558e1d83888ccc290c",
+            "id": 17525412566,
+            "name": "qualification-record-1bc8108080920c4447f2ad7844d1778edd4fe784aeb47bc7f52f33fd168e6746",
             "expired": False,
             "workflow_run": {
-                "id": 48622176063, "repository_id": 1472230006,
-                "head_sha": "e8c576e144d40e69d2875eac7c4b4da5d28adede",
+                "id": 51003201439, "repository_id": 1472230006,
+                "head_sha": "a8afbe1e4edaeecb3e6331c102b0e58996a3737a",
             },
         }
         policy.require_qualification_artifact(artifact)

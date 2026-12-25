@@ -43,27 +43,6 @@ def fixture_zip(members, compression=ZIP_DEFLATED, *, streaming=False):
     return stream.getvalue()
 
 
-def fixture_contract(git_source):
-    """The shipped contract with the Flatpak's Git source pinned to fixture bytes."""
-    value = shipped_value()
-    for row in value["formats"]:
-        if row["format"] == "flatpak":
-            row["supplemental"] = [{"name": "git-2.56.1.tar.xz", "bytes": len(git_source),
-                                    "sha256": sha(git_source)}]
-    return canonical(value)
-
-
-def fixture_lock(git_source):
-    """A tool lock whose git-source entry is the fixture archive."""
-    return canonical({"schemaVersion": 1, "kind": "intcad-client-package-tools-lock",
-                      "runners": {}, "tools": [{
-                          "name": "git-source", "version": "2.56.1",
-                          "url": "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz",
-                          "sha256": sha(git_source), "bytes": len(git_source),
-                          "format": "tar.xz", "runner": None, "executable": None,
-                          "measured": True}]})
-
-
 class ReleaseByteTests(unittest.TestCase):
     run_attempt = 2
 
@@ -79,20 +58,14 @@ class ReleaseByteTests(unittest.TestCase):
         self.offer = root / "inventory.json"
         self.receipts = root / "upload-receipts.json"
         self.observations = root / "downloads.json"
-        # The Flatpak's supplemental file: a stand-in for Git's source archive,
-        # with a contract and a tool lock (trusted control, outside the stage)
-        # that pin its size and digest.
+        # The shipped contract requires an empty supplemental directory.
         self.supplemental = root / "supplemental"
         self.supplemental.mkdir()
-        self.git_source = self.supplemental / "git-2.56.1.tar.xz"
-        self.git_source.write_bytes(b"fixture git source archive\n")
         control = tempfile.TemporaryDirectory()
         self.addCleanup(control.cleanup)
         self.control = Path(control.name)
         self.contract = self.control / "client_release_formats.v1.json"
-        self.contract.write_bytes(fixture_contract(self.git_source.read_bytes()))
-        self.tool_lock = self.control / "package_tools.lock.json"
-        self.tool_lock.write_bytes(fixture_lock(self.git_source.read_bytes()))
+        self.contract.write_bytes(canonical(shipped_value()))
 
         release = expected(self.contract.read_bytes(), run_attempt=self.run_attempt)
         self.current = release.run_id, release.run_attempt
@@ -193,7 +166,7 @@ class ReleaseByteTests(unittest.TestCase):
     def test_eight_packages_and_three_distinct_transports(self):
         result = self.readback()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("8 packages, 3 transports and 1 supplemental file", result.stdout)
+        self.assertIn("8 packages, 3 transports and 0 supplemental files", result.stdout)
         self.assertIn("run 9101/2", result.stdout)
         self.assertIn("no release authorization", result.stdout)
 
@@ -203,28 +176,30 @@ class ReleaseByteTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("8 packages, 3 transports", result.stdout)
 
-    def test_the_flatpak_needs_its_git_source_archive(self):
-        content = self.git_source.read_bytes()
-        self.git_source.unlink()
+    def test_the_supplemental_directory_must_be_empty(self):
+        self.assertEqual(self.readback().returncode, 0)
+        extra = self.supplemental / "extra.tar.xz"
+        extra.write_bytes(b"any extra attachment")
         self.refuses("supplemental file set mismatch")
-        self.git_source.write_bytes(content + b"changed")
-        self.refuses("supplemental digest mismatch")
-        self.git_source.write_bytes(content)
-        (self.supplemental / "git-2.56.2.tar.xz").write_bytes(content)
+        extra.unlink()
+        self.assertEqual(self.readback().returncode, 0)
+        nested = self.supplemental / "nested"
+        nested.mkdir()
         self.refuses("supplemental file set mismatch")
 
-    def test_supplemental_files_follow_the_formats_released(self):
+    def test_supplemental_directory_is_empty_for_every_format_set(self):
         from client_release_contract import load_contract
         contract = load_contract(self.contract.read_bytes())
-        # The archive without the Flatpak, or the Flatpak without the archive.
-        with self.assertRaisesRegex(verifier.Blocked, "supplemental file set mismatch"):
-            verifier.verify_supplemental(self.supplemental, contract, {"deb", "rpm"})
-        self.assertEqual(verifier.verify_supplemental(self.supplemental, contract,
-                                                      {"deb", "flatpak"}), 1)
-        self.git_source.unlink()
-        self.assertEqual(verifier.verify_supplemental(self.supplemental, contract, {"deb"}), 0)
-        with self.assertRaisesRegex(verifier.Blocked, "supplemental file set mismatch"):
-            verifier.verify_supplemental(self.supplemental, contract, {"flatpak"})
+        for formats in ({"deb", "rpm"}, {"deb", "flatpak"}, {"flatpak"}, set()):
+            with self.subTest(formats=formats):
+                self.assertEqual(verifier.verify_supplemental(self.supplemental, contract, formats), 0)
+        extra = self.supplemental / "extra.tar.xz"
+        extra.write_bytes(b"any extra attachment")
+        for formats in ({"deb", "rpm"}, {"deb", "flatpak"}, {"flatpak"}, set()):
+            with self.subTest(formats=formats), self.assertRaisesRegex(
+                verifier.Blocked, "supplemental file set mismatch"
+            ):
+                verifier.verify_supplemental(self.supplemental, contract, formats)
 
     def test_missing_or_extra_file_in_either_directory(self):
         for path, label in ((self.package, "package"), (self.transport, "transport")):

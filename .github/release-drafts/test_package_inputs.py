@@ -113,12 +113,12 @@ NATIVE_LABELS = {"msi": "windows-2025", "dmg": "macos-15"}
 NATIVE_RUNNERS = {"msi": "Windows", "dmg": "macOS"}
 NATIVE_ARCHES = {"msi": "X64", "dmg": "ARM64"}
 PLATFORM_PINS = {
-    "workflowId": 442788727, "gateJobId": 154870721616,
-    "artifactId": 17190417778,
+    "workflowId": 442788727, "gateJobId": 157876762597,
+    "artifactId": 17575620998,
     "archiveSha256": "sha256:" + "a" * 64,
     "record": {
-        "controlSha": "caf589440c2c6bdaab3a5d473dd3fb181123252d",
-        "runId": 50209702960, "policySha256": "b" * 64,
+        "controlSha": "0c881a91f5114f8c51574a604abcd308cfd2a0e4",
+        "runId": 51110723708, "policySha256": "b" * 64,
         "sourceRevision": ENGINE_REVISION, "sourceTree": "c" * 40,
         "sourceLockSha256": "d" * 64, "recordSha256": "sha256:" + "e" * 64,
     },
@@ -209,7 +209,7 @@ class ReleaseFixture(unittest.TestCase):
         self.control = self.directory / "control"
         self.control.mkdir()
         self.good_qualification = (
-            b'{"fixture":"desktop build qualification","runAttempt":2}\n')
+            b'{"fixture":"desktop build qualification","runAttempt":1}\n')
         self.good_contract = b'{"fixture":"client release formats"}\n'
         self.good_account = Path(__file__).with_name(
             "production_account_config.json").read_bytes()
@@ -375,9 +375,9 @@ class ReleaseFixture(unittest.TestCase):
             f'SOURCE_TREE = "{self.source_tree}"\n'
             f'LOCK_SHA256 = "{self.lock_sha256}"\n'
             f'ENGINE_REV = "{ENGINE_REVISION}"\n'
-            "QUALIFICATION_RUN = 48622176063\n"
-            "QUALIFICATION_ATTEMPT = 2\n"
-            "QUALIFICATION_ARTIFACT = 17191465457\n"
+            "QUALIFICATION_RUN = 51003201439\n"
+            "QUALIFICATION_ATTEMPT = 1\n"
+            "QUALIFICATION_ARTIFACT = 17525412566\n"
             f'QUALIFICATION_SHA256 = '
             f'"{hashlib.sha256(self.good_qualification).hexdigest()}"\n'
         )

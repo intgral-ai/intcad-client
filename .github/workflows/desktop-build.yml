@@ -2245,25 +2245,23 @@ jobs:
         env:
           INTCAD_PACKAGE_INPUTS_TOKEN: ${{ github.token }}
         run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py prepare
-      - name: Run the staged Node, add-ons and verified Git in the pinned runtime
+      - name: Run the staged Node and add-ons in the pinned runtime
         id: runtime
         env:
           INTCAD_FLATPAK_PREPARE_SHA256: ${{ steps.prepare.outputs.handoff_sha256 }}
         run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py runtime
-      - name: Upload only the runtime record and verified Git tree archive
+      - name: Upload only the runtime record
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-flatpak-runtime-check') }}
-          path: |
-            ${{ steps.runtime.outputs.publish }}/runtime.json
-            ${{ steps.runtime.outputs.publish }}/extra.tar
+          path: ${{ steps.runtime.outputs.publish }}/runtime.json
           retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
 
   inputs_flatpak:
-    name: Assemble the same-run Flatpak inputs and Git source
+    name: Assemble the same-run Flatpak inputs
     needs: [admit, release_admission, linux_tar_policy, build, linux_build_payload, agent_linux, inputs_linux, flatpak_runtime_check, reuse_payloads]
     if: >-
       !cancelled() &&
@@ -2428,22 +2426,11 @@ jobs:
           retention-days: ${{ needs.release_admission.outputs.retention_90 }}
           compression-level: 0
           if-no-files-found: error
-      - name: Upload only the pinned Git corresponding-source archive
-        id: upload_git_source
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ format('{0}{1}', needs.release_admission.outputs.artifact_prefix, 'intcad-git-source') }}
-          path: ${{ steps.assemble.outputs.publish_git_source }}/git-2.56.1.tar.xz
-          retention-days: ${{ needs.release_admission.outputs.retention_90 }}
-          compression-level: 0
-          if-no-files-found: error
-      - name: Validate both upload identities and emit the Flatpak pins
+      - name: Validate the upload identity and emit the Flatpak pins
         id: pins
         env:
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload.outputs.artifact-digest) }}
-          INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_ID: ${{ steps.upload_git_source.outputs.artifact-id }}
-          INTCAD_FLATPAK_GIT_SOURCE_UPLOAD_ARTIFACT_DIGEST: ${{ format('sha256:{0}', steps.upload_git_source.outputs.artifact-digest) }}
           INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256: ${{ steps.assemble.outputs.handoff_sha256 }}
         run: python3 -B control/.github/release-drafts/flatpak_inputs_workflow.py pins
 

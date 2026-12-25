@@ -13,7 +13,6 @@ import unittest
 from contextlib import redirect_stderr
 from unittest.mock import patch
 
-import flatpak_git
 import linux_tar_formats as formats
 import package_inputs_workflow as inputs_workflow
 import test_linux_tarball_workflow as base
@@ -62,7 +61,7 @@ def bundle(*stamps, commit=COMMIT):
 
 class FlatpakProducerTests(unittest.TestCase):
     def produce(self, root, written, *, metainfo=METAINFO, commit=COMMIT + "\n",
-                finish=None, extra=None, checked_out=None, timeouts=None):
+                finish=None, checked_out=None, timeouts=None):
         stage = root / "stage"
         files = {"bin/intcad": (b"same tar bytes", "0755"),
                  formats.APP_METAINFO: (metainfo, "0644")}
@@ -99,10 +98,9 @@ class FlatpakProducerTests(unittest.TestCase):
                     checked_out(Path(argv[-1]) / "files")
 
         output = root / "intcad-0.1.4-linux-x86_64.flatpak"
-        options = {} if extra is None else {"extra": extra}
         with patch.object(formats.subprocess, "run", side_effect=runner):
             result = formats.produce_flatpak(stage, inventory, assets=assets, pins=pins,
-                                             output=output, version="0.1.4", **options)
+                                             output=output, version="0.1.4")
         return result, calls
 
     def test_export_import_and_exact_metadata_readback_return_a_bundle(self):
@@ -200,45 +198,9 @@ class FlatpakProducerTests(unittest.TestCase):
                              now.to_bytes(8, "big") + b"x" + bytes.fromhex(COMMIT) + bundle(EPOCH))
 
 
-# An approved extra tree, as the Flatpak inputs carry Git: path -> (bytes, mode).
-EXTRA = {
-    "bin/git": (b"\x7fELF fixture git\n", "0755"),
-    "libexec/git-core/git-remote-https": (b"\x7fELF fixture remote\n", "0755"),
-    "share/git-core/templates/description": (b"Unnamed repository\n", "0644"),
-    "share/doc/intcad/GIT-COPYING.txt": (b"GPL v2\n", "0644"),
-}
-EXTRA_FILES = {name: pin(raw, mode) for name, (raw, mode) in EXTRA.items()}
-
-
-def extra_tree(root, files=EXTRA):
-    for name, (raw, mode) in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
-        path.chmod(int(mode, 8))
-    return root
-
-
-def extra_archive(path, members):
-    """A plain tar from (name, bytes, mode, changes) rows; changes set TarInfo fields."""
-    with tarfile.open(path, "x", format=tarfile.USTAR_FORMAT) as archive:
-        for name, raw, mode, changes in members:
-            item = tarfile.TarInfo(name)
-            item.size, item.mode = len(raw), int(mode, 8)
-            for key, value in changes.items():
-                setattr(item, key, value)
-            archive.addfile(item, io.BytesIO(raw) if item.isreg() else None)
-    return path
-
-
-def rows(files=EXTRA, **changes):
-    return [(name, raw, mode, changes.get(name, {})) for name, (raw, mode) in files.items()]
-
-
 FORMAT_INPUT_PINS = "FORMAT_INPUT_PINS"
 FLATPAK_UPLOAD_ID = 830001
 FLATPAK_RUNTIME_ID = 830002
-FLATPAK_GIT_UPLOAD_ID = 830003
 FLATPAK_INPUTS_NAME = "intcad-package-inputs-flatpak"
 
 
@@ -248,14 +210,10 @@ class PrepareFixture(base.ConsumerFixture):
     def setUp(self):
         super().setUp()
         self._prepare_counter = 0
-        self.extra_tar = self.directory / "extra.tar"
-        extra_archive(self.extra_tar, rows())
-        self.extra_tar_bytes = self.extra_tar.read_bytes()
         self.flatpak_tool_members = {
             "flatpak": b"fixture flatpak tool\n",
             "ostree": b"fixture ostree tool\n",
             "metadata": b"[Application]\nname=ai.intgral.intcad\n",
-            formats.EXTRA_MEMBER: self.extra_tar_bytes,
         }
         self.flatpak_runtime_abi = base.encode({"fixture": "runtimeAbi"})
         self.flatpak_toolchain = base.encode({"fixture": "toolchain"})
@@ -268,7 +226,6 @@ class PrepareFixture(base.ConsumerFixture):
                 for name, raw in self.flatpak_tool_members.items()
             },
             "runtimeAbiSha256": base.sha(self.flatpak_runtime_abi),
-            "extraFiles": EXTRA_FILES,
         }
         self._set_flatpak_artifact(
             approval=self.flatpak_approval,
@@ -300,7 +257,6 @@ class PrepareFixture(base.ConsumerFixture):
             name: base.sha(raw)
             for name, raw in self.flatpak_members.items()
         }
-        source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
         self.flatpak_pins = {
             "schemaVersion": 1,
             "kind": inputs_workflow.PINS_KIND,
@@ -350,19 +306,6 @@ class PrepareFixture(base.ConsumerFixture):
                 "digest": base.sha(b"runtime outer upload"),
                 "members": {
                     "runtime.json": base.sha(b"runtime record"),
-                    "extra.tar": base.sha(self.extra_tar_bytes),
-                },
-            },
-            "gitSource": {
-                "tool": flatpak_git.SOURCE_TOOL,
-                "version": flatpak_git.GIT_VERSION,
-                "member": f"{flatpak_git.SOURCE_ROOT}.tar.xz",
-                "memberSha256": source_tool.sha256,
-                "bytes": source_tool.bytes,
-                "upload": {
-                    "artifactName": "intcad-git-source",
-                    "artifactId": FLATPAK_GIT_UPLOAD_ID,
-                    "digest": base.sha(b"git source outer upload"),
                 },
             },
         }
@@ -463,7 +406,7 @@ class PrepareFormatTests(PrepareFixture):
             self.zip_route(base.INPUTS_ARTIFACT),
         ])
 
-    def test_flatpak_prepare_measures_outer_and_binds_runtime_git_identity(self):
+    def test_flatpak_prepare_measures_outer_and_binds_runtime_abi_identity(self):
         work, values, env = self.prepare("flatpak")
         self.assertEqual(values["approval_sha256"],
                          base.sha(self.flatpak_approval_raw))
@@ -477,9 +420,7 @@ class PrepareFormatTests(PrepareFixture):
             self.zip_route(FLATPAK_UPLOAD_ID),
         ])
         requested = "\n".join(self.requests())
-        self.assertNotIn("intcad-git-source", requested)
         self.assertNotIn(str(FLATPAK_RUNTIME_ID), requested)
-        self.assertNotIn(str(FLATPAK_GIT_UPLOAD_ID), requested)
 
     def test_shared_parser_accepts_and_verifies_flatpak_pins(self):
         context = {"run_id": base.RUN_ID, "attempt": 1,
@@ -590,207 +531,23 @@ class PrepareFormatTests(PrepareFixture):
                     pins = self.replace_lane_outer(kind, changed)
                     self.assert_prepare_refused(kind, pins_text=pins)
 
-    def test_flatpak_git_tree_runtime_and_source_mismatches_are_refused(self):
+    def test_flatpak_runtime_check_pins_are_validated(self):
         mutations = {
-            "runtime tree": lambda d: d["runtimeCheck"]["members"].__setitem__(
-                "extra.tar", base.sha(b"another git tree")),
             "runtime artifact name": lambda d: d["runtimeCheck"].__setitem__(
                 "artifactName", "other-runtime-check"),
             "runtime members": lambda d: d["runtimeCheck"]["members"].pop(
                 "runtime.json"),
-            "git source tool": lambda d: d["gitSource"].__setitem__(
-                "tool", "other-source"),
-            "git source version": lambda d: d["gitSource"].__setitem__(
-                "version", "2.56.0"),
-            "git source member": lambda d: d["gitSource"].__setitem__(
-                "member", "git-2.56.0.tar.xz"),
-            "git source digest": lambda d: d["gitSource"].__setitem__(
-                "memberSha256", base.sha(b"another git source")),
-            "git source bytes": lambda d: d["gitSource"].__setitem__(
-                "bytes", d["gitSource"]["bytes"] + 1),
-            "git upload id": lambda d: d["gitSource"]["upload"].__setitem__(
-                "artifactId", d["upload"]["artifactId"]),
         }
         for label, mutate in mutations.items():
             with self.subTest(label=label):
                 pins = self.mutated_pins("flatpak", mutate)
                 self.assert_prepare_refused("flatpak", pins_text=pins)
 
-    def test_flatpak_approval_runtime_abi_and_extra_tree_are_bound(self):
+    def test_flatpak_approval_runtime_abi_is_bound(self):
         self.setUp()
         self.set_flatpak_approval(runtimeAbiSha256=base.sha(b"another abi"))
         self.assert_prepare_refused(
             "flatpak", pins_text=self.flatpak_pins_text)
-        self.setUp()
-        partial = {name: row for name, row in EXTRA_FILES.items()
-                   if name != "bin/git"}
-        self.set_flatpak_approval(extraFiles=partial)
-        self.assert_prepare_refused(
-            "flatpak", pins_text=self.flatpak_pins_text)
-        self.setUp()
-        tools = dict(self.flatpak_approval["tools"])
-        tools[formats.EXTRA_MEMBER] = base.sha(b"another extra archive")
-        self.set_flatpak_approval(tools=tools)
-        self.assert_prepare_refused(
-            "flatpak", pins_text=self.flatpak_pins_text)
-
-
-class ExtraTreeTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-
-    def install(self, members, inventory=EXTRA_FILES):
-        name = f"case-{len(list(self.root.iterdir()))}"
-        archive = extra_archive(self.root / f"{name}.tar", members)
-        return formats.install_extra_tree(archive, self.root / name, inventory)
-
-    def test_installs_exactly_the_approved_regular_files(self):
-        self.install(rows())
-        installed = self.root / "case-0"
-        for name, (raw, mode) in EXTRA.items():
-            self.assertEqual((installed / name).read_bytes(), raw)
-            self.assertEqual(oct((installed / name).stat().st_mode & 0o777), oct(int(mode, 8)))
-        self.assertEqual(sorted(str(path.relative_to(installed)) for path in installed.rglob("*")
-                                if path.is_file()), sorted(EXTRA))
-
-    def test_refuses_anything_but_the_approved_files(self):
-        git = "bin/git"
-        cases = {
-            "an unapproved file": rows() + [("bin/sh", b"x", "0755", {})],
-            "a missing file": rows()[1:],
-            "a repeated file": rows() + rows()[:1],
-            "other bytes": [(git, b"\x7fELF other git!!\n", "0755", {})] + rows()[1:],
-            "another size": [(git, b"\x7fELF git\n", "0755", {})] + rows()[1:],
-            "another mode": rows(**{git: {"mode": 0o775}}),
-            "an owner": rows(**{git: {"uid": 1000}}),
-            "a time": rows(**{git: {"mtime": 1}}),
-            "a symbolic link": rows() + [("bin/git-upload-pack", b"", "0755",
-                                          {"type": tarfile.SYMTYPE, "linkname": "git"})],
-            "a hard link": rows() + [("bin/git-upload-pack", b"", "0755",
-                                      {"type": tarfile.LNKTYPE, "linkname": git})],
-            "a directory": [("bin", b"", "0755", {"type": tarfile.DIRTYPE})] + rows(),
-            "an escaping path": rows() + [("../bin/git", b"x", "0755", {})],
-        }
-        for label, members in cases.items():
-            with self.subTest(label), self.assertRaises(formats.Refused):
-                self.install(members)
-
-    def test_refuses_an_inventory_outside_the_rules(self):
-        good = EXTRA_FILES["bin/git"]
-        cases = {
-            "empty": {},
-            "absolute": {"/bin/git": good},
-            "parent": {"bin/../git": good},
-            "outside the app folders": {"etc/gitconfig": good},
-            # /app/lib is on the loader path: a library there could shadow the runtime's.
-            "a library folder": {"lib/libz.so.1": good},
-            "the agent folder": {"lib/intcad/mastra-agent/node_modules/x.js": good},
-            "a file where a folder is": {"libexec/git-core/x": good,
-                                         "libexec/git-core/x/y": good},
-            # Under /app/share these steer runtime libraries: Vulkan layers,
-            # GSettings schemas, fontconfig.
-            "a Vulkan layer": {"share/vulkan/implicit_layer.d/x.json": good},
-            "a GSettings schema": {"share/glib-2.0/schemas/x.gschema.xml": good},
-            "fontconfig data": {"share/fontconfig/conf.d/50-x.conf": good},
-            "another program on PATH": {"bin/other": good},
-            "another notice": {"share/doc/intcad/NOTICE": good},
-            "an unshipped Git notice": {"share/doc/intcad/GIT-OTHER.txt": good},
-            "below the notices": {"share/doc/intcad/git/COPYING": good},
-            "other app data": {"share/metainfo/x.xml": good},
-            "another libexec folder": {"libexec/other/x": good},
-            "a mode": {"bin/git": {**good, "mode": "0775"}},
-            "a digest": {"bin/git": {**good, "sha256": "sha256:12"}},
-            "a size": {"bin/git": {**good, "size": -1}},
-            "a field": {"bin/git": {**good, "origin": "x"}},
-        }
-        for label, inventory in cases.items():
-            with self.subTest(label), self.assertRaises(formats.Refused):
-                formats.check_extra_inventory(inventory)
-        formats.check_extra_inventory(EXTRA_FILES)
-
-    def test_accepts_exactly_the_git_allowlist(self):
-        good = EXTRA_FILES["bin/git"]
-        notices = ("GIT-COPYING.txt", "GIT-LGPL-2.1.txt", "GIT-SHA1DC-LICENSE.txt",
-                   "GIT-REFTABLE-LICENSE.txt", "GIT-XHISTOGRAM-LICENSE.txt",
-                   "GIT-KHASH-LICENSE.txt", "GIT-SOURCE.txt")
-        self.assertEqual(formats.EXTRA_NOTICES,
-                         frozenset("share/doc/intcad/" + name for name in notices))
-        for name in ("bin/git", "libexec/git-core/git", "libexec/git-core/git-remote-https",
-                     "libexec/git-core/mergetools/x", "share/git-core/templates/description",
-                     "share/git-core/templates/hooks/pre-commit.sample",
-                     *("share/doc/intcad/" + notice for notice in notices)):
-            with self.subTest(name):
-                formats.check_extra_inventory({name: good})
-
-
-class FlatpakExtraTreeTests(unittest.TestCase):
-    produce = FlatpakProducerTests.produce
-
-    def test_extra_tree_is_added_under_app_and_read_back(self):
-        seen = []
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            result, _ = self.produce(root, bundle, extra=(extra_tree(root / "extra"), EXTRA_FILES),
-                                     checked_out=lambda files: seen.append(sorted(
-                                         str(path.relative_to(files)) for path in files.rglob("*")
-                                         if path.is_file())))
-            self.assertEqual(result.read_bytes(), bundle(EPOCH))
-        self.assertEqual(seen, [sorted(["bin/intcad", formats.APP_METAINFO, *EXTRA])])
-
-    def test_readback_refuses_a_bundle_without_the_extra_tree(self):
-        for label, change in {
-            "missing": lambda files: (files / "bin/git").unlink(),
-            "changed": lambda files: (files / "bin/git").write_bytes(b"\x7fELF fixture gix\n"),
-        }.items():
-            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                with self.assertRaisesRegex(formats.Refused, "Flatpak"):
-                    self.produce(root, bundle, extra=(extra_tree(root / "extra"), EXTRA_FILES),
-                                 checked_out=change)
-                self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
-
-    def test_only_allowlisted_paths_reach_the_bundle(self):
-        refused = {
-            "a folder below bin": {"bin/tools/git": (b"x", "0755")},
-            "another program in bin": {"bin/other": (b"x", "0755")},
-            "beside the tarball's metadata": {"share/metainfo/git.xml": (b"x", "0644")},
-            "a Vulkan layer": {"share/vulkan/implicit_layer.d/git.json": (b"{}", "0644")},
-        }
-        for label, files in refused.items():
-            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                inventory = {name: pin(raw, mode) for name, (raw, mode) in files.items()}
-                with self.assertRaisesRegex(formats.Refused, "allowlist"):
-                    self.produce(root, bundle, extra=(extra_tree(root / "extra", files), inventory))
-                self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
-        allowed = {"bin/git": (b"x", "0755"), "libexec/git-core/git": (b"x", "0755"),
-                   "share/git-core/templates/description": (b"x", "0644"),
-                   "share/doc/intcad/GIT-COPYING.txt": (b"x", "0644")}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            inventory = {name: pin(raw, mode) for name, (raw, mode) in allowed.items()}
-            self.produce(root, bundle, extra=(extra_tree(root / "extra", allowed), inventory))
-
-    def test_extra_tree_cannot_replace_or_differ_from_its_approval(self):
-        cases = {
-            "a tarball file": ({"bin/intcad": (b"same tar bytes", "0755")}, None),
-            "below a tarball file": ({"bin/intcad/git": (b"x", "0755")}, None),
-            "an unlisted file": (EXTRA, lambda tree: (tree / "bin/extra").write_bytes(b"x")),
-            "other bytes": (EXTRA, lambda tree: (tree / "bin/git").write_bytes(b"\x7fELF fixture gix\n")),
-            "a link": (EXTRA, lambda tree: os.link(tree / "bin/git", tree / "bin/git-upload-pack")),
-        }
-        for label, (files, change) in cases.items():
-            with self.subTest(label), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                tree = extra_tree(root / "extra", files)
-                if change:
-                    change(tree)
-                inventory = {name: pin(raw, mode) for name, (raw, mode) in files.items()}
-                with self.assertRaises(formats.Refused):
-                    self.produce(root, bundle, extra=(tree, inventory))
-                self.assertFalse((root / "intcad-0.1.4-linux-x86_64.flatpak").exists())
 
 
 class FlatpakApprovalTests(unittest.TestCase):
@@ -801,7 +558,7 @@ class FlatpakApprovalTests(unittest.TestCase):
         document = {"format": "flatpak", "bindingSha256": self.ENV["RELEASE_BINDING_SHA256"],
                     "tarballSha256": self.ENV["INTCAD_LINUX_TAR_TARBALL_SHA256"],
                     "tools": {name: "sha256:" + "3" * 64 for name in formats.TOOLS["flatpak"]},
-                    "runtimeAbiSha256": "sha256:" + "4" * 64, "extraFiles": EXTRA_FILES}
+                    "runtimeAbiSha256": "sha256:" + "4" * 64}
         document.update(changes)
         document = {key: value for key, value in document.items() if value is not None}
         raw = json.dumps(document).encode()
@@ -810,18 +567,19 @@ class FlatpakApprovalTests(unittest.TestCase):
         return formats._approval("flatpak", path, "sha256:" + hashlib.sha256(raw).hexdigest(),
                                  self.ENV)
 
-    def test_flatpak_approval_carries_the_extra_tree_and_its_archive(self):
-        self.assertIn(formats.EXTRA_MEMBER, formats.TOOLS["flatpak"])
+    def test_flatpak_approval_carries_the_runtime_abi(self):
         self.assertEqual(formats.TOOLS["arch"], ("zstd",))
+        self.assertEqual(formats.TOOLS["flatpak"], ("flatpak", "ostree", "metadata"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            self.assertEqual(self.approval(root)["extraFiles"], EXTRA_FILES)
+            self.assertEqual(self.approval(root)["runtimeAbiSha256"],
+                             "sha256:" + "4" * 64)
             for label, changes in {
-                "no extra tree": {"extraFiles": None},
-                "an empty extra tree": {"extraFiles": {}},
-                "an unsafe extra path": {"extraFiles": {"../bin/git": EXTRA_FILES["bin/git"]}},
-                "no archive digest": {"tools": {name: "sha256:" + "3" * 64
-                                                for name in ("flatpak", "ostree", "metadata")}},
+                "no runtime ABI": {"runtimeAbiSha256": None},
+                "an extra field": {"extraFiles": {}},
+                "no metadata digest": {"tools": {
+                    name: "sha256:" + "3" * 64
+                    for name in ("flatpak", "ostree")}},
             }.items():
                 with self.subTest(label), self.assertRaises(formats.Refused):
                     self.approval(root, **changes)

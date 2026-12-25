@@ -99,26 +99,6 @@ def read_outputs(path):
 
 
 class PackageInputsWorkflowFixture(SameRunAssemblyFixture):
-    def setUp(self):
-        original = same_run.lock_entries
-
-        def lock_entries():
-            rows, bodies = original()
-            bodies = dict(bodies)
-            for row in rows:
-                if row["name"] == "git-source":
-                    old = row["url"]
-                    row["version"] = "2.56.1"
-                    row["url"] = (
-                        "https://www.kernel.org/pub/software/scm/git/"
-                        "git-2.56.1.tar.xz")
-                    if old in bodies:
-                        bodies[row["url"]] = bodies.pop(old)
-            return rows, bodies
-
-        with patch.object(same_run, "lock_entries", lock_entries):
-            super().setUp()
-
     def next_serial(self, label):
         self._serial_count = getattr(self, "_serial_count", 0) + 1
         return self.directory / f"{label}-{self._serial_count}"
@@ -1132,7 +1112,6 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                     pins_text, "linux", context, self.tools_lock)
 
     def _flatpak_upload(self):
-        import flatpak_git
 
         def canonical_json(value):
             return json.dumps(
@@ -1159,7 +1138,6 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
         artifact_name = module.ARTIFACT_NAMES["flatpak"]
         self.replace(artifact_name, artifact_id, outer)
         member_pins = {name: sha(raw) for name, raw in members.items()}
-        source_tool = self.tools_lock.tool(flatpak_git.SOURCE_TOOL)
         digest = sha(b"fixture source identity")
         pins = {
             "schemaVersion": 1,
@@ -1227,18 +1205,6 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                 "artifactId": 920012, "digest": digest,
                 "members": {
                     "runtime.json": digest,
-                    "extra.tar": sha(b"git tree"),
-                },
-            },
-            "gitSource": {
-                "tool": flatpak_git.SOURCE_TOOL,
-                "version": flatpak_git.GIT_VERSION,
-                "member": f"{flatpak_git.SOURCE_ROOT}.tar.xz",
-                "memberSha256": source_tool.sha256,
-                "bytes": source_tool.bytes,
-                "upload": {
-                    "artifactName": "intcad-git-source",
-                    "artifactId": 920013, "digest": digest,
                 },
             },
         }
@@ -1250,8 +1216,6 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
         return text, pins, context, outer, artifact_id
 
     def test_parse_and_verify_input_pins_support_flatpak_lane(self):
-        import flatpak_git
-
         def canonical_json(value):
             return json.dumps(
                 value, sort_keys=True, separators=(",", ":"))
@@ -1295,21 +1259,11 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
             "member": lambda d: d["members"].__setitem__(
                 "approval-flatpak.zip", "bad"),
             "runtime members": lambda d: d["runtimeCheck"]["members"].pop(
-                "extra.tar"),
+                "runtime.json"),
             "runtime name": lambda d: d["runtimeCheck"].__setitem__(
                 "artifactName", "other-runtime"),
-            "git source tool": lambda d: d["gitSource"].__setitem__(
-                "tool", "other"),
-            "git source version": lambda d: d["gitSource"].__setitem__(
-                "version", flatpak_git.GIT_VERSION + "0"),
-            "git source member": lambda d: d["gitSource"].__setitem__(
-                "member", "git-other.tar.xz"),
-            "git source digest": lambda d: d["gitSource"].__setitem__(
-                "memberSha256", sha(b"another source")),
-            "git source bytes": lambda d: d["gitSource"].__setitem__(
-                "bytes", d["gitSource"]["bytes"] + 1),
-            "git upload duplicate": lambda d: d["gitSource"]["upload"].__setitem__(
-                "artifactId", d["upload"]["artifactId"]),
+            "unexpected runtime member": lambda d: d["runtimeCheck"]["members"].update(
+                unexpected=sha(b"unexpected")),
             "linux stage": lambda d: d["linux"]["stage"].__setitem__(
                 "auxiliarySha256", "bad"),
         }
@@ -1346,29 +1300,6 @@ class SharedPinsParserTests(PackageInputsWorkflowFixture):
                 FakeReader(self.routes()), context, bad_doc,
                 self.directory / "flatpak-bad.zip", now=NOW,
                 min_lifetime=package_inputs.MIN_LIFETIME)
-
-    def test_flatpak_git_source_version_must_match_the_tool_lock(self):
-        import flatpak_git
-
-        text, pins, context, _, _ = self._flatpak_upload()
-        lock = json.loads(self.lock_raw)
-        row = next(row for row in lock["tools"]
-                   if row["name"] == flatpak_git.SOURCE_TOOL)
-        row["version"] = flatpak_git.GIT_VERSION + ".drift"
-        drifted_raw = canonical_json(lock).encode("utf-8") + b"\n"
-        path = self.directory / "drifted-package-lock.json"
-        path.write_bytes(drifted_raw)
-        drifted_lock = tools.load_tool_lock(path)
-        # Keep the lock digest honest: only the git-source tool version drifts
-        # from the code constant and from the pins document.
-        changed = copy.deepcopy(pins)
-        changed["toolLockSha256"] = sha(drifted_raw)
-        with self.refusal():
-            module.parse_input_pins(
-                canonical_json(changed), "flatpak", context, drifted_lock)
-        # The unchanged pins still bind the original lock, not the drifted one.
-        with self.refusal():
-            module.parse_input_pins(text, "flatpak", context, drifted_lock)
 
     def test_verify_input_upload_checks_listing_expiry_before_download(self):
         pins_text, pins, context, wrapped, artifact_id = self._msi_upload()

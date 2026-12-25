@@ -1,20 +1,17 @@
-"""Control-only release staging: verify the exact 15 release files.
+"""Control-only release staging: verify the exact 14 release files.
 
 The job runs after every packaging lane, the Linux tar smoke, the Flatpak
-inputs (including the Git corresponding-source archive) and the release
-admission succeeded, on the protected release caller's first attempt while the
-versioned packaging switch is enabled. It is control code only: no candidate
-program is executed.
+inputs and the release admission succeeded, on the protected release caller's
+first attempt while the versioned packaging switch is enabled. It is control
+code only: no candidate program is executed.
 
-The step downloads each package, the AppImage ``.zsync`` and
-``intcad-git-source`` by the exact upstream artifact ID and outer digest
-through the bounded GitHub reader. Every outer upload is measured as a streamed
-ZIP, its exact package member must match the lane's read-back size and SHA-256,
-and the eight package names and formats are checked through
-``client_release_contract.check_inventory``. The staged AppImage is re-read for
-its ELF ``.upd_info`` section, its actual length and SHA-1 re-verify the
-``.zsync`` against the admitted ``SOURCE_DATE_EPOCH``. The Git archive's member
-name, size and SHA-256 must equal the tool lock's ``git-source`` entry.
+The step downloads each package and the AppImage ``.zsync`` by the exact
+upstream artifact ID and outer digest through the bounded GitHub reader. Every
+outer upload is measured as a streamed ZIP, its exact package member must match
+the lane's read-back size and SHA-256, and the eight package names and formats
+are checked through ``client_release_contract.check_inventory``. The staged
+AppImage is re-read for its ELF ``.upd_info`` section, its actual length and
+SHA-1 re-verify the ``.zsync`` against the admitted ``SOURCE_DATE_EPOCH``.
 
 Five byte-copy aliases, the two identical checksum lists and the release notes
 read as a Git blob of the admitted commit are written to the private publish
@@ -43,7 +40,6 @@ if str(SCRIPTS) not in sys.path:
 import build_info_record  # noqa: E402
 import client_release_contract as contract_module  # noqa: E402
 import control_git  # noqa: E402
-import flatpak_git  # noqa: E402
 import linux_appimage_producer as appimage_producer  # noqa: E402
 import linux_appimage_zsync as appimage_zsync  # noqa: E402
 import linux_build_payload as payload  # noqa: E402
@@ -90,7 +86,7 @@ SUMS_NAME = "SHA256SUMS"
 SUMS_TXT_NAME = "SHA256SUMS.txt"
 NOTES_DIRECTORY = "docs"
 TAR_HANDOFF_NAME = "tar-handoff.json"
-ROLES = ("package", "alias", "zsync", "source")
+ROLES = ("package", "alias", "zsync")
 
 MAX_NOTES_BYTES = 64 * 1024
 MAX_MANIFEST_BYTES = 256 * 1024
@@ -361,21 +357,7 @@ def _load_pins(environ, context, tools_lock, admission):
              "Flatpak inputs pins epoch differs from the release admission")
     _require(pins["toolLockSha256"] == tools_lock.sha256,
              "Flatpak inputs pins tool lock differs from the control tool lock")
-    git_source = pins["gitSource"]
-    tool = tools_lock.tool(flatpak_git.SOURCE_TOOL)
-    _require(tool.name == flatpak_git.SOURCE_TOOL
-             and tool.version == flatpak_git.GIT_VERSION
-             and tool.version == "2.56.1"
-             and git_source["tool"] == tool.name
-             and git_source["version"] == tool.version
-             and git_source["member"] == "git-2.56.1.tar.xz"
-             and git_source["member"] == f"{flatpak_git.SOURCE_ROOT}.tar.xz"
-             and git_source["memberSha256"] == tool.sha256
-             and git_source["bytes"] == tool.bytes,
-             "Git source pin differs from the control tool lock")
-    _require(git_source["upload"]["artifactName"] == "intcad-git-source",
-             "Git source upload artifact name is invalid")
-    return pins, tool, pins_sha
+    return pins, pins_sha
 
 
 def _selected_specs(purpose):
@@ -976,7 +958,7 @@ def updater_expected_sha256(sums, name):
     return None
 
 
-def _build_checksum_list(entries, expected_count=15):
+def _build_checksum_list(entries, expected_count=14):
     _require(type(entries) is dict and len(entries) == expected_count,
              f"checksum list must cover exactly {expected_count} files")
     lines = []
@@ -992,7 +974,7 @@ def _build_checksum_list(entries, expected_count=15):
     return raw
 
 
-def _validate_checksum_lists(raw, expected, expected_count=15):
+def _validate_checksum_lists(raw, expected, expected_count=14):
     _require(type(raw) is bytes, "checksum list must be bytes")
     _require(type(expected) is dict and len(expected) == expected_count
              and all(type(name) is str and PLAIN_NAME.fullmatch(name) is not None
@@ -1031,7 +1013,7 @@ def _validate_checksum_lists(raw, expected, expected_count=15):
                  "updater checksum parseback differs from the staged file")
 
 
-def _write_checksum_lists(publish, raw, entries, expected_count=15):
+def _write_checksum_lists(publish, raw, entries, expected_count=14):
     _validate_checksum_lists(raw, entries, expected_count=expected_count)
     intake._write_private(publish / SUMS_NAME, raw)
     intake._write_private(publish / SUMS_TXT_NAME, raw)
@@ -1151,7 +1133,7 @@ def _validate_manifest(document, context, admission, expected_names,
         raise Refused(str(error)) from None
     expected_kind = (MANIFEST_KIND if purpose == "release"
                      else REHEARSAL_MANIFEST_KIND)
-    expected_count = 15 if purpose == "release" else 12
+    expected_count = 14 if purpose == "release" else 11
     _require(type(document) is dict and set(document) == {
         "schemaVersion", "kind", "run", "bindingSha256", "version",
         "source", "sourceDateEpoch", "files",
@@ -1259,7 +1241,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         control, context["workflow_sha"])
     purpose = context["purpose"]
     admission = _collect_admission(env, context)
-    pins, git_tool, pins_sha = _load_pins(
+    pins, pins_sha = _load_pins(
         env, context, tools_lock, admission)
     lanes = _collect_lanes(env, admission, contract, purpose=purpose)
     smoke_locator = _collect_smoke_locator(env)
@@ -1276,8 +1258,7 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     selected_specs = _selected_specs(purpose)
     logical_names = {
         spec["artifact"] for spec in selected_specs
-    } | {"intcad-linux-appimage-zsync", "intcad-git-source",
-         SMOKE_ARTIFACT_NAME}
+    } | {"intcad-linux-appimage-zsync", SMOKE_ARTIFACT_NAME}
     try:
         expected_artifact_names = {
             rehearsal.artifact_name(name, purpose) for name in logical_names}
@@ -1308,11 +1289,6 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         appimage_lane["zsync_artifact_id"],
         appimage_lane["zsync_archive_sha256"], context)
     selected.append(zsync_record)
-    git_upload = pins["gitSource"]["upload"]
-    git_record = _located_artifact(
-        records, git_upload["artifactName"], git_upload["artifactId"],
-        git_upload["digest"], context)
-    selected.append(git_record)
     smoke_record = _located_artifact(
         records, SMOKE_ARTIFACT_NAME, smoke_locator["artifact_id"],
         smoke_locator["archive_sha256"], context)
@@ -1401,27 +1377,6 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
         publish / appimage_lane["name"], zsync_path, appimage_lane,
         admission["epoch"])
 
-    git_member = pins["gitSource"]["member"]
-    git_sha = git_tool.sha256
-    git_bytes = git_tool.bytes
-    git_archive = downloads / "git-source.zip"
-    _download_checked(
-        reader, git_record, git_upload["artifactName"],
-        _outer_limit(git_bytes), git_archive, context,
-        now=now, min_lifetime=min_lifetime)
-    _measure_zip(git_archive, {
-        git_member: (git_sha, git_bytes),
-    }, "intcad-git-source archive")
-    _git_path, git_size, git_digest = _extract_and_hash(
-        git_archive, git_member, git_sha, git_bytes,
-        publish / git_member, "Git source archive")
-    _discard_download(git_archive)
-    manifest_files[git_member] = _manifest_entry(
-        name=git_member, size=git_size, digest=git_digest, role="source",
-        artifact_name=git_upload["artifactName"],
-        artifact_id=git_upload["artifactId"],
-        outer_digest=git_upload["digest"], member=git_member)
-
     alias_table = _alias_table()
     if purpose == "rehearsal":
         alias_table = {alias: format_name
@@ -1442,15 +1397,16 @@ def stage_from_environment(environ=None, *, reader=None, now=None, token=None):
     expected_names = (
         {lane["name"] for lane in lanes.values()}
         | set(alias_table)
-        | {appimage_lane["zsync_name"], git_member}
+        | {appimage_lane["zsync_name"]}
     )
-    expected_count = 15 if purpose == "release" else 12
+    expected_count = 14 if purpose == "release" else 11
     _require(len(expected_names) == expected_count
              and set(manifest_files) == expected_names
              and len(manifest_files) == expected_count,
              f"release files differ from the exact {expected_count} files")
     _require({path.name for path in publish.iterdir()} == expected_names,
-             "release publish directory differs from the exact 15 files")
+             "release publish directory differs from the exact "
+             f"{expected_count} files")
     for name, entry in manifest_files.items():
         size, digest = intake._hash_path(publish / name)
         _require(size == entry["bytes"] and digest == entry["sha256"],

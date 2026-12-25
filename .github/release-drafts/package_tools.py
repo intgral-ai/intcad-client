@@ -156,11 +156,10 @@ LOCK_KIND = "intcad-client-package-tools-lock"
 FORMATS = ("tar.xz", "tar.gz", "zip", "deb", "raw")
 RUNNERS = ("ubuntu-22.04", "windows-2025", "macos-15")
 # The official hosts the pinned addresses use, and where GitHub release
-# downloads are redirected. www.kernel.org serves the Git release archive
-# the Flatpak's Git is built from (flatpak_git.py).
+# downloads are redirected.
 SOURCE_HOSTS = frozenset({
     "nodejs.org", "registry.npmjs.org", "snapshot.ubuntu.com", "github.com",
-    "api.nuget.org", "download.visualstudio.microsoft.com", "www.kernel.org",
+    "api.nuget.org", "download.visualstudio.microsoft.com",
 })
 REDIRECT_HOSTS = frozenset({
     "release-assets.githubusercontent.com", "objects.githubusercontent.com",

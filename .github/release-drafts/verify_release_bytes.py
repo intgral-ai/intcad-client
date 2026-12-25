@@ -4,9 +4,8 @@ The protected caller supplies the current --repository-id, --run-id and
 --run-attempt, and separate --expected, --upload-receipts and --downloads
 metadata with independent SHA-256 pins. Use isolated, immutable --packages
 and --transports directories containing only the expected flat file sets,
-and a --supplemental directory holding exactly the supplemental files the
-contract requires for the released formats: Git's source archive, because the
-Flatpak bundles Git, at the size and digest the contract pins.
+and an empty --supplemental directory: no format requires or accepts a
+supplemental attachment, so any extra file is refused.
 The --contract must match the independent contract pin. The offered
 --inventory is untrusted.
 Each transport is a ZIP containing exactly its assigned regular package
@@ -436,15 +435,13 @@ def measure_set(folder, expected, label, *, zip_members=None):
 
 
 def verify_supplemental(folder, contract, formats):
-    """Require exactly the contract's supplemental files of ``formats``, by digest and size.
+    """Require the supplemental directory to be empty for ``formats``.
 
-    The Flatpak's release must carry Git's source archive, and a release
-    without the Flatpak must not carry it.
+    No format requires a supplemental file, so the directory must contain no
+    entries at all; any extra file is refused.
     """
     files = required_supplemental(contract, set(formats))
-    sizes = measure_set(folder, {name: row.sha256 for name, row in files.items()}, "supplemental")
-    for name, row in files.items():
-        require(sizes[name] == row.bytes, f"supplemental size mismatch: {name}")
+    measure_set(folder, files, "supplemental")
     return len(files)
 
 

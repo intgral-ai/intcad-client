@@ -278,7 +278,7 @@ def assemble(kind: str,
              opener=None, image: package_tools.HostImage | None = None,
              zstd: Path | None = None,
              local_reference: bool = False, tarball=None, runtime_check=None,
-             git_tree=None, dmg_manifest: Path | None = None):
+             dmg_manifest: Path | None = None):
     """Write one lane's document, kit and evidence for a staged package.
 
     ``release`` and ``agent`` are the verified same-run ``LinuxInputs`` /
@@ -291,9 +291,8 @@ def assemble(kind: str,
     The fan-out kinds, ``arch`` and ``flatpak``, repackage the Linux tarball:
     they need ``staged`` and ``tarball``, what
     ``package_assemble_fanout.predict_tarball`` returned, and return its
-    ``FanoutArtifacts``. The Flatpak also needs ``git_tree``, what
-    ``package_assemble_fanout.build_git_tree`` returned. The native kinds,
-    ``msi`` and ``dmg``, take the Windows or macOS agent and return
+    ``FanoutArtifacts``. The native kinds, ``msi`` and ``dmg``, take the
+    Windows or macOS agent and return
     ``package_assemble_native.NativeArtifacts``. A same-run DMG is split:
     ``package_assemble_native.stage_dmg`` runs on the Linux control host and
     writes a measured stage manifest; ``assemble(..., dmg_manifest=...)`` or
@@ -301,10 +300,8 @@ def assemble(kind: str,
     before acquiring Apple's tools and emitting the final approval.
     """
     if type(kind) is str and kind in NATIVE_KINDS:
-        intake._require(staged is None and tarball is None and runtime_check is None
-                        and git_tree is None,
-                        "only a Linux lane takes a staged tree, a tarball, a runtime check "
-                        "or a Git tree")
+        intake._require(staged is None and tarball is None and runtime_check is None,
+                        "only a Linux lane takes a staged tree, a tarball or a runtime check")
         if dmg_manifest is not None:
             intake._require(kind == "dmg",
                             "only the DMG lane takes a stage manifest")
@@ -330,12 +327,11 @@ def assemble(kind: str,
         return package_assemble_fanout.assemble_fanout(
             kind, release, agent, tools, work, source=source, staged=staged,
             tarball=tarball, opener=opener, image=image, zstd=zstd,
-            local_reference=local_reference, runtime_check=runtime_check,
-            git_tree=git_tree)
+            local_reference=local_reference, runtime_check=runtime_check)
     intake._require(type(kind) is str and kind in KINDS,
                     f"unknown package kind {kind!r}")
-    intake._require(tarball is None and runtime_check is None and git_tree is None,
-                    "only a fan-out lane takes a tarball, a runtime check or a Git tree")
+    intake._require(tarball is None and runtime_check is None,
+                    "only a fan-out lane takes a tarball or a runtime check")
     intake._require(type(tools) is package_tools.ToolLock, "invalid tool lock")
     _arguments(release, agent, work, source)
     context = _context(release)

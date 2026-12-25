@@ -39,7 +39,7 @@ LANE_JOBS = {
         "Build, check and smoke the Linux agent",
         "Assemble the same-run Linux package inputs",
         "Check the staged Linux tree in the pinned Flatpak runtime",
-        "Assemble the same-run Flatpak inputs and Git source",
+        "Assemble the same-run Flatpak inputs",
         "Produce and verify the private Linux tarball",
         "Package and verify DEB independently",
         "Package and verify RPM independently",
@@ -194,16 +194,12 @@ class EvidenceFixture(unittest.TestCase):
             "intcad-linux-appimage-zsync",
             zip_archive({"intcad-0.1.4-linux-x86_64.AppImage.zsync": b"zsync: 0.6.2\nLength: 1\n"}),
         )
-        self.git_archive = b"extra git tree archive"
-        self.runtime_git = {"version": "2.56.1",
-                            "archiveSha256": digest(self.git_archive),
-                            "bytes": len(self.git_archive)}
         self.add_runtime_artifact()
         self.runtime_abi = {
             "bindingSha256": digest(self.binding_raw),
-            "checks": {"gitRunsInRuntime": "PASS"},
-            "measured": {"gitVersion": "2.56.1",
-                         "gitArchiveSha256": digest(self.git_archive)},
+            "checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS"},
+            "measured": {"runtimeCommit": "4" * 40, "nodeVersion": "v22.0.0",
+                         "nativeAddons": 1, "flatpakSha256": digest(b"flatpak")},
         }
         self.add_flatpak_inputs_artifact()
         self.msi_record = {
@@ -301,12 +297,11 @@ class EvidenceFixture(unittest.TestCase):
             "intcad-flatpak-runtime-check",
             zip_archive({
                 "runtime.json": encode({
-                    "checks": {"gitRunsInRuntime": "PASS",
-                               "nativeAddonsLoadInRuntime": "PASS"},
-                    "git": self.runtime_git,
+                    "bindingSha256": digest(self.binding_raw),
+                    "checks": {"nodeRunsInRuntime": "PASS", "nativeAddonsLoadInRuntime": "PASS"},
+                    "nodeVersion": "v22.0.0", "nativeAddons": 1, "flatpakSha256": digest(b"flatpak"),
                     "runtime": {"ref": "runtime", "commit": "4" * 40},
                 }),
-                "extra.tar": self.git_archive,
             }),
         )
 
@@ -480,28 +475,12 @@ class EvidenceCollectionTests(EvidenceFixture):
                          "self-attested smoke record")
         self.assertEqual(result["linux"]["zsync"]["artifact"]["name"],
                          "rehearsal-intcad-linux-appimage-zsync")
-        # The candidate job says Git ran in the runtime: self-attested.
-        flatpak_git = result["linux"]["flatpakGit"]
-        self.assertEqual(flatpak_git["gitRunsInRuntime"], "PASS")
-        self.assertEqual(flatpak_git["git"]["version"], "2.56.1")
-        self.assertIs(flatpak_git["selfAttested"], True)
-        self.assertEqual(flatpak_git["source"],
-                         "self-attested Flatpak runtime record")
-        self.assertEqual(flatpak_git["artifact"]["name"],
-                         "rehearsal-intcad-flatpak-runtime-check")
-        # Control measures the Git archive bytes itself and the control job
-        # inputs_flatpak re-measured the same archive.
-        archive = result["linux"]["flatpakGitArchive"]
-        self.assertIs(archive["selfAttested"], False)
-        self.assertEqual((archive["member"], archive["sha256"], archive["bytes"]),
-                         ("extra.tar", digest(self.git_archive),
-                          len(self.git_archive)))
-        self.assertEqual(archive["runtimeRecord"], "MATCH")
-        self.assertEqual(archive["inputsFlatpak"]["gitArchiveSha256"],
-                         digest(self.git_archive))
-        self.assertEqual(archive["inputsFlatpak"]["artifact"]["name"],
-                         "rehearsal-intcad-package-inputs-flatpak")
-        self.assertTrue(archive["source"].startswith("control"))
+        runtime = result["linux"]["flatpakRuntime"]
+        self.assertEqual(runtime["nodeRunsInRuntime"], "PASS")
+        self.assertEqual(runtime["nativeAddonsLoadInRuntime"], "PASS")
+        self.assertIs(runtime["selfAttested"], True)
+        self.assertEqual(runtime["artifact"]["name"], "rehearsal-intcad-flatpak-runtime-check")
+        self.assertEqual(runtime["inputsArtifact"]["name"], "rehearsal-intcad-package-inputs-flatpak")
         self.assertEqual(result["timings"][0]["source"], "jobs_api")
         self.assertEqual(result["releaseListing"]["pageSize"], 100)
         self.assertEqual(result["releaseListing"]["responseLimitBytes"],
@@ -747,38 +726,30 @@ class EvidenceRefusalTests(EvidenceFixture):
         with self.assertRaises(rehearsal_evidence.Refused):
             self.collect("linux")
 
-    def test_refuses_a_git_archive_the_control_measurement_contradicts(self):
+    def test_refuses_a_runtime_report_the_control_measurement_contradicts(self):
         cases = {
-            "record digest": lambda: self.runtime_git.update(
-                archiveSha256="sha256:" + "3" * 64),
-            "record size": lambda: self.runtime_git.update(
-                bytes=len(self.git_archive) + 1),
-            "control evidence digest": lambda: self.runtime_abi["measured"].update(
-                gitArchiveSha256="sha256:" + "3" * 64),
+            "node": lambda: self.runtime_abi["measured"].update(nodeVersion="v0.0.1"),
+            "abi": lambda: self.runtime_abi["measured"].update(nativeAddons=True),
+            "runtime": lambda: self.runtime_abi["measured"].update(runtimeCommit="0" * 40),
+            "tool": lambda: self.runtime_abi["measured"].update(flatpakSha256=digest(b"other")),
             "control evidence binding": lambda: self.runtime_abi.update(
                 bindingSha256="sha256:" + "4" * 64),
             "control evidence check": lambda: self.runtime_abi["checks"].update(
-                gitRunsInRuntime="NOT_RUN"),
+                nodeRunsInRuntime="NOT_RUN"),
         }
-        runtime_git, runtime_abi = (json.loads(json.dumps(self.runtime_git)),
-                                    json.loads(json.dumps(self.runtime_abi)))
+        runtime_abi = json.loads(json.dumps(self.runtime_abi))
         for label, mutate in cases.items():
             with self.subTest(label=label):
-                self.runtime_git = json.loads(json.dumps(runtime_git))
                 self.runtime_abi = json.loads(json.dumps(runtime_abi))
                 mutate()
-                self.replace_artifact("intcad-flatpak-runtime-check",
-                                      self.add_runtime_artifact)
                 self.replace_artifact("intcad-package-inputs-flatpak",
                                       self.add_flatpak_inputs_artifact)
                 self.fresh_runner()
                 with self.assertRaisesRegex(rehearsal_evidence.Refused,
-                                            "Git archive"):
+                                            "Flatpak runtime"):
                     self.collect("linux")
         # Without the control job's Flatpak inputs upload nothing is claimed.
-        self.runtime_git, self.runtime_abi = runtime_git, runtime_abi
-        self.replace_artifact("intcad-flatpak-runtime-check",
-                              self.add_runtime_artifact)
+        self.runtime_abi = runtime_abi
         self.records = [row for row in self.records
                         if row["name"] != "rehearsal-intcad-package-inputs-flatpak"]
         self.rebuild_listing()

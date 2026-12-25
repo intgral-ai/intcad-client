@@ -3,16 +3,13 @@
 The Linux inputs are the real T7a/T7.2/T7.3 synthetic same-run release built
 by ``test_package_inputs_workflow`` (its Linux positive case needs the
 measured Jammy tar and gzip).  The runtime itself is *simulated*: a stand-in
-runner answers the pinned flatpak commands, and ``build_git_tree`` is replaced
-by a fixture Git tree; no host Flatpak is installed, launched, downloaded or
-measured here.  All other verification -- outer upload unwrapping, exact
-member hashes, stage/tar reconstruction, Git tree re-measurement, strict
-RuntimeCheck validation, assembly, Git source upload bytes and pins -- runs
-through the production code.
+runner answers the pinned flatpak commands; no host Flatpak is installed,
+launched, downloaded or measured here.  All other verification -- outer upload
+unwrapping, exact member hashes, stage/tar reconstruction, strict RuntimeCheck
+validation, assembly and pins -- runs through the production code.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
-import dataclasses
 import io
 import json
 from pathlib import Path
@@ -24,7 +21,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
 if SCRIPTS not in sys.path:
     sys.path.append(SCRIPTS)
-import flatpak_git  # noqa: E402
 import flatpak_inputs_workflow as module  # noqa: E402
 import linux_tarball_workflow as intake  # noqa: E402
 import make_linux_tarball as producer  # noqa: E402
@@ -33,7 +29,6 @@ import package_assemble_fanout as fanout  # noqa: E402
 import package_inputs  # noqa: E402
 import package_inputs_workflow as inputs_workflow  # noqa: E402
 import real_tools  # noqa: E402
-import test_package_assemble_same_run as same_run  # noqa: E402
 from test_package_inputs import (  # noqa: E402
     FakeReader, NOW, RUN_ID, encode, sha,
 )
@@ -43,7 +38,7 @@ from test_package_inputs_workflow import (  # noqa: E402
 )
 from test_package_tools import Opener  # noqa: E402
 from test_payload_reuse import ReuseFixture  # noqa: E402
-from test_package_assemble import TOOL_BYTES, GIT_SOURCE  # noqa: E402
+from test_package_assemble import TOOL_BYTES  # noqa: E402
 from test_package_assemble_fanout import FakeFlatpak  # noqa: E402
 
 
@@ -62,26 +57,6 @@ def outer_zip(directory):
 
 
 class FlatpakWorkflowFixture(PackageInputsWorkflowFixture):
-    def setUp(self):
-        original = same_run.lock_entries
-
-        def lock_entries():
-            rows, bodies = original()
-            bodies = dict(bodies)
-            for row in rows:
-                if row["name"] == "git-source":
-                    old = row["url"]
-                    row["version"] = "2.56.1"
-                    row["url"] = (
-                        "https://www.kernel.org/pub/software/scm/git/"
-                        "git-2.56.1.tar.xz")
-                    if old in bodies:
-                        bodies[row["url"]] = bodies.pop(old)
-            return rows, bodies
-
-        with patch.object(same_run, "lock_entries", lock_entries):
-            super().setUp()
-
     # ----- shared fixture builders ------------------------------------------
 
     def ensure_new_jobs(self):
@@ -132,13 +107,6 @@ class FlatpakWorkflowFixture(PackageInputsWorkflowFixture):
         path.chmod(0o755)
         return path
 
-    def fixture_git_tree(self, name="runtime-git"):
-        cache = getattr(self, "_fixture_git_trees", {})
-        if name not in cache:
-            cache[name] = self.git_tree(name=name)
-            self._fixture_git_trees = cache
-        return cache[name]
-
     def prepare(self, env=None, name=None):
         if env is None:
             env = self.make_job_env()
@@ -156,21 +124,15 @@ class FlatpakWorkflowFixture(PackageInputsWorkflowFixture):
         return handoff, env, outputs, root
 
     def runtime(self, prepare_env, prepare_outputs, prepare_root, *,
-                git_tree=None, runner=None, flatpak=None):
+                runner=None, flatpak=None):
         env = dict(prepare_env)
         env["GITHUB_OUTPUT"] = str(self.new_output())
         env["INTCAD_FLATPAK_PREPARE_SHA256"] = prepare_outputs["handoff_sha256"]
         env.pop(module.TOKEN_ENV, None)
-        git_tree = self.fixture_git_tree() if git_tree is None else git_tree
         runner = SimulatedRuntimeFlatpak(self) if runner is None else runner
-
-        def build(_lock, _home, _work, **_options):
-            return git_tree
-
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            record = module.runtime_from_environment(
-                env, runner=runner, flatpak=flatpak or self.fixture_flatpak(),
-                host_check=lambda _lock: None, build_git_tree=build)
+        record = module.runtime_from_environment(
+            env, runner=runner, flatpak=flatpak or self.fixture_flatpak(),
+            host_check=lambda _lock: None)
         publish = Path(read_outputs(Path(env["GITHUB_OUTPUT"]))["publish"])
         self.runtime_env = env
         self.runtime_publish = publish
@@ -191,11 +153,9 @@ class FlatpakWorkflowFixture(PackageInputsWorkflowFixture):
 
     def control_assemble(self, env=None, name=None):
         env = self.control_env() if env is None else env
-        with patch.object(flatpak_git, "GIT_FILES",
-                          dict(self.fixture_git_tree().files)):
-            handoff = module.assemble_from_environment(
-                env, reader=FakeReader(self.routes()),
-                opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW)
+        handoff = module.assemble_from_environment(
+            env, reader=FakeReader(self.routes()),
+            opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW)
         outputs = read_outputs(Path(env["GITHUB_OUTPUT"]))
         self.assertEqual(
             outputs["handoff_sha256"],
@@ -209,8 +169,6 @@ class FlatpakWorkflowFixture(PackageInputsWorkflowFixture):
         pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_ID"] = "940001"
         pin_env["INTCAD_PACKAGE_INPUTS_UPLOAD_ARTIFACT_DIGEST"] = sha(
             b"flatpak-inputs-outer-upload")
-        pin_env[module.GIT_UPLOAD_ID_ENV] = "940002"
-        pin_env[module.GIT_UPLOAD_DIGEST_ENV] = sha(b"git-source-outer-upload")
         pin_env["INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256"] = outputs["handoff_sha256"]
         pin_env.update(changes)
         text = module.emit_pins_from_environment(pin_env)
@@ -239,12 +197,10 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(
             (prep_root / "staged" / "stage").is_dir(), True)
 
-        # The runtime is simulated: the fixture supplies the Git tree and a
-        # stand-in flatpak answers deployment/Node/add-on/Git commands.
-        git_tree = self.fixture_git_tree()
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            record, runtime_env, publish = self.runtime(
-                prep_env, prep_out, prep_root, git_tree=git_tree)
+        # The runtime is simulated: a stand-in flatpak answers
+        # deployment/Node/add-on commands.
+        record, runtime_env, publish = self.runtime(
+            prep_env, prep_out, prep_root)
         self.assertEqual(record["kind"],
                          "intcad-client-flatpak-runtime-check")
         self.assertEqual(record["run"], {
@@ -255,13 +211,6 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(record["runtime"], {
             "ref": fanout.FLATPAK_RUNTIME,
             "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]})
-        self.assertEqual(record["sdk"], {
-            "ref": fanout.FLATPAK_SDK,
-            "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]})
-        self.assertEqual(record["git"], {
-            "version": "2.56.1",
-            "archiveSha256": git_tree.archive_sha256,
-            "bytes": git_tree.archive_bytes})
         self.assertEqual(record["nodeVersion"], "v22.23.4")
         self.assertEqual(record["nativeAddons"], 1)
         self.assertEqual(record["flatpakSha256"],
@@ -271,13 +220,9 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(record["checks"], {
             "nodeRunsInRuntime": "PASS",
             "nativeAddonsLoadInRuntime": "PASS",
-            "gitRunsInRuntime": "PASS",
             "agentSmokeInRuntime": "NOT_RUN"})
         self.assertEqual(
-            {path.name for path in publish.iterdir()},
-            {"runtime.json", "extra.tar"})
-        self.assertEqual(
-            (publish / "extra.tar").read_bytes(), git_tree.archive.read_bytes())
+            {path.name for path in publish.iterdir()}, {"runtime.json"})
         self.assertNotIn(str(self.directory), (publish / "runtime.json").read_text())
         self.assertLessEqual(
             (publish / "runtime.json").stat().st_size,
@@ -286,19 +231,10 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.register_runtime_artifact(publish)
         control_handoff, ctl_env, ctl_out = self.control_assemble()
         flatpak_publish = Path(ctl_out["publish"])
-        git_publish = Path(ctl_out["publish_git_source"])
         self.assertEqual(
             {path.name for path in flatpak_publish.iterdir()},
             module.FLATPAK_MEMBERS)
-        self.assertEqual(
-            {path.name for path in git_publish.iterdir()},
-            module.GIT_SOURCE_MEMBERS)
-        self.assertEqual(
-            (git_publish / module.GIT_SOURCE_MEMBER).read_bytes(), GIT_SOURCE)
-        self.assertEqual(
-            control_handoff["gitSource"]["memberSha256"], sha(GIT_SOURCE))
-        self.assertEqual(
-            control_handoff["gitSource"]["bytes"], len(GIT_SOURCE))
+        self.assertNotIn("gitSource", control_handoff)
         self.assertEqual(control_handoff["linuxPinsSha256"], sha(pins_text.encode()))
         self.assertEqual(control_handoff["runtime"]["artifactId"], 930001)
         self.assertEqual(control_handoff["runtime"]["digest"],
@@ -316,7 +252,6 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
                          control_handoff["bindingSha256"])
         self.assertEqual(approval["tarballSha256"],
                          pins["stage"]["predictedTarball"]["sha256"])
-        self.assertEqual(approval["extraFiles"], dict(git_tree.files))
         self.assertEqual(
             approval["runtimeAbiSha256"],
             control_handoff["members"]["evidence-flatpak-runtimeAbi.json"])
@@ -325,16 +260,12 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(abi["checks"], {
             "nodeRunsInRuntime": "PASS",
             "nativeAddonsLoadInRuntime": "PASS",
-            "gitRunsInRuntime": "PASS",
             "agentSmokeInRuntime": "NOT_RUN"})
         self.assertEqual(abi["measured"], {
             "runtimeCommit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"],
             "nodeVersion": "v22.23.4",
             "nativeAddons": 1,
-            "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256,
-            "sdkCommit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"],
-            "gitVersion": "2.56.1",
-            "gitArchiveSha256": git_tree.archive_sha256})
+            "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256})
         toolchain = json.loads(
             (flatpak_publish / "evidence-flatpak-toolchain.json").read_bytes())
         self.assertEqual(toolchain["artifactPins"], pins["artifacts"])
@@ -366,18 +297,9 @@ class PositiveWorkflowTests(FlatpakWorkflowFixture):
         self.assertEqual(output_pins["runtimeCheck"]["artifactName"],
                          module.RUNTIME_ARTIFACT_NAME)
         self.assertEqual(output_pins["runtimeCheck"]["artifactId"], 930001)
-        self.assertEqual(output_pins["runtimeCheck"]["members"]["extra.tar"],
-                         git_tree.archive_sha256)
-        source = output_pins["gitSource"]
-        self.assertEqual(source["member"], "git-2.56.1.tar.xz")
-        self.assertEqual(source["memberSha256"], sha(GIT_SOURCE))
-        self.assertEqual(source["bytes"], len(GIT_SOURCE))
-        self.assertEqual(source["upload"], {
-            "artifactName": module.GIT_SOURCE_ARTIFACT_NAME,
-            "artifactId": 940002,
-            "digest": sha(b"git-source-outer-upload")})
-        self.assertNotEqual(output_pins["upload"]["digest"],
-                            source["upload"]["digest"])
+        self.assertEqual(output_pins["runtimeCheck"]["members"],
+                         {"runtime.json": output_pins["runtimeCheck"]["members"]["runtime.json"]})
+        self.assertNotIn("gitSource", output_pins)
         self.assertEqual(pins_text_out, json.dumps(
             output_pins, sort_keys=True, separators=(",", ":")))
         self.assertNotIn("\n", pins_text_out)
@@ -425,13 +347,11 @@ class RuntimeArtifactGuardTests(FlatpakWorkflowFixture):
             artifact_id, digest, self.new_runner() / "runtime.zip", now=NOW)
 
     def test_unique_live_metadata_identity_size_and_bytes_are_checked(self):
-        wrapped = self.runtime_outer({
-            "runtime.json": b"{}\n", "extra.tar": b"tar bytes"})
+        wrapped = self.runtime_outer({"runtime.json": b"{}\n"})
         self.replace(module.RUNTIME_ARTIFACT_NAME, 930001, wrapped)
         record, members = self.verify(930001, sha(wrapped))
         self.assertEqual(record["id"], 930001)
-        self.assertEqual(members, {"runtime.json": b"{}\n",
-                                   "extra.tar": b"tar bytes"})
+        self.assertEqual(members, {"runtime.json": b"{}\n"})
         # Wrong ID and digest.
         for label, artifact_id, digest in (
                 ("wrong ID", 930002, sha(wrapped)),
@@ -466,10 +386,9 @@ class RuntimeArtifactGuardTests(FlatpakWorkflowFixture):
         for label, members in (
                 ("extra member", {"runtime.json": b"{}\n",
                                   "extra.tar": b"x", "other.bin": b"x"}),
-                ("missing member", {"runtime.json": b"{}\n"}),
+                ("missing member", {"extra.tar": b"x"}),
                 ("oversized record", {"runtime.json":
-                                      b"x" * (module.MAX_RUNTIME_RECORD_BYTES + 1),
-                                      "extra.tar": b"x"}),
+                                      b"x" * (module.MAX_RUNTIME_RECORD_BYTES + 1)}),
         ):
             with self.subTest(label):
                 bad = self.runtime_outer(members)
@@ -480,10 +399,9 @@ class RuntimeArtifactGuardTests(FlatpakWorkflowFixture):
 
 
 class RuntimeRefusalTests(FlatpakWorkflowFixture):
-    def test_valid_runtime_record_and_wrong_runtime_sdk_git_identity(self):
+    def test_valid_runtime_record_and_wrong_runtime_identity(self):
         lane, agent = self.inputs("linux")
         staged = self.stage(lane, agent, "runtime-record-stage")
-        git_tree = self.fixture_git_tree("record-git")
         context = {"run_id": RUN_ID, "attempt": 1,
                    "workflow_sha": self.head_sha}
         base = {
@@ -496,11 +414,6 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             "stage": {"identity": staged.identity},
             "runtime": {"ref": fanout.FLATPAK_RUNTIME,
                         "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
-            "sdk": {"ref": fanout.FLATPAK_SDK,
-                    "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
-            "git": {"version": "2.56.1",
-                    "archiveSha256": git_tree.archive_sha256,
-                    "bytes": git_tree.archive_bytes},
             "nodeVersion": "v22.23.4",
             "nativeAddons": 1,
             "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256,
@@ -509,22 +422,22 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             "checks": {
                 "nodeRunsInRuntime": "PASS",
                 "nativeAddonsLoadInRuntime": "PASS",
-                "gitRunsInRuntime": "PASS",
                 "agentSmokeInRuntime": "NOT_RUN"},
         }
         raw = (json.dumps(base, sort_keys=True, separators=(",", ":")) + "\n").encode()
         record = module._validate_runtime_record(
             raw, context=context, lane_input=lane, staged=staged,
-            git_tree=git_tree, tools_lock=self.tools_lock)
-        self.assertEqual(record.git_version, "2.56.1")
+            tools_lock=self.tools_lock)
+        self.assertEqual((record.node_version, record.native_addons),
+                         ("v22.23.4", 1))
         cases = {
             "runtime commit": lambda doc: doc["runtime"].__setitem__(
                 "commit", "0" * 64),
-            "sdk commit": lambda doc: doc["sdk"].__setitem__("commit", "0" * 64),
-            "git version": lambda doc: doc["git"].__setitem__("version", "2.56.0"),
-            "git archive": lambda doc: doc["git"].__setitem__(
-                "archiveSha256", sha(b"other")),
-            "git bytes": lambda doc: doc["git"].__setitem__("bytes", 1),
+            "removed sdk field": lambda doc: doc.__setitem__(
+                "sdk", {"ref": "runtime/other", "commit": "0" * 64}),
+            "removed git field": lambda doc: doc.__setitem__(
+                "git", {"version": "2.56.1",
+                        "archiveSha256": sha(b"other"), "bytes": 1}),
             "flatpak tool": lambda doc: doc.__setitem__(
                 "flatpakSha256", "sha256:" + "0" * 64),
             "node": lambda doc: doc.__setitem__("nodeVersion", "v0.0.0"),
@@ -535,7 +448,9 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                 "bindingSha256", sha(b"other binding")),
             "run": lambda doc: doc["run"].__setitem__("attempt", 2),
             "checks": lambda doc: doc["checks"].__setitem__(
-                "gitRunsInRuntime", "NOT_RUN"),
+                "nodeRunsInRuntime", "NOT_RUN"),
+            "git check": lambda doc: doc["checks"].__setitem__(
+                "gitRunsInRuntime", "PASS"),
             "subject": lambda doc: doc.__setitem__("subject", "bundle"),
             "bundle": lambda doc: doc.__setitem__("bundleSha256", sha(b"x")),
         }
@@ -548,33 +463,19 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                 with self.refusal():
                     module._validate_runtime_record(
                         payload, context=context, lane_input=lane,
-                        staged=staged, git_tree=git_tree,
-                        tools_lock=self.tools_lock)
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            archive = git_tree.archive
-            raw_archive = bytearray(archive.read_bytes())
-            index = raw_archive.find(b"fixture git")
-            self.assertGreater(index, 0)
-            raw_archive[index] ^= 1
-            tampered = self.directory / "tampered-extra.tar"
-            tampered.write_bytes(bytes(raw_archive))
-            with self.refusal():
-                flatpak_git.read_git_archive(
-                    tampered, self.directory / "tampered-tree")
+                        staged=staged, tools_lock=self.tools_lock)
         with self.subTest("altered record JSON"):
-            bad = base | {"git": {**base["git"], "version": "2.56.1"}}
+            bad = json.loads(json.dumps(base))
             bad["extra"] = True
             with self.refusal():
                 module._validate_runtime_record(
                     (json.dumps(bad, sort_keys=True, indent=1) + "\n").encode(),
                     context=context, lane_input=lane, staged=staged,
-                    git_tree=git_tree, tools_lock=self.tools_lock)
+                    tools_lock=self.tools_lock)
 
     def test_runtime_record_types_are_strict_for_every_candidate_field(self):
         lane, agent = self.inputs("linux")
         staged = self.stage(lane, agent, "strict-type-stage")
-        git_tree = dataclasses.replace(
-            self.fixture_git_tree("strict-type-git"), archive_bytes=1)
         context = {"run_id": 1, "attempt": 1,
                    "workflow_sha": self.head_sha}
         base = {
@@ -587,11 +488,6 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             "stage": {"identity": staged.identity},
             "runtime": {"ref": fanout.FLATPAK_RUNTIME,
                         "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
-            "sdk": {"ref": fanout.FLATPAK_SDK,
-                    "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
-            "git": {"version": "2.56.1",
-                    "archiveSha256": git_tree.archive_sha256,
-                    "bytes": 1},
             "nodeVersion": "v22.23.4",
             "nativeAddons": 1,
             "flatpakSha256": self.tools_lock.tool("flatpak").executable_sha256,
@@ -600,35 +496,30 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             "checks": {
                 "nodeRunsInRuntime": "PASS",
                 "nativeAddonsLoadInRuntime": "PASS",
-                "gitRunsInRuntime": "PASS",
                 "agentSmokeInRuntime": "NOT_RUN"},
         }
         raw = (json.dumps(base, sort_keys=True, separators=(",", ":")) + "\n").encode()
         record = module._validate_runtime_record(
             raw, context=context, lane_input=lane, staged=staged,
-            git_tree=git_tree, tools_lock=self.tools_lock)
-        self.assertEqual((record.node_version, record.native_addons,
-                          record.git_archive_sha256),
-                         ("v22.23.4", 1, git_tree.archive_sha256))
+            tools_lock=self.tools_lock)
+        self.assertEqual((record.node_version, record.native_addons),
+                         ("v22.23.4", 1))
         true_cases = {
             "schemaVersion": lambda d: d.__setitem__("schemaVersion", True),
             "run.id": lambda d: d["run"].__setitem__("id", True),
             "run.attempt": lambda d: d["run"].__setitem__("attempt", True),
-            "git.bytes": lambda d: d["git"].__setitem__("bytes", True),
             "nativeAddons": lambda d: d.__setitem__("nativeAddons", True),
         }
         float_cases = {
             "schemaVersion": lambda d: d.__setitem__("schemaVersion", 1.0),
             "run.id": lambda d: d["run"].__setitem__("id", 1.0),
             "run.attempt": lambda d: d["run"].__setitem__("attempt", 1.0),
-            "git.bytes": lambda d: d["git"].__setitem__("bytes", 1.0),
             "nativeAddons": lambda d: d.__setitem__("nativeAddons", 1.0),
         }
         string_cases = {
             "schemaVersion": lambda d: d.__setitem__("schemaVersion", "1"),
             "run.id": lambda d: d["run"].__setitem__("id", "1"),
             "run.attempt": lambda d: d["run"].__setitem__("attempt", "1"),
-            "git.bytes": lambda d: d["git"].__setitem__("bytes", "1"),
             "nativeAddons": lambda d: d.__setitem__("nativeAddons", "1"),
         }
         other_cases = {
@@ -645,11 +536,8 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
             "runtime.ref": lambda d: d["runtime"].__setitem__("ref", 1),
             "runtime.commit": lambda d: d["runtime"].__setitem__("commit", 1),
             "sdk": lambda d: d.__setitem__("sdk", 1),
-            "sdk.ref": lambda d: d["sdk"].__setitem__("ref", 1),
-            "sdk.commit": lambda d: d["sdk"].__setitem__("commit", 1),
             "git": lambda d: d.__setitem__("git", 1),
-            "git.version": lambda d: d["git"].__setitem__("version", 1),
-            "git.archiveSha256": lambda d: d["git"].__setitem__("archiveSha256", 1),
+            "git.bytes": lambda d: d.__setitem__("git", {"bytes": True}),
             "nodeVersion": lambda d: d.__setitem__("nodeVersion", 1),
             "flatpakSha256": lambda d: d.__setitem__("flatpakSha256", 1),
             "subject": lambda d: d.__setitem__("subject", 1),
@@ -675,8 +563,7 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
                     with self.refusal():
                         module._validate_runtime_record(
                             payload, context=context, lane_input=lane,
-                            staged=staged, git_tree=git_tree,
-                            tools_lock=self.tools_lock)
+                            staged=staged, tools_lock=self.tools_lock)
 
     def test_prepare_runtime_requires_matching_linux_pins_and_unaltered_tree(self):
         if not JAMMY_READY:
@@ -714,7 +601,6 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
         with self.refusal():
             module.runtime_from_environment(
                 env, host_check=lambda _lock: None,
-                build_git_tree=lambda *a, **k: self.fail("runtime must not run"),
                 check_runtime=lambda *a, **k: self.fail("runtime must not run"))
         stage_file.write_bytes(original)
         # A tampered prepare handoff is refused before parsing.
@@ -724,7 +610,6 @@ class RuntimeRefusalTests(FlatpakWorkflowFixture):
         with self.refusal():
             module.runtime_from_environment(
                 env, host_check=lambda _lock: None,
-                build_git_tree=lambda *a, **k: self.fail("runtime must not run"),
                 check_runtime=lambda *a, **k: self.fail("runtime must not run"))
         handoff_path.write_bytes(original_handoff)
 
@@ -909,9 +794,6 @@ class HandoffIdentityTests(unittest.TestCase):
             "runtime": {
                 "ref": fanout.FLATPAK_RUNTIME,
                 "commit": fanout.FLATPAK_RUNTIME_COMMITS["runtime"]},
-            "sdk": {
-                "ref": fanout.FLATPAK_SDK,
-                "commit": fanout.FLATPAK_RUNTIME_COMMITS["sdk"]},
         }
         pin = {"name": "intcad-release-admission", "artifactId": 1,
                "digest": digest, "size": 1}
@@ -955,8 +837,7 @@ class HandoffIdentityTests(unittest.TestCase):
             "runtime": {
                 "artifactName": module.RUNTIME_ARTIFACT_NAME,
                 "artifactId": 930001, "digest": digest,
-                "members": {
-                    "runtime.json": digest, "extra.tar": digest},
+                "members": {"runtime.json": digest},
             },
             "members": members,
             "formats": {"flatpak": {
@@ -970,12 +851,6 @@ class HandoffIdentityTests(unittest.TestCase):
                     for key in ("runtimeAbi", "toolchain")
                 },
             }},
-            "gitSource": {
-                "tool": flatpak_git.SOURCE_TOOL,
-                "version": flatpak_git.GIT_VERSION,
-                "member": module.GIT_SOURCE_MEMBER,
-                "memberSha256": digest, "bytes": 1,
-            },
         }
 
     def test_prepare_handoff_schema_and_run_identity_are_strict_ints(self):
@@ -1136,10 +1011,8 @@ class PinsRefusalTests(FlatpakWorkflowFixture):
             real_tools.missing("requires the measured Jammy tar and gzip")
         self.make_linux_inputs()
         prepared, prep_env, prep_out, prep_root = self.prepare()
-        git_tree = self.fixture_git_tree()
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            record, runtime_env, publish = self.runtime(
-                prep_env, prep_out, prep_root, git_tree=git_tree)
+        record, runtime_env, publish = self.runtime(
+            prep_env, prep_out, prep_root)
         # Altered source: the Linux outer upload's member differs from pins.
         # Rebuild with one altered inner member while keeping exact names.
         buffer = io.BytesIO()
@@ -1161,62 +1034,37 @@ class PinsRefusalTests(FlatpakWorkflowFixture):
         self.replace("intcad-package-inputs-linux", 920001,
                      self.linux_outer_bytes)
 
-        # Altered runtime tree: flip a byte in extra.tar while the outer
-        # upload metadata and digest are honestly updated.
-        bad_bytes = bytearray(git_tree.archive.read_bytes())
-        index = bad_bytes.find(b"fixture git")
-        self.assertGreater(index, 0)
-        bad_bytes[index] ^= 1
-        runtime_tree = bytes(bad_bytes)
-        bad_publish = publish.parent / "bad-publish"
-        bad_publish.mkdir(mode=0o700)
-        (bad_publish / "runtime.json").write_bytes(
-            (publish / "runtime.json").read_bytes())
-        (bad_publish / "extra.tar").write_bytes(runtime_tree)
-        wrapped = outer_zip(bad_publish)
-        self.replace(module.RUNTIME_ARTIFACT_NAME, 930001, wrapped)
-        self.runtime_outer_bytes = wrapped
-        self.runtime_artifact_id = 930001
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            with self.refusal():
-                self.control_assemble()
         # Altered record: a changed runtime field in an honestly uploaded
         # member is refused by the record validation.
         doc = json.loads((publish / "runtime.json").read_bytes())
-        doc["git"]["version"] = "2.56.0"
+        doc["nodeVersion"] = "v0.0.0"
         bad_record = publish.parent / "bad-record-publish"
         bad_record.mkdir(mode=0o700)
         (bad_record / "runtime.json").write_bytes(
             (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode())
-        (bad_record / "extra.tar").write_bytes(git_tree.archive.read_bytes())
         wrapped = outer_zip(bad_record)
         self.replace(module.RUNTIME_ARTIFACT_NAME, 930001, wrapped)
         self.runtime_outer_bytes = wrapped
         self.runtime_artifact_id = 930001
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            with self.refusal():
-                self.control_assemble()
+        with self.refusal():
+            self.control_assemble()
         # Restore a valid runtime upload and check tampered publish/handoff at pins.
         self.replace(module.RUNTIME_ARTIFACT_NAME, 930001,
                      outer_zip(publish))
         self.runtime_outer_bytes = outer_zip(publish)
         self.runtime_artifact_id = 930001
         handoff, ctl_env, ctl_out = self.control_assemble()
-        git_file = Path(ctl_out["publish_git_source"]) / module.GIT_SOURCE_MEMBER
-        original_git = git_file.read_bytes()
-        git_file.write_bytes(original_git + b"!")
-        with self.subTest("tampered git source publish"):
+        evidence_file = Path(ctl_out["publish"]) / "evidence-flatpak-toolchain.json"
+        original_evidence = evidence_file.read_bytes()
+        evidence_file.write_bytes(original_evidence + b"!")
+        with self.subTest("tampered flatpak publish"):
             with self.refusal():
                 self.emit_pins(ctl_env, ctl_out)
-        git_file.write_bytes(original_git)
+        evidence_file.write_bytes(original_evidence)
         with self.subTest("tampered handoff digest"):
             with self.refusal():
                 self.emit_pins(ctl_env, ctl_out,
                                **{"INTCAD_PACKAGE_INPUTS_HANDOFF_SHA256": sha(b"x")})
-        with self.subTest("same upload IDs"):
-            with self.refusal():
-                self.emit_pins(ctl_env, ctl_out,
-                               **{module.GIT_UPLOAD_ID_ENV: "940001"})
         # The control job independently requires the runtime job to have
         # succeeded and the Linux inputs job to be present.
         runtime_job = next(job for job in self.jobs
@@ -1228,7 +1076,7 @@ class PinsRefusalTests(FlatpakWorkflowFixture):
         runtime_job["conclusion"] = "success"
         # The intact state still emits the exact pins.
         text, pins, _ = self.emit_pins(ctl_env, ctl_out)
-        self.assertEqual(pins["gitSource"]["memberSha256"], sha(GIT_SOURCE))
+        self.assertNotIn("gitSource", pins)
         self.assertEqual(text, json.dumps(
             pins, sort_keys=True, separators=(",", ":")))
 
@@ -1332,17 +1180,11 @@ class ReuseFlatpakWorkflowTests(ReuseFixture, FlatpakWorkflowFixture):
         runtime_env["INTCAD_FLATPAK_PREPARE_SHA256"] = (
             prepare_outputs["handoff_sha256"])
         runtime_env.pop(module.TOKEN_ENV, None)
-        git_tree = self.fixture_git_tree(name="reuse-runtime-git")
         runner = SimulatedRuntimeFlatpak(self)
-
-        def build(_lock, _home, _work, **_options):
-            return git_tree
-
-        with patch.object(flatpak_git, "GIT_FILES", dict(git_tree.files)):
-            record = module.runtime_from_environment(
-                runtime_env, runner=runner,
-                flatpak=self.fixture_flatpak(),
-                host_check=lambda _lock: None, build_git_tree=build)
+        record = module.runtime_from_environment(
+            runtime_env, runner=runner,
+            flatpak=self.fixture_flatpak(),
+            host_check=lambda _lock: None)
         self.assertEqual(record["run"]["id"], self._new_run_id())
         publish = Path(read_outputs(
             Path(runtime_env["GITHUB_OUTPUT"]))["publish"])
@@ -1352,9 +1194,7 @@ class ReuseFlatpakWorkflowTests(ReuseFixture, FlatpakWorkflowFixture):
         assemble_opener = _OfflineOpener(
             self.routes(), third_run_id=RUN_ID + 777)
         with patch.object(package_inputs, "build_opener",
-                          return_value=assemble_opener), \
-                patch.object(flatpak_git, "GIT_FILES",
-                             dict(git_tree.files)):
+                          return_value=assemble_opener):
             control = module.assemble_from_environment(
                 assemble_env, reader=None,
                 opener=Opener(self.bodies_packaging), image=JAMMY, now=NOW,

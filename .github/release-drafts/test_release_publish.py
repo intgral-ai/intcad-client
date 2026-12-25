@@ -30,7 +30,6 @@ from urllib.request import ProxyHandler, Request, build_opener
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import client_release_contract as contract_module
-import flatpak_git
 import linux_tarball_workflow as intake
 import package_inputs
 import real_tools
@@ -640,7 +639,6 @@ class ReleasePublishFixture(unittest.TestCase):
         }
         self.alias_names = dict(release_stage.CANONICAL_ALIASES)
         self.zsync_name = self.package_names["appimage"] + ".zsync"
-        self.git_name = f"{flatpak_git.SOURCE_ROOT}.tar.xz"
         zip_bytes_by_id = {}
         records = {}
         artifact_meta = {}
@@ -672,17 +670,6 @@ class ReleasePublishFixture(unittest.TestCase):
         }
         records[zsync_id] = self._artifact_record(
             zsync_id, "intcad-linux-appimage-zsync", zsync_archive)
-        git_bytes = b"fixture git source\n"
-        git_archive = zip_bytes({self.git_name: git_bytes})
-        git_id = next_id
-        next_id += 1
-        zip_bytes_by_id[git_id] = git_archive
-        git_meta = {
-            "name": "intcad-git-source", "id": git_id,
-            "digest": sha(git_archive),
-        }
-        records[git_id] = self._artifact_record(
-            git_id, "intcad-git-source", git_archive)
         files = []
         for spec in release_stage.PACKAGE_LANES:
             format_name = spec["format"]
@@ -700,8 +687,6 @@ class ReleasePublishFixture(unittest.TestCase):
         files.append(self._manifest_entry(
             self.zsync_name, zsync_bytes, "zsync", zsync_meta,
             self.zsync_name))
-        files.append(self._manifest_entry(
-            self.git_name, git_bytes, "source", git_meta, self.git_name))
         files.sort(key=lambda row: row["name"])
         self.manifest_document = {
             "schemaVersion": 1,
@@ -1081,11 +1066,10 @@ class PrepareTests(ReleasePublishFixture):
         self.assertEqual(state["manifestSha256"], self.manifest_sha256)
         publish = self.work_root() / "publish"
         names = {path.name for path in publish.iterdir()}
-        self.assertEqual(len(names), 17)
+        self.assertEqual(len(names), 16)
         self.assertTrue(set(self.package_names.values()) <= names)
         self.assertTrue(set(self.alias_names) <= names)
         self.assertIn(self.zsync_name, names)
-        self.assertIn(self.git_name, names)
         self.assertEqual(
             (publish / "SHA256SUMS").read_bytes(), self.sums_raw)
         self.assertEqual(
@@ -1206,7 +1190,7 @@ class PrepareTests(ReleasePublishFixture):
         # Wrong bytes served for one source artifact ZIP.
         target_id = next(
             artifact_id for artifact_id, record in self.fake.artifacts.items()
-            if record["name"] == "intcad-git-source")
+            if record["name"] == "intcad-linux-appimage-zsync")
         original = self.fake.artifact_bytes[target_id]
         self.fake.artifact_bytes[target_id] = original + b"tampered"
         with self.assertRaises(release_publish.Refused):
@@ -1425,9 +1409,9 @@ class PublishTests(ReleasePublishFixture):
         self.assertEqual(self.fake.latest_release_id, release["id"])
         self.assertIn("v0.1.4", self.fake.tags)
         asset_ids = self.fake.assets_by_release[release["id"]]
-        self.assertEqual(len(asset_ids), 18)
+        self.assertEqual(len(asset_ids), 17)
         self.assertEqual(record["release"]["id"], release["id"])
-        self.assertEqual(len(record["release"]["assets"]), 18)
+        self.assertEqual(len(record["release"]["assets"]), 17)
         self.assertEqual(
             {asset["name"] for asset in record["release"]["assets"]},
             {path.name for path in (self.work_root() / "publish").iterdir()},
@@ -1440,7 +1424,7 @@ class PublishTests(ReleasePublishFixture):
         self.assertEqual(
             record["inputs"]["manifestSha256"], self.manifest_sha256)
         self.assertEqual(
-            len(record["inputs"]["files"]), 15)
+            len(record["inputs"]["files"]), 14)
         record_path = Path(
             (self.github_output.read_text(encoding="utf-8")
              .split("record=", 1)[1].strip()))
@@ -1508,7 +1492,7 @@ class PublishTests(ReleasePublishFixture):
         asset_bytes = [
             r for r in self.fake.requests
             if r["route"].startswith(f"repos/{DIST_REPO}/releases/assets/")]
-        self.assertEqual(len(asset_bytes), 18)
+        self.assertEqual(len(asset_bytes), 17)
         self.assertTrue(all(
             r["headers"].get("Accept") == "application/octet-stream"
             for r in asset_bytes))
@@ -1700,7 +1684,7 @@ class PublishTests(ReleasePublishFixture):
                     if r["route"].startswith(
                         f"repos/{DIST_REPO}/releases/assets/")
                 ]
-                self.assertEqual(len(initial), 18)
+                self.assertEqual(len(initial), 17)
                 self.assertTrue(all(
                     r["headers"].get("Accept") == "application/octet-stream"
                     and r["headers"].get("Authorization")

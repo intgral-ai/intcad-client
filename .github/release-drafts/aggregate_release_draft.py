@@ -29,11 +29,8 @@ read-only stage contains binding.json, expected.json, inventory.json,
 downloads.json, packages/, transports/ and supplemental/. There is no
 receipt-file, scheduler environment or pin fallback.
 
-supplemental/ must hold exactly what the contract requires for the released
-formats: with the Flatpak, Git's source archive (its GPL-2.0 corresponding
-source) at the contract's size and digest, which must equal the tool lock's
-git-source entry in this control checkout (TOOL_LOCK); a release without the
-Flatpak may not carry it.
+supplemental/ must be an empty directory: no format requires or accepts a
+supplemental attachment, so any extra file is refused.
 
 This tool does not authenticate the caller, fetch fresh control, check current
 artifact availability online, rebuild, sign or grant publication authority.
@@ -51,16 +48,15 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-from client_release_contract import ReleaseContractError, check_supplemental_source, load_contract
+from client_release_contract import ReleaseContractError
 from release_controller import job_context, load_controller
 from release_upload_receipts import ReceiptError
 import verify_release_bytes as readback
 
 
 HERE = Path(__file__).resolve().parent
-# The trusted control copies of the contract and the tool lock.
+# The trusted control copy of the contract.
 CONTRACT = HERE / "client_release_formats.v1.json"
-TOOL_LOCK = HERE / "package_tools.lock.json"
 # Use the existing status gate from the same trusted checkout.
 sys.path.insert(0, str(HERE.parent / "scripts"))
 import check_release_draft as scheduler
@@ -197,8 +193,6 @@ def aggregate(stage, producer_path, scheduler_path, controller_path, authority_p
         transports=stage / "transports",
         supplemental=stage / "supplemental",
     )
-    check_supplemental_source(load_contract(readback.metadata(CONTRACT, "contract")),
-                              readback.metadata(TOOL_LOCK, "tool lock"))
     release = readback.load_expectations(args)
     readback.require(
         (binding["version"], binding["sourceRevision"], binding["qualificationSha256"], binding["contractSha256"])

@@ -13,8 +13,8 @@ from test_platform_release_eligibility import SOURCE, digest
 
 
 CLIENT_REF = "refs/heads/release-candidate/0.1.4"
-CLIENT_SHA = "ff380df29064d454d11f83c052d12ffd19aba783"
-CLIENT_TREE = "a6f16730571ac3179c71ed8ef1a50aa1aa249294"
+CLIENT_SHA = "304a54a364f0def819e770972299980ba034a5f7"
+CLIENT_TREE = "05f51c0ff0793ad5ad871629fbd583a9f5485d51"
 LOCK = b"# a synthetic desktop Cargo.lock\r\nversion = 4\r\n"
 SECOND_REF = "refs/heads/int1501/desktop-test-0.1.5"
 SECOND_SHA = "9" * 40
@@ -283,7 +283,7 @@ class DesktopReleaseAdmissionWorkflowTests(unittest.TestCase):
             top,
         )
         # Historical IDs are evidence, not protected active approval pins.
-        for historical in ("50209702960", "154870721616", "17190417778"):
+        for historical in ("51110723708", "157876762597", "17575620998"):
             with self.subTest(historical=historical):
                 self.assertNotIn(historical, text)
 

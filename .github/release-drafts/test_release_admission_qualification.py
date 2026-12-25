@@ -355,8 +355,8 @@ class ReleaseAdmissionTests(unittest.TestCase):
 
     def test_provider_fetch_accepts_the_observed_signed_host_for_both_routes(self):
         for route, limit in (
-            ("artifacts/17190417778/zip", 64 * 1024),
-            ("jobs/154870721616/logs", 2 * 1024 * 1024),
+            ("artifacts/17575620998/zip", 64 * 1024),
+            ("jobs/157876762597/logs", 2 * 1024 * 1024),
         ):
             with self.subTest(route=route):
                 opener = FakeOpener(f"https://{SIGNED_HOST}/signed/{route}", b"bounded payload")
@@ -371,7 +371,7 @@ class ReleaseAdmissionTests(unittest.TestCase):
                 self.assertLessEqual(opener.timeout, 30)
 
     def test_provider_fetch_bounds_bytes_and_refuses_a_late_response(self):
-        route = admission._API + "artifacts/17190417778/zip"
+        route = admission._API + "artifacts/17575620998/zip"
         opener = FakeOpener(f"https://{SIGNED_HOST}/signed/zip", b"x" * (64 * 1024 + 1))
         with patch.object(admission, "build_opener", return_value=opener):
             with self.assertRaises(admission.AdmissionError):
