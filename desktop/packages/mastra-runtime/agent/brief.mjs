@@ -144,7 +144,7 @@ export function projectBrief(root, { limit = BRIEF_LIMIT } = {}) {
     // which the user never sees. The plan is its task list, which the user is shown (plan.mjs).
     "- Plan before the first change to the design or a file, after reading what the task depends on: record the plan with task_write, in the user's language, one task per change in order, each saying how it will be checked (Intcad shows the list to the user). Then work through it, and mark a task done only once its check has run and passed. This holds for any request that makes a change, even where other instructions say to just do it: your thinking is not shown to the user.",
     "- After a change, measure with the Intcad tools and check each requirement, citing its file.",
-    "- Outside ticket work: when a requirement is missing, or two contradict each other, ask and wait: settling it is the user's call.",
+    "- When a requirement is missing, or two contradict each other, ask and wait: settling it is the user's call.",
     "The `intcad-context` skill has the details.",
   ];
   const line = (file) => `- ${shownPath(file.path)}: ${file.kind}${file.size === null ? "" : `, ${sizeOf(file.size)}`}`;

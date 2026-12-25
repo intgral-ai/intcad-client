@@ -17,11 +17,6 @@
 //! keeps its files in the user's data folder. A machine without the WebView2 runtime has no view:
 //! the panel names it and offers Retry and Assistant settings.
 //!
-//! A second view of the same page shows the project's part tickets over the right rail's Tickets
-//! panel ([`AssistantWeb::tickets`]): the host tells it `solidcraft_ui_egui::tickets::page_state`,
-//! and only its own channel takes the tickets view's requests (`tickets::receive`); the
-//! Assistant's view refuses them. Experiment (branch `experiment/part-tickets`): made and checked
-//! on macOS only; on Windows and Linux it compiles and is placed the same way, untried.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -214,10 +209,9 @@ fn available() -> bool {
     true
 }
 
-/// Start GTK for the web views (Linux), once per process: `false` when it cannot start. The
-/// Assistant's and the Tickets panel's views both ask; the second must reuse the first start,
-/// since `gtk::disable_setlocale` after `gtk::init` panics (#128). A failed start is remembered
-/// too, as GTK cannot be started again after a failed `gtk::init`: only a restart retries it.
+/// Start GTK for the Assistant's web view (Linux), once per process: `false` when it cannot
+/// start. A failed start is remembered too, as GTK cannot be started again after a failed
+/// `gtk::init`: only a restart retries it.
 /// Called on the app's main thread, where GTK then runs; the lock does not make GTK usable from
 /// another thread.
 #[cfg(target_os = "linux")]
@@ -325,19 +319,8 @@ struct Placed {
     reveal: Option<f32>,
 }
 
-/// Which view of the page a web view shows.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-enum Page {
-    /// The Assistant's conversation, over its panel.
-    #[default]
-    Assistant,
-    /// The project's part tickets, over the right rail's Tickets panel.
-    Tickets,
-}
-
 #[derive(Default)]
 pub struct AssistantWeb {
-    page: Page,
     view: Option<wry::WebView>,
     /// The frame that shows only the view's foot (macOS, `assistant_clip`). Without it the view
     /// changes size as the page grows, as it does on the other systems.
@@ -362,7 +345,7 @@ pub struct AssistantWeb {
     told: String,
     /// The page has the keyboard.
     focused: bool,
-    /// GTK is up (started by either web view) and this host takes its turns.
+    /// GTK is up and this host takes its turns.
     #[cfg(target_os = "linux")]
     gtk: bool,
     /// The GTK window that holds the page: GDK's own toplevel, reparented into the app's X11
@@ -412,11 +395,6 @@ impl AssistantWeb {
         Self::default()
     }
 
-    /// The tickets view: the same page, told the tickets' state, over the right rail's panel.
-    pub fn tickets() -> Self {
-        Self { page: Page::Tickets, ..Self::default() }
-    }
-
     /// The view goes before the window it is a child of does. On Linux the window is hidden and
     /// destroyed, not only dropped: the GTK timers that correct its place hold it, so a dropped
     /// window could stay mapped over the app's content (#207).
@@ -450,18 +428,6 @@ impl AssistantWeb {
     /// too: should that next view fail, nothing of the retried one may stay mapped (#207).
     fn retry(&mut self) {
         self.close();
-    }
-
-    /// Before a frame's views are ticked: a pending reload (a rail or chat reopen) closes the
-    /// reused view. A frame that ticked first would create and show a view and drop it at its
-    /// end, which on Linux left a mapped GTK window over the app (#207). Returns whether it took
-    /// one; the page's own `ready` handshake makes the new generation usable.
-    pub fn reload_if_requested(&mut self, solve: &mut SolveApp) -> bool {
-        if self.page != Page::Tickets || !solidcraft_ui_egui::tickets::take_page_reload(solve) {
-            return false;
-        }
-        self.close();
-        true
     }
 
     /// GTK's turns (Linux): what the page drew, sent and was told moves in them, and the app's
@@ -505,9 +471,7 @@ impl AssistantWeb {
     pub fn logic(&mut self, solve: &mut SolveApp, ctx: &egui::Context) {
         #[cfg(target_os = "linux")]
         self.turn_gtk();
-        if self.page == Page::Assistant {
-            web::advance(solve, ctx);
-        }
+        web::advance(solve, ctx);
         let messages: Vec<String> = self.inbox.borrow_mut().drain(..).collect();
         #[cfg(target_os = "linux")]
         if !messages.is_empty() {
@@ -521,14 +485,11 @@ impl AssistantWeb {
         if !drags.is_empty() {
             self.at_work.set(true);
         }
-        for drag in drags.into_iter().filter(|_| self.page == Page::Assistant) {
+        for drag in drags {
             match drag {
                 Drag::Over(over) => web::dragging(solve, over),
                 Drag::Dropped(paths) => web::dropped(solve, paths),
             }
-        }
-        if self.page == Page::Tickets {
-            solidcraft_ui_egui::tickets::poll_goal(solve, ctx);
         }
         self.tell(solve);
     }
@@ -536,20 +497,12 @@ impl AssistantWeb {
     /// Tell the shown page the Assistant's state when it changed.
     fn tell(&mut self, solve: &mut SolveApp) {
         let Some(view) = self.view.as_ref().filter(|_| self.shown) else { return };
-        let state = match self.page {
-            Page::Assistant => web::state(solve),
-            Page::Tickets => solidcraft_ui_egui::tickets::page_state(solve),
-        };
+        let state = web::state(solve);
         let script = page_script(&solve.preferences.language, &state);
         if script != self.told {
             // Before the page hears of a picture, the host can serve it.
             if let Ok(mut held) = self.pictures.lock() {
-                *held = match self.page {
-                    Page::Assistant => web::pictures(solve),
-                    Page::Tickets => solidcraft_ui_egui::tickets::pictures(solve),
-                }
-                .into_iter()
-                .collect();
+                *held = web::pictures(solve).into_iter().collect();
             }
             match view.evaluate_script(&script) {
                 Ok(()) => {
@@ -566,7 +519,7 @@ impl AssistantWeb {
     pub fn tick(&mut self, solve: &mut SolveApp, ctx: &egui::Context, frame: &eframe::Frame) {
         // The panel's Retry: the conversation is the app's state, so a new view picks it up
         // whole; only the view and its place are made again.
-        if self.page == Page::Assistant && web::take_retry(solve) {
+        if web::take_retry(solve) {
             self.retry();
             web::set_host(solve, true);
             ctx.request_repaint();
@@ -609,38 +562,17 @@ impl AssistantWeb {
                 ctx.request_repaint_after(wait);
             }
         }
-        self.finish_goal_frame(solve, ctx);
-    }
-
-    fn finish_goal_frame(&mut self, solve: &mut SolveApp, ctx: &egui::Context) {
-        if self.page == Page::Tickets {
-            // Placement and the final GTK turn can queue a reload or Tickets
-            // action after logic drained IPC. Let logic handle it first.
-            let inbox_settled = !self.inbox.borrow().iter().any(|message| {
-                serde_json::from_str::<serde_json::Value>(message).ok().is_some_and(|value| {
-                    value["type"].as_str().is_some_and(|kind| {
-                        matches!(kind, "ready" | "tickets-page-loading") || kind.starts_with("ticket_work_items_")
-                    })
-                })
-            });
-            solidcraft_ui_egui::tickets::goal_frame(solve, ctx, self.shown, inbox_settled);
-        }
     }
 
     fn keep_place(&mut self, solve: &mut SolveApp, ctx: &egui::Context, frame: &eframe::Frame) {
-        let assistant = self.page == Page::Assistant;
         #[cfg(target_os = "linux")]
         if !available() {
-            if assistant {
-                web::set_host(solve, false);
-                web::set_problem(solve, web::Problem::NativeWayland);
-            } else {
-                solidcraft_ui_egui::tickets::set_host(solve, false);
-            }
+            web::set_host(solve, false);
+            web::set_problem(solve, web::Problem::NativeWayland);
             self.show(false);
             return;
         }
-        let placement = if assistant { web::placement(solve, ctx) } else { solidcraft_ui_egui::tickets::placement(solve, ctx) };
+        let placement = web::placement(solve, ctx);
         let Some(rect) = placement else {
             self.show(false);
             // `show(false)` returns early when the host already believes the view hidden. A
@@ -649,32 +581,21 @@ impl AssistantWeb {
             self.assert_hidden();
             return;
         };
-        let reveal = if assistant { web::reveal(solve) } else { None };
+        let reveal = web::reveal(solve);
         let at = Placed { rect, zoom: ctx.zoom_factor(), pixels_per_point: ctx.pixels_per_point(), reveal };
         #[cfg(target_os = "linux")]
         self.latest.set(Some(at));
-        let backing = if assistant { web::backing(solve, ctx) } else { ctx.global_style().visuals.panel_fill };
-        // The generation this page instance is made with; its own `ready` must echo it.
-        let generation = if assistant { 0 } else { solidcraft_ui_egui::tickets::page_generation(solve) };
-        if self.view.is_none() && !self.create(ctx, frame, at, backing, generation) {
+        let backing = web::backing(solve, ctx);
+        if self.view.is_none() && !self.create(ctx, frame, at, backing) {
             // No web view on this machine: the panel says why and offers Retry; it does not draw
             // a second conversation.
-            if assistant {
-                web::set_host(solve, false);
-                web::set_problem(solve, web::Problem::Failed);
-            } else {
-                solidcraft_ui_egui::tickets::set_host(solve, false);
-            }
+            web::set_host(solve, false);
+            web::set_problem(solve, web::Problem::Failed);
             ctx.request_repaint();
             return;
         }
-        if !assistant {
-            solidcraft_ui_egui::tickets::set_host(solve, true);
-        }
         #[cfg(target_os = "macos")]
-        if assistant {
-            web::set_clips(solve, self.clip.is_some());
-        }
+        web::set_clips(solve, self.clip.is_some());
         #[cfg(target_os = "linux")]
         let scale_changed = {
             use gtk::prelude::WidgetExt;
@@ -716,7 +637,7 @@ impl AssistantWeb {
         }
         // The page's pointer travel (`move`) comes in screen units, which WebKit does not scale with
         // the page's zoom (seen on macOS; WebView2 on Windows was not checked).
-        if assistant && let Some(view) = &self.view {
+        if let Some(view) = &self.view {
             web::set_zoom(solve, page_zoom(view, at) as f32);
         }
         // Behind a view that is not seen through: the page's own surface, once the page said it.
@@ -731,7 +652,7 @@ impl AssistantWeb {
         }
         self.show(true);
         #[cfg(target_os = "linux")]
-        self.shape_gtk(assistant && web::centred_view(solve), at);
+        self.shape_gtk(web::centred_view(solve), at);
         self.tell(solve);
     }
 
@@ -745,27 +666,11 @@ impl AssistantWeb {
             // The page (re)started: it knows nothing yet.
             Some("ready") => {
                 self.told.clear();
-                if self.page == Page::Tickets {
-                    // Only the page instance the host created for this generation is admitted:
-                    // a page it replaced can still have its own handshake waiting, and that one
-                    // names the generation before this reopen, so it admits nothing.
-                    let echoed = value.get("generation").and_then(serde_json::Value::as_str);
-                    let current = solidcraft_ui_egui::tickets::page_generation(solve).to_string();
-                    if solidcraft_ui_egui::tickets::page_open(solve) && echoed == Some(current.as_str()) {
-                        solidcraft_ui_egui::tickets::goal_page_reset(solve, true);
-                    }
-                } else {
-                    web::page_ready(solve);
-                }
                 #[cfg(target_os = "linux")]
                 {
                     self.gtk_shape = None;
                     self.applied_shape = None;
                 }
-            }
-            Some("tickets-page-loading") if self.page == Page::Tickets => {
-                solidcraft_ui_egui::tickets::goal_page_reset(solve, false);
-                self.told.clear();
             }
             #[cfg(target_os = "linux")]
             Some("painted-footprint") => {
@@ -773,18 +678,6 @@ impl AssistantWeb {
             }
             Some("focus") => self.focused = value.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false),
             Some("log") => note(&value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().chars().take(600).collect::<String>()),
-            // The tickets view takes its own requests and nothing of the Assistant's: its surface
-            // colour needs no frame (the rail's panel is square), and copying is the page's own.
-            Some("surface") if self.page == Page::Tickets => {}
-            Some("copy") if self.page == Page::Tickets => {
-                let text = value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default();
-                ctx.copy_text(text.chars().take(20_000).collect());
-            }
-            _ if self.page == Page::Tickets => {
-                if let Err(reason) = solidcraft_ui_egui::tickets::receive(solve, ctx, message) {
-                    note(&format!("tickets view refused: {reason}"));
-                }
-            }
             _ => {
                 if let Err(reason) = web::act(solve, ctx, message) {
                     note(&format!("refused: {reason}"));
@@ -811,7 +704,7 @@ impl AssistantWeb {
         }
     }
 
-    fn create(&mut self, ctx: &egui::Context, frame: &eframe::Frame, at: Placed, backing: egui::Color32, generation: u64) -> bool {
+    fn create(&mut self, ctx: &egui::Context, frame: &eframe::Frame, at: Placed, backing: egui::Color32) -> bool {
         #[cfg(target_os = "linux")]
         {
             if !self.gtk && !start_gtk() {
@@ -889,19 +782,6 @@ impl AssistantWeb {
                 inbox.borrow_mut().push(message.into_body());
                 repaint.request_repaint();
             });
-        let builder = if self.page == Page::Tickets {
-            let inbox = self.inbox.clone();
-            let repaint = ctx.clone();
-            builder
-                // A page instance is told the generation the host gave it; its `ready` echoes it.
-                .with_initialization_script(format!("window.__ticketsPageGeneration = \"{generation}\";"))
-                .with_on_page_load_handler(move |event, _url| {
-                    if matches!(event, wry::PageLoadEvent::Started) {
-                        inbox.borrow_mut().push(r#"{"type":"tickets-page-loading"}"#.into());
-                        repaint.request_repaint();
-                    }
-                })
-        } else { builder };
         // See-through outside what the page draws, where a view can be: the page rounds its own
         // corners, and the panel's frame (its border and shadow) shows around them.
         let builder = if SEE_THROUGH { builder.with_transparent(true) } else { builder.with_background_color(opaque(backing)) };
@@ -964,9 +844,8 @@ impl AssistantWeb {
                         });
                     }
                 }
-                // The tickets view always shows whole: it needs no frame of its own.
                 #[cfg(target_os = "macos")]
-                if self.page == Page::Assistant {
+                {
                     use wry::WebViewExtMacOS;
                     self.clip = crate::assistant_clip::Clip::new(&view.webview());
                     if self.clip.is_none() {
@@ -1383,27 +1262,6 @@ fn opaque(colour: egui::Color32) -> wry::RGBA {
     (colour.r(), colour.g(), colour.b(), 255)
 }
 
-#[cfg(test)]
-#[path = "../../../crates/project/tests/common/mod.rs"]
-mod test_support;
-
-#[cfg(test)]
-#[path = "assistant_web/goal_tests.rs"]
-mod goal_tests;
-
-#[cfg(test)]
-#[path = "assistant_web/new_project_tests.rs"]
-mod new_project_tests;
-
-#[cfg(test)]
-#[path = "assistant_web/work_items_record_tests.rs"]
-mod work_items_record_tests;
-#[cfg(test)]
-#[path = "assistant_web/work_items_contribution_tests.rs"]
-mod work_items_contribution_tests;
-#[cfg(test)]
-#[path = "assistant_web/work_items_read_tests.rs"]
-mod work_items_read_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1426,10 +1284,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn gtk_starts_once_for_both_web_views() {
+    fn gtk_starts_once_for_the_assistant_web_view() {
         let first = super::start_gtk();
         let second = super::start_gtk();
-        assert_eq!(first, second, "the second web view sees the first one's start");
+        assert_eq!(first, second, "the second call sees the first one's start");
         assert_eq!(super::GTK_STARTS.load(std::sync::atomic::Ordering::SeqCst), 1, "GTK is started once");
     }
 
@@ -1861,20 +1719,4 @@ mod tests {
         assert!(!web.shown);
     }
 
-    /// #207: the frame ticked the views and closed the Tickets view after them, so a reload made
-    /// and showed a view and dropped it in the same frame. The reload is taken before the ticks.
-    #[test]
-    fn a_tickets_reload_is_taken_before_the_views_are_ticked() {
-        let mut solve = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
-        let mut tickets = AssistantWeb::tickets();
-        let mut assistant = AssistantWeb::default();
-        assert!(!tickets.reload_if_requested(&mut solve), "a fresh app has no reload pending");
-        solidcraft_ui_egui::tickets::page_reopened(&mut solve);
-        assert!(!assistant.reload_if_requested(&mut solve), "the Assistant's view takes no Tickets reload");
-        assert!(solidcraft_ui_egui::tickets::take_page_reload(&mut solve), "the Tickets view still takes it");
-        solidcraft_ui_egui::tickets::page_reopened(&mut solve);
-        assert!(tickets.reload_if_requested(&mut solve), "the pending reload closes the reused view before the ticks");
-        assert!(!solidcraft_ui_egui::tickets::take_page_reload(&mut solve), "nothing is left for the frame's end");
-        assert!(!tickets.reload_if_requested(&mut solve), "a reload is taken once");
-    }
 }

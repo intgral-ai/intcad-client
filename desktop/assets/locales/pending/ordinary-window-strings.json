@@ -1,0 +1,18 @@
+{
+  "en": {
+    "diagnostic.outside_folders": "This needs a file outside the folders the assistant may use.",
+    "ui.technical_details": "Technical details (for reporting a problem)",
+    "ui.document_action_busy": "Wait for the current operation to finish.",
+    "ui.export_destination_unchecked": "Could not check the export destination. Check the folder or choose another one.",
+    "ui.assistant_save_manually": "The assistant did not save this design. Save it in the window.",
+    "ui.save_project_records": "Choose another folder: this folder contains project metadata, which is protected."
+  },
+  "zh": {
+    "diagnostic.outside_folders": "这需要用到助手可使用的文件夹之外的文件。",
+    "ui.technical_details": "技术详情（报告问题时用）",
+    "ui.document_action_busy": "请等待当前操作完成。",
+    "ui.export_destination_unchecked": "无法检查导出位置。请检查文件夹，或选择其他位置。",
+    "ui.assistant_save_manually": "助手未保存此设计。请在窗口中保存。",
+    "ui.save_project_records": "请选择其他文件夹：此文件夹包含受保护的项目元数据。"
+  }
+}

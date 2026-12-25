@@ -401,25 +401,6 @@ fn finish_panel_focus(ui: &Ui, request: FocusRequest) {
     }
 }
 
-/// Whether this build shows the permanent account entry in the title bar. A page-originated
-/// Sign in action may lead there only when it exists.
-pub(crate) fn account_entry_shown(app: &SolveApp) -> bool {
-    account_state(app, &app.account.view()).is_some()
-}
-
-/// Bring the permanent account entry into view for a page-originated action. This opens the
-/// same panel the title-bar control opens and starts no sign-in: only the panel's own trusted
-/// press may do that.
-pub(crate) fn request_account_panel(ctx: &egui::Context) {
-    if let Some(response) = ctx.read_response(Id::new(ACCOUNT_BUTTON)) {
-        response.request_focus();
-    }
-    ctx.data_mut(|data| {
-        data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin: None, trusted: false });
-    });
-    ctx.request_repaint();
-}
-
 pub(crate) fn account_panel_open(ctx: &egui::Context) -> bool {
     ctx.read_response(Id::new(ACCOUNT_BUTTON))
         .is_some_and(|response| egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(&response)))

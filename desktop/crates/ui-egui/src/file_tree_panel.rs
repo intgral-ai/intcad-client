@@ -303,21 +303,10 @@ fn rows(app: &mut SolveApp, ui: &mut egui::Ui, height: f32) {
         match editing_row(ui, draft, depth) {
             Edited::Commit => {
                 edit_finished = true;
-                let target = draft.parent.join(&draft.name);
-                let blocked = draft.kind != crate::file_tree::EditKind::Folder
-                    && crate::tickets::work_items_edit_blocked_path(app, &target);
                 app.file_tree.editing = edit.take();
-                if blocked {
-                    // A publication or recovery owns this checkout; creating or renaming a design
-                    // file would race its installed bytes. The draft stays for another try.
-                    let mut draft = app.file_tree.editing.take().expect("committed edit draft");
-                    draft.error = Some(crate::i18n::format("ui.work_items_owner_operation_edit", &[]));
-                    app.file_tree.editing = Some(draft);
-                } else {
-                    let open = app.file_tree.commit_edit();
-                    if let Some(path) = open {
-                        crate::file_tree::open_path(app, &path);
-                    }
+                let open = app.file_tree.commit_edit();
+                if let Some(path) = open {
+                    crate::file_tree::open_path(app, &path);
                 }
             }
             Edited::Cancel => {
@@ -1147,15 +1136,10 @@ fn replace_open_modal(
 }
 
 fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context) {
-    let Some(request) = app.file_tree.reloads.front() else { return };
-    let path = request.path.clone();
+    let Some(path) = app.file_tree.reloads.front().cloned() else { return };
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-    let message = if request.missing {
-        trf("ui.files_missing_on_disk", &[("name", &name)])
-    } else {
-        trf("ui.files_reload_dirty", &[("name", &name)])
-    };
-    let discard = if request.missing { tr("ui.files_discard_and_close") } else { tr("ui.files_discard_and_reload") };
+    let message = trf("ui.files_reload_dirty", &[("name", &name)]);
+    let discard = tr("ui.files_discard_and_reload");
     let (closed, action) = ui_kit::Confirm::new(egui::Id::new("sc_files_reload"), "revert", tr("ui.files_reload"))
         .tone(ui_kit::Tone::Warning)
         .actions(discard, tr("ui.files_cancel"), None)

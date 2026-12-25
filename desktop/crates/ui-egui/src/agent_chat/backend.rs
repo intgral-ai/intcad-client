@@ -220,33 +220,6 @@ pub trait ChatBackend {
     /// The user's custom instructions (#8220), added to the system note of every session that
     /// starts after this call. The panel sets them before the first session and before New chat.
     fn set_instructions(&mut self, _text: &str) {}
-    /// The Tickets block of the system note while part tickets are on (`None`: off), added after
-    /// the app's note for every session that starts after this call, as the instructions are; the
-    /// part tickets' tools go with it.
-    fn set_tickets(&mut self, _block: Option<&str>) {}
-    /// The window's language, so a refusal the bridge makes before the window is at hand is in
-    /// the words the person would see.
-    fn set_language(&mut self, _language: &str) {}
-    /// Whether the open session was offered the Work Items tools (`None`: this backend has no
-    /// such session), so a hand-off can open one that has them before its first turn.
-    fn offered_work_tools(&self) -> Option<bool> {
-        None
-    }
-    /// The model-facing names of the tools the open session was offered, when the backend knows
-    /// them (the packaged lane prefixes its catalog names with `intcad-app_`).
-    fn offered_model_tools(&self) -> Option<Vec<String>> {
-        None
-    }
-    /// Host tests: tool calls of the live turn that wait behind another one.
-    #[cfg(feature = "test-support")]
-    fn queued_calls(&self) -> usize {
-        0
-    }
-    /// Whether the sessions of this backend get the Tickets block ([`ChatBackend::set_tickets`]),
-    /// so a message may carry the tickets' state: a backend without the rules gets no state.
-    fn tickets_rules(&self) -> bool {
-        false
-    }
     /// The project folder every session that starts after this call may work in (INT-1473): the
     /// Files panel's folder, when it is the project of the shown design. Only the built-in agent
     /// takes one; every other backend ignores it. `None`: the session works as it always has.
@@ -257,17 +230,8 @@ pub trait ChatBackend {
     /// The trusted cancellation flag of the turn about to start. Backends that bridge tool calls
     /// attach it at the host boundary; model/runtime arguments never supply it.
     fn set_turn_control(&mut self, _active: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
-    /// The window's one verified copy transition slot: the backend follows only the exact
-    /// destination document recorded there, for the turn, binding and account that opened it.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn set_copy_slot(&mut self, _slot: crate::work_items_session::dispatch::CopySlot) {}
     /// A fresh desktop-owned check for the private bridge of the next prompt.
     fn set_bridge_scope_check(&mut self, _check: Option<intcad_entitlement::BridgeScopeCheck>) {}
-    /// The app's live Work Items readiness, so a bridged call never outlives a usable panel.
-    fn set_work_ready(&mut self, _ready: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
-        _expected: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
-        _account: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
-        _expected_account: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>) {}
     /// Whether the turn that just ended gave the desktop a tool call that may have changed the
     /// design. Such a turn is not sent again by itself after a sign-in.
     fn turn_had_bridge_effect(&self) -> bool {

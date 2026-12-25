@@ -597,7 +597,7 @@ fn technical_message(app: &SolveApp, id: u64) -> Option<String> {
         .collect();
     if !raw.is_empty() {
         text.push_str("\n\n");
-        text.push_str(crate::i18n::tr("ui.work_items_technical_details"));
+        text.push_str(crate::i18n::tr("ui.technical_details"));
         for raw in raw {
             text.push('\n');
             text.push_str(raw);

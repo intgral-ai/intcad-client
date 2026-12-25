@@ -37,7 +37,6 @@ import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { flushSync } from 'react-dom';
 import type { AssistantState, Connect, ContextChip, ContextGroups, Item, MissingAgent, PermissionOption, PictureRef, QueuedMessage, Strings, TurnProblem } from './host';
 import { pictureUrl, post } from './host';
-import { StateMark } from './tickets/icons';
 import { ModelPicker as MastraModelPicker } from '@/domains/llm/model-picker';
 import type { ModelPickerProvider } from '@/domains/llm/model-picker-types';
 import { ProviderLogoMonogram } from '@/domains/llm/provider-logo-monogram';
@@ -52,7 +51,6 @@ import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { ChatShell } from '@/ds/components/ChatShell';
-import { WorkItemsRequestCards } from './tickets/WorkItemsRequestCard';
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 import {
@@ -107,7 +105,6 @@ type Part =
   | { kind: 'approval'; item: Approval }
   | { kind: 'changes'; item: Of<'changes'> }
   | { kind: 'review'; item: Of<'review'> }
-  | { kind: 'ticket'; item: Of<'ticket'> }
   | { kind: 'notice'; item: Of<'notice'> }
   | { kind: 'check'; item: Of<'check'> }
   | { kind: 'skill'; item: Of<'skill'> };
@@ -528,24 +525,6 @@ function ReviewCard({ item, strings }: { item: Of<'review'>; strings: Strings })
   );
 }
 
-/** A part ticket the agent drafted: its state, number and title, and a way to it in the tickets view. */
-function TicketCard({ item, strings }: { item: Of<'ticket'>; strings: Strings }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2 rounded-lg border border-border1 py-2 pr-2 pl-3">
-      <StateMark state={item.state} />
-      <Txt variant="caption" tone="muted" className="shrink-0">
-        {item.id}
-      </Txt>
-      <Txt variant="caption" className="min-w-0 flex-1 font-medium break-words">
-        {item.title}
-      </Txt>
-      <Button type="button" size="sm" variant="ghost" className="shrink-0" onClick={() => post({ type: 'ticket_show', id: item.id })}>
-        {strings.ticketShow}
-      </Button>
-    </div>
-  );
-}
-
 /** The DFM check card: counts, "not checked", and one expandable row per finding. */
 function CheckCardView({ item, strings }: { item: Of<'check'>; strings: Strings }) {
   const card = item.card;
@@ -706,8 +685,6 @@ function Response({
             );
           case 'review':
             return <ReviewCard key={key} item={part.item} strings={strings} />;
-          case 'ticket':
-            return <TicketCard key={key} item={part.item} strings={strings} />;
           case 'changes':
             // The count and Undo describe the design's undo history, not a disk save.
             return (
@@ -1225,9 +1202,6 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
   const listbox = useRef<HTMLDivElement>(null);
   const busy = state.state === 'busy';
   const reading = state.loading.length > 0;
-  // A goal hand-off is under way: a message now would go to the conversation it starts or
-  // replaces, so the box keeps its own draft and neither Send nor Enter sends it.
-  const held = state.handoffUnderWay === true;
   // The agent's own slash commands: the menu is open while the draft starts with `/` and the
   // agent has a command whose name starts with what follows it.
   const afterSlash = text.startsWith('/') ? text.slice(1) : null;
@@ -1240,7 +1214,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
     if (!menuOpen) return;
     listbox.current?.children.item(highlighted)?.scrollIntoView({ block: 'nearest' });
   }, [highlighted, menuOpen]);
-  const canSend = !held && !reading && (text.trim().length > 0 || state.attachments.length > 0);
+  const canSend = !reading && (text.trim().length > 0 || state.attachments.length > 0);
   const selection = state.selected > 0 ? `${strings.attachSelection} (${state.selected})` : strings.attachSelection;
   const modes = [
     { value: 'ask' as const, label: strings.modeAsk },
@@ -1327,7 +1301,7 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
       // Send now: this message and what is queued go next, the running step stops for them.
       event.preventDefault();
       if (canSend) submit(true);
-      else if (!held && !reading && state.pending.length > 0) post({ type: 'send_now' });
+      else if (!reading && state.pending.length > 0) post({ type: 'send_now' });
     } else if (event.key === 'Enter' && !event.shiftKey && !composing) {
       event.preventDefault();
       submit();
@@ -1346,9 +1320,6 @@ function AssistantComposer({ state, onConnections, header }: { state: AssistantS
       }}
     >
       {header}
-      {held && (
-        <p role="status" className="px-1 text-sm text-muted-foreground">{strings.workItemsHandoffRecording}</p>
-      )}
       {menuOpen && (
         <div
           ref={listbox}
@@ -2692,21 +2663,9 @@ export function App({ state }: { state: AssistantState | null }) {
     // At the bottom centre a row over the message box offers the connections instead.
     if (none && !centred(state)) setConnOpen(true);
   }, [none]);
-  // A host request from Tickets opens the Connections view in either layout. It is one-shot: the
-  // same count does not reopen it after the person closes it.
-  const openedConnections = useRef(0);
-  useEffect(() => {
-    const signal = state?.openConnections ?? 0;
-    if (signal <= openedConnections.current) return;
-    openedConnections.current = signal;
-    setConnOpen(true);
-    setCentreOpen(true);
-  }, [state?.openConnections]);
   if (!state) return null;
   const { strings } = state;
   const connect = state.connect;
-  const inbox = state.workItemsInbox;
-  const boundGoal = inbox?.goals.find(goal => goal.session != null);
   const explained = notReadyOf(state).find(agent => agent.id === setup);
   const busy = state.state === 'busy';
   // The page is made of what the agent says of its connections. One that is not running (not
@@ -2789,7 +2748,6 @@ export function App({ state }: { state: AssistantState | null }) {
                   </div>
                 )}
                 {confirmNew}
-                {inbox && boundGoal && <WorkItemsRequestCards inbox={inbox} goal={boundGoal} activation={state.ticketActivation} />}
                 {signIn && <SignIn state={state} />}
                 {turns.length === 0 && state.pending.length === 0 && !signIn && <Welcome state={state} />}
                 {turns.map((turn, index) => {

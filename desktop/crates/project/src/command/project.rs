@@ -28,7 +28,7 @@ const DATA_CONTRACT: TypedContract<DataParams> = TypedContract::new();
 const CRITICAL_CONTRACT: TypedContract<CriticalParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("project.create", "New Project", |s, _host, p| create(s, p))
+    CommandSpec::new("project.create", "New Project", |s, p| create(s, p))
         .icon("new")
         .contract(&CREATE_CONTRACT)
         .output(crate::schema::output_schema_for::<CreateReply>)
@@ -38,7 +38,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              → project (the project folder), design (the design file inside it), id (the project's identity), name. \
              The open design is saved into the project. A refused call leaves no folder behind",
         ),
-    CommandSpec::new("project.attach", "Project Beside This Design", |s, _host, p| attach(s, p))
+    CommandSpec::new("project.attach", "Project Beside This Design", |s, p| attach(s, p))
         .icon("folder")
         .contract(&ATTACH_CONTRACT)
         .output(crate::schema::output_schema_for::<CreateReply>)
@@ -46,7 +46,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             "path?: the saved design file (default: the open design) → project (the folder holding .intcad), \
              design, id, name. The design is not moved or rewritten; a design already inside a project is refused",
         ),
-    CommandSpec::new("project.inspect", "Project Settings", |s, _host, p| inspect(s, p))
+    CommandSpec::new("project.inspect", "Project Settings", |s, p| inspect(s, p))
         .icon("settings")
         .contract(&INSPECT_CONTRACT)
         .output(crate::schema::output_schema_for::<InspectReply>)
@@ -57,7 +57,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              overriddenRules, overrides: [{rule, limit, value, reason, by, date}], dataAvailable, dataUnavailable?}; \
              error (when the folder exists but its files cannot be read)",
         ),
-    CommandSpec::new("project.settings_set", "Change Project Settings", |s, _host, p| settings_set(s, p))
+    CommandSpec::new("project.settings_set", "Change Project Settings", |s, p| settings_set(s, p))
         .icon("settings")
         .contract(&SETTINGS_CONTRACT)
         .output(crate::schema::output_schema_for::<InspectReply>)
@@ -66,12 +66,12 @@ pub static COMMANDS: &[CommandSpec] = &[
              thicknessMm?: the declared thickness in mm (omitted keeps it, null clears it); clearThickness: clear it; \
              autoCheck?: turn automatic checks on or off → the project as project.inspect reports it",
         ),
-    CommandSpec::new("project.ci_set", "Change Project Checks", |s, _host, p| ci_set(s, p))
+    CommandSpec::new("project.ci_set", "Change Project Checks", |s, p| ci_set(s, p))
         .icon("settings")
         .contract(&CI_CONTRACT)
         .output(crate::schema::output_schema_for::<InspectReply>)
         .params("enabled?: run automatic checks; skip?: the rule ids the project does not run → the project as project.inspect reports it"),
-    CommandSpec::new("project.data_set", "Select DFM Data", |s, _host, p| data_set(s, p))
+    CommandSpec::new("project.data_set", "Select DFM Data", |s, p| data_set(s, p))
         .icon("import")
         .contract(&DATA_CONTRACT)
         .output(crate::schema::output_schema_for::<DataReply>)
@@ -80,7 +80,7 @@ pub static COMMANDS: &[CommandSpec] = &[
              upgrade: replace a different selection the project already has \
              → kind, name, version, sha256, file, imported. The whole file is copied into .intcad/",
         ),
-    CommandSpec::new("project.critical_set", "Declare Critical Dimensions", |s, _host, p| critical_set(s, p))
+    CommandSpec::new("project.critical_set", "Declare Critical Dimensions", |s, p| critical_set(s, p))
         .icon("dimension")
         .contract(&CRITICAL_CONTRACT)
         .output(crate::schema::output_schema_for::<CriticalReply>)

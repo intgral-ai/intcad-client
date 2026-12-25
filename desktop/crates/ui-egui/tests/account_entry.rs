@@ -1860,7 +1860,7 @@ fn centred_chat_sign_in_is_above_the_native_box_and_returns_focus() {
 
 #[test]
 fn centred_chat_keeps_the_input_beside_a_tall_navigation_bar() {
-    // The remaining viewport beside Tickets at 150% scaling, in logical points.
+    // The remaining viewport beside the side panel at 150% scaling, in logical points.
     let (mut h, _, _) = harness(AccountView::signed_out(), 540.0);
     h.app.preferences.agent_chat_centre = true;
     h.app.ui.show_navigation_bar = true;

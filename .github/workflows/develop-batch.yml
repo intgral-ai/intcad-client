@@ -49,7 +49,7 @@ jobs:
         working-directory: desktop
         run: cargo check --locked --target x86_64-unknown-linux-gnu -p solidcraft -p solidcraft-cli --bin intcad --bin intcad-cli
       - name: Run the message id guard
-        # The account UI, the right rail and the Tickets view must find every message id they
+        # The account UI, the right rail and the Assistant must find every message id they
         # request in English and in each catalog i18n.rs delivers complete (#115). It needs the
         # desktop build dependencies, which Client change L1 does not install. Without debug info
         # or incremental state its test build takes about half the time.

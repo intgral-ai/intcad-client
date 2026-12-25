@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './assistant.css';
 import { installHostBehaviour, post, useAssistant } from './host';
-import { Tickets } from './tickets/View';
 import { ThemeContext } from '@/ds/components/ThemeProvider/theme-context';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
@@ -11,11 +10,8 @@ installHostBehaviour();
 
 /** The page follows the app's theme, which arrives with the state. */
 function Themed() {
-  const pushed = useAssistant();
-  // The host pushes either the Assistant's state or the tickets view's, marked by `view`.
-  const tickets = pushed && 'view' in pushed ? pushed : null;
-  const state = pushed && !('view' in pushed) ? pushed : null;
-  const dark = pushed?.dark ?? true;
+  const state = useAssistant();
+  const dark = state?.dark ?? true;
   const theme = dark ? 'dark' : 'light';
   useEffect(() => {
     document.documentElement.classList.remove('light', 'dark');
@@ -35,7 +31,7 @@ function Themed() {
   }, [theme]);
   return (
     <ThemeContext.Provider value={{ theme, resolvedTheme: theme, systemTheme: theme, setTheme: () => {} }}>
-      <TooltipProvider>{tickets ? <Tickets state={tickets} /> : <App state={state} />}</TooltipProvider>
+      <TooltipProvider><App state={state} /></TooltipProvider>
     </ThemeContext.Provider>
   );
 }
