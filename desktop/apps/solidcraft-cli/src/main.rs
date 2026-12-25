@@ -96,7 +96,7 @@ const USAGE_SNAPSHOT: &str = "  intcad-cli snapshot <script|design> [--in design
 /// `render`'s lines in the usage.
 const USAGE_RENDER: &str = "  intcad-cli render <script|design> --out image.png [--setup NAME] [--width W] [--height H] [--transparent] [--overwrite] [--timeout SECONDS]\n      [--progressive] [--samples N] [--max-depth N] [--seed N] [--exposure EV] [--lighting FILE.json] [--environment FILE.json] [--tone-map reinhard|aces_fitted]\n";
 /// `exec`'s lines in the usage.
-const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the project for work_item.* commands; other commands still run on an empty design)\n      (work_item.* reads work; item writes refuse because this CLI has no signed-in account)\n";
+const USAGE_EXEC: &str = "  intcad-cli exec <command> [json-params] [--in design.sc]\n      (--in sets the open design for project.* commands; other commands still run on an empty design)\n";
 /// `commands`'s lines in the usage.
 const USAGE_COMMANDS: &str = "  intcad-cli commands\n";
 /// `recipe`'s lines in the usage.
@@ -883,9 +883,6 @@ fn ico(images: &[(usize, Vec<u8>)]) -> Result<Vec<u8>, String> {
 
 fn cmd_exec(args: &[String]) -> Result<(), String> {
     let id = args.first().ok_or_else(usage)?;
-    if intcad_project::command::record_write(id).is_some() {
-        return Err("This command changes project records. Do it in the IntCAD window, signed in.".into());
-    }
     install_renderer();
     let p: Value = match args.get(1).filter(|arg| !arg.starts_with("--")) {
         Some(t) => serde_json::from_str(t).map_err(|e| format!("params: {e}"))?,
@@ -894,7 +891,7 @@ fn cmd_exec(args: &[String]) -> Result<(), String> {
     let input = args.iter().position(|arg| arg == "--in").and_then(|at| args.get(at + 1)).cloned();
     let mut s = new_session();
     if let Some(path) = &input { s.path = Some(path.clone()); }
-    if let Some(projected) = intcad_project::command::execute(&mut s, &intcad_project::project::tickets::Host { enabled: true, ..Default::default() }, id, &p) {
+    if let Some(projected) = intcad_project::command::execute(&mut s, id, &p) {
         let v = projected.map_err(|e| e.to_string())?;
         println!("{}", pretty(&v));
         return Ok(());
@@ -1208,135 +1205,6 @@ pub(crate) fn cmd_bench_open(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod record_exec_tests {
-    use super::*;
-    use intcad_project::command::{RECORD_COMMANDS, RecordAccess};
-    use intcad_project::project::{self, tickets};
-    use intcad_project::work_items::{CreateDraft, WorkItems};
-    use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-
-    struct Workspace(PathBuf);
-
-    impl Workspace {
-        fn new() -> Self {
-            let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("intcad-cli-records-{}-{unique}", std::process::id()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Workspace {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// Include the entire Git directory, so even a change to an index, ref, or journal fails.
-    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-        fn visit(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                let relative = path.strip_prefix(root).unwrap().to_path_buf();
-                if entry.file_type().unwrap().is_dir() {
-                    entries.insert(relative, None);
-                    visit(root, &path, entries);
-                } else {
-                    entries.insert(relative, Some(std::fs::read(path).unwrap()));
-                }
-            }
-        }
-        let mut entries = BTreeMap::new();
-        visit(root, root, &mut entries);
-        entries
-    }
-
-    fn exec_record(design: &Path, id: &str, params: Value) -> Result<(), String> {
-        cmd_exec(&[id.into(), params.to_string(), "--in".into(), design.to_str().unwrap().into()])
-    }
-
-    #[test]
-    fn exec_refuses_all_record_writes_without_changing_the_project() {
-        let workspace = Workspace::new();
-        let made = project::create(&workspace.0, "Records", "Box").unwrap();
-        let root = made.project.root();
-        let plan = WorkItems::plan_init(root).unwrap();
-        WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
-        let mut unexpected = Vec::new();
-        let mut changed = Vec::new();
-        for id in RECORD_COMMANDS.iter().filter_map(|&(id, access)| {
-            (access == RecordAccess::Write).then_some(id)
-        }).chain(["ticket.x"]) {
-            let before = snapshot(root);
-            let result = exec_record(&made.design, id, json!({}));
-            if result.as_ref().err().map(String::as_str)
-                != Some("This command changes project records. Do it in the IntCAD window, signed in.")
-            {
-                unexpected.push((id, result));
-            }
-            if snapshot(root) != before {
-                changed.push(id);
-            }
-        }
-        assert!(unexpected.is_empty() && changed.is_empty(),
-            "record writes without the CLI refusal: {unexpected:?}; changed project files or Git state: {changed:?}");
-    }
-
-    #[test]
-    fn exec_preserves_all_classified_record_reads() {
-        let workspace = Workspace::new();
-        let made = project::create(&workspace.0, "Records", "Box").unwrap();
-        let root = made.project.root();
-        let plan = WorkItems::plan_init(root).unwrap();
-        let store = WorkItems::apply_init_with_identity(&plan, Some(("CLI tests", "cli@example.invalid"))).unwrap();
-        let host = tickets::Host {
-            account: Some(tickets::Person { account: "test-account".into(), name: "CLI tests".into() }),
-            ..Default::default()
-        };
-        let ticket = tickets::create(root, tickets::Draft {
-            title: "Legacy ticket".into(),
-            ..Default::default()
-        }, &host.assistant(), &host.limit).unwrap();
-        let actor = intcad_project::work_items::Actor::human("test-account").unwrap();
-        let goal = store.create_as(&actor, CreateDraft {
-            kind: "goal".into(),
-            title: "Review goal".into(),
-            ..Default::default()
-        }).unwrap();
-        let item = store.create_as(&actor, CreateDraft {
-            kind: "ticket".into(),
-            title: "Work Item".into(),
-            ..Default::default()
-        }).unwrap();
-        let evidence = store.comment(&item.item.id, &actor, "A recorded comment", Some("comment")).unwrap();
-        let before = snapshot(root);
-        for &(id, access) in RECORD_COMMANDS {
-            if access != RecordAccess::Read {
-                continue;
-            }
-            let params = match id {
-                "ticket.inspect" => json!({"id": ticket.id}),
-                "work_item.inspect" => json!({"id": item.item.id}),
-                "work_item.history" => json!({"item": item.item.id}),
-                "work_item.gate" => json!({"goal": goal.item.id}),
-                "work_item.open_decisions" => json!({"ids": [goal.item.id]}),
-                "work_item.verify_volume" => json!({
-                    "current": item.commit, "evidence": evidence.commit, "item": item.item.id,
-                    "event": "comment", "requirement": "volume",
-                }),
-                _ => json!({}),
-            };
-            let result = exec_record(&made.design, id, params);
-            assert!(result.is_ok(), "{id}: {result:?}");
-            assert!(snapshot(root) == before, "{id} changed the project files or Git state");
-        }
-    }
 }
 
 #[cfg(test)]

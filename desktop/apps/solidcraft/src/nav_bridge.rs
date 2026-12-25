@@ -239,11 +239,6 @@ pub struct NavBridge {
 }
 
 impl NavBridge {
-    #[cfg(test)]
-    pub(crate) fn test_inert() -> Self {
-        Self { shared: Arc::new(Mutex::new(Shared::default())) }
-    }
-
     pub fn start(ctx: &Context) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (worker_ctx, worker_state) = (ctx.clone(), Arc::clone(&shared));

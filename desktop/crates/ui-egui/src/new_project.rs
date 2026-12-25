@@ -1,8 +1,6 @@
 //! The New Project window: a name and the folder to make the project in.
 //!
-//! Create makes the project folder, saves the open design into it and then shows the Work Items
-//! baseline preview. The project functions are called directly on the owner, never through the
-//! Engine (`project.create` and `project.attach` are window actions, not Engine commands).
+//! Create saves the open design in the project folder. These actions bypass the Engine (`project.create` and `project.attach` are window actions, not Engine commands).
 //!
 //! A refusal is explained in a short, translated sentence with the next action. The project
 //! layer's own text stays behind a collapsed, copyable **Technical details**, beside the typed
@@ -14,7 +12,7 @@ use std::path::Path;
 use intcad_project::project::{NameRule, ProjectError, Refusal};
 use serde_json::json;
 
-use crate::{SolveApp, new_project_baseline, ui_kit};
+use crate::{SolveApp, ui_kit};
 
 /// Whether the window makes a new folder or adds `.intcad/` beside an existing design.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,50 +93,37 @@ fn create(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, Projec
             .map(|_| ())
     })?;
     let root = made.project.root().to_string_lossy().into_owned();
-    crate::tickets::project_changed(app);
     Ok(root)
 }
 
 /// Add `.intcad/` beside a saved design. The design itself is neither moved nor rewritten.
-pub fn attach_project(app: &mut SolveApp, design: &str) -> Result<String, String> {
-    attach(app, design).map_err(|error| error.to_string())
-}
-
-fn attach(app: &mut SolveApp, design: &str) -> Result<String, ProjectError> {
+fn attach(design: &str) -> Result<String, ProjectError> {
     let made = intcad_project::project::attach(Path::new(design))?;
     let root = made.project.root().to_string_lossy().into_owned();
-    crate::tickets::project_changed(app);
     Ok(root)
 }
 
-/// The short explanation and next action for a refusal. No Git term appears: a folder that keeps
-/// version history is described by what it means for the person choosing a place.
+/// The short explanation and next action for a refusal.
 fn explanation(refusal: &Refusal, beside: bool) -> String {
     match (refusal, beside) {
-        (Refusal::FolderExists, false) => crate::i18n::tr("ui.work_items_new_project_folder_exists").to_owned(),
-        (Refusal::FolderExists, true) => crate::i18n::tr("ui.work_items_new_project_folder_exists_beside").to_owned(),
+        (Refusal::FolderExists, false) => crate::i18n::tr("new_project.folder_exists").to_owned(),
+        (Refusal::FolderExists, true) => crate::i18n::tr("new_project.folder_exists_beside").to_owned(),
         (Refusal::AlreadyInProject { .. }, _) => {
-            crate::i18n::tr("ui.work_items_new_project_inside_project_beside").to_owned()
+            crate::i18n::tr("new_project.inside_project_beside").to_owned()
         }
         // Only Create reaches this refusal; beside a design finds the project and says so.
-        (Refusal::InsideProject { .. }, _) => crate::i18n::tr("ui.work_items_new_project_inside_project").to_owned(),
-        (Refusal::InsideVersionHistory { .. }, false) => {
-            crate::i18n::tr("ui.work_items_new_project_inside_version_history").to_owned()
-        }
-        (Refusal::InsideVersionHistory { .. }, true) => {
-            crate::i18n::tr("ui.work_items_new_project_inside_version_history_beside").to_owned()
-        }
+        (Refusal::InsideProject { .. }, _) => crate::i18n::tr("new_project.inside_project").to_owned(),
         (Refusal::Name { rule: NameRule::TooLong { max } }, _) => {
-            crate::i18n::format("ui.work_items_new_project_name_too_long", &[("max", &max.to_string())])
+            crate::i18n::format("new_project.name_too_long", &[("max", &max.to_string())])
         }
         (Refusal::Name { rule: NameRule::PathSeparator }, _) => {
-            crate::i18n::tr("ui.work_items_new_project_name_separator").to_owned()
+            crate::i18n::tr("new_project.name_separator").to_owned()
         }
         (Refusal::Name { rule: NameRule::Empty | NameRule::UnusableHere }, _) => {
-            crate::i18n::tr("ui.work_items_new_project_name_unusable").to_owned()
+            crate::i18n::tr("new_project.name_unusable").to_owned()
         }
-        (Refusal::Other, false) => crate::i18n::tr("ui.work_items_new_project_failed").to_owned(),
-        (Refusal::Other, true) => crate::i18n::tr("ui.work_items_new_project_failed_beside").to_owned(),
+        (Refusal::Other, false) => crate::i18n::tr("new_project.failed").to_owned(),
+        (Refusal::Other, true) => crate::i18n::tr("new_project.failed_beside").to_owned(),
     }
 }
 
@@ -171,7 +156,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             if let Some(error) = &dialog.error {
                 let refusal = dialog.refusal.clone().unwrap_or(Refusal::Other);
                 ui_kit::text(ui, &explanation(&refusal, beside), ui_kit::Text::Report("error", true));
-                new_project_baseline::technical_details(ui, error, "new_project", &mut dialog.details_open);
+                technical_details(ui, error, "new_project", &mut dialog.details_open);
             }
         });
     if closed || action == ui_kit::Action::Cancel {
@@ -181,16 +166,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         let folder = dialog.folder.trim().to_string();
         let result = match &dialog.mode {
             Mode::New => create(app, dialog.name.trim(), &folder),
-            Mode::Beside { design } => attach(app, design),
+            Mode::Beside { design } => attach(design),
         };
         match result {
-            Ok(root) => {
-                // A new project saved the open design into it; its tab is this design. The
-                // baseline step follows the project files and, for Create, the saved design.
+            Ok(_) => {
                 app.last_project_folder = Some(folder);
-                if crate::tickets::enabled(app) {
-                    new_project_baseline::open(app, Path::new(&root));
-                }
                 return;
             }
             // The name and folder stay as typed; only the refusal is recorded.
@@ -209,4 +189,71 @@ fn home_folder() -> Option<String> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
         .map(|home| home.to_string_lossy().into_owned())
+}
+
+fn technical_details(ui: &mut egui::Ui, raw: &str, key: &'static str, open: &mut bool) {
+    let toggle = ui_kit::disclosure_label_button(ui, crate::i18n::tr("ui.technical_details"), *open);
+    crate::scenario::publish_handle(&format!("dialog:details:{key}"), toggle.rect.center());
+    if toggle.clicked() {
+        *open = !*open;
+    }
+    if !*open {
+        return;
+    }
+    let t = crate::theme::Tokens::get();
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt(("project_details", key))
+        .max_height(t.control_height * 5.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let mut text = ReadOnlyText::new(raw);
+            let response = ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .id(egui::Id::new(("project_details_text", key)))
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(3)
+                    .desired_width(ui.available_width().max(0.0))
+                    .font(egui::FontId::monospace(t.font_small))
+                    .text_color(t.form_dim),
+            );
+            crate::scenario::publish_rect(&format!("dialog:details_text:{key}"), response.rect);
+        });
+    crate::scenario::publish_rect(&format!("dialog:details:{key}:viewport"), scroll.inner_rect);
+    crate::scenario::publish_count(&format!("dialog:details:{key}:content_height"), f64::from(scroll.content_size.y));
+    let copy = ui_kit::button(ui, crate::i18n::tr("ui.copy"), ui_kit::Button::Normal);
+    crate::scenario::publish_handle(&format!("dialog:copy:{key}"), copy.rect.center());
+    if copy.clicked() {
+        ui.ctx().copy_text(raw.to_owned());
+    }
+}
+
+/// Selectable, read-only text for the original diagnostics: it accepts selection and keyboard
+/// copy, and ignores edits. The caller owns the source text and rebuilds it each frame.
+#[derive(Debug)]
+struct ReadOnlyText(String);
+
+impl ReadOnlyText {
+    fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
+impl egui::TextBuffer for ReadOnlyText {
+    fn is_mutable(&self) -> bool {
+        false
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn insert_text(&mut self, _text: &str, _char_index: egui::text::CharIndex) -> usize {
+        0
+    }
+
+    fn delete_char_range(&mut self, _char_range: std::ops::Range<egui::text::CharIndex>) {}
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<Self>()
+    }
 }

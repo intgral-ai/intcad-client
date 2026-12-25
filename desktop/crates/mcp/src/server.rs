@@ -279,16 +279,7 @@ impl Server {
                 }))
             }
             "ping" => Ok(json!({})),
-            // The part tickets' tools only while part tickets are on, as for the Assistant.
-            "tools/list" => {
-                let tickets = self.backend.part_tickets();
-                let tools: Vec<Value> = tool_definitions()
-                    .into_iter()
-                    .filter(|tool| tickets || !tool["name"].as_str().is_some_and(crate::ticket_tools::is_ticket_tool))
-                    .chain(self.backend.host_tools())
-                    .collect();
-                Ok(json!({"tools": tools}))
-            }
+            "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing tool `name`".to_string()))?;
                 let args = match params.get("arguments") {
@@ -300,17 +291,7 @@ impl Server {
                 if let Some(field) = crate::account::provenance_claim(&args) {
                     return Ok(crate::account::forged_context_result(field));
                 }
-                if let Some(result) = self.backend.call_host_tool(name, &args) {
-                    return Ok(json!({
-                        "isError": result["ok"] != true,
-                        "content": [{"type":"text","text":result.to_string()}],
-                        "structuredContent": result,
-                    }));
-                }
                 check_arguments(name, &args).map_err(|e| (INVALID_PARAMS, e))?;
-                if let Some(refusal) = crate::account::held_record_tool(name) {
-                    return Ok(refusal);
-                }
                 // The open design's folder counts, and goes on counting for the rest of this run
                 // when a save-as or open moves the design elsewhere (#7181).
                 let open = self.backend.design_path();

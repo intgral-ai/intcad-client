@@ -1,9 +1,9 @@
 //! A project folder: the `.intcad/` folder that keeps a design's settings beside it.
 //!
 //! A project is a design file next to a `.intcad/` folder holding `project.toml` (identity and
-//! defaults), `ci.toml` (checks and the data they use), `critical.toml` (the critical
-//! hole-to-hole dimensions a drawing gives with a plus or minus) and, once a setting of the part
-//! tickets is changed, `tickets.toml`. This module reads, validates and creates those files. It never writes over an existing project: opening one reads it as it
+//! defaults), `ci.toml` (checks and the data they use) and `critical.toml` (the critical
+//! hole-to-hole dimensions a drawing gives with a plus or minus). This module reads, validates
+//! and creates those files. It never writes over an existing project: opening one reads it as it
 //! is.
 //!
 //! A new project also gets its Spec files at its root, beside the design: `requirements.md` and
@@ -24,7 +24,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub mod freeze;
-pub mod tickets;
 pub use freeze::{FrozenDataRef, FrozenProject};
 
 /// The layout this build reads and writes.
@@ -37,8 +36,6 @@ pub const MANIFEST: &str = "project.toml";
 pub const CI: &str = "ci.toml";
 /// The critical hole-to-hole dimensions the project declares.
 pub const CRITICAL: &str = "critical.toml";
-/// The part tickets' settings ([`TicketSettings`]).
-pub const TICKETS: &str = "tickets.toml";
 
 /// The Spec files a new project starts with, at its root: each name, and the text it starts with.
 /// The text is prompts only, with no example values, so nothing in it reads as a requirement.
@@ -81,7 +78,7 @@ pub enum NameRule {
     TooLong { max: usize },
     /// A path separator or a bare `.`/`..` component.
     PathSeparator,
-    /// The committed design-file name cannot be used on this computer.
+    /// The design file name is not portable.
     UnusableHere,
 }
 
@@ -95,8 +92,6 @@ pub enum Refusal {
     AlreadyInProject { folder: String },
     /// The chosen place is inside the IntCAD project rooted at this folder.
     InsideProject { folder: String },
-    /// The chosen place is inside the folder that keeps version history rooted here.
-    InsideVersionHistory { folder: String },
     /// The name cannot be used: which rule.
     Name { rule: NameRule },
     /// Anything else; the original text is the error's own message.
@@ -120,8 +115,6 @@ pub enum ProjectError {
     AlreadyInProject { path: String },
     #[error("project: the project folder would be inside the IntCAD project at `{folder}`; choose a folder outside it")]
     InsideProject { folder: String },
-    #[error("project: the project folder would be inside another Git repository rooted at `{folder}`; put the project at that repository's root or choose a folder outside it")]
-    InsideVersionHistory { folder: String },
     #[error("{file}: {message}")]
     Name { rule: NameRule, file: String, message: String },
     #[error("{path}: {message}")]
@@ -139,7 +132,6 @@ impl ProjectError {
             Self::TargetExists { .. } => Refusal::FolderExists,
             Self::AlreadyInProject { path } => Refusal::AlreadyInProject { folder: path.clone() },
             Self::InsideProject { folder } => Refusal::InsideProject { folder: folder.clone() },
-            Self::InsideVersionHistory { folder } => Refusal::InsideVersionHistory { folder: folder.clone() },
             // The window disables Create for an empty name, so it never shows that refusal.
             Self::Name { rule: NameRule::Empty, .. } => Refusal::Other,
             Self::Name { rule, .. } => Refusal::Name { rule: *rule },
@@ -149,7 +141,7 @@ impl ProjectError {
 }
 
 /// The ordinary spelling of a project folder. On Windows a verbatim path is reduced to the form
-/// Git and the page can use; a folder that only the verbatim API can name is refused.
+/// the page can use; a folder that only the verbatim API can name is refused.
 fn plain_project_path(path: &Path) -> Result<PathBuf, ProjectError> {
     crate::path::plain_path(path).map_err(|error| ProjectError::Invalid {
         file: "project".into(),
@@ -241,16 +233,6 @@ pub struct DataRef {
 pub struct Checks {
     #[serde(default)]
     pub skip: Vec<String>,
-    /// `new_tickets` and `rounds`, which an experimental build of part tickets wrote here: read and
-    /// dropped, so a project it made still opens, and never written.
-    #[serde(default, skip_serializing, deserialize_with = "dropped", rename = "new_tickets")]
-    _new_tickets: (),
-    #[serde(default, skip_serializing, deserialize_with = "dropped", rename = "rounds")]
-    _rounds: (),
-}
-
-fn dropped<'de, D: serde::Deserializer<'de>>(value: D) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(value).map(|_| ())
 }
 
 /// One project override: a rule's number replaced, with who replaced it and why.
@@ -301,62 +283,6 @@ pub struct CriticalDimension {
     pub tolerance_mm: f64,
 }
 
-/// `tickets.toml`: the project's settings for its part tickets. A file of its own, written only
-/// when a setting changes, so a project without it (every project an earlier build made) keeps the
-/// defaults, and a project with it still opens in a build whose `project.toml` and `ci.toml`
-/// refuse keys they do not know.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TicketSettings {
-    pub schema_version: u32,
-    #[serde(default)]
-    pub after_finished: AfterFinished,
-}
-
-impl Default for TicketSettings {
-    fn default() -> Self {
-        Self { schema_version: SCHEMA_VERSION, after_finished: AfterFinished::Done }
-    }
-}
-
-/// What a ticket the Assistant says it has finished becomes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AfterFinished {
-    /// Done at once (when its sub-tickets are).
-    #[default]
-    Done,
-    /// Waiting for a person to confirm it.
-    Wait,
-}
-
-/// The part tickets' settings of the project at `root`: the defaults when it has no
-/// `tickets.toml`.
-pub fn ticket_settings(root: &Path) -> Result<TicketSettings, ProjectError> {
-    let path = root.join(FOLDER).join(TICKETS);
-    if !path.is_file() {
-        return Ok(TicketSettings::default());
-    }
-    let settings: TicketSettings = read_toml(&path)?;
-    if settings.schema_version == 0 {
-        return Err(ProjectError::Invalid { file: path.display().to_string(), message: "schema_version must be 1 or later".into() });
-    }
-    Ok(settings)
-}
-
-fn tickets_text(settings: &TicketSettings) -> String {
-    let after = match settings.after_finished {
-        AfterFinished::Done => "done",
-        AfterFinished::Wait => "wait",
-    };
-    format!(
-        "# Part tickets. after_finished: what a ticket the Assistant has finished becomes, done or wait (for a person).\n\
-         schema_version = {}\nafter_finished = {}\n",
-        settings.schema_version,
-        toml_string(after)
-    )
-}
-
 /// A project folder and its files, read and validated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
@@ -364,7 +290,6 @@ pub struct Project {
     manifest: ProjectManifest,
     ci: CiConfig,
     critical: Vec<CriticalDimension>,
-    tickets: TicketSettings,
 }
 
 impl Project {
@@ -376,7 +301,7 @@ impl Project {
         &self.manifest
     }
 
-    /// The on-disk project identity, read without loading other settings or opening Git.
+    /// The on-disk project identity, read without loading other settings.
     pub fn manifest_id(root: &Path) -> Option<String> {
         let path = root.join(FOLDER).join(MANIFEST);
         let manifest: ProjectManifest = read_toml(&path).ok()?;
@@ -393,20 +318,6 @@ impl Project {
         &self.critical
     }
 
-    /// The part tickets' settings.
-    pub fn tickets(&self) -> &TicketSettings {
-        &self.tickets
-    }
-
-    /// Choose what a ticket the Assistant has finished becomes; `tickets.toml` is the only file
-    /// written.
-    pub fn set_after_finished(&mut self, after: AfterFinished) -> Result<(), ProjectError> {
-        let settings = TicketSettings { schema_version: SCHEMA_VERSION, after_finished: after };
-        write_text_atomic(&self.folder().join(TICKETS), &tickets_text(&settings))?;
-        self.tickets = settings;
-        Ok(())
-    }
-
     /// The `.intcad` folder.
     pub fn folder(&self) -> PathBuf {
         self.root.join(FOLDER)
@@ -421,7 +332,7 @@ impl Project {
         let mut at = if start.is_dir() { start.to_path_buf() } else { start.parent()?.to_path_buf() };
         loop {
             if at.join(FOLDER).join(MANIFEST).is_file() {
-                // Git and the page take the ordinary spelling; a form only the verbatim API can
+                // The page takes the ordinary spelling; a form only the verbatim API can
                 // name stays as it is here so `open` refuses it with a clear reason.
                 return Some(crate::path::plain_path(&at).unwrap_or(at));
             }
@@ -443,10 +354,9 @@ impl Project {
         let manifest: ProjectManifest = read_toml(&manifest_path)?;
         let ci: CiConfig = read_toml(&ci_path)?;
         let critical = read_critical(&folder.join(CRITICAL))?;
-        let tickets = ticket_settings(&root)?;
         validate_manifest(&manifest, &manifest_path)?;
         validate_ci(&ci, &ci_path)?;
-        Ok(Self { root, manifest, ci, critical, tickets })
+        Ok(Self { root, manifest, ci, critical })
     }
 
     /// Read the project that holds `design_or_folder`, if there is one.
@@ -572,16 +482,15 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     }
     #[cfg(windows)]
     {
-        // A folder name is local to this machine and never enters the repository, so the rule
-        // applies only where the folder is made: Windows.
+        // The project folder only needs to be valid on this machine.
         if let Some(problem) = crate::path::component_problem(name) {
             return Err(ProjectError::Name { rule: NameRule::UnusableHere, file: "project".into(), message: problem.refusal(name) });
         }
     }
     let design_stem = if design_name.trim().is_empty() { name } else { design_name };
-    // The design file name is committed to the repository and must check out on Windows too.
+    // The design file name must be portable to Windows.
     // Check the requested spelling before `design_file_name` trims it, so a name ending in a
-    // dot or space is refused instead of silently becoming a different committed file.
+    // dot or space is refused instead of silently becoming a different file.
     if let Some(problem) = crate::path::component_problem(design_stem) {
         return Err(ProjectError::Name {
             rule: NameRule::UnusableHere,
@@ -596,12 +505,11 @@ pub fn create(parent: &Path, name: &str, design_name: &str) -> Result<CreatedPro
     if root.exists() {
         return Err(ProjectError::TargetExists { path: root.display().to_string() });
     }
-    // Refuse before the folder exists: a project nested inside another IntCAD project or Git
-    // repository would make Work Items ambiguous, and a refusal here leaves nothing on disk.
+    // Refuse before the folder exists: a project nested inside another IntCAD project would be
+    // ambiguous, and a refusal here leaves nothing on disk.
     if let Some(project) = Project::locate(&parent) {
         return Err(ProjectError::InsideProject { folder: project.display().to_string() });
     }
-    refuse_nested_repository(&root, false)?;
     let design = root.join(design_file_name(design_stem.trim()));
     fs::create_dir(&root).map_err(|error| ProjectError::io(&root, &error))?;
     // Build the inside under a temporary name, then give it its real name: a half-written
@@ -661,73 +569,6 @@ pub fn create_saved(
     Ok(made)
 }
 
-/// Refuse a project root that would sit inside a different Git repository.
-///
-/// A missing `git` executable is not a refusal here: project files do not need Git, and the
-/// baseline preview reports the missing executable. Any other spawn error is likewise left to
-/// that preview. Only a repository that Git names successfully is compared.
-fn refuse_nested_repository(root: &Path, existing: bool) -> Result<(), ProjectError> {
-    let directory = if existing {
-        root
-    } else {
-        root.parent().filter(|parent| parent.is_dir()).unwrap_or(root)
-    };
-    let mut command = crate::path::git_command_in(directory).map_err(|error| ProjectError::Io {
-        path: directory.display().to_string(),
-        message: error.to_string(),
-    })?;
-    let output = match command
-        .args(["rev-parse", "--show-toplevel"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env("LC_ALL", "C")
-        .output()
-    {
-        Ok(output) => output,
-        // No Git: the baseline step explains how to install it. Do not block project files.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        // Git exists but could not be started (permissions, a broken install): the root cannot be
-        // proven safe, so refuse with the actual error instead of pretending it is not nested.
-        Err(error) => {
-            return Err(ProjectError::Io {
-                path: directory.display().to_string(),
-                message: format!("could not inspect the Git repository: {error}"),
-            });
-        }
-    };
-    if !output.status.success() {
-        // Git's ordinary "not in a repository" answer is not a refusal. Any other non-zero
-        // result (a malformed `.git` file, a broken object store, a permission error) means the
-        // root cannot be proven safe: refuse with what Git said instead of guessing.
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("not a git repository") || stderr.contains("not a git dir") {
-            return Ok(());
-        }
-        return Err(ProjectError::Io {
-            path: directory.display().to_string(),
-            message: format!(
-                "could not inspect the Git repository: {}",
-                if stderr.trim().is_empty() { "git rev-parse failed" } else { stderr.trim() }
-            ),
-        });
-    }
-    let toplevel = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    let toplevel = fs::canonicalize(&toplevel)
-        .ok()
-        .and_then(|path| crate::path::plain_path(&path).ok())
-        .unwrap_or(toplevel);
-    if existing {
-        let root = fs::canonicalize(root)
-            .ok()
-            .and_then(|path| crate::path::plain_path(&path).ok())
-            .unwrap_or_else(|| root.to_path_buf());
-        if toplevel == root {
-            return Ok(());
-        }
-    }
-    Err(ProjectError::InsideVersionHistory { folder: toplevel.display().to_string() })
-}
-
 /// Put a `.intcad/` folder beside an existing, saved design file. The design is never moved or
 /// rewritten; only `.intcad/` and the Spec files whose names are free are made. Refused when a
 /// project already covers the design, so opening an old design never changes it by itself.
@@ -749,10 +590,6 @@ pub fn attach(design: &Path) -> Result<CreatedProject, ProjectError> {
     if let Some(path) = existing {
         return Err(ProjectError::TargetExists { path: path.display().to_string() });
     }
-    // A design already inside a repository rooted at its own folder is allowed (the project is
-    // that repository); a design in a subfolder of a larger repository is ambiguous and is
-    // refused before `.intcad/` or any Spec file is written.
-    refuse_nested_repository(root, true)?;
     let name = design.file_stem().and_then(|stem| stem.to_str()).map(str::trim).filter(|stem| !stem.is_empty()).unwrap_or("design").to_string();
     let specs = match build_project(root, &building, &name, &design) {
         Ok(specs) => specs,
@@ -834,7 +671,6 @@ fn build_project(root: &Path, folder: &Path, name: &str, design: &Path) -> Resul
     write_text(&folder.join(MANIFEST), &manifest_text(&manifest))?;
     write_text(&folder.join(CI), &ci_text(&ci))?;
     write_text(&folder.join(CRITICAL), &critical_text(&[]))?;
-    write_text(&folder.join(".gitignore"), "cache/\n")?;
     write_spec_templates(root)
 }
 
@@ -1132,7 +968,7 @@ fn write_empty_design(path: &Path) -> Result<(), ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_items::test_support::Temp;
+    use crate::test_temp::Temp;
 
     fn name_test_parent(label: &str) -> Temp {
         Temp::new(&format!("project-name-{label}"))
@@ -1143,8 +979,8 @@ mod tests {
     fn create_accepts_a_folder_name_that_is_only_a_windows_problem() {
         // The New Project dialog sends one name for both the folder and the design, so this
         // Linux-only folder case needs a separate design name to be observable. With the
-        // dialog's single name, `trailing.` and `CON` are still refused by the committed
-        // design-file rule: repository file names must be portable.
+        // dialog's single name, `trailing.` and `CON` are still refused because design
+        // file names must be portable.
         let parent = name_test_parent("folder");
         let created = create(&parent, "trailing.", "Box").unwrap();
         assert_eq!(created.project.root(), parent.join("trailing."));
@@ -1152,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_a_design_name_windows_cannot_commit() {
+    fn create_refuses_a_design_name_windows_cannot_open() {
         let parent = name_test_parent("design");
         for name in ["CON", "com1.txt", "trailing.", "trailing ", "name:stream"] {
             let error = create(&parent, "project", name).unwrap_err().to_string();

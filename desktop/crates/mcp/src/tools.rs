@@ -116,14 +116,7 @@ fn expect_schema() -> Value {
 }
 
 /// Every tool, with its JSON schema. The same list serves the headless and the bridged backend.
-/// The part tickets' own tools come last ([`crate::ticket_tools`]).
 pub fn tool_definitions() -> Vec<Value> {
-    let mut tools = base_tool_definitions();
-    tools.extend(crate::ticket_tools::definitions());
-    tools
-}
-
-fn base_tool_definitions() -> Vec<Value> {
     vec![
         tool(
             "list_commands",
@@ -528,14 +521,7 @@ pub(crate) fn check_arguments(name: &str, args: &Value) -> Result<(), String> {
     let Some(a) = args.as_object() else { return Err(format!("{name}: arguments must be an object")) };
     for r in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         if a.get(r).is_none_or(Value::is_null) {
-            // A ticket tool given the argument under another name is told the name it has.
-            let written = crate::ticket_tools::is_ticket_tool(name)
-                .then(|| a.keys().find(|k| crate::ticket_tools::alias(name, k) == Some(r) && schema["properties"].get(k.as_str()).is_none()))
-                .flatten();
-            return Err(match written {
-                Some(k) => format!("{name}: unknown argument `{}`: use `{r}`", k.chars().take(64).collect::<String>()),
-                None => format!("{name}: missing required argument `{r}`"),
-            });
+            return Err(format!("{name}: missing required argument `{r}`"));
         }
     }
     let props = schema["properties"].as_object();
@@ -543,12 +529,8 @@ pub(crate) fn check_arguments(name: &str, args: &Value) -> Result<(), String> {
         let Some(p) = props.and_then(|p| p.get(k)) else {
             let valid: Vec<&str> = props.map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default();
             let valid = if valid.is_empty() { "none".to_string() } else { valid.join(", ") };
-            let meant = crate::ticket_tools::is_ticket_tool(name).then(|| crate::ticket_tools::alias(name, k)).flatten();
             let k: String = k.chars().take(64).collect();
-            return Err(match meant {
-                Some(meant) => format!("{name}: unknown argument `{k}`: use `{meant}` (its arguments are: {valid})"),
-                None => format!("{name}: unknown argument `{k}`; its arguments are: {valid}"),
-            });
+            return Err(format!("{name}: unknown argument `{k}`; its arguments are: {valid}"));
         };
         if v.is_null() {
             continue;
@@ -597,9 +579,6 @@ fn text_result(v: &Value, is_error: bool) -> Value {
 /// Failures are tool results with `isError: true` (the model sees the message); nothing here
 /// panics on hostile arguments.
 pub(crate) fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Value {
-    if let Some(refusal) = crate::account::held_record_tool(name) {
-        return refusal;
-    }
     let expected = match tool_guard(name, args) {
         Ok(expected) => expected,
         Err(error) => return guarded_local_error(error),
@@ -1195,7 +1174,6 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Map<String, Value>) -> Result<V
         "new_design" => exec(b, "file.new", pick(a, &["name"])),
         "open" => exec(b, "doc.open", pick(a, &["path", "up", "names"])),
         "save" => exec(b, "file.save", pick(a, &["path", "format"])),
-        ticket if crate::ticket_tools::is_ticket_tool(ticket) => crate::ticket_tools::call(b, ticket, a),
         other => Err(format!("unknown tool `{other}`")),
     }
 }
@@ -1665,11 +1643,6 @@ fn batch_run(b: &mut dyn Backend, a: &Map<String, Value>) -> (Value, bool) {
         }
     }
     let steps = &mapped;
-    // A held write must stop the entire batch before either transport or the
-    // oversized sequential path can dispatch an earlier step.
-    if let Some(id) = document_guard::held_ticket_write("engine.batch", &json!({"commands":steps})) {
-        return (json!(format!("not run: ticket writes are not available in this Client candidate ({id})")), true);
-    }
     let atomic_layout = rollback && steps.iter().any(layout_step);
     // A step the batch would refuse at its turn refuses it now, before anything runs (#5853).
     // Only where the commands run in this process: a running app may be another version, with
@@ -1823,32 +1796,6 @@ fn batch_run(b: &mut dyn Backend, a: &Map<String, Value>) -> (Value, bool) {
     start.finish(b);
     let reply = json!({"ok": true, "completed": results.len(), "results": results});
     (with_timings(reply, timed, rows, clock.ms()), false)
-}
-
-#[cfg(test)]
-mod ticket_hold_tests {
-    use super::*;
-
-    struct NoCalls;
-    impl Backend for NoCalls {
-        fn call(&mut self, _: &str, _: Value) -> Result<Value, String> {
-            panic!("a batch with a held ticket write must not contact the backend")
-        }
-        fn has_ui(&self) -> bool { true }
-        fn describe(&self) -> String { "synthetic test backend".into() }
-    }
-
-    #[test]
-    fn held_ticket_write_refuses_oversized_batch_before_any_step() {
-        let args = json!({"rollback":false,"commands":[
-            {"command":"parameters.list","params":{"padding":"x".repeat(solidcraft_engine::MAX_LINE)}},
-            {"command":"ticket.draft","params":{"title":"Synthetic"}}
-        ]});
-        let (reply, is_error) = batch_run(&mut NoCalls, args.as_object().unwrap());
-        assert!(is_error);
-        assert!(reply.as_str().unwrap().starts_with("not run:"));
-        assert!(reply.as_str().unwrap().contains("ticket.draft"));
-    }
 }
 
 /// `reply` with `timings` and `total_ms` when they were asked for.

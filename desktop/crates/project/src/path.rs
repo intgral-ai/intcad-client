@@ -1,11 +1,9 @@
-//! Paths handed to Git and shown by the page.
+//! Paths shown by the page and used for project files.
 //!
-//! Windows canonical paths carry a verbatim `\\?\` prefix. Git for Windows cannot create a lock
-//! file below a `GIT_INDEX_FILE` that keeps that prefix (it fails with `Invalid argument`), so
-//! every project and repository path is reduced to the ordinary spelling before it reaches Git,
-//! a child process, or the page. A form that only the verbatim API can name (a volume GUID, a
-//! device namespace, a name ending in a dot or space, a reserved device name) is refused instead
-//! of being handed on in a spelling that would name something else.
+//! Windows canonical paths carry a verbatim `\\?\` prefix. Every project path is reduced to the
+//! ordinary spelling before it reaches a child process or the page. A form that only the verbatim
+//! API can name (a volume GUID, a device namespace, a name ending in a dot or space, a reserved
+//! device name) is refused instead of being handed on in a spelling that would name something else.
 
 #[cfg(any(windows, test))]
 use std::ffi::OsStr;
@@ -76,68 +74,6 @@ pub fn plain_path_or_self(path: &Path) -> PathBuf {
     plain_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// A `git` command whose working directory is the ordinary spelling. Every production Git spawn
-/// that needs a working directory starts here. This helper reduces only `directory`; each
-/// argument that is itself a path is reduced by the caller where it is built. The version probe
-/// has no working directory and starts Git directly.
-///
-/// The command also disables hook execution centrally. The neutral hook path is the worktree's
-/// `HEAD` file: Git appends `/<hook-name>` to it, and no path beneath a regular file can resolve
-/// to a hook. That is the same file-based rule `Git::no_hooks_option` uses, and it works for a
-/// linked worktree (where `.git` is a file) and for a folder `git init` is about to create.
-pub(crate) fn git_command_in(directory: &Path) -> Result<std::process::Command, UnsupportedFolderPath> {
-    let directory = plain_path(directory)?;
-    let mut command = git_program();
-    command.current_dir(&directory);
-    let mut no_hooks = std::ffi::OsString::from("core.hooksPath=");
-    no_hooks.push(directory.join(".git").join("HEAD"));
-    command.arg("-c").arg(no_hooks);
-    Ok(command)
-}
-
-/// `CREATE_NO_WINDOW`: a console child of the GUI app gets a hidden console instead of a new one.
-#[cfg(any(windows, test))]
-pub(crate) const GIT_CREATION_FLAGS: u32 = 0x0800_0000;
-
-/// Every Git process the app starts. On Windows `git` resolves to Git for Windows' `cmd\git.exe`
-/// launcher. Started from the GUI app without `CREATE_NO_WINDOW`, the launcher gets a console of its
-/// own and is killed with `0xC000013A` (STATUS_CONTROL_C_EXIT) while that console closes, after the
-/// real Git has already exited 0; the app then saw a failure (#99, Windows 11, Git 2.56.1).
-/// A hidden console has no window to close. Children that set their own flags (the bounded history
-/// process) must include `GIT_CREATION_FLAGS`, because `creation_flags` replaces earlier flags.
-///
-/// `core.fsmonitor=false` is app-wide: a monitor configured by the person is trusted, but the
-/// window's own Git commands must never run it. `-c` options precede the subcommand appended by
-/// each caller.
-///
-/// The line-ending overrides are app-wide too. The app compares and hashes work-tree bytes with
-/// Git blobs, and installs its own checkout with two-tree `read-tree`, so a system or global
-/// `core.autocrlf` (Git for Windows ships `true`) or `core.eol` must never rewrite those bytes.
-/// `core.safecrlf=false` keeps the override from turning a harmless mixed-ending file into a
-/// refusal inside commands whose output the app never publishes. A repository's own
-/// `.gitattributes`/`.git/info/attributes` outrank these overrides; the delivery and recovery
-/// paths check the converted blob with `cat-file --filters` and refuse before writing.
-pub(crate) fn git_program() -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut command = std::process::Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(GIT_CREATION_FLAGS);
-    }
-    command.args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.autocrlf=false",
-        "-c",
-        "core.eol=lf",
-        "-c",
-        "core.safecrlf=false",
-    ]);
-    command
-}
-
 /// The Windows rule over text, so it is testable on every platform.
 #[cfg(any(windows, test))]
 pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPath> {
@@ -153,7 +89,7 @@ pub(crate) fn plain_path_text(text: &str) -> Result<String, UnsupportedFolderPat
     if text.starts_with(r"\\.\") || text.starts_with("//./") {
         return Err(UnsupportedFolderPath::new(
             text,
-            "the Windows device namespace (`\\.\\`) cannot be passed to Git",
+            "the Windows device namespace (`\\.\\`) cannot be passed on",
         ));
     }
     let Some(rest) = text.strip_prefix(r"\\?\") else {
@@ -233,7 +169,7 @@ impl NameProblem {
 /// Refuse a single folder or file name an ordinary Win32 spelling would interpret differently: a
 /// trailing dot or space is stripped, `.` and `..` are resolved, a colon starts an alternate
 /// stream, and a reserved device name opens a device. This is the pure rule shared by Windows
-/// folder checks, committed design file names and the verbatim path conversion.
+/// folder checks, portable design file names and the verbatim path conversion.
 pub fn component_problem(component: &str) -> Option<NameProblem> {
     if component.is_empty() {
         return Some(NameProblem::Empty);
@@ -299,8 +235,8 @@ fn plain_unc_server(original: &str, server: &str) -> Result<(), UnsupportedFolde
     Ok(())
 }
 
-/// `candidate` relative to `root`, using the same plain and case-insensitive Windows rule as the
-/// other Work Items path comparisons. `None` when it is not below the root.
+/// `candidate` relative to `root`, using the plain and case-insensitive Windows rule.
+/// `None` when it is not below the root.
 pub fn relative_within(candidate: &Path, root: &Path) -> Option<PathBuf> {
     // Resolve a relative spelling below the root, then both through symlinks. A missing file
     // keeps its unresolved suffix, so a design that the delivery removes is still compared.
@@ -364,7 +300,7 @@ pub(crate) fn windows_relative_text(candidate: &str, root: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::work_items::test_support::Temp;
+    use crate::test_temp::Temp;
 
     fn plain(text: &str) -> Result<String, UnsupportedFolderPath> {
         plain_path_text(text)
@@ -417,7 +353,7 @@ mod tests {
         assert_eq!(
             relative_within(&root.join("real").join("Box.sc"), &root.join("root-link")),
             Some(PathBuf::from("Box.sc")),
-            "a symlinked root and a real candidate are the same checkout"
+            "a symlinked root and its resolved path name the same directory"
         );
         assert_eq!(
             relative_within(Path::new("Box.sc"), &root),
@@ -458,7 +394,7 @@ mod tests {
             r"\\?\C:\Repo\..\outside",
             r"\\?\C:\Repo\name:stream",
         ] {
-            assert!(plain(path).is_err(), "{path} must not be handed to Git");
+            assert!(plain(path).is_err(), "{path} must not be passed on");
         }
     }
 
@@ -500,36 +436,4 @@ mod tests {
         assert_eq!(windows_relative_text(r"C:\Repo", r"C:\Repo"), None);
     }
 
-    #[test]
-    fn git_starts_with_a_hidden_console_on_windows() {
-        // windows-sys `CREATE_NO_WINDOW`; the history crate passes the same flag with CREATE_SUSPENDED.
-        assert_eq!(GIT_CREATION_FLAGS, 0x0800_0000);
-        // Every Git command still starts plain `git` in the plain working directory, with the
-        // app-wide monitor and hook overrides in front of the subcommand.
-        let command = git_command_in(Path::new("/tmp")).unwrap();
-        assert_eq!(command.get_program(), "git");
-        assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
-        let args: Vec<_> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
-            "{args:?}"
-        );
-        let expected = Path::new("/tmp").join(".git").join("HEAD");
-        let expected = format!("core.hooksPath={}", expected.display());
-        assert!(args.iter().any(|arg| arg == &expected), "{args:?}");
-        let program = git_program();
-        let args: Vec<_> = program
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
-            "{args:?}"
-        );
-    }
 }

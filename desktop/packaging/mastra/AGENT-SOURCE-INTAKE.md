@@ -46,10 +46,8 @@ digest above, so a real `admit.py build` now stops with a digest mismatch on
 this file. No workflow runs that controller; the release pipeline builds the
 Agent with its own pinned tools.
 
-On 2026-12-15, `agent/session.mjs` was changed so an ordinary chat is told
-how to answer a refused tool and how a Work Items goal starts (Tickets › New
-goal → Hand to the assistant, then a New chat and Open Assistant on the saved
-goal). Its row in `SOURCES.tsv` is `derived` and carries its current digest;
+`agent/session.mjs` explains refusals without retrying the same operation.
+Its row in `SOURCES.tsv` is `derived` and carries its current digest;
 `agent-source-intake.tsv` keeps its original intake digest, the record of what
 was admitted.
 

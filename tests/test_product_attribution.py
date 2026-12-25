@@ -176,7 +176,18 @@ class SharedStatementTests(unittest.TestCase):
             "packaging/notices/WEB-VIEW-PLATFORM-NOTICES.txt",
         ):
             self.assertEqual(rows[rel]["desktop_sha256"], sha256(DESKTOP / rel), f"{rel} changed from its recorded notice")
-            self.assertEqual("verbatim", rows[rel]["disposition"])
+            if rel.startswith("packages/assistant-web/"):
+                # The generated file differs from the frozen notice only in the bundle's source count.
+                inventory = json.loads(read(DESKTOP / "packages/assistant-web/inventory.json"))
+                count = len(inventory["mastra"]["sourceFilesInScript"])
+                marker = f"Licence: Apache-2.0. {count} source files".encode()
+                notice = (DESKTOP / rel).read_bytes()
+                self.assertEqual(1, notice.count(marker))
+                original = notice.replace(marker, b"Licence: Apache-2.0. 225 source files")
+                self.assertEqual(rows[rel]["source_sha256_70e6855"], hashlib.sha256(original).hexdigest())
+                self.assertEqual("derived", rows[rel]["disposition"])
+            else:
+                self.assertEqual("verbatim", rows[rel]["disposition"])
             self.assertNotIn(STATEMENT, read(DESKTOP / rel))
 
     def test_the_statement_is_embedded_once_not_copied_into_the_callers(self) -> None:

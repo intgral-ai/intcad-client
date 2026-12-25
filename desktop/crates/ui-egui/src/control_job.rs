@@ -250,10 +250,6 @@ fn evaluate_ahead(
     request: &Value,
     commands: Vec<(String, Value)>,
 ) -> Option<(Receiver<Option<Value>>, Arc<KeptResults>, Arc<Steps>)> {
-    // The worker receives this exact, owned plan; its command ids cannot change after checking.
-    for (id, _) in &commands {
-        crate::execution_guard::RequestedCommand(id).checked().ok()?;
-    }
     let scope = crate::control::request_scope(app, request).ok()?;
     let ahead = app.session.ahead();
     let kept = ahead.kept();
@@ -585,7 +581,7 @@ impl SolveApp {
             if let Some(reason) = crate::save_job::destination_refusal(&copy, id, &params) {
                 return Some(json!({"ok":false,"error":locale.format(reason, &[])}));
             }
-            let mut reply = match crate::execution_guard::RequestedCommand(id).execute(&mut copy, &params) {
+            let mut reply = match copy.execute(id, &params) {
                 Ok(mut v) => {
                     if let (Some((undo, redo, path)), Some(o)) = (own, v.as_object_mut()) {
                         o.insert("undo".into(), json!(undo));

@@ -31,7 +31,6 @@ fn switched(on: bool) -> Harness {
     stored(json!({
         "language": "en",
         "right_rail": true,
-        "part_tickets": true,
         "unreleased_features": on
     }))
 }
@@ -71,17 +70,16 @@ fn rail_lists_only_accepted_items_while_unreleased_features_are_off() {
 
     let _h = switched(true);
     let on_width = ui::scenario::rect_of("rail:strip").expect("the rail is drawn").width();
-    assert_eq!(rail_items(), ["files", "tickets", "review", "simulation", "autocomplete"]);
+    assert_eq!(rail_items(), ["files", "review", "simulation", "autocomplete"]);
     assert!(off_width < on_width, "hidden names do not set the rail's width: off {off_width}, on {on_width}");
 }
 
 #[test]
 fn hidden_rail_panels_stay_closed_and_never_panic() {
-    for item in ["tickets", "review", "simulation", "autocomplete"] {
+    for item in ["review", "simulation", "autocomplete"] {
         let h = stored(json!({
             "language": "en",
             "right_rail": true,
-            "part_tickets": true,
             "right_rail_open": item,
             "unreleased_features": false
         }));
@@ -92,7 +90,6 @@ fn hidden_rail_panels_stay_closed_and_never_panic() {
         let h = stored(json!({
             "language": "en",
             "right_rail": true,
-            "part_tickets": true,
             "right_rail_open": item,
             "unreleased_features": true
         }));
@@ -131,6 +128,34 @@ fn standalone_preview_reject_accept_undo_and_stale_design() {
     app.run("solid.sphere", json!({"diameter":11})).unwrap();
     assert!(review::accept(app, id).is_err());
     assert_eq!(app.session.doc.features.len(), before + 1);
+}
+
+#[test]
+fn standalone_save_reopens_with_changes_and_keeps_the_previous_design() {
+    let scratch = std::env::temp_dir().join(format!("intcad-standalone-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mut h = fresh();
+    h.app.preferences.unreleased_features = false;
+    let design = scratch.join("Bracket.sc");
+    let original = solidcraft_engine::io::write_design(&h.app.session.doc);
+    std::fs::write(&design, &original).unwrap();
+    h.app.session.path = Some(design.to_string_lossy().into_owned());
+    h.app.session.mark_saved();
+    h.frames(2);
+    h.app.run("solid.sphere", json!({"diameter": 11})).unwrap();
+    assert!(ui::save_job::start(&mut h.app, "file.save", json!({})));
+    ui::save_job::tick(&mut h.app, true);
+    assert!(!h.app.session.is_dirty());
+    assert_ne!(std::fs::read(&design).unwrap(), original);
+    assert_eq!(std::fs::read(scratch.join("Bracket.sc.bak")).unwrap(), original);
+    let mut reopened = fresh();
+    reopened.app.open_path(design.to_str().unwrap()).unwrap();
+    assert_eq!(reopened.app.session.doc.features.len(), h.app.session.doc.features.len());
+    assert!(!reopened.app.session.is_dirty());
+    assert!(!scratch.join(".git").exists());
+    assert!(!scratch.join(".intcad").exists());
+    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
@@ -191,28 +216,6 @@ fn standalone_switch_waits_for_confirmation_and_retires_only_the_old_turn() {
     assert!(ui::agent_chat::test_turn_flag(app).is_none());
 }
 
-#[test]
-fn stored_ticket_layout_cannot_activate_the_local_workflow() {
-    let mut h = stored(json!({"part_tickets":true, "right_rail":true, "right_rail_open":"tickets"}));
-    assert!(h.app.preferences.part_tickets);
-    assert!(ui::tickets::session_block(&mut h.app).is_none());
-    assert!(ui::tickets::note(&mut h.app).is_none());
-    assert!(!ui::save_job::panel_write_allowed(&mut h.app));
-    assert_eq!(ui::tickets::page_state(&mut h.app), "{}");
-    let page: Value = serde_json::from_str(&ui::agent_chat::web::state(&mut h.app)).unwrap();
-    assert!(page.get("workItemsInbox").is_none());
-    assert!(page.get("ticketActivation").is_none());
-    assert_eq!(page["previewChanges"], false);
-    let ctx = egui::Context::default();
-    ui::agent_chat::web::act(&mut h.app, &ctx, r#"{"type":"preview_changes","on":true}"#).unwrap();
-    assert!(h.app.preferences.agent_chat_preview);
-    assert!(ui::agent_chat::web::act(&mut h.app, &ctx, r#"{"type":"preview_changes","on":1}"#).is_err());
-    assert!(h.app.preferences.agent_chat_preview);
-    h.call("ui.prefs", json!({"open":"Layout"}));
-    h.app.prefs_window.filter = "Tickets".into();
-    h.frames(6);
-    assert!(ui::scenario::handle_at("prefs:part_tickets").is_none());
-}
 
 #[test]
 fn workspace_menu_lists_only_accepted_workspaces_while_unreleased_features_are_off() {
@@ -228,7 +231,6 @@ fn next_step_suggestions_are_off_and_undrawn_even_when_their_own_choice_is_store
     let mut h = stored(json!({
         "language": "en",
         "right_rail": true,
-        "part_tickets": true,
         "agent_next_step": true,
         "unreleased_features": false
     }));
@@ -247,7 +249,6 @@ fn next_step_suggestions_are_off_and_undrawn_even_when_their_own_choice_is_store
     let mut h = stored(json!({
         "language": "en",
         "right_rail": true,
-        "part_tickets": true,
         "agent_next_step": true,
         "unreleased_features": true
     }));
@@ -356,10 +357,4 @@ fn accepted_rail_items_still_open_their_panels() {
     h.frames(4);
     assert!(h.app.preferences.right_rail_open.is_empty(), "Files closes its panel again");
     assert!(ui::scenario::handle_at("rail:panel").is_none());
-
-    let mut h = switched(true);
-    h.step(&json!({"click": {"handle": "rail:item:tickets"}})).unwrap();
-    h.frames(4);
-    assert_eq!(h.app.preferences.right_rail_open, "tickets");
-    assert!(ui::scenario::handle_at("rail:panel").is_some(), "Tickets opens its panel");
 }
