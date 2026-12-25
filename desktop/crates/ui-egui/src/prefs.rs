@@ -4122,7 +4122,7 @@ fn limit_toolbar_tabs(mut p: Prefs) -> Prefs {
 /// understand (a setting a newer or older release saved differently, a hand edit) falls back to
 /// its default on its own instead of discarding all of them.
 pub fn lenient(saved: &serde_json::Value) -> Prefs {
-    let mut p = if let Ok(p) = serde_json::from_value::<Prefs>(saved.clone()) {
+    if let Ok(p) = serde_json::from_value::<Prefs>(saved.clone()) {
         limit_toolbar_tabs(limit_disabled_plugins(migrate(p)))
     } else {
         let Ok(mut cur) = serde_json::to_value(Prefs::default()) else { return Prefs::default() };
@@ -4138,8 +4138,7 @@ pub fn lenient(saved: &serde_json::Value) -> Prefs {
             }
         }
         serde_json::from_value(cur).map(migrate).map(limit_disabled_plugins).map(limit_toolbar_tabs).unwrap_or_default()
-    };
-    p
+    }
 }
 
 /// Validate a proposed preference state without applying it or performing writes.

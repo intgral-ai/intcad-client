@@ -220,9 +220,6 @@ pub trait ChatBackend {
     /// The user's custom instructions (#8220), added to the system note of every session that
     /// starts after this call. The panel sets them before the first session and before New chat.
     fn set_instructions(&mut self, _text: &str) {}
-    /// The window's language, so a refusal the bridge makes before the window is at hand is in
-    /// the words the person would see.
-    fn set_language(&mut self, _language: &str) {}
     /// The project folder every session that starts after this call may work in (INT-1473): the
     /// Files panel's folder, when it is the project of the shown design. Only the built-in agent
     /// takes one; every other backend ignores it. `None`: the session works as it always has.

@@ -1071,22 +1071,6 @@ pub struct SpaceMouse {
 }
 
 impl SpaceMouse {
-    #[cfg(test)]
-    pub(crate) fn test_inert() -> Self {
-        let now = Instant::now();
-        Self {
-            shared: Arc::new(Mutex::new(Reading::new(now))),
-            #[cfg(target_os = "linux")]
-            drivers: Arc::new(Drivers::default()),
-            last_frame: now,
-            driver_mapping: without_profile(),
-            mapping_checked_at: now,
-            wheel: WheelGuard::default(),
-            started: now,
-            calibration: None,
-        }
-    }
-
     /// Starts the reader. A device that `bridge` says its own app reads is left to that app.
     pub fn start(ctx: &Context, bridge: crate::nav_bridge::Claim) -> Self {
         let now = Instant::now();

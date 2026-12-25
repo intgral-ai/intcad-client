@@ -273,11 +273,6 @@ pub(crate) fn mint_operation() -> Option<OperationId> {
 }
 
 impl ControlRequest {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn bridge_admitted(&self) -> bool {
-        self.bridge_effect.is_some()
-    }
-
     /// Where the host constructed this request. The value is set only by a named constructor and
     /// is never read from wire parameters, so a diagnostic or test needs no mutable access.
     pub fn entry_category(&self) -> EntryCategory {

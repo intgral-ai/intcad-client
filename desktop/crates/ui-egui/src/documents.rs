@@ -614,24 +614,17 @@ pub(crate) fn retarget_paths(app: &mut SolveApp, from: &std::path::Path, to: &st
         path.strip_prefix(from).ok().map(|rest| to.join(rest).to_string_lossy().into_owned())
     };
     let mut moved_count = 0;
-    let mut opened = Vec::new();
     let mut rewrite = |session: &mut Session| {
         let Some(path) = session.path.clone() else { return };
         let Some(new_path) = moved(&path) else { return };
         // The engine owns the design's name and its file: a borrowed name follows the file, a
         // name the person chose stays. The unsaved edits are kept.
         session.follow_file_move(&path, &new_path);
-        opened.push(new_path);
         moved_count += 1;
     };
     rewrite(&mut app.session);
     for slot in app.docs.slots.iter_mut().flatten() {
         rewrite(&mut slot.session);
-    }
-    // An open tab now holds these paths: a close marker left on a destination path was for a
-    // pending reload of an absent tab, not for this design.
-    for path in &opened {
-        crate::file_tree::reload_opened(app, path);
     }
     for path in &mut app.preferences.open_designs {
         if let Some(new_path) = moved(path) {
@@ -771,12 +764,8 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
         return Err(Refusal::limit());
     }
     let at = app.docs.active + 1;
-    let opened = session.path.clone();
     let uid = session.uid;
     app.docs.slots.insert(at, Some(DocSlot::new(session)));
-    if let Some(path) = &opened {
-        crate::file_tree::reload_opened(app, path);
-    }
     // Opening or creating a design is the window's own switch, not a person's tab switch: it
     // carries the Assistant's conversation when the Assistant itself asked for it.
     crate::agent_chat::follow_new_tab(app, |app| switch_now(app, at));
@@ -831,9 +820,6 @@ fn adopt_allowed(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
         crate::design_properties::close_object(app);
         crate::sketch_attachment_ui::clear(app);
         app.session.replace_design(session);
-        if let Some(path) = app.session.path.clone() {
-            crate::file_tree::reload_opened(app, &path);
-        }
         reset_chat(app);
         // The blank design's record of its links goes with it; the new one's start now.
         app.docs.link_stamps.clear();

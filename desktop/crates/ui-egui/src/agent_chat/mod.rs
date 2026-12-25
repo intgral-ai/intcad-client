@@ -262,12 +262,6 @@ pub struct Gallery {
     at: usize,
 }
 
-/// Whether the picture viewer is open over the app.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn gallery_open(app: &SolveApp) -> bool {
-    app.agent_chat.gallery.is_some()
-}
-
 #[derive(Clone, Debug)]
 pub enum Item {
     User {
@@ -1629,7 +1623,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
                 validation: mastra_backend::HostValidation::local(),
-                locale: crate::i18n::Locale::for_language(&app.preferences.language),
                 wake: Arc::from(wake),
             };
             let launch = runtime_client::RuntimeLaunch {
@@ -1713,7 +1706,6 @@ fn packaged_chat_route(app: &SolveApp, entry: &agents::Entry, execution: agents:
 fn started_with(app: &mut SolveApp, ctx: &egui::Context, mut b: Box<dyn ChatBackend>, entry: &agents::Entry, execution: agents::Execution) {
     let builtin = agents::is_builtin_entry(app, entry);
     b.set_instructions(&app.preferences.agent_instructions);
-    b.set_language(&app.preferences.language);
     // The built-in agent is not what "the agent started last" means to a version without it:
     // what an older version saved there stays for that version to find.
     if !builtin {
@@ -3188,7 +3180,6 @@ pub fn test_packaged_cad_tool(
 ) -> std::sync::mpsc::Receiver<Value> {
     let active = test_tool_turn(app);
     let working_dir = app.agent_chat.work_dir.clone().unwrap_or_else(std::env::temp_dir);
-    let locale = crate::i18n::Locale::for_language(&app.preferences.language);
     let (tools, queue) = std::sync::mpsc::channel();
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
@@ -3196,7 +3187,7 @@ pub fn test_packaged_cad_tool(
     std::thread::spawn(move || {
         let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), active, document, working_dir, locale, name, arguments,
+            tools, Some(check), active, document, working_dir, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
@@ -3466,7 +3457,6 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
     if let Some(backend) = app.agent_chat.backend.as_mut() {
         backend.set_document(&stamp.document_id, stamp.revision);
-        backend.set_language(&app.preferences.language);
         #[cfg(not(target_arch = "wasm32"))]
         match bridge_scope_check {
             Some(check) => {

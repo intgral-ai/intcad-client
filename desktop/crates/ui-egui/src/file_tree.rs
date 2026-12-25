@@ -292,13 +292,6 @@ impl Report {
     }
 }
 
-/// One open design a delivery or undo changed, waiting for the person's answer when it is dirty.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReloadRequest {
-    pub(crate) path: String,
-    pub(crate) missing: bool,
-}
-
 /// An open design whose file changed under it, or whose file is gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct External {
@@ -320,14 +313,7 @@ pub(crate) struct FileTree {
     pub(crate) clip: Option<Clip>,
     pub(crate) modal: Option<Modal>,
     /// Designs waiting for the discard-and-reload question, oldest first.
-    pub(crate) reloads: VecDeque<ReloadRequest>,
-    /// Designs whose person chose to keep their edits when asked about a reload.
-    pub(crate) reload_kept: BTreeSet<String>,
-    /// Designs the person explicitly closed, so absence is not mistaken for a failed reload.
-    pub(crate) reload_closed: BTreeSet<String>,
-    /// Designs a pending-install reload closed itself; a later absence is a failed load, not a
-    /// person's explicit close.
-    pub(crate) reload_automatic: BTreeSet<String>,
+    pub(crate) reloads: VecDeque<String>,
     pub(crate) report: Option<Report>,
     /// A line under the tree: what just happened, or why something could not be done.
     pub(crate) notice: Option<(String, bool)>,
@@ -515,9 +501,6 @@ impl FileTree {
             clip: None,
             modal: None,
             reloads: VecDeque::new(),
-            reload_kept: BTreeSet::new(),
-            reload_closed: BTreeSet::new(),
-            reload_automatic: BTreeSet::new(),
             report: None,
             notice: None,
             notice_reveal: None,
@@ -1677,8 +1660,6 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context, now: f64) {
 /// other file with the system's default program.
 pub(crate) fn open_path(app: &mut SolveApp, path: &Path) {
     let text = path.to_string_lossy();
-    // Reopening a design is the person's own reconciliation after a failed reload.
-    reload_opened(app, &text);
     if solidcraft_engine::io::is_design_path(&text) {
         match crate::documents::reuse_path(app, &text) {
             Ok(true) => {}
@@ -1747,38 +1728,18 @@ pub(crate) fn save_copies(app: &mut SolveApp, paths: &[PathBuf]) -> Result<usize
 /// Reload a design from its file. A design with unsaved edits asks first (the panel's modal).
 pub(crate) fn reload(app: &mut SolveApp, path: &str, dirty: bool) {
     if dirty {
-        queue_reload(app, path, false);
+        queue_reload(app, path);
         return;
     }
     reload_now(app, path);
 }
 
-/// Close a design whose file the delivery removed, asking first when it has unsaved edits.
-pub(crate) fn reload_removed(app: &mut SolveApp, path: &str, dirty: bool) {
-    if dirty {
-        queue_reload(app, path, true);
+fn queue_reload(app: &mut SolveApp, path: &str) {
+    if app.file_tree.reloads.iter().any(|request| crate::documents::same_path(request, path)) {
         return;
     }
-    reload_now(app, path);
-}
-
-fn queue_reload(app: &mut SolveApp, path: &str, missing: bool) {
-    if app.file_tree.reloads.iter().any(|request| crate::documents::same_path(&request.path, path)) {
-        return;
-    }
-    app.file_tree.reloads.push_back(ReloadRequest { path: path.to_string(), missing });
+    app.file_tree.reloads.push_back(path.to_string());
     show_next_reload(app);
-}
-
-/// Whether the person explicitly kept this design's edits instead of reloading.
-pub(crate) fn reload_kept(app: &SolveApp, path: &str) -> bool {
-    app.file_tree.reload_kept.iter().any(|kept| crate::documents::same_path(kept, path))
-}
-
-fn mark_reload_kept(app: &mut SolveApp, path: &str) {
-    if !reload_kept(app, path) {
-        app.file_tree.reload_kept.insert(path.to_string());
-    }
 }
 
 fn show_next_reload(app: &mut SolveApp) {
@@ -1787,68 +1748,31 @@ fn show_next_reload(app: &mut SolveApp) {
     }
 }
 
-/// Answer the shown reload question: discard reloads (or closes a removed design) and moves to
-/// the next queued design; keeping leaves it as it is and moves on.
+/// Reload only on explicit discard, then show the next queued design.
 pub(crate) fn answer_reload(app: &mut SolveApp, discard: bool) {
     let Some(request) = app.file_tree.reloads.pop_front() else { return };
     app.file_tree.modal = None;
     let open = crate::documents::open_sessions(app).iter().any(|session| {
-        session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request.path))
+        session.path.as_deref().is_some_and(|path| crate::documents::same_path(path, &request))
     });
     if discard && open {
-        app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, &request.path));
-        reload_now(app, &request.path);
-        if request.missing {
-            settle_removed(app, &request.path);
-        }
-    } else if open {
-        // An explicit keep: the pending-reload guard ends here, with the person's decision.
-        mark_reload_kept(app, &request.path);
+        reload_now(app, &request);
     }
     show_next_reload(app);
 }
 
 /// A tab closed: its queued reload must not reopen it, and its question must go.
 pub(crate) fn forget_reload(app: &mut SolveApp, path: &str) {
-    app.file_tree.reloads.retain(|request| !crate::documents::same_path(&request.path, path));
-    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
-    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
-    app.file_tree.reload_closed.insert(path.to_string());
+    app.file_tree.reloads.retain(|request| !crate::documents::same_path(request, path));
     if app.file_tree.reloads.is_empty() && matches!(app.file_tree.modal, Some(Modal::DiscardReload)) {
         app.file_tree.modal = None;
     }
 }
 
-/// Whether the person explicitly closed this design rather than losing it to a failed reload.
-pub(crate) fn reload_was_closed(app: &SolveApp, path: &str) -> bool {
-    app.file_tree.reload_closed.iter().any(|closed| crate::documents::same_path(closed, path))
-}
-
-/// A design is open again, by any route: the close or failed-reload bookkeeping about its
-/// earlier absence belonged to that one pending reload, not to the path for the rest of the
-/// session.
-pub(crate) fn reload_opened(app: &mut SolveApp, path: &str) {
-    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
-    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
-}
-
-/// The person explicitly discarded a removed design's edits: its absence is settled, not a
-/// failed reload of a present file.
-pub(crate) fn settle_removed(app: &mut SolveApp, path: &str) {
-    app.file_tree.reload_automatic.retain(|automatic| !crate::documents::same_path(automatic, path));
-    if !reload_was_closed(app, path) {
-        app.file_tree.reload_closed.insert(path.to_string());
-    }
-}
-
 pub(crate) fn reload_now(app: &mut SolveApp, path: &str) {
-    app.file_tree.reload_kept.retain(|kept| !crate::documents::same_path(kept, path));
     if let Some(index) = crate::documents::index_at(app, path) {
         crate::documents::close(app, index, true);
     }
-    // Closing our own stale tab is not the person's explicit close.
-    app.file_tree.reload_closed.retain(|closed| !crate::documents::same_path(closed, path));
-    app.file_tree.reload_automatic.insert(path.to_string());
     app.file_tree.dismiss_path(path);
     app.file_tree.external.retain(|e| e.path != path);
     if Path::new(path).exists() {

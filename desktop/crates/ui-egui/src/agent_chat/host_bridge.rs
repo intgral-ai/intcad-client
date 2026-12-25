@@ -40,19 +40,15 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3_600);
 #[derive(Clone)]
 pub(crate) struct HostProvenance {
     scope: AuthenticatedHostScope,
-    /// The window's language, so a refusal the bridge makes before the window is at hand is in
-    /// the words the person would see.
-    locale: crate::i18n::Locale,
     deadline: Option<ConservativeDeadline>,
     now: Option<MonotonicInstant>,
     minted: Arc<AtomicUsize>,
 }
 
 impl HostProvenance {
-    /// Bind a bridge to the host's authenticated account, installation and session, for a
-    /// window in `locale`.
-    pub(crate) fn new_in(scope: AuthenticatedHostScope, locale: crate::i18n::Locale) -> Self {
-        Self { scope, locale, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
+    /// Bind a bridge to the host's authenticated account, installation and session.
+    pub(crate) fn new(scope: AuthenticatedHostScope) -> Self {
+        Self { scope, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// The host's conservative authorization window, when the composition root has one. A
@@ -381,7 +377,7 @@ pub(super) fn test_in_app_server(
     state.begin(active);
     Server::with_forwarded_authority(Box::new(ChatBackend {
         tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: Some(HostProvenance::new_in(scope, crate::i18n::Locale::for_language(""))), forwarded: None, helper: None, acp_document: None,
+        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
     }))
 }
 
@@ -410,13 +406,12 @@ pub(crate) fn serve_acp_cad(
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
-    locale: crate::i18n::Locale,
     name: String,
     arguments: Value,
 ) -> (Result<Value, String>, bool) {
     let free = solidcraft_mcp::tool_is_free(&name);
     let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
-        .map(|scope| HostProvenance::new_in(scope, locale));
+        .map(HostProvenance::new);
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     let backend = ChatBackend {
@@ -519,21 +514,19 @@ impl HostBridge {
         if let Some(provenance) = provenance {
             let _ = slot.set(provenance);
         }
-        Self::open_lane(tools, slot, None, crate::i18n::Locale::for_language(""))
+        Self::open_lane(tools, slot, None)
     }
 
     /// Run the host's live credential check on the MCP worker immediately before choosing the
     /// server's authority. A missing or failed check preserves the default closed server.
-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>,
-        locale: crate::i18n::Locale) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check, locale)
+    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
+        Self::open_lane(tools, Arc::new(OnceLock::new()), check)
     }
 
-    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>,
-        locale: crate::i18n::Locale) -> Result<Self, String> {
+    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check, locale);
+            let _ = (tools, provenance, check);
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -567,7 +560,7 @@ impl HostBridge {
                 .name("mastra-bridge".into())
                 .spawn(move || {
                     if let Some(scope) = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable) {
-                        let _ = lane_provenance.set(HostProvenance::new_in(scope, locale));
+                        let _ = lane_provenance.set(HostProvenance::new(scope));
                     }
                     backend.provenance = lane_provenance.get().cloned();
                     let mut server = match lane_provenance.get() {

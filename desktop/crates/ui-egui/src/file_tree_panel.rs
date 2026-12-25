@@ -1136,15 +1136,10 @@ fn replace_open_modal(
 }
 
 fn discard_reload_modal(app: &mut SolveApp, ctx: &egui::Context) {
-    let Some(request) = app.file_tree.reloads.front() else { return };
-    let path = request.path.clone();
+    let Some(path) = app.file_tree.reloads.front().cloned() else { return };
     let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-    let message = if request.missing {
-        trf("ui.files_missing_on_disk", &[("name", &name)])
-    } else {
-        trf("ui.files_reload_dirty", &[("name", &name)])
-    };
-    let discard = if request.missing { tr("ui.files_discard_and_close") } else { tr("ui.files_discard_and_reload") };
+    let message = trf("ui.files_reload_dirty", &[("name", &name)]);
+    let discard = tr("ui.files_discard_and_reload");
     let (closed, action) = ui_kit::Confirm::new(egui::Id::new("sc_files_reload"), "revert", tr("ui.files_reload"))
         .tone(ui_kit::Tone::Warning)
         .actions(discard, tr("ui.files_cancel"), None)

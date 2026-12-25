@@ -311,13 +311,8 @@ fn localized_save_error(app: &SolveApp, error: SaveError) -> String {
 }
 
 fn adopt_saved_copy(app: &mut SolveApp, session_uid: u64, copy: &Session) {
-    let opened = crate::documents::session_by_uid_mut(app, session_uid).and_then(|session| {
+    if let Some(session) = crate::documents::session_by_uid_mut(app, session_uid) {
         session.adopt_save(copy);
-        session.path.clone()
-    });
-    // The save gave this open session a path, perhaps one whose tab was closed earlier.
-    if let Some(path) = opened {
-        crate::file_tree::reload_opened(app, &path);
     }
 }
 

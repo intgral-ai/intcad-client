@@ -55,8 +55,6 @@ type ProductTransportFactory = Arc<dyn Fn() -> Box<dyn Transport + Send + Sync> 
 
 #[cfg(test)]
 use legacy_device_tests::{BrowserOpener, DeviceTransportFactory, SignInConfig, SignInTiming};
-#[cfg(test)]
-pub(crate) use tests::live as live_account;
 /// A rejected bearer needs status, refresh, then status again. Reserve five seconds per
 /// request plus five seconds for local bookkeeping, all on the restart worker.
 const RESTART_STATUS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -10213,21 +10211,6 @@ mod tests {
             race: Arc<Mutex<Option<Receiver<()>>>>,
         }
 
-        struct Shared(Arc<Mutex<DesktopAccountPort>>);
-
-        impl AccountPort for Shared {
-            fn view(&self) -> AccountView { self.0.lock().unwrap().view() }
-            fn refresh_status(&mut self) -> Result<AccountView, Refusal> { self.0.lock().unwrap().refresh_status() }
-            fn sign_in(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_in() }
-            fn poll(&mut self) -> Option<AccountView> { self.0.lock().unwrap().poll() }
-            fn sign_out(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().sign_out() }
-            fn switch_account(&mut self) -> Result<(), Refusal> { self.0.lock().unwrap().switch_account() }
-            fn delete_account_guide(&self) -> DeleteAccountGuide { self.0.lock().unwrap().delete_account_guide() }
-            fn begin_device_code(&self) -> Result<DeviceCode, Refusal> { self.0.lock().unwrap().begin_device_code() }
-            fn own_model_view(&self) -> Option<OwnModelView> { None }
-            fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> { self.0.lock().unwrap().take_lifecycle_event() }
-        }
-
         impl LiveAccount {
             /// A port whose saved sign-in for [`ACCOUNT`] was verified online and adopted.
             pub(crate) fn signed_in() -> Self {
@@ -10278,11 +10261,6 @@ mod tests {
                 Self { port: Arc::new(Mutex::new(port)), identity_store, product_store, race }
             }
 
-            /// The port for a window; this handle keeps driving its checks.
-            pub(crate) fn port(&self) -> Box<dyn AccountPort> {
-                Box::new(Shared(Arc::clone(&self.port)))
-            }
-
             /// The `scope/<digest>` segment this sign-in's per-operation keys are stored under.
             pub(super) fn scope_digest(&self, port: &mut DesktopAccountPort) -> String {
                 let probe = OperationId::parse("op_digest_probe").unwrap();
@@ -10296,12 +10274,6 @@ mod tests {
             fn barriers(&self, port: &DesktopAccountPort) -> Vec<std::path::PathBuf> {
                 let domains = port.runtime.identity_root.as_ref().unwrap().join("identity");
                 std::fs::read_dir(domains).unwrap().map(|domain| domain.unwrap().path().join("barrier.lock")).filter(|path| path.exists()).collect()
-            }
-
-            /// After a clean check has finished and before the window adopts it: the port's own
-            /// binding moves, so the verified result no longer proves the current login.
-            pub(crate) fn move_the_proof(&self) {
-                self.port.lock().unwrap().identity_binding.as_mut().unwrap().generation += 1;
             }
 
             /// Run one due background check to completion under `check`. Its result waits for

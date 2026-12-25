@@ -292,8 +292,6 @@ pub struct AcpBackend {
     /// The kind of sign-in the agent last reported (`_auth/status_update`).
     sign_in: Option<String>,
     cad: Option<PackagedCad>,
-    /// The window's language, for a refusal the bridge makes before the window is at hand.
-    language: String,
     /// The variables taken out of the agent's environment when it was started.
     #[cfg(test)]
     env_removed: &'static [&'static str],
@@ -467,7 +465,6 @@ impl AcpBackend {
             lean_on_plans: LEAN_ON_PLANS,
             sign_in: None,
             cad: None,
-            language: String::new(),
             #[cfg(test)]
             env_removed: remove,
         };
@@ -623,7 +620,6 @@ impl AcpBackend {
 
     /// Start `call` on a worker, on the design as it is now, if its turn is still the live one.
     fn start_cad(&mut self, call: QueuedCad) {
-        let locale = crate::i18n::Locale::for_language(&self.language);
         let Some(cad) = self.cad.as_mut() else { return };
         let live = cad.turn.as_ref().filter(|turn| turn.prompt == call.turn && turn.active.load(Ordering::Acquire));
         let (Some(turn), Some(stamp)) = (live, cad.document.as_ref().filter(|stamp| live.is_some_and(|turn| turn.document_id == stamp.document_id)))
@@ -643,7 +639,7 @@ impl AcpBackend {
         if std::thread::Builder::new()
             .name("acp-cad".into())
             .spawn(move || {
-                let reply = super::host_bridge::serve_acp_cad(tools, check, active, document, working_dir, locale, name, arguments);
+                let reply = super::host_bridge::serve_acp_cad(tools, check, active, document, working_dir, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })
@@ -1082,10 +1078,6 @@ impl ChatBackend for AcpBackend {
     fn set_instructions(&mut self, text: &str) {
         self.instructions = text.to_string();
         self.note = acp::system_note(&self.instructions);
-    }
-
-    fn set_language(&mut self, language: &str) {
-        self.language = language.to_owned();
     }
 
     fn key_sign_in(&self) -> bool {
