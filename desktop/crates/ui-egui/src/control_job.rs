@@ -498,6 +498,12 @@ impl SolveApp {
         // Reading the design (a measure, an inspection that measures): on a copy, answered from
         // there, preference or not. On a large assembly it took a minute on the window thread,
         // and the window, answering nothing meanwhile, was closed as not responding (#4604).
+        // A controlled read (the signed-in Assistant's) has no admission path on a worker yet, so
+        // it runs on the window thread under the ordinary admission instead of being refused:
+        // otherwise the Assistant could not read the design it is asked to change.
+        if reading(&req).is_some() && !crate::control::free_entry(req.entry) {
+            return Some(req);
+        }
         if self.control_answering.len() < MAX_ANSWERING
             && let Some((id, params)) = reading(&req)
         {
