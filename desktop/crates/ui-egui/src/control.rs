@@ -1093,6 +1093,12 @@ pub mod disposal_test {
         assert!(app.offload_control(&egui::Context::default(), req).is_none());
     }
 
+    /// What the off-thread path does with `req`: `Some` hands it back to the window thread.
+    pub fn offload_or_keep(app: &mut SolveApp, req: ControlRequest) -> Option<ControlRequest> {
+        app.apply_off_thread = Some(Duration::from_secs(1));
+        app.offload_control(&egui::Context::default(), req)
+    }
+
     pub fn copy_or_load(app: &mut SolveApp, req: ControlRequest, copy: bool) {
         if copy {
             app.apply_off_thread = Some(Duration::from_secs(1));
@@ -4698,11 +4704,22 @@ mod tests {
     fn controlled_copy_answer_is_refused_before_computation() {
         let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
         app.apply_off_thread = Some(Duration::from_secs(1));
-        let (req, reply) = ControlRequest::trusted_control("document.inspect", json!({}));
+        // A snapshot still answers from a copy on a worker, which a controlled entry cannot use.
+        let (req, reply) = ControlRequest::trusted_control("engine.execute", json!({"command":"document.snapshot.capture","params":{}}));
         assert!(app.offload_control(&egui::Context::default(), req).is_none(), "no copy job starts");
         let reply = reply.try_recv().expect("a refusal before copying");
         assert_eq!(reply["errorDetails"]["code"], "UnsafeToStart", "{reply}");
         assert!(app.control_answering.is_empty() && app.control_job.is_none(), "nothing computed");
+    }
+
+    #[test]
+    fn a_controlled_read_is_handed_back_to_the_window_thread() {
+        let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+        app.apply_off_thread = Some(Duration::from_secs(1));
+        let (req, reply) = ControlRequest::trusted_control("document.inspect", json!({}));
+        assert!(app.offload_control(&egui::Context::default(), req).is_some(), "the read runs under the ordinary admission");
+        assert!(reply.try_recv().is_err(), "no refusal was sent");
+        assert!(app.control_answering.is_empty() && app.control_job.is_none(), "no worker started");
     }
 
     #[test]
