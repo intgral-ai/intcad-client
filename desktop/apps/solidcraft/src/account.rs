@@ -599,6 +599,7 @@ struct DesktopAccountPort {
     generation: u64,
     cleanup: Arc<Mutex<CleanupStatus>>,
     check_seq: u64,
+    check_binding: Option<(String, String)>,
     check_in_flight: bool,
     check_rx: Mutex<Option<Receiver<CheckResult>>>,
     next_check: Instant,
@@ -648,6 +649,7 @@ impl DesktopAccountPort {
             generation: 0,
             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
             check_seq: 0,
+            check_binding: None,
             check_in_flight: false,
             check_rx: Mutex::new(None),
             next_check: Instant::now(),
@@ -698,6 +700,7 @@ impl DesktopAccountPort {
         }
         self.check_seq = self.check_seq.wrapping_add(1);
         let seq = self.check_seq;
+        self.check_binding = self.runtime.credentials.bound_identity();
         let (tx, rx) = mpsc::channel();
         if let Ok(mut slot) = self.check_rx.lock() {
             *slot = Some(rx);
@@ -726,6 +729,7 @@ impl DesktopAccountPort {
 
     fn cancel_check(&mut self) {
         self.check_seq = self.check_seq.wrapping_add(1);
+        self.check_binding = None;
         self.check_in_flight = false;
         if let Ok(mut slot) = self.check_rx.lock() {
             *slot = None;
@@ -763,7 +767,7 @@ impl DesktopAccountPort {
                 Err(TryRecvError::Disconnected) => Some(CheckResult { seq: self.check_seq, result: Err(IdentityError::Protocol) }),
             })
         });
-        let Some(check) = received else { return None };
+        let Some(mut check) = received else { return None };
         if let Ok(mut slot) = self.check_rx.lock() {
             *slot = None;
         }
@@ -773,17 +777,39 @@ impl DesktopAccountPort {
         self.check_in_flight = false;
         let now = Instant::now();
         let mut changed = false;
+        let checked_binding = self.check_binding.clone();
+        // A check may return after another process switched accounts or completed a new login.
+        // Its answer belongs to the credential binding captured when the check started, so a
+        // changed local binding makes every answer stale; rejecting it here keeps a late
+        // SignedOut from clearing the new session and an Active from presenting the old one.
+        if checked_binding != self.runtime.credentials.bound_identity() {
+            check.result = Err(IdentityError::SessionChanged);
+        }
         match check.result {
-            Ok(IdentityStatus::Active { account_id, email, .. }) => {
-                let same_account = self.view.same_account_returned;
-                self.active_account = Some(account_id.clone());
-                self.view = signed_in_view(account_id, email);
-                self.view.same_account_returned = same_account;
-                self.identity_expired = false;
-                self.check_failures = 0;
-                self.check_started = None;
-                self.next_check = now + IDENTITY_POLL_INTERVAL;
-                changed = true;
+            Ok(IdentityStatus::Active { account_id, email, login_generation, token_generation, .. }) => {
+                let checked_generation = match &checked_binding {
+                    Some((account, binding)) => {
+                        self.runtime.identity.as_ref().and_then(|identity| identity.verified_generation_for(account, binding))
+                    }
+                    None => None,
+                };
+                if checked_binding.as_ref().is_some_and(|(account, _)| account != &account_id)
+                    || (checked_binding.is_some() && checked_generation != Some((login_generation, token_generation)))
+                {
+                    self.active_account = None;
+                    self.signed_out_failed(RefusalCode::AuthRequired);
+                    changed = true;
+                } else {
+                    let same_account = self.view.same_account_returned;
+                    self.active_account = Some(account_id.clone());
+                    self.view = signed_in_view(account_id, email);
+                    self.view.same_account_returned = same_account;
+                    self.identity_expired = false;
+                    self.check_failures = 0;
+                    self.check_started = None;
+                    self.next_check = now + IDENTITY_POLL_INTERVAL;
+                    changed = true;
+                }
             }
             Ok(IdentityStatus::SignedOut) => {
                 self.check_started = None;
@@ -1557,6 +1583,7 @@ mod tests {
     use super::*;
 
     const ACCOUNT: &str = "acct_shared_account_0001";
+    const OTHER_ACCOUNT: &str = "acct_other_account_0002";
     const EMAIL: &str = "person@example.com";
     const ACTIVE_BODY: &str = r#"{"account":{"id":"acct_shared_account_0001","email_verified":true,"status":"active"},"client":{"version":"1.0.4","supported":true,"min_supported_version":"0.1.3"},"protocol":{"version":"intcad-auth/1.0","supported":true,"min_supported_version":"intcad-auth/1.0"},"eligible":true,"reasons":[]}"#;
     const EMAIL_BODY: &str = r#"{"error":{"code":"EMAIL_UNVERIFIED","message":"Email verification is required.","retryable":false,"request_id":null}}"#;
@@ -1908,6 +1935,96 @@ mod tests {
             .unwrap();
         credentials.activate_product_session(&FakeExchange(ExchangeReply::Accept)).unwrap();
         assert!(credentials.product_session_active());
+    }
+
+    /// Complete a production-shaped login on another process' sessions. The identity record and
+    /// the credential commit share the binding minted by `stage_verified_login`.
+    fn login_in_another_process(
+        store: &MemStore, scratch: &Scratch, account: &str, product_session: &str, refresh_token: &str, email: Option<&str>,
+    ) -> (String, u64) {
+        let config = config();
+        let credentials = CredentialSession::new(Box::new(store.clone()));
+        let mut flow = DeviceCodeFlow::new(config.client.clone(), FakeDevice::default(), credentials.clone(), DeviceCodeMode::Explicit);
+        flow.start().unwrap();
+        assert!(matches!(flow.poll().unwrap(), DeviceCodePoll::Authorized));
+        let provider = flow.authorized_provider().unwrap();
+        let product = ProductSession::from_trusted_exchange(account, Secret::new(product_session), None);
+        let staged = credentials.stage_verified_login(&provider, &product, 1, &|| true).unwrap();
+        let binding = staged.session_binding().to_owned();
+        let identity = lifecycle(&config, store, &scratch.0, ScriptedProduct::new(ProductReply::Active));
+        let now = unix_seconds();
+        identity
+            .adopt_verified_login_if_current(
+                "provider_account",
+                staged.account_id(),
+                provider.access_token().clone(),
+                Secret::new(refresh_token),
+                now,
+                now + 600,
+                &binding,
+                email,
+                || credentials.staged_login_is_current(&staged),
+            )
+            .unwrap();
+        credentials.commit_staged_login(&staged, &|| true).unwrap();
+        let status = identity.status();
+        let IdentityStatus::Active { login_generation, .. } = status else { panic!("expected active login, got {status:?}") };
+        (binding, login_generation)
+    }
+
+    fn old_signed_in_port(store: &MemStore, scratch: &Scratch, product: ScriptedProduct, refresh: Box<dyn IdentityTransport>) -> DesktopAccountPort {
+        let runtime = runtime_with_refresh(store, scratch, product, refresh);
+        let startup = runtime.startup();
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "old window signed in", |port| {
+            port.view().signed_in && port.view().account_label.as_deref() == Some(ACCOUNT) && port.view().account_email.as_deref() == Some(EMAIL)
+        });
+        assert!(!port.check_in_flight, "the restore check finished before the next check starts");
+        port
+    }
+
+    /// Start one check and wait only for its worker to publish into the channel, without polling
+    /// the window. Another process can then change the shared credential state before the window
+    /// consumes that already computed result.
+    fn start_check_and_wait_for_worker(port: &mut DesktopAccountPort) {
+        assert!(!port.check_in_flight);
+        let before = port.workers.len();
+        port.refresh_status().unwrap();
+        assert!(port.check_in_flight, "refresh_status starts one identity check");
+        assert_eq!(port.workers.len(), before + 1);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !port.workers[before].is_finished() {
+            assert!(Instant::now() < deadline, "identity check worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn assert_current_login(store: &MemStore, account: &str, binding: &str, generation: u64, email: Option<&str>, product_session: &str) {
+        let credentials = CredentialSession::new(Box::new(store.clone()));
+        assert_eq!(credentials.bound_identity(), Some((account.to_owned(), binding.to_owned())));
+        assert_eq!(store.entries.lock().unwrap().get("auth/product_session").map(String::as_str), Some(product_session));
+        let entries = store.entries.lock().unwrap();
+        let metas: Vec<serde_json::Value> = entries
+            .iter()
+            .filter(|(key, _)| key.ends_with("/meta"))
+            .filter_map(|(_, value)| serde_json::from_str(value).ok())
+            .collect();
+        let current = metas.iter().find(|meta| {
+            meta["login_generation"].as_u64() == Some(generation)
+                && meta["verified_account_id"].as_str() == Some(account)
+                && meta["session_binding"].as_str() == Some(binding)
+        });
+        let Some(current) = current else { panic!("new login meta is missing: {metas:?}") };
+        assert_eq!(current["token_generation"].as_u64(), Some(1), "new login starts a fresh token generation");
+        assert_eq!(current["email"].as_str(), email);
+        assert_eq!(current["pending"].as_bool(), Some(false), "new login is committed and active");
+    }
+
+    fn use_local_cad(port: DesktopAccountPort) {
+        let mut h = Harness::new();
+        h.app.install_budget(desktop_budget());
+        h.app.account = State::with_port(Box::new(port));
+        local_box_succeeds(&mut h.app);
     }
 
     fn runner(exchange: ExchangeReply) -> (LoginRunner, Arc<AtomicUsize>) {
@@ -2710,6 +2827,99 @@ mod tests {
         h.app.install_budget(desktop_budget());
         h.app.account = State::with_port(Box::new(restarted_port));
         local_box_succeeds(&mut h.app);
+    }
+
+    #[test]
+    fn late_active_check_from_before_another_process_switches_account_is_not_adopted() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (old_binding, _old_generation) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+        start_check_and_wait_for_worker(&mut port);
+        let (new_binding, new_generation) =
+            login_in_another_process(&store, &scratch, OTHER_ACCOUNT, "product_session_new_0000000000", "refresh_new_0001", Some("other@example.com"));
+        assert_ne!(new_binding, old_binding);
+        let _ = port.poll();
+        assert!(!port.view().signed_in, "a late reply for the old account cannot present a signed-in identity: {:?}", port.view());
+        assert!(port.view().account_label.is_none(), "old window presents no stale or foreign identity: {:?}", port.view());
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((OTHER_ACCOUNT.to_owned(), new_binding.clone())));
+        assert_current_login(&store, OTHER_ACCOUNT, &new_binding, new_generation, Some("other@example.com"), "product_session_new_0000000000");
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn late_active_check_from_the_old_same_account_generation_is_not_adopted() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (old_binding, old_generation) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+        start_check_and_wait_for_worker(&mut port);
+        let (new_binding, new_generation) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_new_0000000000", "refresh_new_0001", Some("new@example.com"));
+        assert_ne!(new_binding, old_binding);
+        assert!(new_generation > old_generation, "a new login advances the same account's generation");
+        let _ = port.poll();
+        assert!(!port.view().signed_in, "a reply from the superseded generation cannot sign this window in: {:?}", port.view());
+        assert!(port.view().account_email.is_none(), "the old generation's display data is not shown: {:?}", port.view());
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), new_binding.clone())));
+        assert_current_login(&store, ACCOUNT, &new_binding, new_generation, Some("new@example.com"), "product_session_new_0000000000");
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn late_signed_out_check_from_before_another_process_login_does_not_clear_the_new_session() {
+        for (label, account, email) in [("another account", OTHER_ACCOUNT, "other@example.com"), ("same account", ACCOUNT, "new@example.com")] {
+            let store = MemStore::default();
+            let scratch = Scratch::new();
+            let (old_binding, old_generation) =
+                login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+            let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+            let peer_identity = lifecycle(&config(), &store, &scratch.0, ScriptedProduct::new(ProductReply::Active));
+            peer_identity.sign_out().unwrap();
+            start_check_and_wait_for_worker(&mut port);
+            let (new_binding, new_generation) =
+                login_in_another_process(&store, &scratch, account, "product_session_new_0000000000", "refresh_new_0001", Some(email));
+            assert_ne!(new_binding, old_binding);
+            if account == ACCOUNT {
+                assert!(new_generation > old_generation, "{label}: a new login advances the same account's generation");
+            }
+            let _ = port.poll();
+            wait_for_cleanup(&mut port);
+            assert!(!port.view().signed_in, "{label}: a stale signed-out result cannot sign the old window out into a new session: {:?}", port.view());
+            assert!(port.view().account_label.is_none(), "{label}: old window presents no stale or foreign identity: {:?}", port.view());
+            assert_current_login(&store, account, &new_binding, new_generation, Some(email), "product_session_new_0000000000");
+            use_local_cad(port);
+        }
+    }
+
+    #[test]
+    fn normal_refresh_still_signs_in_with_a_consistent_local_credential_binding() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, generation) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let product = ScriptedProduct::scripted(vec![ProductReply::AuthRequired, ProductReply::Active]);
+        let refresh = ScriptedRefresh::rotating();
+        let runtime = runtime_with_refresh(&store, &scratch, product.clone(), Box::new(refresh.clone()));
+        let startup = runtime.startup();
+        assert!(startup.pending_restore);
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "refreshed restore", |port| port.view().signed_in && port.view().account_email.as_deref() == Some(EMAIL));
+        assert_eq!(refresh.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(product.requests().len(), 2, "one rejected old bearer and one verified rotated bearer");
+        let status = port.runtime.identity.as_ref().unwrap().status();
+        assert!(
+            matches!(&status, IdentityStatus::Active { account_id, login_generation, token_generation, email, .. }
+                if account_id == ACCOUNT && *login_generation == generation && *token_generation == 2 && email.as_deref() == Some(EMAIL)),
+            "{status:?}"
+        );
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
+        let values = store.values();
+        assert!(values.iter().any(|value| value == "rotated_refresh_token"), "the rotated refresh token is persisted: {values:?}");
+        assert!(values.iter().all(|value| value != "refresh_old_0001"), "the spent refresh token is gone: {values:?}");
+        use_local_cad(port);
     }
 
     #[test]
