@@ -358,3 +358,91 @@ fn accepted_rail_items_still_open_their_panels() {
     assert!(h.app.preferences.right_rail_open.is_empty(), "Files closes its panel again");
     assert!(ui::scenario::handle_at("rail:panel").is_none());
 }
+
+fn sketch_document(app: &mut ui::SolveApp) -> u64 {
+    app.run("sketch.create", json!({"plane": "XY"})).unwrap();
+    app.run("sketch.rectangle.two_point", json!({"p0": [0, 0], "p1": [40, 30]})).unwrap();
+    app.run("sketch.finish", json!({})).unwrap();
+    assert!(app.session.active_sketch.is_none());
+    app.session.doc.features.last().expect("the sketch feature").id
+}
+
+#[test]
+fn assistant_undo_leaves_a_sketch_the_assistant_opened_and_restores_the_design() {
+    use std::sync::Arc;
+    let mut h = fresh();
+    let app = &mut h.app;
+    let sketch = sketch_document(app);
+    let original = app.session.doc.clone();
+    ui::agent_chat::test_hold_turn(app);
+    app.edit_sketch(sketch);
+    assert_eq!(app.session.active_sketch, Some(sketch), "the assistant opens the sketch before its first change");
+    app.run("sketch.rectangle.two_point", json!({"p0": [5, 5], "p1": [15, 12]})).unwrap();
+    assert!(!Arc::ptr_eq(&app.session.doc, &original), "the change is recorded");
+    ui::agent_chat::new_chat(app);
+    assert_eq!(app.session.active_sketch, Some(sketch), "the sketch stays open until Undo");
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&app.session.doc, &original), "one undo restores the design");
+    assert_eq!(app.session.active_sketch, None, "undo returns to the ordinary modeling state before the message");
+}
+
+#[test]
+fn assistant_undo_keeps_a_sketch_the_person_was_already_editing() {
+    use std::sync::Arc;
+    let mut h = fresh();
+    let app = &mut h.app;
+    let sketch = sketch_document(app);
+    app.edit_sketch(sketch);
+    assert_eq!(app.session.active_sketch, Some(sketch));
+    let original = app.session.doc.clone();
+    ui::agent_chat::test_hold_turn(app);
+    app.run("sketch.rectangle.two_point", json!({"p0": [5, 5], "p1": [15, 12]})).unwrap();
+    assert!(!Arc::ptr_eq(&app.session.doc, &original));
+    ui::agent_chat::new_chat(app);
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(Arc::ptr_eq(&app.session.doc, &original), "one undo restores the sketch geometry");
+    assert_eq!(app.session.active_sketch, Some(sketch), "undo does not leave the sketch the person was editing");
+}
+
+#[test]
+fn accepted_preview_undo_returns_to_the_sketch_state_before_the_message() {
+    use intcad_entitlement::{BudgetTable, Capability, EntryCategory};
+    use std::sync::Arc;
+    let mut h = fresh();
+    let mut budget = BudgetTable::unverified_default();
+    budget.set_verified(Capability::Harness, EntryCategory::Mastra, std::time::Duration::from_secs(30));
+    h.app.install_budget(budget);
+    let app = &mut h.app;
+    let sketch = sketch_document(app);
+    let original = app.session.doc.clone();
+    let (req, reply) = ui::ControlRequest::trusted_mastra(
+        "engine.execute",
+        json!({"command": "sketch.edit", "params": {"sketch": sketch}}),
+    );
+    ui::agent_chat::test_preview_hand_over(app, req);
+    let answer = reply.try_recv().unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let (req, reply) = ui::ControlRequest::trusted_mastra(
+        "engine.execute",
+        json!({"command": "sketch.rectangle.two_point", "params": {"p0": [5, 5], "p1": [15, 12]}}),
+    );
+    ui::agent_chat::test_preview_hand_over(app, req);
+    let answer = reply.try_recv().unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(app.session.doc.features.len(), 1, "the open design is unchanged while the preview runs");
+    ui::agent_chat::review::test_preview_end(app);
+    let id = ui::agent_chat::review::test_preview_id(&h.app).expect("the preview waits for review");
+    ui::agent_chat::review::accept(&mut h.app, id).expect("the preview accepts");
+    assert_eq!(h.app.session.active_sketch, Some(sketch), "accept replayed the sketch edit and the change");
+    assert!(!Arc::ptr_eq(&h.app.session.doc, &original));
+    let index = h
+        .app
+        .agent_chat
+        .items
+        .iter()
+        .rposition(|item| matches!(item, ui::agent_chat::Item::Changes { .. }))
+        .expect("accepted changes are offered for undo");
+    ui::agent_chat::undo_changes(&mut h.app, index);
+    assert!(Arc::ptr_eq(&h.app.session.doc, &original), "one undo restores the design before the accepted preview");
+    assert_eq!(h.app.session.active_sketch, None, "undo returns to the ordinary modeling state before the message");
+}

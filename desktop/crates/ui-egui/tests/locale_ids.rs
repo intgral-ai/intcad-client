@@ -287,8 +287,10 @@ fn the_scan_finds_the_ids_the_surfaces_request() {
         Some(vec!["error"]),
         "the scan must read `Phrase::with` calls too"
     );
-    assert_eq!(formatted.get("account.panel_held").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["held"]));
-    assert_eq!(formatted.get("account.panel_balance").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["credits"]));
+    assert_eq!(
+        formatted.get("account.steps_a11y").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["name", "step"])
+    );
     assert_eq!(
         formatted.get("ui.agent_chat_failed_start").map(|n| n.iter().map(String::as_str).collect::<Vec<_>>()),
         Some(vec!["error"]),

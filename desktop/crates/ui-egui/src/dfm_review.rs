@@ -17,11 +17,9 @@ use std::time::Duration;
 
 use egui::{Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 use serde_json::Value;
-use intcad_entitlement::{
-    BillingResult, OperationId, OperationStatus, OperationStoreError, RefusalCode, RunId, SaveOutcome, SettlementIntent,
-};
+use intcad_entitlement::RefusalCode;
 #[cfg(not(target_arch = "wasm32"))]
-use intcad_entitlement::{Capability, EntryCategory, FreshIntent, ReviewOperation, TransportCorrelation, UnsettledOperation, UpperBound};
+use intcad_entitlement::{Capability, EntryCategory, UpperBound};
 
 use crate::SolveApp;
 use crate::dfm_chat::Card;
@@ -63,35 +61,18 @@ pub struct State {
     quiet: u8,
     /// The "what was not checked" list is unfolded.
     pub not_checked_open: bool,
-    /// The billed logical operation for this panel's check, once one was admitted.
-    pub(crate) operation: Option<OperationId>,
-    /// The run this operation is durably mapped to, when one has been recorded.
+    /// The run this panel started and is polling, while one runs.
     pub(crate) mapped_run: Option<String>,
-    /// Whether this operation has already committed or released. A settled operation is never
-    /// settled again, even if the same report is attached to the Assistant.
-    pub(crate) settled: bool,
-    /// A recovered row whose original scope could not be proven is kept for the original session.
-    /// The current session may neither settle nor release it.
-    pub(crate) settlement_blocked: bool,
-    /// The controlled operation journal could not be verified (inventory or fallback read
-    /// failure). This is independent of whether an operation id is known and blocks fresh
-    /// admission and settlement. It is conservatively retained for this process; no automatic
-    /// revalidation clears it.
-    pub(crate) recovery_unverified: bool,
 }
 
 impl State {
     /// Forget the report: a new design, a new project or a closed panel has nothing to show.
-    /// Billing identity is kept: a check that started here still needs its one settlement even
-    /// when the report is replaced by another document's.
+    /// A check that is still running keeps its run id so polling can finish it.
     pub fn clear(&mut self) {
-        let operation = self.operation.take();
         let mapped_run = self.mapped_run.take();
-        let settled = self.settled;
+        let running = self.running;
         let cancelling = self.cancelling;
-        let settlement_blocked = self.settlement_blocked;
-        let recovery_unverified = self.recovery_unverified;
-        *self = Self { operation, mapped_run, settled, cancelling, settlement_blocked, recovery_unverified, ..Self::default() };
+        *self = Self { mapped_run, running, cancelling, ..Self::default() };
     }
 }
 
@@ -110,21 +91,12 @@ fn refusal_name(code: RefusalCode) -> &'static str {
         RefusalCode::VersionUnsupported => "VERSION_UNSUPPORTED",
         RefusalCode::ProtocolUnsupported => "PROTOCOL_UNSUPPORTED",
         RefusalCode::UnsafeToStart => "UNSAFE_TO_START",
-        RefusalCode::CreditsExhausted => "CREDITS_EXHAUSTED",
-        RefusalCode::CreditsHeld => "CREDITS_HELD",
-        RefusalCode::OperationConflict => "OPERATION_CONFLICT",
-        RefusalCode::OperationFinalized => "OPERATION_FINALIZED",
-        RefusalCode::OperationOwnedElsewhere => "OPERATION_OWNED_ELSEWHERE",
         RefusalCode::AuthUnavailable => "AUTH_UNAVAILABLE",
     }
 }
 
 fn coded(code: RefusalCode, message: impl std::fmt::Display) -> String {
     format!("{}: {message}", refusal_name(code))
-}
-
-fn renewal_refusal(app: &SolveApp, operation: &OperationId) -> Option<String> {
-    app.account.renewal_refusal(app.commit_scope.as_ref()?, operation).map(|refusal| coded(refusal.code, refusal.message))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,504 +125,17 @@ fn review_stop_at_ms(now_ms: u64, bound: Duration, grant_remaining: Option<Durat
     now_ms.saturating_add(allowed)
 }
 
-/// Why a Review press cannot start. This is checked before any operation is admitted, so a
-/// missing authority or durable journal never reaches an execution path.
+/// Prepare one local Review run: check the measured safe-stop bound and reserve the run id and
+/// its local stop deadline. No account, server grant or durable billing row is involved.
 #[cfg(not(target_arch = "wasm32"))]
-fn authority_error(app: &SolveApp) -> Option<String> {
-    if let Err(error) = verified_review_bound(app) {
-        return Some(error);
-    }
-    if !app.has_commit_authority() && app.billing.is_none() {
-        return Some(coded(RefusalCode::AuthUnavailable, "no host billing authority is installed for the Review panel"));
-    }
-    if app.review_store.is_none() {
-        return Some(coded(RefusalCode::AuthUnavailable, "no durable Review journal is installed; the run cannot be bound before dispatch"));
-    }
-    None
-}
-
-/// A recovery read that failed leaves the journal's disposition unverified. This is checked
-/// before admission and before settlement, independently of whether an operation id is known.
-fn unverified_recovery_refusal(app: &SolveApp) -> Option<String> {
-    app.dfm_review.recovery_unverified.then(|| {
-        coded(
-            RefusalCode::AuthUnavailable,
-            "the controlled operation journal could not be verified in this process; no fresh Review admission or settlement is allowed until the app restarts or a reviewed revalidation succeeds",
-        )
-    })
-}
-
-/// Create the one durable row for a brand-new Review press.
-///
-/// A fresh press has no row yet: the host minted the id moments ago, so the row is created here,
-/// deliberately, before any grant is requested. The store may answer with the row it published;
-/// it is admissible only when it is exactly this operation's held Review/ReviewPanel row. A
-/// conflict, or a row for another intent, is refused rather than overwritten or retried into.
-#[cfg(not(target_arch = "wasm32"))]
-fn persist_fresh_review_row(app: &mut SolveApp, operation: &OperationId) -> Result<(), String> {
-    // A fresh row names the authenticated account that will be charged. Without a provable scope
-    // there is no account to bind, and inventing one would be inventing authority.
-    let scope = app
-        .commit_scope
-        .clone()
-        .ok_or_else(|| coded(RefusalCode::AuthUnavailable, "the host has no authenticated scope; a fresh Review operation cannot be bound"))?;
-    let intent = FreshIntent::new(operation.clone(), scope, TransportCorrelation::new(format!("review:{}", operation.as_str())));
-    let Some(store) = app.review_store.as_mut() else {
-        return Err(coded(RefusalCode::AuthUnavailable, "no durable Review journal is installed; the run cannot be bound before dispatch"));
-    };
-    match store.persist_fresh_intent(&intent, Capability::Review, EntryCategory::ReviewPanel) {
-        Ok(record)
-            if record.operation == *operation
-                && record.capability == Capability::Review
-                && record.entry == EntryCategory::ReviewPanel
-                && record.status == OperationStatus::Held
-                && record.review_run_id.is_none() => {}
-        Ok(_) => {
-            return Err(coded(
-                RefusalCode::OperationConflict,
-                format!("the fresh Review intent for {} conflicts with a different durable row", operation.as_str()),
-            ));
-        }
-        Err(SaveOutcome::Conflict | SaveOutcome::Existing | SaveOutcome::Saved) => {
-            return Err(coded(
-                RefusalCode::OperationConflict,
-                format!(
-                    "the fresh Review intent for {} is already bound or could not be created; it is never overwritten or retried into",
-                    operation.as_str()
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Withdraw the row a fresh press just created when the server refuses its admission.
-///
-/// `admit` returned no grant, so this operation never held execution authority: there is no hold
-/// to release on the wire and no settlement intent to claim. The local row is marked terminal so
-/// it cannot later look like unsettled Review work. If that write fails, the row is reported as
-/// kept instead of pretending it is gone.
-#[cfg(not(target_arch = "wasm32"))]
-fn withdraw_fresh_row(app: &mut SolveApp, operation: &OperationId) -> Result<(), String> {
-    let Some(store) = app.review_store.as_mut() else { return Ok(()) };
-    let withdraw = match store.load(operation) {
-        Ok(Some(record)) => record.status == OperationStatus::Held && record.review_run_id.is_none(),
-        Ok(None) | Err(_) => false,
-    };
-    if !withdraw {
-        return Ok(());
-    }
-    store.mark_terminal(operation, OperationStatus::Released).map_err(|error| {
-        coded(RefusalCode::AuthUnavailable, format!("the refused Review operation {} could not be closed; it is kept: {error:?}", operation.as_str()))
-    })
-}
-
-/// The host's exact Review identity: a free-looking latest run or the service's active run is
-/// never used to infer this operation.
-#[cfg(not(target_arch = "wasm32"))]
-fn prepare_review_with(app: &mut SolveApp, operation: OperationId) -> Result<(String, u64), String> {
-    if let Some(error) = unverified_recovery_refusal(app) {
-        return Err(error);
-    }
-    if app.dfm_review.settlement_blocked
-        && let Some(previous) = app.dfm_review.operation.as_ref()
-    {
-        return Err(coded(
-            RefusalCode::AuthUnavailable,
-            format!(
-                "Review operation {} belongs to another or unprovable account scope; it is kept for the original session and may not be settled or replaced here",
-                previous.as_str()
-            ),
-        ));
-    }
-    if !app.dfm_review.settled
-        && let Some(previous) = app.dfm_review.operation.as_ref()
-    {
-        return Err(coded(RefusalCode::UnsafeToStart, format!("the previous Review operation {} has no confirmed settlement", previous.as_str())));
-    }
-    if let Some(error) = authority_error(app) {
-        return Err(error);
-    }
-    if let Some(error) = renewal_refusal(app, &operation) {
-        return Err(error);
-    }
+fn prepare_review(app: &mut SolveApp) -> Result<(String, u64), String> {
     let bound = verified_review_bound(app)?;
-    let store = app
-        .review_store
-        .as_ref()
-        .ok_or_else(|| coded(RefusalCode::AuthUnavailable, "no durable Review journal is installed; the run cannot be bound before dispatch"))?;
-    // Fresh entry and recovery are different situations. A row that already exists came from an
-    // earlier attempt: non-terminal admits, terminal refuses, unreadable refuses. A missing row is
-    // this press's own brand-new operation, so the row is created deliberately before the grant.
-    let fresh = match store.load(&operation) {
-        Ok(Some(record)) if !record.status.is_terminal() => false,
-        Ok(Some(_)) => return Err(coded(RefusalCode::OperationFinalized, "the Review operation is already terminal")),
-        Ok(None) => true,
-        Err(error) => return Err(coded(RefusalCode::AuthUnavailable, format!("the Review ledger is unavailable: {error:?}"))),
-    };
-    if fresh {
-        persist_fresh_review_row(app, &operation)?;
-    }
-    let admitted = match app.billing_source() {
-        Some(mut source) => source.port().admit(&operation, Capability::Review, EntryCategory::ReviewPanel),
-        None => return Err(coded(RefusalCode::AuthUnavailable, "no host billing authority is installed for the Review panel")),
-    };
-    let grant = match admitted {
-        Ok(grant) => grant,
-        Err(error) => {
-            // No grant was issued, so nothing was dispatched. A fresh row that this call created
-            // is withdrawn rather than left looking like unsettled Review work.
-            if fresh {
-                withdraw_fresh_row(app, &operation)?;
-            }
-            return Err(coded(error.code, error.message));
-        }
-    };
-    // The server's grant expiry bounds this run just as the measured window does. Reading it is
-    // not storing authority: only the instant is kept, and the grant itself is dropped below.
-    let grant_expiry = grant.expires_at();
-    drop(grant); // Execution authority, never a value the panel stores or logs.
     let now = solidcraft_engine::validation::now_ms();
-    // Take the earlier of the measured safe-stop window and the server grant (control.rs does
-    // the same at `authorization_bound`). `Reservation.stop_at_ms` is a persisted absolute
-    // millisecond deadline, so the monotonic remaining time is anchored onto the wall clock once.
-    let grant_remaining = app.commit_clock.as_deref().map(|clock| grant_expiry.as_duration().saturating_sub(clock.now().as_duration()));
-    let stop_at_ms = review_stop_at_ms(now, bound, grant_remaining);
+    let stop_at_ms = review_stop_at_ms(now, bound, None);
     let run = solidcraft_engine::validation::generate_run_id(now);
-    let recorded = match app.review_store.as_mut() {
-        Some(store) => store.record_review(&ReviewOperation::new(RunId::new(&run), operation.clone())),
-        None => Ok(()),
-    };
-    if let Err(error) = recorded {
-        // The run was never dispatched, so the one hold is proven unstarted. Route that release
-        // through the same durable original-ID intent/terminal path as every other settlement;
-        // never send a bare release wire call that a restart could repeat.
-        let release = apply_settlement(app, &operation, SettlementIntent::Release(RefusalCode::UnsafeToStart));
-        let recovery = match release {
-            Ok(()) => "the hold was released durably under the original operation".to_string(),
-            Err(release_error) => format!("the release is not confirmed; keep operation {} for recovery: {release_error}", operation.as_str()),
-        };
-        return Err(coded(RefusalCode::AuthUnavailable, format!("the Review mapping could not be persisted before dispatch: {error:?}; {recovery}")));
-    }
-    app.dfm_review.operation = Some(operation);
     app.dfm_review.mapped_run = Some(run.clone());
-    app.dfm_review.settled = false;
     app.dfm_review.cancelling = false;
-    app.dfm_review.settlement_blocked = false;
     Ok((run, stop_at_ms))
-}
-
-/// Persist the settlement intent, then perform exactly one wire action for this operation.
-/// A terminal row finishes without another call; an existing intent without a terminal row is an
-/// ambiguous earlier attempt and is surfaced, never repeated.
-fn apply_settlement(app: &mut SolveApp, operation: &OperationId, intent: SettlementIntent) -> Result<(), String> {
-    if let Some(error) = unverified_recovery_refusal(app) {
-        return Err(error);
-    }
-    if app.dfm_review.settlement_blocked {
-        return Err(coded(
-            RefusalCode::AuthUnavailable,
-            format!(
-                "Review operation {} is kept under another or unprovable account scope; this session may not settle or release it",
-                operation.as_str()
-            ),
-        ));
-    }
-    if let Some(store) = app.review_store.as_ref() {
-        match store.load(operation) {
-            Ok(Some(record)) if record.status.is_terminal() => {
-                app.dfm_review.settled = true;
-                return Ok(());
-            }
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!("the Review operation {} has no durable row; it cannot settle safely", operation.as_str()),
-                ));
-            }
-            Err(error) => {
-                return Err(coded(RefusalCode::AuthUnavailable, format!("the Review ledger is unavailable: {error:?}")));
-            }
-        }
-    }
-    if let Some(store) = app.review_store.as_mut() {
-        match store.record_settlement_intent(operation, intent) {
-            Ok(SaveOutcome::Saved) => {}
-            Ok(SaveOutcome::Existing) => {
-                return Err(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!(
-                        "operation {} already has a settlement claim, even for the same intent; an earlier wire call may have completed. Query/resume under the same id and never repeat it blindly",
-                        operation.as_str()
-                    ),
-                ));
-            }
-            Ok(SaveOutcome::Conflict) => {
-                return Err(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!("operation {} could not claim its settlement intent; refuse rather than wire an ambiguous action", operation.as_str()),
-                ));
-            }
-            Err(OperationStoreError::TerminalState) => {
-                app.dfm_review.settled = true;
-                return Ok(());
-            }
-            Err(error) => {
-                return Err(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!("operation {} could not persist its settlement intent; no wire call was made: {error:?}", operation.as_str()),
-                ));
-            }
-        }
-    }
-    let Some(mut source) = app.billing_source() else {
-        return Err(coded(RefusalCode::AuthUnavailable, "no host billing authority is installed for the Review panel"));
-    };
-    let billing = source.port();
-    let outcome = match intent {
-        SettlementIntent::Commit(result) => billing.commit(operation, result).map(|_| ()),
-        SettlementIntent::Release(reason) => billing.release(operation, reason),
-    };
-    match outcome {
-        Ok(()) => {
-            let terminal = match intent {
-                SettlementIntent::Commit(_) => OperationStatus::Charged,
-                SettlementIntent::Release(_) => OperationStatus::Released,
-            };
-            if let Some(store) = app.review_store.as_mut()
-                && let Err(error) = store.mark_terminal(operation, terminal)
-                && error != OperationStoreError::TerminalState
-            {
-                app.dfm_review.settled = true;
-                return Err(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!(
-                        "operation {} settled but its terminal ledger row was not written; do not settle it again: {error:?}",
-                        operation.as_str()
-                    ),
-                ));
-            }
-            app.dfm_review.settled = true;
-            Ok(())
-        }
-        Err(error) => Err(coded(
-            error.code,
-            format!("the Review result was handled but settlement of operation {} was not confirmed; do not run it again", operation.as_str()),
-        )),
-    }
-}
-
-/// Settle one exact Review run once. `produced` must come from that run's own report, never from
-/// the newest run or an active-run inference. A terminal ledger row is never settled again.
-pub(crate) fn settle_review_run(app: &mut SolveApp, run: &str, produced: bool) -> Result<(), String> {
-    if app.dfm_review.settled {
-        return Ok(());
-    }
-    if app.dfm_review.mapped_run.as_deref() != Some(run) && app.dfm_review.operation.is_some() {
-        return Err(coded(RefusalCode::UnsafeToStart, "the Review settlement names another run"));
-    }
-    let operation = match app.dfm_review.operation.clone() {
-        Some(operation) => operation,
-        None => {
-            let Some(store) = app.review_store.as_ref() else { return Ok(()) };
-            match store.review_operation(&RunId::new(run)) {
-                Ok(Some(operation)) => {
-                    app.dfm_review.mapped_run = Some(run.to_string());
-                    operation
-                }
-                Ok(None) => return Ok(()),
-                Err(error) => {
-                    return Err(coded(RefusalCode::AuthUnavailable, format!("the Review ledger could not read this run: {error:?}")));
-                }
-            }
-        }
-    };
-    if produced && let Some(error) = renewal_refusal(app, &operation) {
-        return Err(error);
-    }
-    let intent = if produced { SettlementIntent::Commit(BillingResult::Succeeded) } else { SettlementIntent::Release(RefusalCode::UnsafeToStart) };
-    apply_settlement(app, &operation, intent)
-}
-
-/// After a restart, recover the durable disposition of the one controlled Review operation.
-///
-/// A row whose original scope cannot be proven is bound to its original id and blocks a fresh
-/// check; this session neither settles nor releases it. An owned row with an exact run settles
-/// through the ordinary Review path once and is never rerun. Several unresolved rows are never
-/// collapsed into a guessed target.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resume_review(app: &mut SolveApp) {
-    if !available() || app.dfm_review.running || app.dfm_review.operation.is_some() {
-        return;
-    }
-    let Some(store) = app.review_store.as_ref() else { return };
-    let rows = match store.unsettled_operations(app.commit_scope.as_ref()) {
-        Ok(rows) => rows,
-        Err(error) => {
-            app.dfm_review.recovery_unverified = true;
-            app.dfm_review.error =
-                Some(coded(RefusalCode::AuthUnavailable, format!("the Review ledger could not list unresolved operations: {error:?}")));
-            return;
-        }
-    };
-    let review_rows: Vec<UnsettledOperation> = rows
-        .into_iter()
-        .filter(|row| {
-            let record = row.record();
-            record.capability == Capability::Review && record.entry == EntryCategory::ReviewPanel
-        })
-        .collect();
-    if let Some(first) = review_rows.first() {
-        bind_recovered(app, first);
-        if review_rows.len() > 1 {
-            app.dfm_review.settlement_blocked = true;
-            let operation = first.record().operation.as_str().to_string();
-            app.dfm_review.error = Some(coded(
-                RefusalCode::AuthUnavailable,
-                format!(
-                    "{} unresolved Review operations are kept; refusing to choose between them and keeping {} under its original id",
-                    review_rows.len(),
-                    operation
-                ),
-            ));
-            return;
-        }
-        match first {
-            UnsettledOperation::Unproven(record) => {
-                app.dfm_review.error = Some(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!(
-                        "Review operation {} has no durable account-scope binding; it is kept unreleased and may not be settled or rerun by this session",
-                        record.operation.as_str()
-                    ),
-                ));
-            }
-            UnsettledOperation::Foreign(record) => {
-                app.dfm_review.error = Some(coded(
-                    RefusalCode::AuthUnavailable,
-                    format!(
-                        "Review operation {} belongs to another account, installation or session; it is kept for the original session and may not be settled or rerun here",
-                        record.operation.as_str()
-                    ),
-                ));
-            }
-            UnsettledOperation::Owned(record) => match record.review_run_id.as_ref() {
-                Some(run) => settle_recovered_run(app, run.as_str()),
-                None => app.dfm_review.error = Some(surface_uncertain(app)),
-            },
-        }
-        return;
-    }
-
-    // No non-terminal Review row remains. The project's durable run records can still show an
-    // already terminal operation; it is skipped, never reopened.
-    let Some(path) = app.session.path.as_deref() else { return };
-    let Ok(Some(project)) = intcad_project::project::Project::of(std::path::Path::new(path)) else { return };
-    let run_store = intcad_client_dfm::dfm::run::RunStore::new(project.root());
-    let mut candidates = Vec::new();
-    if let Ok(Some(submitted)) = run_store.submitted() {
-        candidates.push(submitted.run_id);
-    }
-    if let Ok(entries) = std::fs::read_dir(run_store.runs_dir()) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("run-") && !candidates.iter().any(|candidate| candidate == &name) {
-                candidates.push(name);
-            }
-        }
-    }
-    // Bounded current-project resumption. Scanning multiple pending controlled runs across
-    // projects and choosing the right one is an explicit Task 11 lifecycle gate.
-    let mut lookup_error = None;
-    let mapped = candidates.into_iter().find_map(|run| match store.review_operation(&RunId::new(&run)) {
-        Ok(Some(operation)) => Some((run, operation)),
-        Ok(None) => None,
-        Err(error) => {
-            lookup_error = Some(error);
-            None
-        }
-    });
-    if let Some(error) = lookup_error {
-        app.dfm_review.recovery_unverified = true;
-        app.dfm_review.error = Some(coded(RefusalCode::AuthUnavailable, format!("the Review ledger could not scan mapped runs: {error:?}")));
-        return;
-    }
-    let Some((run, operation)) = mapped else { return };
-    match store.load(&operation) {
-        Ok(Some(record)) if record.status.is_terminal() => {
-            app.dfm_review.settled = true;
-        }
-        Ok(Some(_)) => {
-            // The inventory above should have classified this row. Keep it fail-closed rather than
-            // settle a row whose scope was never checked.
-            app.dfm_review.operation = Some(operation.clone());
-            app.dfm_review.mapped_run = Some(run.clone());
-            app.dfm_review.settled = false;
-            app.dfm_review.settlement_blocked = true;
-            app.dfm_review.recovery_unverified = true;
-            app.dfm_review.error = Some(coded(
-                RefusalCode::AuthUnavailable,
-                format!("Review operation {} remains unresolved but was not classified by the durable inventory; it is kept", operation.as_str()),
-            ));
-        }
-        Ok(None) => {
-            app.dfm_review.recovery_unverified = true;
-            app.dfm_review.error = Some(coded(RefusalCode::AuthUnavailable, format!("Review operation {} has no durable row", operation.as_str())));
-        }
-        Err(error) => {
-            app.dfm_review.recovery_unverified = true;
-            app.dfm_review.error = Some(coded(RefusalCode::AuthUnavailable, format!("the Review ledger is unavailable: {error:?}")));
-        }
-    }
-}
-
-/// Bind a recovered row to its durable original identity. The panel keeps it visible so no code
-/// path can mint a replacement operation while the disposition is unresolved.
-#[cfg(not(target_arch = "wasm32"))]
-fn bind_recovered(app: &mut SolveApp, row: &UnsettledOperation) {
-    let record = row.record();
-    app.dfm_review.operation = Some(record.operation.clone());
-    app.dfm_review.mapped_run = record.review_run_id.as_ref().map(|run| run.as_str().to_owned());
-    app.dfm_review.settled = false;
-    app.dfm_review.settlement_blocked = !matches!(row, UnsettledOperation::Owned(_));
-}
-
-/// Settle an owned recovered run with the same evidence rules as a live poll. Missing terminal
-/// evidence surfaces the original operation for later recovery; it is never released from an
-/// uncertain outcome.
-#[cfg(not(target_arch = "wasm32"))]
-fn settle_recovered_run(app: &mut SolveApp, run: &str) {
-    let card = crate::dfm_chat::refresh_run(app, Some(run));
-    let produced = card.report_produced;
-    let settle = if matches!(card.outcome.as_deref(), Some("cancelled" | "failed")) && !produced {
-        settle_review_run(app, run, false)
-    } else if produced {
-        settle_review_run(app, run, true)
-    } else {
-        app.dfm_review.error = Some(surface_uncertain(app));
-        return;
-    };
-    app.dfm_review.error = settle.err();
-}
-
-/// Surface a held Review operation whose exact run has no terminal evidence. It is never released
-/// from an uncertain outcome; the host must resume settlement under the original id.
-pub(crate) fn surface_uncertain(app: &mut SolveApp) -> String {
-    let operation = app.dfm_review.operation.as_ref().map(|operation| operation.as_str().to_string()).unwrap_or_default();
-    coded(
-        RefusalCode::AuthUnavailable,
-        format!("the Review run has no terminal report; keep operation {operation} for settlement recovery and do not rerun it"),
-    )
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn release_unstarted(app: &mut SolveApp, reason: RefusalCode) -> Result<(), String> {
-    if app.dfm_review.settled {
-        return Ok(());
-    }
-    let Some(operation) = app.dfm_review.operation.clone() else { return Ok(()) };
-    apply_settlement(app, &operation, SettlementIntent::Release(reason))
 }
 
 /// Start one check from the panel and keep it on show while it runs. Nothing of the Assistant is
@@ -663,33 +148,20 @@ pub fn start(app: &mut SolveApp) {
         return;
     }
     if app.dfm_review.running {
-        // One press is one logical operation; a second click while it runs starts nothing.
+        // A second click while it runs starts nothing.
         return;
     }
-    let operation = match crate::control::mint_operation() {
-        Some(operation) => operation,
-        None => {
-            app.dfm_review.error = Some(coded(RefusalCode::AuthUnavailable, "the host could not mint an operation for the Review check"));
-            return;
-        }
-    };
-    if let Err(error) = start_with_operation(app, operation) {
+    if let Err(error) = start_local(app) {
         app.dfm_review.error = Some(error);
     }
 }
 
-/// Prepare the durable mapping and then dispatch exactly the reserved run. A service failure
-/// before dispatch is proven no-effect: its one hold is released and no second operation is minted.
-/// The operation must be minted by the host, never taken from a request payload.
+/// Prepare the local run and dispatch exactly the reserved run. A service failure before dispatch
+/// changed nothing and leaves the panel ready for another press.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_with_operation(app: &mut SolveApp, operation: OperationId) -> Result<(), String> {
-    let (run, stop_at_ms) = prepare_review_with(app, operation.clone())?;
-    // A renewal can finish while admission or the run mapping is being recorded. Keep the
-    // original hold and mapping for recovery rather than dispatching this reserved run.
-    if let Some(error) = renewal_refusal(app, &operation) {
-        return Err(error);
-    }
-    let reservation = intcad_client_dfm::dfm::run::Reservation { run_id: run, operation_id: operation.as_str().to_string(), stop_at_ms };
+pub fn start_local(app: &mut SolveApp) -> Result<(), String> {
+    let (run, stop_at_ms) = prepare_review(app)?;
+    let reservation = intcad_client_dfm::dfm::run::Reservation { run_id: run.clone(), operation_id: format!("local-{run}"), stop_at_ms };
     match intcad_client_dfm::dfm::service::start_reserved(&mut app.session, reservation) {
         Ok(_) => {
             app.dfm_review.running = true;
@@ -699,21 +171,14 @@ pub fn start_with_operation(app: &mut SolveApp, operation: OperationId) -> Resul
             Ok(())
         }
         Err(error) => {
-            release_unstarted(app, RefusalCode::UnsafeToStart)?;
+            app.dfm_review.mapped_run = None;
             Err(coded(RefusalCode::UnsafeToStart, format!("the Review check did not start: {error}")))
         }
     }
 }
 
-/// The browser has no background DFM worker or project store. Keep this entry fail-closed even
-/// if a future caller reaches it without the panel's `available()` check.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn start_with_operation(_app: &mut SolveApp, _operation: OperationId) -> Result<(), String> {
-    Err(coded(RefusalCode::AuthUnavailable, "Review checks are unavailable in the browser"))
-}
-
-/// Stop the live check. The hold is not released here: a worker that already finished may have
-/// produced a report, so the exact run's terminal evidence decides commit versus release.
+/// Stop the live check. A worker that already finished may have produced a report, so the exact
+/// run's terminal evidence decides whether its report is shown.
 pub fn cancel(app: &mut SolveApp) {
     if available() {
         crate::agent_chat::cancel_dfm(app);
@@ -752,36 +217,27 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     ctx.request_repaint();
     let Some(run) = app.dfm_review.mapped_run.clone() else {
         app.dfm_review.running = false;
-        app.dfm_review.error = Some(coded(RefusalCode::AuthUnavailable, "the Review run identity is missing; no result can be settled"));
+        app.dfm_review.error = Some(tr("ui.dfm_review_did_not_finish").to_string());
         return;
     };
     // Read only the exact reserved run. The service's `last_run` and `active_run` are diagnostics,
-    // never this operation's identity.
+    // never this run's identity.
     let card = crate::dfm_chat::refresh_run(app, Some(&run));
     match card.outcome.as_deref() {
         _ if card.report_produced => {
-            // A superseded run's own findings are still evidence, but a refused renewal
-            // prevents treating them as a newly accepted result.
-            let settle = settle_review_run(app, &run, true);
             app.dfm_review.running = false;
             app.dfm_review.cancelling = false;
-            app.dfm_review.error = settle.err();
-            let refusal = app.dfm_review.operation.as_ref().and_then(|operation| renewal_refusal(app, operation));
-            if let Some(error) = refusal {
-                app.dfm_review.error = Some(error);
-            } else {
-                adopt(app, card);
-            }
+            app.dfm_review.error = None;
+            adopt(app, card);
         }
         Some("cancelled" | "failed") if !card.report_produced => {
-            let settle = settle_review_run(app, &run, false);
             app.dfm_review.running = false;
             app.dfm_review.cancelling = false;
-            app.dfm_review.error = settle.err().or_else(|| Some(tr("ui.dfm_review_did_not_finish").to_string()));
+            app.dfm_review.error = Some(tr("ui.dfm_review_did_not_finish").to_string());
         }
         _ => {
             // No terminal evidence yet. While the service runs or the person has asked to stop,
-            // keep waiting for that exact run. Never release a hold from an idle service alone.
+            // keep waiting for that exact run.
             let status = crate::agent_chat::dfm_state();
             if status.running || app.dfm_review.cancelling {
                 app.dfm_review.quiet = 0;
@@ -793,7 +249,7 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
             }
             app.dfm_review.running = false;
             app.dfm_review.cancelling = false;
-            app.dfm_review.error = Some(surface_uncertain(app));
+            app.dfm_review.error = Some(tr("ui.dfm_review_did_not_finish").to_string());
         }
     }
 }
@@ -881,8 +337,6 @@ pub fn panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
         app.dfm_review.clear();
         app.dfm_review.document = Some(document);
         reload(app);
-        #[cfg(not(target_arch = "wasm32"))]
-        resume_review(app);
     }
     let t = Tokens::get();
     // A sign-in that started at Review's prompt returns keyboard focus to the panel's first

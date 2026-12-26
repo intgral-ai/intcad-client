@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
-use intcad_entitlement::BridgeScopeCheck;
 use solidcraft_engine::DocumentStamp;
 
 use super::acp::{self, Incoming};
@@ -115,7 +114,6 @@ struct CadTurn {
     document_id: String,
     active: Arc<AtomicBool>,
     replies_seen: HashSet<String>,
-    check: Option<Arc<std::sync::Mutex<BridgeScopeCheck>>>,
     /// A dispatched call may have changed the design or left its outcome unknown.
     effect: bool,
 }
@@ -172,7 +170,6 @@ struct PackagedCad {
     wake: Arc<dyn Fn() + Send + Sync>,
     document: Option<DocumentStamp>,
     next_active: Option<Arc<AtomicBool>>,
-    next_check: Option<BridgeScopeCheck>,
     turn: Option<CadTurn>,
     reply: Option<CadReply>,
     /// Calls that wait for the one running, in the order they came.
@@ -198,7 +195,6 @@ impl PackagedCad {
         // These never started, so they changed nothing.
         self.stale.extend(self.waiting.drain(..).map(|call| (call.rpc, ENDED_BEFORE)));
         self.next_active = None;
-        self.next_check = None;
     }
 
     /// Why the agent's call cannot be taken, or `None` once it is taken (its id recorded).
@@ -343,7 +339,6 @@ impl AcpBackend {
             wake,
             document: None,
             next_active: None,
-            next_check: None,
             turn: None,
             reply: None,
             waiting: Default::default(),
@@ -554,23 +549,13 @@ impl AcpBackend {
         let mut params = lean.unwrap_or_else(|| {
             let project = self.project.as_deref().filter(|_| self.built_in);
             let note = if project.is_some() { acp::project_note(&self.note) } else { self.note.clone() };
+            let note = if self.cad.is_some() { acp::packaged_note(&note) } else { note };
             let params = acp::session_new_params(&self.cwd, self.bridge.as_ref(), &self.init, &note, project);
             if guesses { acp::without_mcp(params) } else { params }
         });
         // A guessing session is never handed the design's tools.
         if self.cad.is_some() && !guesses {
-            let mut tools = acp::bridge_tools();
-            // INT-1533: the tools whose calls the app never runs here are not offered: a save,
-            // which is the person's (the guard refuses `file.save`), and `check_parameters`,
-            // whose later steps the app refuses (`edit.checkpoint` is outside the guarded
-            // commands, and a signed-in call with several steps is refused before work).
-            tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "check_parameters")));
-            // INT-1651: nor the calls this session's account-charged bridge refuses every time,
-            // until one charged call can carry its admission into several steps (`account.rs`
-            // `forwarded_substeps_unsupported`, and a batch's bound): `body_topology`, `batch`,
-            // any `expect` check, and the sketch and joint reads of `inspect_design`, which
-            // here reads the document alone.
-            acp::offer_single_step_tools(&mut tools);
+            let tools = acp::packaged_bridge_tools();
             params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":tools});
         }
         self.request(Pending::SessionNew, "session/new", params);
@@ -634,12 +619,10 @@ impl AcpBackend {
         let QueuedCad { turn: prompt, rpc, name, arguments, .. } = call;
         let wake = Arc::clone(&cad.wake);
         let (tx, result) = std::sync::mpsc::sync_channel(1);
-        // This check remains reusable within one active turn and is run only off the window.
-        let check = turn.check.clone().map(|source| Box::new(move || source.lock().ok().and_then(|check| check())) as BridgeScopeCheck);
         if std::thread::Builder::new()
             .name("acp-cad".into())
             .spawn(move || {
-                let reply = super::host_bridge::serve_acp_cad(tools, check, active, document, working_dir, name, arguments);
+                let reply = super::host_bridge::serve_acp_cad(tools, active, document, working_dir, name, arguments);
                 let _ = tx.send(reply);
                 wake();
             })
@@ -1002,7 +985,6 @@ impl ChatBackend for AcpBackend {
             self.pending.insert(prompt, Pending::Prompt);
             if let Some(cad) = &mut self.cad {
                 let active = cad.next_active.take();
-                let check = cad.next_check.take();
                 cad.retire();
                 // Any effect of the turn that just ended was read by the panel already.
                 cad.last_effect = false;
@@ -1013,7 +995,6 @@ impl ChatBackend for AcpBackend {
                         document_id: document.document_id.clone(),
                         active,
                         replies_seen: HashSet::new(),
-                        check: check.map(|check| Arc::new(std::sync::Mutex::new(check))),
                         effect: false,
                     });
                 }
@@ -1057,13 +1038,7 @@ impl ChatBackend for AcpBackend {
         if self.pending.values().any(|p| *p == Pending::Prompt) {
             self.cancel();
         }
-        // New chat keeps the window's current scope check for the session about to open: the
-        // panel sets it just before asking for the session, and the retired turn's pins are gone.
-        let check = self.cad.as_mut().and_then(|cad| cad.next_check.take());
         self.revoke_cad();
-        if let Some(cad) = self.cad.as_mut() {
-            cad.next_check = check;
-        }
         // A guessing session is asked once and not gone back to: left open, each would keep the
         // agent's processes for it (Claude Code: two, about 320 MB). The chat's stay as they were.
         if let Some(s) = self.session.take().filter(|_| self.lean.is_some() && acp::closes_sessions(&self.init)) {
@@ -1107,12 +1082,6 @@ impl ChatBackend for AcpBackend {
     fn set_turn_control(&mut self, active: Arc<AtomicBool>) {
         if let Some(cad) = &mut self.cad {
             cad.next_active = Some(active);
-        }
-    }
-
-    fn set_bridge_scope_check(&mut self, check: Option<BridgeScopeCheck>) {
-        if let Some(cad) = &mut self.cad {
-            cad.next_check = check;
         }
     }
 
@@ -1232,18 +1201,13 @@ pub(super) fn test_packaged_session_new(guess: bool, provenance: bool) -> Value 
         wake: Arc::new(|| {}),
         document: None,
         next_active: None,
-        next_check: None,
         turn: None,
         reply: None,
         waiting: Default::default(),
         stale: Vec::new(),
         last_effect: false,
     });
-    if provenance {
-        use intcad_entitlement::{AccountId, AuthenticatedHostScope, HostSessionBinding, InstallationId};
-        let scope = AuthenticatedHostScope::new(AccountId::new("alice"), InstallationId::new("fixture"), HostSessionBinding::new("session"));
-        backend.set_bridge_scope_check(Some(Box::new(move || Some(scope.clone()))));
-    }
+    let _ = provenance;
     if guess {
         backend.lean_sessions("A guess.");
     }
@@ -1479,14 +1443,12 @@ mod tests {
                 wake: Arc::new(|| {}),
                 document: None,
                 next_active: None,
-                next_check: None,
                 turn: Some(CadTurn {
                     prompt: 3,
                     session: "s1".into(),
                     document_id: "d1".into(),
                     active: Arc::new(AtomicBool::new(true)),
                     replies_seen: HashSet::new(),
-                    check: None,
                     effect: false,
                 }),
                 reply: running.then(|| CadReply { turn: 3, rpc: json!(71), result }),
@@ -1518,7 +1480,6 @@ mod tests {
             document_id: "d1".into(),
             active: Arc::new(AtomicBool::new(true)),
             replies_seen: HashSet::new(),
-            check: None,
             effect: false,
         };
         let params = |turn_id: &str, session: &str| json!({"sessionId":session,"turn":turn_id,"name":"set_parameter","arguments":{}});
@@ -1551,7 +1512,6 @@ mod tests {
             wake: Arc::new(|| {}),
             document: None,
             next_active: None,
-            next_check: None,
             turn: None,
             reply: None,
             waiting: Default::default(),

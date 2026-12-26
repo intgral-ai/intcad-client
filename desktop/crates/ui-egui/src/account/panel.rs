@@ -58,27 +58,6 @@ pub enum PromptContext {
 }
 
 impl PromptContext {
-    fn message(self) -> &'static str {
-        match self {
-            Self::Chat => "account.chat_prompt",
-            Self::Review => "account.review_prompt",
-        }
-    }
-
-    fn handle(self) -> &'static str {
-        match self {
-            Self::Chat => "agent_chat:sign_in",
-            Self::Review => "review:sign_in",
-        }
-    }
-
-    fn show_handle(self) -> &'static str {
-        match self {
-            Self::Chat => "agent_chat:show_sign_in",
-            Self::Review => "review:show_sign_in",
-        }
-    }
-
     fn account_handle(self) -> &'static str {
         match self {
             Self::Chat => "agent_chat:account",
@@ -88,7 +67,7 @@ impl PromptContext {
 }
 
 /// What the permanent account button shows. Text carries the meaning; colour only reinforces it.
-/// It deliberately has no `Debug`: the credits form holds the display email, which must never be
+/// It deliberately has no `Debug`: the account form holds the display email, which must never be
 /// printed, and the account view's own redacted `Debug` is the only place that describes it.
 #[derive(Clone, PartialEq, Eq)]
 enum AccountButton {
@@ -96,7 +75,7 @@ enum AccountButton {
     SigningIn,
     Checking,
     Attention,
-    Credits { email: Option<String>, credits: Option<u64>, stale: bool },
+    Account { email: Option<String> },
 }
 
 /// The account button's compact square and app-bar height: the same size and hover as Settings.
@@ -126,7 +105,7 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
         return Some(AccountButton::Attention);
     }
     if view.signed_in {
-        return Some(AccountButton::Credits { email: view.account_email.clone(), credits: view.available, stale: view.credits_stale });
+        return Some(AccountButton::Account { email: view.account_email.clone() });
     }
     if !view.sign_in_visible {
         return None;
@@ -142,33 +121,26 @@ fn account_state(app: &SolveApp, view: &AccountView) -> Option<AccountButton> {
 
 fn account_email(state: &AccountButton) -> Option<&str> {
     match state {
-        AccountButton::Credits { email, .. } => email.as_deref(),
+        AccountButton::Account { email } => email.as_deref(),
         _ => None,
     }
 }
 
-/// The button's short visible text: the sign-in action, its progress, or the available number.
+/// The button's short visible text: the sign-in action, its progress, or the account title.
 fn account_text(app: &SolveApp, state: &AccountButton) -> String {
     match state {
         AccountButton::SignIn => app.tr("account.sign_in").to_string(),
         AccountButton::SigningIn => app.tr("account.signing_in").to_string(),
         AccountButton::Checking => app.tr("account.checking").to_string(),
-        AccountButton::Attention => app.tr("account.title").to_string(),
-        AccountButton::Credits { credits: Some(credits), .. } => credits.to_string(),
-        AccountButton::Credits { credits: None, .. } => "…".to_string(),
+        AccountButton::Attention | AccountButton::Account { .. } => app.tr("account.title").to_string(),
     }
 }
 
-/// The label's font: the available number is monospace with tabular figures, so a refreshed
-/// balance does not move the controls beside it.
-fn account_font(t: &Tokens, state: &AccountButton) -> FontId {
-    match state {
-        AccountButton::Credits { .. } => FontId::monospace(t.font_button),
-        _ => FontId::proportional(t.font_button),
-    }
+fn account_font(t: &Tokens) -> FontId {
+    FontId::proportional(t.font_button)
 }
 
-/// The button's name for accessibility and its tooltip, in the order required by each surface.
+/// The button's name for accessibility and its tooltip.
 fn account_label(state: &AccountButton) -> String {
     use crate::i18n::{format, tr};
 
@@ -177,14 +149,8 @@ fn account_label(state: &AccountButton) -> String {
         AccountButton::SigningIn => tr("account.a11y_signing_in").to_string(),
         AccountButton::Checking => tr("account.a11y_checking").to_string(),
         AccountButton::Attention => tr("account.a11y_attention").to_string(),
-        AccountButton::Credits { email: Some(email), credits: Some(credits), .. } => {
-            format("account.a11y_credits", &[("email", email), ("credits", &credits.to_string())])
-        }
-        AccountButton::Credits { email: Some(email), credits: None, .. } => format("account.a11y_credits_unknown", &[("email", email)]),
-        AccountButton::Credits { email: None, credits: Some(credits), .. } => {
-            format("account.a11y_credits_no_email", &[("credits", &credits.to_string())])
-        }
-        AccountButton::Credits { email: None, credits: None, .. } => tr("account.a11y_credits_unknown_no_email").to_string(),
+        AccountButton::Account { email: Some(email) } => format("account.signed_in_as", &[("email", email)]),
+        AccountButton::Account { email: None } => tr("account.title").to_string(),
     }
 }
 
@@ -197,14 +163,14 @@ pub(crate) fn account_button_width(ui: &Ui, app: &SolveApp, compact: bool) -> Op
     }
     let t = Tokens::get();
     let text = account_text(app, &state);
-    let galley = ui.painter().layout_no_wrap(text, account_font(&t, &state), t.app_bar_text);
+    let galley = ui.painter().layout_no_wrap(text, account_font(&t), t.app_bar_text);
     let mark = if account_email(&state).is_some() { ACCOUNT_MARK } else { ACCOUNT_ICON };
     Some(ACCOUNT_PADDING * 2.0 + mark + ACCOUNT_GAP + galley.size().x)
 }
 
 /// The permanent desktop account entry at `slot`: the same 32 px height and hover treatment as
 /// Settings and Help. Signed out it shows the account icon and **Sign in**; signed in it shows the
-/// email's initial and the available credits. It shrinks to the icon or initial when the full
+/// email's initial and the account title. It shrinks to the icon or initial when the full
 /// label does not fit, and never disappears. A click opens the shared account menu; no paint pass
 /// calls the port and no browser opens without a queued explicit action.
 pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: bool) {
@@ -241,14 +207,9 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     }
     if !compact {
         let text = account_text(app, &state);
-        let zero = matches!(state, AccountButton::Credits { credits: Some(0), stale: false, .. });
-        let ink = if zero { t.form_error } else { t.app_bar_text };
-        let galley = ui.painter().layout_no_wrap(text, account_font(&t, &state), ink);
+        let galley = ui.painter().layout_no_wrap(text, account_font(&t), t.app_bar_text);
         let at = pos2(mark.right() + ACCOUNT_GAP, slot.center().y - galley.size().y / 2.0);
-        if zero {
-            ui.painter().rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(4.0, 2.0)), t.radius_sm, t.dialog_body);
-        }
-        ui.painter().galley(at, galley, ink);
+        ui.painter().galley(at, galley, t.app_bar_text);
     }
     response.widget_info(|| {
         let _reading = crate::i18n::reading_order();
@@ -317,9 +278,6 @@ pub(crate) fn account_button(app: &mut SolveApp, ui: &Ui, slot: Rect, compact: b
     if egui::Popup::is_id_open(ui.ctx(), popup_id) {
         if !was_open {
             ui.data_mut(|data| data.insert_temp(reported, true));
-            if app.account.view().sign_in_state != SignInState::StorageUnavailable {
-                app.account.request(Action::PanelOpened);
-            }
         }
         return;
     }
@@ -417,8 +375,8 @@ pub(crate) fn close_account_panel(ctx: &egui::Context) {
 /// The account panel's fixed width, borders and inner padding included.
 const ACCOUNT_PANEL_WIDTH: f32 = 320.0;
 
-/// The permanent account panel: who is signed in, the available credits, and the one primary
-/// action for the current state. Returns whether an explicit action was taken.
+/// The permanent account panel: who is signed in and the one primary action for the current
+/// state. Returns whether an explicit action was taken.
 ///
 /// The panel shows one state at a time: signed out, starting, waiting, expired or failed, saved
 /// sign-in recovery, signed in, sign-out pending/recovery/failed, and upgrade. The waiting state
@@ -432,9 +390,8 @@ fn account_panel(app: &mut SolveApp, ui: &mut Ui, focus: Option<FocusRequest>) -
     let mut notice = app.account.notice().map(|refusal| refusal.code);
     let upgrade_required = upgrade_required(&view, notice);
     let pending = app.account.pending_action();
-    // Opening the panel and a credit refresh have their own quiet pending states; the generic
-    // "waiting for the action" line is for sign-in, sign-out and account switching only.
-    let busy = pending.filter(|action| !matches!(action, Action::PanelOpened | Action::RefreshCredits));
+    // The generic "waiting for the action" line is for sign-in, sign-out and account switching only.
+    let busy = pending;
     ui.set_width((ACCOUNT_PANEL_WIDTH - t.space_16 * 2.0).max(t.space_24 * 4.0));
     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     let mut action = false;
@@ -516,8 +473,8 @@ fn signed_out_panel(app: &mut SolveApp, ui: &mut Ui, view: &AccountView, pending
     sign_in_controls(app, ui, view, focus)
 }
 
-/// Signed in: the account mark and email, the balance with any account or credits status,
-/// the two secondary actions, and the deletion guide behind its disclosure.
+/// Signed in: the account mark and email, the two secondary actions, and the deletion guide
+/// behind its disclosure.
 fn signed_in_panel(
     app: &mut SolveApp,
     ui: &mut Ui,
@@ -538,53 +495,6 @@ fn signed_in_panel(
         ui.add_space(t.space_16);
     }
     account_row(app, ui, view);
-    ui.add_space(t.space_16);
-    let heading = app.tr("account.credits").to_string();
-    text(ui, &heading, Text::Heading("account_panel_credits"));
-    ui.add_space(t.space_4);
-    balance_row(app, ui, view);
-    let balance_reason = if view.held > 0 {
-        let held = crate::i18n::format_reading("account.panel_held", &[("held", &view.held.to_string())]);
-        panel_paragraph(ui, &held, Text::Note("account_panel_held"));
-        Some(RefusalCode::CreditsHeld)
-    } else if view.available == Some(0) && !view.credits_stale {
-        let zero = crate::i18n::tr_reading(if view.chat_available { "account.zero_credits_chat" } else { "account.zero_credits" });
-        panel_paragraph(ui, zero, Text::Error("account_panel_zero"));
-        Some(RefusalCode::CreditsExhausted)
-    } else {
-        None
-    };
-    let blocked = view.tool_blocked.filter(|code| {
-        !matches!(code, RefusalCode::CreditsExhausted | RefusalCode::CreditsHeld | RefusalCode::VersionUnsupported)
-    });
-    if let Some(code) = blocked {
-        ui.add_space(t.space_8);
-        panel_paragraph(ui, crate::i18n::tr_reading(refusal_id(code)), Text::Error("account_panel_blocked"));
-    }
-    let unknown = view.available.is_none();
-    if view.credits_stale || view.credits_refreshing || unknown {
-        ui.add_space(t.space_8);
-        if view.credits_stale || unknown {
-            let status = credits_status(view);
-            panel_paragraph(ui, &status, Text::Note("account_panel_status"));
-            ui.add_space(t.space_8);
-        }
-        let label = if view.credits_refreshing {
-            app.tr("account.refreshing_credits").to_string()
-        } else {
-            app.tr("account.refresh_credits").to_string()
-        };
-        let enabled = pending.is_none() && !view.credits_refreshing;
-        let response = ui.add_enabled_ui(enabled, |ui| button(ui, label, Button::Small)).inner;
-        publish("account:refresh_credits", &response);
-        if focus_on_entry(&response, focus_on_open) {
-            focus_on_open = false;
-        }
-        if response.clicked() {
-            app.account.request(Action::RefreshCredits);
-            action = true;
-        }
-    }
     ui.add_space(t.space_24);
     let enabled = pending.is_none();
     let options = if enabled { Button::Small } else { Button::Enabled(false) };
@@ -610,7 +520,6 @@ fn signed_in_panel(
     });
     ui.add_space(t.space_16);
     delete_account_disclosure(app, ui);
-    let notice = notice.filter(|&code| Some(code) != balance_reason && Some(code) != blocked);
     (action, notice)
 }
 
@@ -711,55 +620,6 @@ fn account_row(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
     });
 }
 
-/// Style the balance's number separately while following the localized pattern's visual order.
-/// A fresh zero uses the semantic error ink; an unknown or stale balance stays neutral.
-fn balance_row(app: &SolveApp, ui: &mut Ui, view: &AccountView) {
-    let t = Tokens::get();
-    let height = t.font_title + t.space_8;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let value = view.available.map(|credits| credits.to_string()).unwrap_or_else(|| "…".to_string());
-    let zero = view.available == Some(0) && !view.credits_stale;
-    let ink = if zero { t.form_error } else { t.text };
-    let pattern = app.tr("account.panel_balance");
-    let (before, after) = pattern.split_once("{credits}").unwrap_or(("", ""));
-    let body = FontId::proportional(t.font_body);
-    let runs = [
-        (before.trim().to_string(), body.clone(), t.text_dim, if before.ends_with(' ') { t.space_8 } else { 0.0 }),
-        (value.clone(), FontId::monospace(t.font_title), ink, if after.starts_with(' ') { t.space_8 } else { 0.0 }),
-        (after.trim().to_string(), body, t.text_dim, 0.0),
-    ];
-    let runs = runs.map(|(text, font, ink, gap)| (ui.painter().layout_no_wrap(text, font, ink), ink, gap));
-    let width = runs.iter().map(|(galley, _, gap)| galley.size().x + gap).sum::<f32>();
-    let rtl = crate::i18n::right_to_left(crate::i18n::language());
-    let mut x = if rtl { (rect.right() - width).max(rect.left()) } else { rect.left() };
-    for (galley, ink, gap) in runs {
-        let size = galley.size();
-        ui.painter().galley(pos2(x, rect.center().y - size.y / 2.0), galley, ink);
-        x += size.x + gap;
-    }
-    let label = crate::i18n::format_reading("account.panel_balance", &[("credits", &value)]);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &label));
-}
-
-/// "Not updated · …" with the snapshot's age, or that there is no snapshot yet.
-fn credits_status(view: &AccountView) -> String {
-    let Some(at) = view.credits_at else {
-        return crate::i18n::tr_reading("account.credits_not_updated").to_string();
-    };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    let age = now.saturating_sub(at.0);
-    let when = if age < 60 {
-        crate::i18n::tr_reading("account.checked_just_now").to_string()
-    } else if age < 3_600 {
-        crate::i18n::format_reading("account.checked_minutes_ago", &[("count", &(age / 60).to_string())])
-    } else if age < 86_400 {
-        crate::i18n::format_reading("account.checked_hours_ago", &[("count", &(age / 3_600).to_string())])
-    } else {
-        crate::i18n::format_reading("account.checked_days_ago", &[("count", &(age / 86_400).to_string())])
-    };
-    crate::i18n::format_reading("account.credits_checked", &[("when", &when)])
-}
-
 /// The account deletion guide, behind the panel's last quiet disclosure.
 fn delete_account_disclosure(app: &SolveApp, ui: &mut Ui) {
     let t = Tokens::get();
@@ -825,7 +685,7 @@ fn identity_recovery_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, f
 }
 
 fn upgrade_required(view: &AccountView, notice: Option<RefusalCode>) -> bool {
-    [view.tool_blocked, view.sign_in_error, notice].contains(&Some(RefusalCode::VersionUnsupported))
+    [view.sign_in_error, notice].contains(&Some(RefusalCode::VersionUnsupported))
 }
 
 fn upgrade_controls(app: &SolveApp, ui: &mut Ui, focus_on_open: bool) {
@@ -862,43 +722,25 @@ fn sign_out_controls(app: &SolveApp, ui: &mut Ui, view: &AccountView, focus_on_o
     response.clicked()
 }
 
-enum ProductPrompt {
-    Upgrade,
-    Pending,
-    SignIn,
-}
-
-fn product_prompt(app: &SolveApp) -> Option<ProductPrompt> {
-    if !app.account.is_installed() {
-        return None;
-    }
-    let view = app.account.view();
-    if upgrade_required(view, app.account.notice().map(|refusal| refusal.code)) {
-        Some(ProductPrompt::Upgrade)
-    } else if !view.product_sign_in_required() {
-        None
-    } else if view.sign_in_state.pending() || starts_sign_in(app.account.pending_action()) {
-        Some(ProductPrompt::Pending)
-    } else {
-        Some(ProductPrompt::SignIn)
-    }
+/// Only a version refusal shows an in-place prompt. Local modeling and the local Assistant do
+/// not require an Intcad account, so Chat and Review never force a sign-in.
+fn upgrade_prompt(app: &SolveApp) -> bool {
+    app.account.is_installed() && upgrade_required(app.account.view(), app.account.notice().map(|refusal| refusal.code))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_product_prompt(app: &SolveApp) -> bool {
-    product_prompt(app).is_some()
+    upgrade_prompt(app)
 }
 
-/// An in-place product-account prompt for AI Chat or Review. It never replaces or speaks for the
-/// selected agent/model's own authentication. The prompt is one line and holds no sign-in code,
-/// copy, cancel or browser control: it leads to the account panel, where the flow continues.
+/// An in-place upgrade prompt for AI Chat or Review. It never replaces or speaks for the
+/// selected agent/model's own authentication, and it never starts a sign-in: it only leads to the
+/// account panel where the update action lives.
 pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptContext) -> bool {
-    let (message, action, handle, start) = match product_prompt(app) {
-        Some(ProductPrompt::Upgrade) => ("account.prompt_upgrade_required", "account.title", context.account_handle(), false),
-        Some(ProductPrompt::Pending) => ("account.prompt_sign_in_pending", "account.show_sign_in", context.show_handle(), false),
-        Some(ProductPrompt::SignIn) => (context.message(), "account.prompt_sign_in", context.handle(), true),
-        None => return false,
-    };
+    if !upgrade_prompt(app) {
+        return false;
+    }
+    let (message, action, handle) = ("account.prompt_upgrade_required", "account.title", context.account_handle());
     let response = prompt_line(app, ui, message, action, handle);
     let restore = Id::new(RESTORE_PROMPT);
     let pass = ui.ctx().cumulative_pass_nr();
@@ -916,13 +758,6 @@ pub fn show_product_prompt(app: &mut SolveApp, ui: &mut Ui, context: PromptConte
         let keyboard_origin = (!response.clicked_by(egui::PointerButton::Primary)).then_some((context, response.id));
         ui.data_mut(|data| data.insert_temp(Id::new(PANEL_REQUEST), PanelRequest { keyboard_origin, trusted: pressed_at.is_some() }));
         ui.ctx().request_repaint();
-        if start {
-            start_prompt_sign_in(ui.ctx(), context);
-            app.account.request(match pressed_at {
-                Some(pressed_at) => Action::SignInWithBrowser { pressed_at },
-                None => Action::SignIn,
-            });
-        }
     }
     true
 }
@@ -1126,12 +961,6 @@ fn prompt_line(app: &SolveApp, ui: &mut Ui, message_id: &str, action_id: &str, h
         label.backing_on_hover_text(message);
     }
     response
-}
-
-/// Remember that the person started sign-in from a feature prompt, so that completing it returns
-/// keyboard focus to that surface.
-fn start_prompt_sign_in(ctx: &egui::Context, context: PromptContext) {
-    ctx.data_mut(|data| data.insert_temp(Id::new("account_prompt_started"), context));
 }
 
 fn start_panel_sign_in(app: &mut SolveApp, ctx: &egui::Context, pressed_at: Option<Instant>, retry: bool) {
@@ -1343,8 +1172,5 @@ pub(crate) fn refusal_id(code: RefusalCode) -> &'static str {
         RefusalCode::VersionUnsupported => "account.reason_version_unsupported",
         RefusalCode::ProtocolUnsupported => "account.reason_protocol_unsupported",
         RefusalCode::UnsafeToStart => "account.reason_unsafe_to_start",
-        RefusalCode::CreditsExhausted => "account.zero_credits",
-        RefusalCode::CreditsHeld => "account.credits_held",
-        RefusalCode::OperationConflict | RefusalCode::OperationFinalized | RefusalCode::OperationOwnedElsewhere => "account.reason_operation",
     }
 }

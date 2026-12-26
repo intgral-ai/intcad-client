@@ -1098,6 +1098,12 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, action: FileAction) {
         }
         FileAction::New(units) => {
             crate::documents::new_design(app);
+            // The project window makes the design later, so it carries the chosen units.
+            if units != "preferred"
+                && let Some(window) = app.new_project.as_mut()
+            {
+                window.units = Some(units.to_owned());
+            }
             if units != "preferred" && !app.home.open && crate::documents::active_is_blank(app) {
                 crate::prefs::apply_new_design_units(app, units);
             }

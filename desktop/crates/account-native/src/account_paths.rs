@@ -3,14 +3,14 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-/// Per-user root for the account lock and durable operation ledger.
+/// Per-user root for the account lock and the identity journal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPaths(PathBuf);
 
 impl AccountPaths {
     /// The desktop and CLI use the same OS identity and suffix, which makes their shared lock
     /// meaningful. `HOME`, `XDG_DATA_HOME`, `APPDATA`, and app settings overrides cannot move
-    /// the lock, ledger, or account/keyring storage. An unavailable, relative or non-directory
+    /// the lock, identity journal, or account/keyring storage. An unavailable, relative or non-directory
     /// OS answer keeps the paid account path closed; there is no environment fallback.
     pub fn for_current_user() -> Option<Self> {
         Self::from_os_base(os_user_directory())

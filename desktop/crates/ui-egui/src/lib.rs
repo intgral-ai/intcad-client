@@ -18,7 +18,6 @@ pub mod agent_chat;
 pub mod agent_cursor;
 pub mod ai_connect;
 pub mod bidi;
-pub mod billing_adapter;
 pub mod blur;
 pub mod bom_panel;
 pub mod browser;
@@ -838,28 +837,10 @@ pub struct SolveApp {
     pub flat_view: dialogs_sheet::FlatView,
     /// The start page.
     pub home: home::HomeState,
-    /// Intcad product account and available-credit UI; no port is installed by default.
+    /// Intcad product account UI; no port is installed by default.
     pub account: account::State,
-    /// Host-injected billing authority for controlled entries; `None` fails closed.
-    pub(crate) billing: Option<(Arc<()>, Box<dyn intcad_entitlement::BillingPort + Send>)>,
-    /// Host-injected durable operation journal shared by Review and Control. The desktop
-    /// composition root installs the real ledger.
-    pub(crate) review_store: Option<Box<dyn intcad_entitlement::OperationStore + Send>>,
     /// Safe-stop bounds per controlled capability and entry; unverified until measured.
     pub(crate) budget: intcad_entitlement::BudgetTable,
-    /// The host-authenticated account/installation/session the commit gate can prove now.
-    /// Only the desktop composition root supplies it; `None` keeps controlled commits closed.
-    pub(crate) commit_scope: Option<intcad_entitlement::AuthenticatedHostScope>,
-    /// The host's current account status for revocation checks at scheduling and commit.
-    pub(crate) commit_account: Option<Box<dyn intcad_entitlement::AccountService + Send>>,
-    /// Instance identity for the account-backed billing adapter.
-    commit_billing_identity: Arc<()>,
-    /// The host's monotonic clock, re-read at the actual commit point (never a request's creation
-    /// time). `None` keeps controlled commits closed.
-    pub(crate) commit_clock: Option<Box<dyn intcad_entitlement::MonotonicClock + Send>>,
-    /// Settlements that need host recovery under their original operation id. They are never
-    /// rerun as engineering operations.
-    pub(crate) pending_settlements: Vec<crate::control::SettlementNotice>,
     /// The New Project window, when open.
     pub new_project: Option<new_project::NewProject>,
     /// The Project Settings window, when open.
@@ -1052,14 +1033,7 @@ impl SolveApp {
             embed_editor: false,
             home: home::HomeState::default(),
             account: account::State::default(),
-            billing: None,
-            review_store: None,
             budget: intcad_entitlement::BudgetTable::unverified_default(),
-            commit_scope: None,
-            commit_account: None,
-            commit_billing_identity: Arc::new(()),
-            commit_clock: None,
-            pending_settlements: Vec::new(),
             new_project: None,
             project_settings: None,
             dfm_chat: dfm_chat::State::default(),
@@ -1079,109 +1053,20 @@ impl SolveApp {
         app
     }
 
-    /// Install the host's billing authority and measured safe-stop bounds. Only the desktop
-    /// composition root does this; the browser never installs one and stays anonymous.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn install_billing(
-        &mut self,
-        billing: Box<dyn intcad_entitlement::BillingPort + Send>,
-        budget: intcad_entitlement::BudgetTable,
-    ) {
-        self.billing = Some((Arc::new(()), billing));
-        self.install_budget(budget);
-    }
-
-    /// Install the desktop host's measured safe-stop bounds without granting billing authority.
+    /// Install the desktop host's measured safe-stop bounds. Controlled entries use these local
+    /// bounds; no account or network authority is installed.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn install_budget(&mut self, budget: intcad_entitlement::BudgetTable) {
         self.budget = budget;
     }
 
-    /// Install the host's durable operation journal for Review and Control. It never grants
-    /// execution authority: paid entries still need installed billing and a verified bound.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn install_review_store(&mut self, store: Box<dyn intcad_entitlement::OperationStore + Send>) {
-        self.review_store = Some(store);
-    }
-
-    /// The browser has no durable journal; the Review panel is unavailable there anyway.
-    #[cfg(target_arch = "wasm32")]
-    pub fn install_review_store(&mut self, store: Box<dyn intcad_entitlement::OperationStore + Send>) {
-        drop(store);
-    }
-
-    /// Whether a verified commit authority is installed. Controlled entries need
-    /// a billing authority; the commit authority is one, so its presence is what
-    /// lets Review and Control admit instead of refusing for lack of a port.
-    pub(crate) fn has_commit_authority(&self) -> bool {
-        self.commit_scope.is_some() && self.commit_account.is_some() && self.commit_clock.is_some()
-    }
-
-    /// The billing authority controlled entries should use: the explicitly
-    /// installed port when a host supplied one, otherwise the verified commit
-    /// authority. `None` keeps every controlled entry refused.
-    pub(crate) fn billing_source(&mut self) -> Option<crate::billing_adapter::BillingSource<'_>> {
-        if self.billing.is_none() && self.has_commit_authority() {
-            let scope = self.commit_scope.as_ref()?;
-            let clock = self.commit_clock.as_deref()?;
-            let account = self.commit_account.as_deref_mut()?;
-            return Some(crate::billing_adapter::BillingSource::Authority(crate::billing_adapter::CommitAuthorityBilling::new(
-                scope, clock, account,
-            )));
-        }
-        self.billing.as_mut().map(|(_, billing)| crate::billing_adapter::BillingSource::Installed(billing.as_mut()))
-    }
-
-    pub(crate) fn billing_source_identity(&self) -> Option<&Arc<()>> {
-        if let Some((identity, _)) = &self.billing {
-            return Some(identity);
-        }
-        self.has_commit_authority().then_some(&self.commit_billing_identity)
-    }
-
-    /// Install the host's current authenticated identity, account status and monotonic clock for
-    /// the commit gate. It must match the authority that minted the operations; the desktop
-    /// composition root replaces it on sign-in, sign-out and account switch.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn install_commit_authority(
-        &mut self,
-        scope: intcad_entitlement::AuthenticatedHostScope,
-        account: Box<dyn intcad_entitlement::AccountService + Send>,
-        clock: Box<dyn intcad_entitlement::MonotonicClock + Send>,
-    ) {
-        self.commit_scope = Some(scope);
-        self.commit_account = Some(account);
-        self.commit_billing_identity = Arc::new(());
-        self.commit_clock = Some(clock);
-    }
-
-    /// Remove the commit authority on sign-out, account switch or teardown. Controlled results
-    /// that arrive afterwards are dropped instead of written into the next session.
-    pub fn clear_commit_authority(&mut self) {
-        self.commit_scope = None;
-        self.commit_account = None;
-        self.commit_clock = None;
-    }
-
-    /// Drain settlement work that needs host recovery under its original operation id. The host
-    /// retries only settlement; it never reruns the engineering operation.
-    pub fn take_pending_settlements(&mut self) -> Vec<crate::control::SettlementNotice> {
-        std::mem::take(&mut self.pending_settlements)
-    }
-
-    /// Close the current account session's authority without touching work already committed.
+    /// Close the current session's in-flight assistant work and invalidate queued contexts.
     ///
-    /// Sign-out and account switches call this: new controlled work is refused, queued
-    /// admissions become stale, and results admitted by the old session cannot commit. Settlement
-    /// recovery stays behind under its original operation id; nothing is rerun.
+    /// Sign-out and account switches call this so a request admitted for one account identity
+    /// never finishes under the next. Local signed-out work is unaffected.
     pub fn end_controlled_session(&mut self) {
         self.revoke_controlled_session();
-        // The turn belonged to the account that just ended: end it in the same truthful stopped
-        // state. Its queued and held requests cannot run, and no later result is reported to the
-        // next account as its own.
         crate::agent_chat::cancel(self);
-        // Requests queued with the ended session's turn end with it, so none can start under
-        // the next account as if it were still the old one's work.
         for req in &self.control_held {
             if let Some(turn) = &req.chat_turn {
                 turn.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1190,49 +1075,22 @@ impl SolveApp {
     }
 
     fn revoke_controlled_session(&mut self) {
-        self.clear_commit_authority();
         crate::execution_guard::invalidate_context(self);
     }
 
-    /// Stop desktop intake and release unused admissions while their original authority is live.
+    /// Stop desktop intake and release unused admissions.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn end_desktop_controlled_session(&mut self) {
         self.control_rx = None;
         control::release_on_exit(self);
-        // The window still drains records for Saves it already admitted.
         self.revoke_controlled_session();
     }
 
     /// Apply an account lifecycle event raised by the injected port, outside a frame.
-    ///
-    /// The port reports only an explicit sign-out or switch; an ordinary status refresh, chat or
-    /// GUI click never closes authority.
     pub fn drain_account_lifecycle(&mut self) {
         if self.account.take_lifecycle_event().is_some() {
             self.end_controlled_session();
         }
-    }
-
-    /// The browser has no commit authority: keep ordinary free CAD and refuse controlled commits.
-    #[cfg(target_arch = "wasm32")]
-    pub fn install_commit_authority(
-        &mut self,
-        scope: intcad_entitlement::AuthenticatedHostScope,
-        account: Box<dyn intcad_entitlement::AccountService + Send>,
-        clock: Box<dyn intcad_entitlement::MonotonicClock + Send>,
-    ) {
-        drop((scope, account, clock));
-    }
-
-    /// The browser has no billing authority: keep the anonymous free paths and ignore an attempt
-    /// by a shared host entry point to install one.
-    #[cfg(target_arch = "wasm32")]
-    pub fn install_billing(
-        &mut self,
-        billing: Box<dyn intcad_entitlement::BillingPort + Send>,
-        budget: intcad_entitlement::BudgetTable,
-    ) {
-        drop((billing, budget));
     }
 
     /// Translate text using the active language preference.
@@ -3316,8 +3174,6 @@ impl SolveApp {
         }
         self.step_view_animation(ctx);
         self.poll_control_jobs(ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        agent_chat::poll_bridge_admission(self, ctx);
         self.drain_control(ctx);
         self.follow_view_request(true);
         self.return_from_extrude_view();

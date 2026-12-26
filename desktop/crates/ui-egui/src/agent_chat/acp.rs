@@ -275,6 +275,19 @@ instead. Saving, opening or exporting files waits for \
 the user's approval in the chat. Don't use shell or file tools: work through the Intcad tools. \
 Keep answers short.";
 
+/// The sentence of [`SYSTEM_NOTE`] about files, for an agent whose file commands the app can run.
+pub const FILES_ASK: &str = "Saving, opening or exporting files waits for the user's approval in the chat.";
+
+/// What the built-in agent is told in its place (INT-1702): the app refuses these from its session
+/// whatever the user answers, so it says so at once instead of trying.
+pub const FILES_BY_HAND: &str = "You cannot save, open, import or export designs here, and approval does not change that: \
+when asked to, don't try. Say that nothing was saved or exported and that the user does it from Intcad's File menu.";
+
+/// `note` ([`system_note`]) for the built-in agent's own bridge: [`FILES_ASK`] becomes [`FILES_BY_HAND`].
+pub fn packaged_note(note: &str) -> String {
+    note.replacen(FILES_ASK, FILES_BY_HAND, 1)
+}
+
 /// The sentence of [`SYSTEM_NOTE`] that keeps an agent off its own shell and file tools.
 pub const NO_FILE_TOOLS: &str = "Don't use shell or file tools: work through the Intcad tools.";
 
@@ -319,6 +332,25 @@ pub fn system_note(instructions: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn bridge_tools() -> Vec<Value> {
     solidcraft_mcp::tool_definitions()
+}
+
+/// The design's tools the built-in agent is handed: those whose calls the app runs from its
+/// session. The others are not offered; offering them only made the Assistant spend the person's
+/// model on refusals, and the person answer an approval that changed nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn packaged_bridge_tools() -> Vec<Value> {
+    let mut tools = bridge_tools();
+    // INT-1533, INT-1702: files and other designs are the person's here (the guard refuses
+    // `file.*` and `doc.open`). `check_parameters`: its later steps are refused (`edit.checkpoint`
+    // is outside the guarded commands, and a checked call with several steps is refused before
+    // work).
+    tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "open" | "export" | "new_design" | "check_parameters")));
+    // INT-1651: nor the calls this bridge refuses every time, until one call can carry its
+    // admission into several steps (`offer_single_step_tools`): `body_topology`, `batch`, any
+    // `expect` check, and the sketch and joint reads of `inspect_design`, which here reads the
+    // document alone.
+    offer_single_step_tools(&mut tools);
+    tools
 }
 
 /// INT-1651: keep only what one account-charged bridge call can do. A charged call cannot yet

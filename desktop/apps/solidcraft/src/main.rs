@@ -18,7 +18,6 @@
 #![deny(unsafe_code)]
 
 mod account;
-mod account_credits;
 #[cfg(not(target_os = "macos"))]
 #[path = "../../../assets/icons/app/shared/source/app_icon.rs"]
 mod app_icon;
@@ -1433,8 +1432,6 @@ fn main() -> eframe::Result {
             // reviewed adapter exists, commit/billing authority. Ordinary CAD stays free and
             // anonymous when no session or secure store is available.
             if let Some((account_runtime, account_startup)) = account {
-                let account_context = cc.egui_ctx.clone();
-                let account_runtime = account_runtime.with_settlement_wake(move || account_context.request_repaint());
                 account::install(&mut app, account_runtime, account_startup);
             }
             if let Some(path) = &theme_file
@@ -2382,7 +2379,7 @@ mod viewport_tests {
                 viewport.fullscreen = Some(fullscreen);
                 viewport.native_pixels_per_point = Some(retina);
                 super::fullscreen_content_insets(&mut raw, 32.0, zoom);
-                let _ = ctx.run_ui(raw, |ui| super::content_ui(app, ui));
+                ctx.run_ui(raw, |ui| super::content_ui(app, ui)).textures_delta.clear();
             };
             // Enter, leave, and enter again: no stale inset when returning to a normal window.
             for fullscreen in [false, true, false, true] {
@@ -2555,7 +2552,7 @@ mod msaa_tests {
     }
 
     #[test]
-    fn account_ledger_opens_only_after_legacy_settings_migration() {
+    fn account_runtime_opens_only_after_legacy_settings_migration() {
         let d = std::env::temp_dir().join(format!("solidcraft-account-order-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let (current, legacy, legacy_eframe) = (d.join("solidcraft"), d.join("solvecraft"), d.join("ai.storyteller.solvecraft"));
@@ -2568,15 +2565,14 @@ mod msaa_tests {
         let runtime = super::prepare_account_runtime(
             || super::adopt_settings(&current, &[], &legacy, Some(&legacy_eframe)).unwrap(),
             || {
-                solidcraft_account_native::FileOperationStore::open(current.join("account")).unwrap();
+                assert!(current.join("app.ron").is_file(), "legacy settings were adopted before the account runtime opened");
                 super::account::AccountRuntime::with_session(solidcraft_account_native::CredentialSession::without_persistence())
             },
         );
-        // The migration saw a fresh folder and copied app.ron; only afterwards did the runtime
-        // create the ledger directory.
+        // The identity-only runtime creates no operation ledger or account directory.
         assert_eq!(std::fs::read_to_string(current.join("app.ron")).unwrap(), "(previous release settings)");
         assert!(current.join("graphics.json").is_file());
-        assert!(current.join("account").is_dir(), "the runtime opened its ledger after migration");
+        assert!(!current.join("account").exists(), "no operation ledger is created");
         drop(runtime);
         let _ = std::fs::remove_dir_all(&d);
     }
