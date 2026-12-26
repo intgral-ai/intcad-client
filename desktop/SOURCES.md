@@ -123,10 +123,12 @@ Excluded on purpose:
 - DFM factory data and frozen fixtures are not imported here. The frozen
   first-party `crates/ui-egui` production source is imported by explicit path inventory
   (below), and the two frozen first-party agent-task crates are imported byte-for-byte in
-  `crates/agent-task` and `crates/agent-task-engine`. Native account adapters and private entitlement are present,
-  including the production file ledger. The standalone account contract-vector verifier and
-  ten account-native test modules remain withheld; product authentication checks were not
-  removed.
+  `crates/agent-task` and `crates/agent-task-engine`. Native account adapters are present for
+  identity and session handling, and private entitlement is present for local permissions and
+  safe-stop budgets. The local credit/billing ledger, account-credit UI and operation ledger
+  were removed by INT-1704 while sign-in, refresh, restore and sign-out were kept. The
+  standalone account contract-vector verifier and ten account-native test modules remain
+  withheld; product authentication checks were not removed.
 - All crate `tests/`, `examples/`, `test_data/`, fixtures and corpus files.
 - Other font bundles are withheld. At import, the six frozen Assistant frontend files and
   their separate third-party notices were imported unchanged under the confirmed private
@@ -321,7 +323,7 @@ its authorization or reservation payload. Native report reads use the same
 store and do not substitute the latest report for an explicit run ID.
 The existing Agent runtime uses the same worker for status and cancellation.
 No private DFM command is registered with the generic Engine, and the
-worker and billing lifecycle have not passed desktop acceptance.
+worker and its local authorization lifecycle have not passed desktop acceptance.
 
 ## Native MCP compile slice
 
@@ -338,10 +340,10 @@ imported. The existing `app_icon.rs` matches frozen blob
 `c5eaa37389bb6a886b91d997440dace80eb5b20e` and is reused.
 
 The CLI uses private Client account, entitlement, Agent Setup, and MCP crates
-with the same Platform HTTPS Engine as the app. Headless MCP keeps the
-origin-bound store lock and unverified budget; a bridged or automatically
-switching backend has no charged authority. The existing MCP path scope
-remains in effect. `bench-assistant` requires AI features
+with the same Platform HTTPS Engine as the app. Headless MCP needs no account or
+billing service: local tools are governed by the server's local permissions,
+document guards and path scope, and sign-in is optional for local use. The
+existing MCP path scope remains in effect. `bench-assistant` requires AI features
 already enabled and All permissions already configured in the app. It reads
 both from a read-only control reply and does not set either. Two locally
 authored synthetic regression tests cover this preflight and the registration
