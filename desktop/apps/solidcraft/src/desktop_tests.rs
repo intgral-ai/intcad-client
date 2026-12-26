@@ -86,16 +86,17 @@ impl Desktop {
 }
 
 #[test]
-fn new_project_saves_the_open_design_in_a_fresh_folder() {
+fn new_project_saves_a_new_design_in_a_fresh_folder() {
     let mut desktop = Desktop::new();
     let parent = desktop.root.join("projects");
     std::fs::create_dir_all(&parent).unwrap();
     let root = ui::new_project::create_project(&mut desktop.app, "Bracket", &parent.to_string_lossy()).unwrap();
     let root = PathBuf::from(root);
     let design = root.join("Bracket.sc");
-    assert!(design.is_file(), "the open design is saved into the new project: {} missing", design.display());
+    assert!(design.is_file(), "the new design is saved into the new project: {} missing", design.display());
     let saved = solidcraft_engine::io::read_design(&std::fs::read(&design).unwrap()).unwrap();
-    assert_eq!(saved.features.len(), desktop.app.session.doc.features.len(), "the saved project holds the open design");
+    assert!(saved.features.is_empty(), "the open box is not copied into the new project");
+    assert_eq!(ui::documents::tabs_info(&desktop.app).len(), 2, "the box keeps its own tab");
     assert!(root.join(".intcad").is_dir(), "the project folder is made beside the design");
     assert!(!root.join(".git").exists());
     desktop.app.run("solid.sphere", json!({"diameter": 11})).unwrap();

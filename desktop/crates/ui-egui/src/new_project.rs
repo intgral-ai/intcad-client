@@ -1,6 +1,7 @@
 //! The New Project window: a name and the folder to make the project in.
 //!
-//! Create saves the open design in the project folder. These actions bypass the Engine (`project.create` and `project.attach` are window actions, not Engine commands).
+//! Create saves a new, empty design in the project folder. A design that is not blank keeps its
+//! own tab and file: the new one opens beside it (INT-1700). These actions bypass the Engine (`project.create` and `project.attach` are window actions, not Engine commands).
 //!
 //! A refusal is explained in a short, translated sentence with the next action. The project
 //! layer's own text stays behind a collapsed, copyable **Technical details**, beside the typed
@@ -12,7 +13,7 @@ use std::path::Path;
 use intcad_project::project::{NameRule, ProjectError, Refusal};
 use serde_json::json;
 
-use crate::{SolveApp, ui_kit};
+use crate::{SolveApp, documents, ui_kit};
 
 /// Whether the window makes a new folder or adds `.intcad/` beside an existing design.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub struct NewProject {
     pub name: String,
     pub folder: String,
     pub mode: Mode,
+    /// Units chosen on the Start page for this design; `None` follows the preference.
+    pub units: Option<String>,
     /// The project layer's own refusal text, shown only under Technical details.
     pub error: Option<String>,
     /// The typed reason for that refusal; the window explains this one.
@@ -36,7 +39,7 @@ pub struct NewProject {
 
 impl NewProject {
     fn new(name: String, folder: String, mode: Mode) -> Self {
-        Self { name, folder, mode, error: None, refusal: None, details_open: false }
+        Self { name, folder, mode, units: None, error: None, refusal: None, details_open: false }
     }
 
     fn refused(&mut self, error: &ProjectError) {
@@ -46,11 +49,16 @@ impl NewProject {
     }
 }
 
-/// Open the window with the active design's name and the last chosen folder (else the home
-/// folder).
+/// Open the window with the new design's name and the last chosen folder (else the home folder).
+/// A blank active design is the new one; any other keeps its name to itself.
 pub fn open(app: &mut SolveApp) {
     let folder = app.last_project_folder.clone().or_else(home_folder).unwrap_or_default();
-    app.new_project = Some(NewProject::new(app.session.doc.name.clone(), folder, Mode::New));
+    let name = if documents::active_is_blank(app) {
+        app.session.doc.name.clone()
+    } else {
+        solidcraft_engine::Session::default().doc.name.clone()
+    };
+    app.new_project = Some(NewProject::new(name, folder, Mode::New));
     app.home.open = false;
 }
 
@@ -78,10 +86,40 @@ pub(crate) fn choose_folder(app: &mut SolveApp) {
     });
 }
 
-/// Make the project and save the open design into it through the normal save path. A failed save
-/// removes the folder just made, so a retry never finds half a project.
+/// Why Create did not make the project.
+enum Failed {
+    /// The window could not take another design now; nothing was written.
+    Tab(documents::Refusal),
+    Project(ProjectError),
+}
+
+/// Make the project around a new, empty design and save it through the normal save path. A failed
+/// save removes the folder just made, so a retry never finds half a project.
 pub fn create_project(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, String> {
-    create(app, name, folder).map_err(|error| error.to_string())
+    create_new(app, name, folder, None).map_err(|failed| match failed {
+        Failed::Tab(refusal) => refusal.words(),
+        Failed::Project(error) => error.to_string(),
+    })
+}
+
+/// A blank active design becomes the project's design. Any other stays open and untouched in its
+/// own tab, and the project gets an empty design in a new one; a failure closes that tab again.
+fn create_new(app: &mut SolveApp, name: &str, folder: &str, units: Option<&str>) -> Result<String, Failed> {
+    let shown = (!documents::active_is_blank(app)).then(|| documents::shown(app));
+    if shown.is_some() {
+        let empty = documents::fresh_session(&app.session);
+        documents::open_tab(app, empty).map_err(Failed::Tab)?;
+        crate::prefs::apply_new_design(app);
+    }
+    if let Some(units) = units {
+        crate::prefs::apply_new_design_units(app, units);
+    }
+    create(app, name, folder).map_err(|error| {
+        if let Some(shown) = shown {
+            documents::drop_new_tab(app, shown);
+        }
+        Failed::Project(error)
+    })
 }
 
 fn create(app: &mut SolveApp, name: &str, folder: &str) -> Result<String, ProjectError> {
@@ -165,8 +203,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     if action == ui_kit::Action::Ok {
         let folder = dialog.folder.trim().to_string();
         let result = match &dialog.mode {
-            Mode::New => create(app, dialog.name.trim(), &folder),
-            Mode::Beside { design } => attach(design),
+            Mode::New => create_new(app, dialog.name.trim(), &folder, dialog.units.as_deref()),
+            Mode::Beside { design } => attach(design).map_err(Failed::Project),
         };
         match result {
             Ok(_) => {
@@ -174,7 +212,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 return;
             }
             // The name and folder stay as typed; only the refusal is recorded.
-            Err(error) => dialog.refused(&error),
+            Err(Failed::Project(error)) => dialog.refused(&error),
+            Err(Failed::Tab(refusal)) => app.set_status(refusal.words(), true),
         }
     }
     app.new_project = Some(dialog);
@@ -255,5 +294,102 @@ impl egui::TextBuffer for ReadOnlyText {
 
     fn type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<Self>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::Harness;
+
+    /// A saved part with an unsaved change, and an empty folder for projects.
+    fn with_a_part() -> (Harness, std::path::PathBuf, std::path::PathBuf) {
+        let mut h = Harness::new();
+        let projects = h.dir.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let part = h.dir.join("Part.sc");
+        h.app.run("solid.box", json!({"length": 10, "width": 12, "height": 14})).unwrap();
+        h.app.run("file.save_as", json!({"path": part.to_string_lossy()})).unwrap();
+        h.app.run("solid.sphere", json!({"diameter": 4})).unwrap();
+        h.app.preferences.new_design_makes_project = true;
+        h.app.last_project_folder = Some(projects.to_string_lossy().into_owned());
+        h.app.services.pick_folder = Some(Box::new(|| Box::pin(std::future::pending())));
+        (h, projects, part)
+    }
+
+    fn click(h: &mut Harness, id: &str) {
+        h.frames(3);
+        h.step(&json!({"click": {"handle": id}})).unwrap();
+        h.frames(3);
+    }
+
+    /// INT-1700: Create used to save the open part under the new name.
+    #[test]
+    fn a_new_design_beside_an_open_part_is_empty_and_leaves_the_part_alone() {
+        let (mut h, projects, part) = with_a_part();
+        let (doc, file) = (h.app.session.doc.to_json(), std::fs::read(&part).unwrap());
+        h.app.agent_chat.input = "about the part".into();
+        documents::new_design(&mut h.app);
+        let window = h.app.new_project.as_mut().expect("the project window is open");
+        assert_ne!(window.name, "Part", "the part's name is not offered for another design");
+        window.name = "Fresh".into();
+        click(&mut h, "dialog:ok");
+
+        assert!(h.app.new_project.is_none(), "the project was made");
+        assert_eq!(h.app.docs.count(), 2);
+        assert!(h.app.session.doc.features.is_empty() && !h.app.session.is_dirty());
+        assert!(h.app.agent_chat.input.is_empty(), "the part's conversation stays with the part");
+        let saved = projects.join("Fresh").join("Fresh.sc");
+        assert_eq!(h.app.session.path.as_deref(), Some(&*saved.to_string_lossy()));
+        assert!(solidcraft_engine::io::read_design(&std::fs::read(&saved).unwrap()).unwrap().features.is_empty());
+
+        documents::switch(&mut h.app, 0);
+        assert_eq!(h.app.session.doc.to_json(), doc);
+        assert_eq!(h.app.session.path.as_deref(), Some(&*part.to_string_lossy()));
+        assert!(h.app.session.is_dirty(), "its unsaved change is still unsaved");
+        assert_eq!(h.app.agent_chat.input, "about the part");
+        assert_eq!(std::fs::read(&part).unwrap(), file, "its file was not written");
+    }
+
+    #[test]
+    fn a_refused_project_shows_the_part_again_without_another_tab() {
+        let (mut h, projects, _) = with_a_part();
+        std::fs::create_dir_all(projects.join("Taken")).unwrap();
+        let (uid, doc) = (h.app.session.uid, h.app.session.doc.to_json());
+        documents::new_design(&mut h.app);
+        h.app.new_project.as_mut().unwrap().name = "Taken".into();
+        click(&mut h, "dialog:ok");
+        assert_eq!(h.app.new_project.as_ref().and_then(|w| w.refusal.clone()), Some(Refusal::FolderExists));
+        assert_eq!(h.app.docs.count(), 1);
+        assert_eq!((h.app.session.uid, h.app.session.doc.to_json()), (uid, doc));
+        assert!(h.app.session.is_dirty());
+        assert_eq!(std::fs::read_dir(projects.join("Taken")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_blank_design_becomes_the_project_in_its_own_tab() {
+        let (mut h, projects, _) = with_a_part();
+        documents::close(&mut h.app, 0, true);
+        assert!(documents::active_is_blank(&h.app));
+        documents::new_design(&mut h.app);
+        h.app.new_project.as_mut().unwrap().name = "Fresh".into();
+        click(&mut h, "dialog:ok");
+        assert_eq!(h.app.docs.count(), 1);
+        assert!(projects.join("Fresh").join("Fresh.sc").is_file());
+    }
+
+    /// The Start page's inch tile used to lose its units once the project window opened.
+    #[test]
+    fn the_start_pages_units_reach_the_new_project() {
+        let (mut h, _, _) = with_a_part();
+        h.app.preferences.default_units = "mm".into();
+        h.app.home.show(0);
+        click(&mut h, "home:new_inches");
+        h.app.new_project.as_mut().expect("the project window is open").name = "Inches".into();
+        click(&mut h, "dialog:ok");
+        assert_eq!(h.app.session.doc.units, "in");
+        assert!(!h.app.session.is_dirty());
+        documents::switch(&mut h.app, 0);
+        assert_eq!(h.app.session.doc.units, "mm");
     }
 }
