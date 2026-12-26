@@ -692,7 +692,6 @@ pub struct MastraConfig {
     /// The host's authenticated account/installation/session binding for forwarded Intcad tool
     /// calls. Without a verified desktop scope, charged bridge tools stay fail-closed.
     /// It never comes from the runtime or a request body.
-    pub bridge_scope_check: Option<intcad_entitlement::BridgeScopeCheck>,
     /// Chat instructions copied into every new session.
     pub instructions: String,
     /// Set on the host worker when a `connection.describe` call answers; polled by the panel as
@@ -846,7 +845,7 @@ impl MastraBackend {
         let mut bridge_fallback: Option<String> = None;
         if config.bridge.is_some() {
             let tools = config.tools.clone().ok_or_else(|| Phrase::id("ui.mastra_bridge_unavailable"))?;
-            match HostBridge::open_checked(tools, config.bridge_scope_check.take()) {
+            match HostBridge::open(tools) {
                 Ok(bridge) => {
                     let fd = bridge.child_fd();
                     launch.args.push(std::ffi::OsString::from(format!("--bridge-fd={fd}")));
@@ -2310,10 +2309,6 @@ impl ChatBackend for MastraBackend {
 
     fn set_turn_control(&mut self, active: Arc<AtomicBool>) {
         self.turn_active = Some(active);
-    }
-
-    fn host_scope(&self) -> Option<intcad_entitlement::AuthenticatedHostScope> {
-        self.host_bridge.as_ref().and_then(HostBridge::scope)
     }
 
     fn answer_permission(&mut self, key: u64, option: Option<&str>) {

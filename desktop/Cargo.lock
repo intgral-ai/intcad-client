@@ -4922,7 +4922,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "solidcraft-engine",
- "solidcraft-io",
  "ureq",
 ]
 
@@ -4947,7 +4946,6 @@ dependencies = [
 name = "solidcraft-cli"
 version = "0.1.4"
 dependencies = [
- "getrandom 0.3.4",
  "intcad-agent-setup",
  "intcad-client-dfm",
  "intcad-entitlement",
@@ -4960,7 +4958,6 @@ dependencies = [
  "solidcraft-engine",
  "solidcraft-gpu",
  "solidcraft-mcp",
- "solidcraft-suspend-clock",
 ]
 
 [[package]]

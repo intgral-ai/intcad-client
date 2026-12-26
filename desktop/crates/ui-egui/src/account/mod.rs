@@ -1,17 +1,17 @@
-//! The Intcad product account and available-credit UI.
+//! The Intcad product account UI (identity only).
 //!
 //! The UI reads an [`AccountView`] snapshot and calls an injected [`AccountPort`] only on an
 //! explicit user action. It never opens a keyring, HTTP client or account service, and no port
 //! is installed by default, so the home page and title bar stay unchanged until the desktop
-//! composition root injects one (Task 11). The browser build stays anonymous and offline: it
-//! either has no port or the [`UnavailableAccount`] fallback, which offers no login or credits.
+//! composition root injects one. The browser build stays anonymous and offline: it either has no
+//! port or the [`UnavailableAccount`] fallback, which offers no login.
 
 mod panel;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
-use intcad_entitlement::{AccountService, AuthenticatedHostScope, MonotonicClock, Refusal, RefusalCode};
+use intcad_entitlement::{Refusal, RefusalCode};
 use web_time::Instant;
 
 pub use panel::{PromptContext, show_product_prompt};
@@ -62,10 +62,6 @@ pub enum Action {
     /// Revoke the signed-in account and start a new sign-in that may open its verified page when
     /// the code arrives. Only a trusted platform activation may ask for this.
     SwitchAccountWithBrowser { pressed_at: Instant },
-    /// The account panel became visible; the host may refresh a stale credit snapshot.
-    PanelOpened,
-    /// The person explicitly asked for fresh credits.
-    RefreshCredits,
 }
 
 /// Where an explicit desktop sign-in stands. The host fills this from its own worker; rendering
@@ -108,9 +104,6 @@ pub enum LifecycleEvent {
     AccountSwitched,
     SignInRefused,
 }
-
-/// The host's one-time handover for a verified session.
-pub type CommitAuthority = (AuthenticatedHostScope, Box<dyn AccountService + Send>, Box<dyn MonotonicClock + Send>);
 
 /// Guidance for deleting an account by hand: where to ask and the steps to follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,23 +178,6 @@ pub struct AccountView {
     /// The provider display email from the identity record; `None` when unknown. It is display
     /// data only: never log it, and [`AccountView`]'s `Debug` prints only whether one is known.
     pub account_email: Option<String>,
-    /// Credits a new billed operation may use; `None` when not known.
-    pub available: Option<u64>,
-    /// Credits held for operations still settling.
-    pub held: u64,
-    /// Held credits are still settling; say so beside the available amount.
-    pub settling: bool,
-    /// When the last credit snapshot was taken, in seconds since the Unix epoch; `None` before
-    /// the first snapshot.
-    pub credits_at: Option<Timestamp>,
-    /// The last credit snapshot could not be refreshed; show it as not updated.
-    pub credits_stale: bool,
-    /// A credit refresh is due or running, so a bounded repaint is scheduled.
-    pub credits_refreshing: bool,
-    /// Plain chat may run (an online, authorized session and an available model).
-    pub chat_available: bool,
-    /// Why billed tools are refused now, if they are.
-    pub tool_blocked: Option<RefusalCode>,
     /// The own-model label, displayed separately from the product account.
     pub own_model_label: Option<String>,
     /// The secure store refused a request and account credentials are closed until Intcad is
@@ -228,14 +204,6 @@ impl std::fmt::Debug for AccountView {
             .field("sign_out_error", &self.sign_out_error)
             .field("account_label", &self.account_label)
             .field("account_email", &self.account_email.as_ref().map(|_| "<redacted>"))
-            .field("available", &self.available)
-            .field("held", &self.held)
-            .field("settling", &self.settling)
-            .field("credits_at", &self.credits_at)
-            .field("credits_stale", &self.credits_stale)
-            .field("credits_refreshing", &self.credits_refreshing)
-            .field("chat_available", &self.chat_available)
-            .field("tool_blocked", &self.tool_blocked)
             .field("own_model_label", &self.own_model_label)
             .field("storage_refused", &self.storage_refused)
             .finish()
@@ -243,7 +211,7 @@ impl std::fmt::Debug for AccountView {
 }
 
 impl AccountView {
-    /// Signed out: offer the explicit sign-in action and show no quota.
+    /// Signed out: offer the explicit sign-in action.
     pub fn signed_out() -> Self {
         Self {
             signed_in: false,
@@ -260,20 +228,12 @@ impl AccountView {
             sign_out_error: None,
             account_label: None,
             account_email: None,
-            available: None,
-            held: 0,
-            settling: false,
-            credits_at: None,
-            credits_stale: false,
-            credits_refreshing: false,
-            chat_available: false,
-            tool_blocked: Some(RefusalCode::AuthRequired),
             own_model_label: None,
             storage_refused: false,
         }
     }
 
-    /// No account support in this build: no login, no credits.
+    /// No account support in this build: no login.
     pub fn unavailable() -> Self {
         Self {
             signed_in: false,
@@ -290,26 +250,13 @@ impl AccountView {
             sign_out_error: None,
             account_label: None,
             account_email: None,
-            available: None,
-            held: 0,
-            settling: false,
-            credits_at: None,
-            credits_stale: false,
-            credits_refreshing: false,
-            chat_available: false,
-            tool_blocked: Some(RefusalCode::AuthUnavailable),
             own_model_label: None,
             storage_refused: false,
         }
     }
 
-    /// A new billed operation has no credits right now.
-    pub fn no_credits(&self) -> bool {
-        self.available == Some(0) || matches!(self.tool_blocked, Some(RefusalCode::CreditsExhausted))
-    }
-
     /// This build offers a product sign-in and the person is not signed in yet. Contextual
-    /// product prompts read this instead of matching refusal text from a paid action.
+    /// product prompts read this to offer the login the feature requires.
     pub fn product_sign_in_required(&self) -> bool {
         !self.signed_in && self.sign_in_visible && !self.sign_out_pending && !self.sign_out_recovery && self.sign_out_error.is_none()
     }
@@ -321,33 +268,6 @@ impl AccountView {
 /// window thread; network and keyring work belongs to the host, never to the render path. No
 /// method accepts an account, origin or trust flag from the caller.
 pub trait AccountPort: Send + Sync {
-    fn control_admitted(
-        &mut self,
-        _scope: &intcad_entitlement::AuthenticatedHostScope,
-        _operation: &intcad_entitlement::OperationId,
-        _grant: &intcad_entitlement::Grant,
-    ) {
-    }
-
-    fn control_finished(&mut self, _operation: &intcad_entitlement::OperationId) {}
-
-    fn renewed_control_cutoff(
-        &self,
-        _scope: &intcad_entitlement::AuthenticatedHostScope,
-        _operation: &intcad_entitlement::OperationId,
-        _grant: &intcad_entitlement::Grant,
-    ) -> Option<intcad_entitlement::MonotonicInstant> {
-        None
-    }
-
-    fn renewal_refusal(
-        &self,
-        _scope: &intcad_entitlement::AuthenticatedHostScope,
-        _operation: &intcad_entitlement::OperationId,
-    ) -> Option<RefusalCode> {
-        None
-    }
-
     fn view(&self) -> AccountView;
     fn refresh_status(&mut self) -> Result<AccountView, Refusal>;
     fn sign_in(&mut self) -> Result<(), Refusal>;
@@ -394,24 +314,12 @@ pub trait AccountPort: Send + Sync {
     fn begin_device_code(&self) -> Result<DeviceCode, Refusal>;
     fn own_model_view(&self) -> Option<OwnModelView>;
 
-    /// The account panel became visible. The default has no credit surface.
-    fn panel_opened(&mut self) {}
-
-    /// The person explicitly asked for fresh credits. The default has no credit surface.
-    fn refresh_credits(&mut self) {}
-
     /// Take the host event that ends the old session's authority, if one occurred.
     ///
     /// The default is no event, so a port that never signs out needs no extra method. The desktop
     /// composition root reports sign-out, account switch and sign-in refusal here; the app
     /// drains it before controlled dispatch, outside the paint pass.
     fn take_lifecycle_event(&mut self) -> Option<LifecycleEvent> {
-        None
-    }
-
-    /// Move the verified session's authority to the app once, after polling and lifecycle
-    /// handling. This only takes already-prepared state and must not perform I/O.
-    fn take_commit_authority(&mut self) -> Option<CommitAuthority> {
         None
     }
 
@@ -425,7 +333,7 @@ pub trait AccountPort: Send + Sync {
     fn shutdown(&mut self) {}
 }
 
-/// Browser and other no-account fallback: no keyring, HTTP, login action or quota.
+/// Browser and other no-account fallback: no keyring, HTTP or login action.
 pub struct UnavailableAccount;
 
 impl AccountPort for UnavailableAccount {
@@ -502,7 +410,7 @@ enum ConfirmationFrame {
 }
 
 impl Default for AccountView {
-    /// A build with no installed port, including the browser, shows no login and no quota.
+    /// A build with no installed port, including the browser, shows no login.
     fn default() -> Self {
         Self::unavailable()
     }
@@ -697,26 +605,6 @@ impl State {
                     let result = port.switch_account_with_browser(pressed_at);
                     apply(&**port, result, &mut self.view, &mut self.guide, &mut self.notice);
                 }
-                Action::PanelOpened => {
-                    port.panel_opened();
-                    adopt_view(
-                        &mut self.view,
-                        &mut self.signed_in_event,
-                        &mut self.confirmation,
-                        port.poll().unwrap_or_else(|| port.view()),
-                    );
-                    self.guide = Some(port.delete_account_guide());
-                }
-                Action::RefreshCredits => {
-                    port.refresh_credits();
-                    adopt_view(
-                        &mut self.view,
-                        &mut self.signed_in_event,
-                        &mut self.confirmation,
-                        port.poll().unwrap_or_else(|| port.view()),
-                    );
-                    self.guide = Some(port.delete_account_guide());
-                }
             }
         }
         if let Some(view) = port.finish_actions() {
@@ -779,50 +667,11 @@ impl State {
         Some(event)
     }
 
-    /// Drain the verified session's authority outside the paint pass.
-    pub fn take_commit_authority(&mut self) -> Option<CommitAuthority> {
-        self.port.as_mut()?.take_commit_authority()
-    }
-
-    /// Wait for the host's account cleanup on a normal exit. Called after authority is closed,
+    /// Wait for the host's account cleanup on a normal exit. Called after the session closes,
     /// never from a frame.
     pub fn shutdown(&mut self) {
         if let Some(port) = self.port.as_mut() {
             port.shutdown();
-        }
-    }
-
-    pub(crate) fn renewal_refusal(
-        &self,
-        scope: &intcad_entitlement::AuthenticatedHostScope,
-        operation: &intcad_entitlement::OperationId,
-    ) -> Option<Refusal> {
-        self.port.as_ref()?.renewal_refusal(scope, operation).map(|code| Refusal::new(code, "the operation's renewal was refused"))
-    }
-
-    pub(crate) fn renewed_control_cutoff(
-        &self,
-        scope: &intcad_entitlement::AuthenticatedHostScope,
-        operation: &intcad_entitlement::OperationId,
-        grant: &intcad_entitlement::Grant,
-    ) -> Option<intcad_entitlement::MonotonicInstant> {
-        self.port.as_ref()?.renewed_control_cutoff(scope, operation, grant)
-    }
-
-    pub(crate) fn control_admitted(
-        &mut self,
-        scope: &intcad_entitlement::AuthenticatedHostScope,
-        operation: &intcad_entitlement::OperationId,
-        grant: &intcad_entitlement::Grant,
-    ) {
-        if let Some(port) = self.port.as_mut() {
-            port.control_admitted(scope, operation, grant);
-        }
-    }
-
-    pub(crate) fn control_finished(&mut self, operation: &intcad_entitlement::OperationId) {
-        if let Some(port) = self.port.as_mut() {
-            port.control_finished(operation);
         }
     }
 

@@ -643,11 +643,6 @@ pub struct AgentChat {
     pub tools_port: Option<u16>,
     tools_rx: Option<Receiver<ControlRequest>>,
     tools_tx: Option<Sender<ControlRequest>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bridge_admission: Option<crate::control::BridgeAdmission>,
-    /// The desktop can currently back the packaged Agent's CAD calls with an account and journal.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) bridge_authorized: bool,
     /// Settings → AI: the Add agent dialog and connection tests.
     pub settings: settings::State,
     /// Latest authentication evidence from a connection test or a chat, per agent; never saved.
@@ -1543,7 +1538,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
     } else {
         None
     };
-    let bridge_scope_check = desktop_bridge_scope_check(app);
     // The packaged Agent reaches this window over its own stdio. Its queue needs neither the
     // loopback endpoint nor the external CLI, so a missing listener does not disable its tools.
     // Only the built-in entry may take this route: an added ACP agent with a two-word command is
@@ -1616,9 +1610,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
                 workflow_id,
                 bridge,
                 tools,
-                // Only the installed, provable desktop authority can bind charged bridge tools.
-                // Without it the bridge retains its closed MCP authority.
-                bridge_scope_check,
                 instructions,
                 connection_auth: Arc::new(std::sync::Mutex::new(None)),
                 frozen_binding: Arc::new(std::sync::Mutex::new(None)),
@@ -1676,15 +1667,6 @@ pub fn connect(app: &mut SolveApp, ctx: &egui::Context) {
             chat.state = Some(State::Failed);
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn desktop_bridge_scope_check(app: &SolveApp) -> Option<intcad_entitlement::BridgeScopeCheck> {
-    let scope = app.commit_scope.as_ref().filter(|scope| app.has_commit_authority() && scope.is_provable())?;
-    let account = app.commit_account.as_ref()?;
-    // Without worker-backed durability, even a live identity cannot open the paid lane.
-    account.bridge_journal()?;
-    account.bridge_scope_check(scope)
 }
 
 /// The packaged Agent's private route: the built-in entry, a direct ACP session, and the
@@ -1814,23 +1796,10 @@ pub(crate) fn refresh_dfm_auto(app: &mut SolveApp) {
     app.agent_chat.dfm.set_auto_enabled(enabled);
 }
 
-/// Refuse before minting or admitting anything. The account snapshot can rule out eligibility,
-/// not authorize execution. No verified Assistant DFM execution scope exists: neither the
-/// turn's authority nor the Review panel's stop bound covers a separate Assistant check.
-fn assistant_dfm_refusal(app: &SolveApp) -> intcad_entitlement::RefusalCode {
-    use intcad_entitlement::RefusalCode;
-
-    let account = app.account.view();
-    if let Some(code) = account.tool_blocked {
-        return code;
-    }
-    if !account.signed_in {
-        return RefusalCode::AuthRequired;
-    }
-    if account.no_credits() {
-        return RefusalCode::CreditsExhausted;
-    }
-    RefusalCode::UnsafeToStart
+/// Refuse before admitting anything. No verified Assistant DFM execution scope exists: neither the
+/// turn's local authorization nor the Review panel's stop bound covers a separate Assistant check.
+fn assistant_dfm_refusal(_app: &SolveApp) -> intcad_entitlement::RefusalCode {
+    intcad_entitlement::RefusalCode::UnsafeToStart
 }
 
 /// A decided automatic trigger is not permission to run the ordinary CAD command.
@@ -2394,7 +2363,6 @@ pub fn new_chat(app: &mut SolveApp) {
     decline_all(app, "the chat was cleared");
     end_turn(app);
     #[cfg(not(target_arch = "wasm32"))]
-    let bridge_scope_check = desktop_bridge_scope_check(app);
     let chat = &mut app.agent_chat;
     review::forget(chat);
     chat.confirm_new = false;
@@ -2425,8 +2393,6 @@ pub fn new_chat(app: &mut SolveApp) {
         if let Some(b) = chat.backend.as_mut() {
             // Instructions edited since the last session apply from this one on.
             b.set_instructions(&app.preferences.agent_instructions);
-            #[cfg(not(target_arch = "wasm32"))]
-            b.set_bridge_scope_check(bridge_scope_check);
             b.new_session();
         }
         if chat.conn.active {
@@ -2619,11 +2585,8 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
     app.agent_chat.force_preview = false;
     let active = app.agent_chat.turn.as_ref().map(|turn| Arc::clone(&turn.active));
     #[cfg(not(target_arch = "wasm32"))]
-    let bridge_scope_check = desktop_bridge_scope_check(app);
     if let Some(b) = app.agent_chat.backend.as_mut() {
         b.set_document(&stamp.document_id, stamp.revision);
-        #[cfg(not(target_arch = "wasm32"))]
-        b.set_bridge_scope_check(bridge_scope_check);
         if let Some(active) = active {
             b.set_turn_control(active);
         }
@@ -2903,16 +2866,10 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
     if review::running(&app.agent_chat) {
         match review::route(&req.method, &req.params) {
             Some(true) => {
-                // The preview runs a real agent request on a copy, but its commit happens later
-                // on Accept, outside any typed admission/commit path. Controlled entries are
-                // refused here pending Task 8/9; ordinary GUI preview cad still runs.
-                if !crate::control::free_entry(req.entry) {
-                    crate::control::release_unstarted(app, &mut req);
-                    let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
-                    return;
-                }
-                if let Err(refusal) = crate::control::admit_once(app, &mut req) {
-                    let _ = req.reply.send(crate::control::admission_refusal_json(&refusal));
+                // The same request checks as on the open design; the copy checks the stamp.
+                if let Err(error) = crate::execution_guard::check_request(&req) {
+                    crate::control::release_unstarted_with(app, &mut req, error.release_code());
+                    let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
                     return;
                 }
                 review::hand_over(app, req);
@@ -2928,16 +2885,7 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
     }
     match crate::execution_guard::admit(app, &mut req) {
         Ok(()) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            if req.entry() == intcad_entitlement::EntryCategory::GuiBridgeMcp
-                && req.helper.is_none()
-                && req.admission.is_none()
-                && app.commit_account.as_ref().is_some_and(|account| account.bridge_journal().is_some())
-            {
-                crate::control::queue_bridge_admission(app, req);
-                return;
-            }
-            // The queue and every later seam carry this one typed admission; none may take it
+            // The queue and every later seam carry this one local admission; none may take it
             // again on resumption.
             if let Err(refusal) = crate::control::admit_once(app, &mut req) {
                 let _ = req.reply.send(crate::control::admission_refusal_json(&refusal));
@@ -2950,6 +2898,12 @@ fn hand_over(app: &mut SolveApp, mut req: ControlRequest) {
             let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
         }
     }
+}
+
+/// The design the turn's next call builds on: while the turn runs on a copy, the copy as its
+/// last call left it; otherwise the open design.
+fn call_stamp(app: &mut SolveApp) -> solidcraft_engine::DocumentStamp {
+    review::stamp(&app.agent_chat).unwrap_or_else(|| app.session.document_stamp())
 }
 
 /// Host tests: start the turn on a copy of the design and hand one request to the preview route
@@ -3053,28 +3007,6 @@ pub fn undo_changes(app: &mut SolveApp, index: usize) {
     }
 }
 
-/// Reconcile the account worker on the owner thread, including while no chat is drawn.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn poll_bridge_admission(app: &mut SolveApp, ctx: &egui::Context) {
-    if let Some(bridge) = app.agent_chat.bridge_admission.take() {
-        match bridge.result.try_recv() {
-            Ok(mut req) => {
-                if req.refuse_cancelled_chat() {
-                    crate::control::release_unstarted(app, &mut req);
-                } else {
-                    app.control_held.push_back(req);
-                }
-                app.agent_chat.bridge_admission = Some(bridge);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => app.agent_chat.bridge_admission = Some(bridge),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-        }
-    }
-    if app.agent_chat.bridge_admission.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-    }
-}
-
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub use solidcraft_mcp as test_mcp;
@@ -3140,23 +3072,6 @@ fn test_tool_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_in_app_tool_request(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope, request: Value,
-) -> std::sync::mpsc::Receiver<Value> {
-    let active = test_tool_turn(app);
-    let (tools, queue) = std::sync::mpsc::channel();
-    app.agent_chat.tools_rx = Some(queue);
-    let (send, reply) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server(tools, active, scope).handle(request);
-        let _ = send.send(answer.expect("the fixture sends a request with an id"));
-    });
-    reply
-}
-
-/// The in-app bridge as a lane with no host provenance: it cannot prove the desktop account.
-#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
-#[doc(hidden)]
-pub fn test_in_app_tool_request_without_provenance(
     app: &mut SolveApp, request: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
     let active = test_tool_turn(app);
@@ -3164,7 +3079,7 @@ pub fn test_in_app_tool_request_without_provenance(
     app.agent_chat.tools_rx = Some(queue);
     let (send, reply) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let answer = host_bridge::test_in_app_server_without_provenance(tools, active).handle(request);
+        let answer = host_bridge::test_in_app_server(tools, active).handle(request);
         let _ = send.send(answer.expect("the fixture sends a request with an id"));
     });
     reply
@@ -3175,8 +3090,7 @@ pub fn test_in_app_tool_request_without_provenance(
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub fn test_packaged_cad_tool(
-    app: &mut SolveApp, scope: intcad_entitlement::AuthenticatedHostScope,
-    document: solidcraft_engine::DocumentStamp, name: &str, arguments: Value,
+    app: &mut SolveApp, document: solidcraft_engine::DocumentStamp, name: &str, arguments: Value,
 ) -> std::sync::mpsc::Receiver<Value> {
     let active = test_tool_turn(app);
     let working_dir = app.agent_chat.work_dir.clone().unwrap_or_else(std::env::temp_dir);
@@ -3185,9 +3099,8 @@ pub fn test_packaged_cad_tool(
     let (send, reply) = std::sync::mpsc::channel();
     let name = name.to_owned();
     std::thread::spawn(move || {
-        let check: intcad_entitlement::BridgeScopeCheck = Box::new(move || Some(scope.clone()));
         let (result, _) = host_bridge::serve_acp_cad(
-            tools, Some(check), active, document, working_dir, name, arguments,
+            tools, active, document, working_dir, name, arguments,
         );
         let answer = match result {
             Ok(value) => json!({"jsonrpc":"2.0","id":1,"result":value}),
@@ -3257,8 +3170,8 @@ pub fn test_pump_in_app_tools(app: &mut SolveApp) -> Option<u64> {
 /// Host tests: whether a bridge admission worker is still pending for the window.
 #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub fn test_bridge_admission_pending(app: &SolveApp) -> bool {
-    app.agent_chat.bridge_admission.is_some()
+pub fn test_bridge_admission_pending(_app: &SolveApp) -> bool {
+    false
 }
 
 /// The requests the agent's tools sent through the chat's endpoint: each one passes the gate.
@@ -3450,29 +3363,9 @@ pub fn poll(app: &mut SolveApp, ctx: &egui::Context) {
     take_loaded(app, ctx);
     // The host's current stamp is the final authority for §9.3: a user or turn edit after the
     // captured snapshot must make the passing report historical, even if no new prompt ran.
-    let stamp = app.session.document_stamp();
-    #[cfg(not(target_arch = "wasm32"))]
-    let bridge_scope_check = desktop_bridge_scope_check(app);
-    #[cfg(not(target_arch = "wasm32"))]
-    let bridge_was_authorized = std::mem::replace(&mut app.agent_chat.bridge_authorized, bridge_scope_check.is_some());
+    let stamp = call_stamp(app);
     if let Some(backend) = app.agent_chat.backend.as_mut() {
         backend.set_document(&stamp.document_id, stamp.revision);
-        #[cfg(not(target_arch = "wasm32"))]
-        match bridge_scope_check {
-            Some(check) => {
-                // The turn's admission was pinned once when it started; a reload or any other
-                // key change revokes it, and the assistant needs a new turn to adopt one.
-                backend.set_bridge_scope_check(Some(check));
-            }
-            // The account or its durable journal is no longer usable: a call already in the turn
-            // must not keep the authority it was started with.
-            None => {
-                backend.set_bridge_scope_check(None);
-                if bridge_was_authorized {
-                    backend.retire_bridge_authority();
-                }
-            }
-        }
     }
     follow_project(app);
     connections::poll(app, ctx);

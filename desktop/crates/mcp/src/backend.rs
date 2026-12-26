@@ -51,22 +51,6 @@ pub trait Backend {
     fn param_check(&self) -> ParamCheck {
         ParamCheck::Off
     }
-    /// The host-minted logical operation for this tool call, when the backend is part of an
-    /// authenticated host. A source label, request id or tool-call id is data; only an operation
-    /// the host already minted belongs here. `None` keeps a charged call fail-closed.
-    fn tool_context(&self, _tool: &str) -> Option<crate::ToolCallContext> {
-        None
-    }
-    /// Told by the host which logical operation (if any) this tool call belongs to.
-    ///
-    /// `helper` is `Some(tool_name)` for the published free-helper catalog and
-    /// `Some("@resource")` for a protocol/resource read. It lets the host control seam admit only
-    /// that tool's exact fixed helper methods, never a generic command. The backend must keep
-    /// the context for this one request and clear it at [`Backend::end_tool_call`], so protocol
-    /// and resource paths never inherit it.
-    fn begin_tool_call(&mut self, _context: Option<&crate::ToolCallContext>, _helper: Option<&str>) {}
-    /// The request using this context has ended. A backend must not forward it again.
-    fn end_tool_call(&mut self) {}
 }
 
 /// Longest reply line accepted from the app.

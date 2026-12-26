@@ -153,6 +153,8 @@ pub(crate) struct Preview {
     /// The copy's newest steps, as many as the running card names ([`RECENT`]), also while the copy
     /// is away.
     pub(crate) last: Vec<Step>,
+    /// The copy's own stamp: what the turn's next call builds on.
+    stamp: DocumentStamp,
     /// How many steps Accept would replay.
     pub(crate) steps: usize,
     /// Time spent computing on the copy (ms).
@@ -304,6 +306,7 @@ impl Preview {
         let Slot::Here(copy) = &mut self.slot else { return };
         self.first = copy.steps.iter().take(MAX_WORDS).cloned().collect();
         self.last = copy.steps[copy.steps.len().saturating_sub(RECENT)..].to_vec();
+        self.stamp = copy.session.document_stamp();
         self.steps = copy.steps.len();
         self.busy_ms = copy.busy_ms;
         // Worked out with the copy, on its worker. Not there (the copy went back to before a
@@ -593,6 +596,7 @@ fn send_away(preview: &mut Preview, work: Work, ask: Ask, labels: Vec<String>) -
 /// is dropped when it ends.
 fn refuse_lost(work: Work) {
     if let Work::Request(req) = work {
+        crate::control::discard_preview(&req);
         let _ = req.reply.send(err("the copy of the design was lost while it computed; nothing was applied"));
     }
 }
@@ -613,7 +617,7 @@ fn lost(app: &mut SolveApp) {
 
 /// Run one of the agent's requests for the copy, now or after the one computing.
 pub(crate) fn hand_over(app: &mut SolveApp, req: ControlRequest) {
-    if !crate::control::free_entry(req.entry) {
+    if !crate::control::preview_carries(&req) {
         let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
         return;
     }
@@ -627,12 +631,15 @@ pub(crate) fn hand_over(app: &mut SolveApp, req: ControlRequest) {
     }
 }
 
-fn start_request(app: &mut SolveApp, req: ControlRequest) {
+fn start_request(app: &mut SolveApp, mut req: ControlRequest) {
     if req.refuse_cancelled_chat() {
         return;
     }
-    if !crate::control::free_entry(req.entry) {
-        let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
+    if !crate::control::free_entry(req.entry)
+        && let Err(reply) = crate::control::prepare_preview(app, &mut req)
+    {
+        let _ = req.reply.send(reply);
+        go_on(app);
         return;
     }
     let Some(preview) = app.agent_chat.preview.as_mut() else { return };
@@ -651,26 +658,34 @@ fn start_request(app: &mut SolveApp, req: ControlRequest) {
 
 /// The copy is back with what it did: put it here, answer the request (or make the card), and go
 /// on with what waited for it.
-fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stopped: bool) {
-    let Some(preview) = app.agent_chat.preview.as_mut() else { return };
-    preview.slot = Slot::Here(copy);
+fn come_back(app: &mut SolveApp, mut copy: Box<Copy>, done: Done, work: Work, stopped: bool) {
     match (work, done) {
         (Work::Request(req), Done::Reply(reply, saved)) => {
             // Stopped, or its turn went: the copy goes back to how it was, the reply was given.
             let gone = stopped || crate::control::chat_turn_cancelled(req.chat_turn.as_deref());
             if gone {
-                if let Slot::Here(copy) = &mut preview.slot {
-                    copy.restore(*saved);
-                }
+                copy.restore(*saved);
                 if !stopped {
+                    crate::control::discard_preview(&req);
                     let _ = req.refuse_cancelled_chat();
                 }
+            } else if crate::control::free_entry(req.entry) {
+                let _ = req.reply.send(reply);
             } else {
+                let failed = reply.get("ok") != Some(&Value::Bool(true));
+                let (reply, kept) = crate::control::finish_preview(app, &req, reply);
+                if failed || !kept {
+                    copy.restore(*saved);
+                }
                 let _ = req.reply.send(reply);
             }
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
             preview.mirror();
         }
         (Work::Card, Done::Card((made, changed, removed))) => {
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
             preview.mirror();
             preview.phase = Phase::Review;
             let id = preview.id;
@@ -679,7 +694,10 @@ fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stoppe
             app.agent_chat.push(Item::Review(Card { id, steps, more, made, changed, removed, outcome: Outcome::Waiting }));
             return;
         }
-        _ => {}
+        _ => {
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
+        }
     }
     go_on(app);
 }
@@ -741,6 +759,7 @@ pub(crate) fn stop(chat: &mut super::AgentChat) -> bool {
     let Work::Request(req) = &away.work else { return false };
     away.stopped = true;
     let label = away.shown();
+    crate::control::discard_preview(req);
     let _ = req.reply.send(crate::control::stopped_command_response(&req.method, &req.params, req.guarded.is_some(), &label));
     true
 }
@@ -784,8 +803,10 @@ pub(crate) fn begin(app: &mut SolveApp) {
     }
     chat.next_preview += 1;
     let id = chat.next_preview;
+    let copy = Copy::of(&mut app.session);
     chat.preview = Some(Preview {
-        slot: Slot::Here(Box::new(Copy::of(&mut app.session))),
+        stamp: copy.start.clone(),
+        slot: Slot::Here(Box::new(copy)),
         phase: Phase::Running,
         id,
         wait: app.apply_off_thread,
@@ -858,6 +879,16 @@ pub(crate) fn waiting(chat: &super::AgentChat) -> bool {
 /// The running turn's changes go to a copy.
 pub(crate) fn running(chat: &super::AgentChat) -> bool {
     chat.preview.as_ref().is_some_and(|p| p.phase == Phase::Running)
+}
+
+/// The preview now shown, if any.
+pub(crate) fn id(chat: &super::AgentChat) -> Option<u64> {
+    chat.preview.as_ref().map(|p| p.id)
+}
+
+/// The copy's stamp while a turn runs on it: the design the turn's calls work on.
+pub(crate) fn stamp(chat: &super::AgentChat) -> Option<DocumentStamp> {
+    chat.preview.as_ref().filter(|p| p.phase == Phase::Running).map(|p| p.stamp.clone())
 }
 
 /// The running card: the steps so far and what computes now. `None`: no turn runs on a copy, or
@@ -935,6 +966,12 @@ pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Re
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+pub fn test_stop(app: &mut SolveApp) -> bool {
+    stop(&mut app.agent_chat)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub fn test_box_preview(app: &mut SolveApp) -> u64 {
     begin(app);
     let preview = app.agent_chat.preview.as_mut().unwrap();
@@ -976,6 +1013,7 @@ pub(crate) fn forget(chat: &mut super::AgentChat) {
             && matches!(&away.work, Work::Request(_))
         {
             let Work::Request(req) = away.work else { return };
+            crate::control::discard_preview(&req);
             let _ = req.reply.send(refusal());
         }
         set_outcome(chat, preview.id, Outcome::Rejected);

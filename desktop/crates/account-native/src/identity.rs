@@ -142,6 +142,7 @@ pub enum VerifyError {
     RetryAfter(Duration),
     TokenRejected,
     Rejected,
+    EmailUnverified,
     VersionUnsupported,
     Protocol,
 }
@@ -205,6 +206,7 @@ pub enum IdentityError {
     VerificationPending,
     SessionChanged,
     Rejected,
+    EmailUnverified,
     VersionUnsupported,
     Protocol,
     Storage,
@@ -221,6 +223,7 @@ impl fmt::Display for IdentityError {
             Self::VerificationPending => "identity verification is pending",
             Self::SessionChanged => "identity session changed",
             Self::Rejected => "identity verification was rejected",
+            Self::EmailUnverified => "the account email is not verified",
             Self::VersionUnsupported => "the client version is not supported",
             Self::Protocol => "identity service response is invalid",
             Self::Storage => "identity storage could not be used",
@@ -248,6 +251,7 @@ impl From<VerifyError> for IdentityError {
         match error {
             VerifyError::Transient | VerifyError::RetryAfter(_) => Self::Transient,
             VerifyError::TokenRejected | VerifyError::Rejected => Self::Rejected,
+            VerifyError::EmailUnverified => Self::EmailUnverified,
             VerifyError::VersionUnsupported => Self::VersionUnsupported,
             VerifyError::Protocol => Self::Protocol,
         }

@@ -1,9 +1,9 @@
-//! The capability budget table. It ships unverified and fails closed until a bound is measured.
+//! The local safe-stop budget table. It ships unverified and fails closed until a bound is measured.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use super::types::{Availability, Capability, EntryCategory, Refusal, RefusalCode, UpperBound};
+use super::types::{Capability, EntryCategory, Refusal, RefusalCode, UpperBound};
 
 /// Measured safe-stop bounds per capability and entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -13,10 +13,10 @@ pub struct BudgetTable {
 
 impl BudgetTable {
     /// Every controlled path starts unverified. No host may admit a controlled path until it
-    /// replaces a bound with a measured value.
+    /// installs a measured value.
     pub fn unverified_default() -> Self {
         let mut bounds = BTreeMap::new();
-        for capability in Capability::ALL {
+        for capability in [Capability::Harness, Capability::Review, Capability::Dfm, Capability::Mcp, Capability::Control] {
             for entry in EntryCategory::CONTROLLED {
                 bounds.insert((capability, entry), UpperBound::Unverified);
             }
@@ -41,51 +41,23 @@ impl BudgetTable {
         entry.is_free() || matches!(self.bound(capability, entry), UpperBound::Verified(_))
     }
 
-    /// The safe-stop bound for one call, or a refusal.
+    /// The safe-stop bound for one request, or a refusal.
     ///
-    /// Free human entries (`HumanGuiFree`, `WebGuiFree`) return `Ok(remaining)` and consult neither
-    /// the network nor this table. For a controlled entry, a verified bound is required:
-    ///
-    /// - `Ok(bound)` only when the bound is `Verified` and `remaining >= bound`;
-    /// - `Err(UnsafeToStart)` for `Unknown`, an unverified path or a remaining time shorter than the
-    ///   measured bound;
-    /// - `Err(availability.reasons[0])`, `Err(AuthUnavailable)` or `Err(VersionUnsupported)` when the
-    ///   account snapshot itself blocks the call.
-    ///
-    /// The caller must pass the actual remaining authorization, not a placeholder. `admit_billing`
-    /// is only a local preflight and cannot authorize dispatch or commit.
-    pub fn require(
-        &self,
-        capability: Capability,
-        entry: EntryCategory,
-        availability: &Availability,
-        remaining: Duration,
-    ) -> Result<Duration, Refusal> {
+    /// Free human entries consult neither the network nor this table. For a controlled entry, a
+    /// verified bound is required and the caller's remaining local authorization must cover it.
+    pub fn require(&self, capability: Capability, entry: EntryCategory, remaining: Duration) -> Result<Duration, Refusal> {
         if entry.is_free() {
             return Ok(remaining);
         }
         if entry == EntryCategory::Unknown {
-            return Err(unsafe_to_start("the request entry is unclassified"));
-        }
-        if let Some(code) = availability.reasons.first() {
-            return Err(Refusal::new(*code, "the account snapshot reports a refusal"));
-        }
-        if !availability.online {
-            return Err(Refusal::new(RefusalCode::AuthUnavailable, "the account is not online"));
-        }
-        if !availability.version_supported {
-            return Err(Refusal::new(RefusalCode::VersionUnsupported, "the client version is not supported"));
+            return Err(Refusal::new(RefusalCode::UnsafeToStart, "the request entry is unclassified"));
         }
         match self.bound(capability, entry) {
-            UpperBound::Unverified => Err(unsafe_to_start("this controlled path has no verified safe-stop bound")),
+            UpperBound::Unverified => Err(Refusal::new(RefusalCode::UnsafeToStart, "this controlled path has no verified safe-stop bound")),
             UpperBound::Verified(bound) if remaining < bound => {
-                Err(unsafe_to_start("the remaining authorization is shorter than the safe-stop bound"))
+                Err(Refusal::new(RefusalCode::UnsafeToStart, "the remaining local authorization is shorter than the safe-stop bound"))
             }
             UpperBound::Verified(bound) => Ok(bound),
         }
     }
-}
-
-fn unsafe_to_start(message: &'static str) -> Refusal {
-    Refusal::new(RefusalCode::UnsafeToStart, message)
 }
