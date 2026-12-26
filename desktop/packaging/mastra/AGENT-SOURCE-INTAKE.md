@@ -49,7 +49,8 @@ Agent with its own pinned tools.
 `agent/session.mjs` explains refusals without retrying the same operation.
 Its row in `SOURCES.tsv` is `derived` and carries its current digest;
 `agent-source-intake.tsv` keeps its original intake digest, the record of what
-was admitted.
+was admitted. The same goes for `agent/main.mjs`, which now also loads
+`agent/opencode.mjs`, a file written here and not part of the intake.
 
 `stage-agent.sh` removes its destination before copying, as the donor did.
 Pass it a new destination outside the built folder: a destination that is
