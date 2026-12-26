@@ -944,6 +944,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
         copy.steps.iter().map(|step| (step.id.clone(), step.params.clone(), step.scope.clone())).collect();
     let start_doc = copy.start_doc.clone();
     let start_undo = app.session.undo.len();
+    let start_sketch = app.session.active_sketch;
     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {
         Item::User { text, .. } => Some(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(48).collect::<String>()),
         _ => None,
@@ -960,7 +961,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     }
     app.session.drop_checkpoint(checkpoint);
     let label = trf("ui.agent_chat_undo_label", &[("message", label.as_deref().unwrap_or(""))]);
-    let merged = super::merge_undo(&mut app.session.undo, &start_doc, start_undo, &label);
+    let merged = super::merge_message_undo(&mut app.session.undo, &start_doc, start_undo, start_sketch, &label);
     let chat = &mut app.agent_chat;
     chat.preview = None;
     set_outcome(chat, id, Outcome::Accepted);

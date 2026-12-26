@@ -360,6 +360,8 @@ struct Turn {
     /// The design and the undo depth before it.
     start_doc: Arc<solidcraft_engine::doc::Document>,
     start_undo: usize,
+    /// The sketch open when the message was sent: undoing its changes goes back there.
+    start_sketch: Option<u64>,
     /// Requests that ran commands, and requests of any kind.
     changes: u32,
     requests: u32,
@@ -1985,17 +1987,19 @@ pub(crate) fn with_tool_request<T>(
     });
     // A batch may replace the design and then roll back to its checkpoint. Keep the turn's
     // original undo boundary when that happens, including edits made before the batch.
-    let before = app.agent_chat.turn.as_ref().filter(|_| own).map(|t| (app.session.doc.clone(), t.start_doc.clone(), t.start_undo));
+    let before =
+        app.agent_chat.turn.as_ref().filter(|_| own).map(|t| (app.session.doc.clone(), t.start_doc.clone(), t.start_undo, t.start_sketch));
     let previous = std::mem::replace(&mut app.agent_chat.following_document, own);
     let result = run(app);
     app.agent_chat.following_document = previous;
-    if let Some((doc, start_doc, start_undo)) = before
+    if let Some((doc, start_doc, start_undo, start_sketch)) = before
         && Arc::ptr_eq(&doc, &app.session.doc)
         && let Some(turn) = app.agent_chat.turn.as_mut()
         && active.is_some_and(|active| Arc::ptr_eq(active, &turn.active))
     {
         turn.start_doc = start_doc;
         turn.start_undo = start_undo;
+        turn.start_sketch = start_sketch;
     }
     result
 }
@@ -2006,6 +2010,7 @@ pub(crate) fn continue_in_document(app: &mut SolveApp) {
     if let Some(turn) = app.agent_chat.turn.as_mut() {
         turn.start_doc = app.session.doc.clone();
         turn.start_undo = app.session.undo.len();
+        turn.start_sketch = app.session.active_sketch;
     }
     app.agent_chat.picked.clear();
     app.agent_chat.picked_context = Context::default();
@@ -2020,8 +2025,13 @@ pub(crate) fn follow_new_tab(app: &mut SolveApp, switch: impl FnOnce(&mut SolveA
         return;
     }
     if let Some(turn) = app.agent_chat.turn.as_ref() {
-        let steps =
-            merge_undo(&mut app.session.undo, &turn.start_doc, turn.start_undo, &trf("ui.agent_chat_undo_label", &[("message", &turn.label)]));
+        let steps = merge_message_undo(
+            &mut app.session.undo,
+            &turn.start_doc,
+            turn.start_undo,
+            turn.start_sketch,
+            &trf("ui.agent_chat_undo_label", &[("message", &turn.label)]),
+        );
         if steps > 0 {
             app.agent_chat.push(Item::Changes { steps, doc: app.session.doc.clone(), undone: false });
         }
@@ -2519,6 +2529,7 @@ fn start_turn_with(app: &mut SolveApp, text: String, image: bool, at: Option<usi
         active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         start_doc: app.session.doc.clone(),
         start_undo: app.session.undo.len(),
+        start_sketch: app.session.active_sketch,
         changes: 0,
         requests: 0,
         limit_told: false,
@@ -2947,7 +2958,13 @@ fn end_turn(app: &mut SolveApp) {
 fn finish_turn(chat: &mut AgentChat, session: &mut solidcraft_engine::Session) {
     let Some(turn) = chat.turn.take() else { return };
     turn.active.store(false, std::sync::atomic::Ordering::Relaxed);
-    let steps = merge_undo(&mut session.undo, &turn.start_doc, turn.start_undo, &trf("ui.agent_chat_undo_label", &[("message", &turn.label)]));
+    let steps = merge_message_undo(
+        &mut session.undo,
+        &turn.start_doc,
+        turn.start_undo,
+        turn.start_sketch,
+        &trf("ui.agent_chat_undo_label", &[("message", &turn.label)]),
+    );
     // A turn the agent never answered (a sign-in, an error before its reply) showed it nothing.
     if turn.replied || turn.tool_called || turn.requests > 0 {
         chat.seen = Some(session.doc.clone());
@@ -2971,6 +2988,25 @@ fn finish_turn(chat: &mut AgentChat, session: &mut solidcraft_engine::Session) {
         chat.push(Item::Changes { steps, doc, undone: false });
     }
     review::end(chat);
+}
+
+/// [`merge_undo`] for a message's changes, made while `start_sketch` was open (or none). Opening a
+/// sketch is no undo step, so the first change after it was saved with that sketch open: left as
+/// it is, undoing the message would stay in a sketch the person never opened (INT-1701).
+fn merge_message_undo(
+    undo: &mut Vec<solidcraft_engine::Snapshot>,
+    start_doc: &Arc<solidcraft_engine::doc::Document>,
+    start_undo: usize,
+    start_sketch: Option<u64>,
+    label: &str,
+) -> usize {
+    let steps = merge_undo(undo, start_doc, start_undo, label);
+    if steps > 0
+        && let Some(s) = undo.last_mut()
+    {
+        s.active_sketch = start_sketch;
+    }
+    steps
 }
 
 /// Merge the undo steps made since `start_doc` (at depth `start_undo`) into one, labelled `label`;
@@ -3057,6 +3093,7 @@ fn test_tool_turn(app: &mut SolveApp) -> Arc<std::sync::atomic::AtomicBool> {
         active: Arc::clone(&active),
         start_doc: app.session.doc.clone(),
         start_undo: app.session.undo.len(),
+        start_sketch: app.session.active_sketch,
         changes: 0,
         requests: 0,
         limit_told: false,
