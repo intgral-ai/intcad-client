@@ -549,23 +549,13 @@ impl AcpBackend {
         let mut params = lean.unwrap_or_else(|| {
             let project = self.project.as_deref().filter(|_| self.built_in);
             let note = if project.is_some() { acp::project_note(&self.note) } else { self.note.clone() };
+            let note = if self.cad.is_some() { acp::packaged_note(&note) } else { note };
             let params = acp::session_new_params(&self.cwd, self.bridge.as_ref(), &self.init, &note, project);
             if guesses { acp::without_mcp(params) } else { params }
         });
         // A guessing session is never handed the design's tools.
         if self.cad.is_some() && !guesses {
-            let mut tools = acp::bridge_tools();
-            // INT-1533: the tools whose calls the app never runs here are not offered: a save,
-            // which is the person's (the guard refuses `file.save`), and `check_parameters`,
-            // whose later steps the app refuses (`edit.checkpoint` is outside the guarded
-            // commands, and a signed-in call with several steps is refused before work).
-            tools.retain(|tool| !matches!(tool["name"].as_str(), Some("save" | "check_parameters")));
-            // INT-1651: nor the calls this session's account-charged bridge refuses every time,
-            // until one charged call can carry its admission into several steps (`account.rs`
-            // `forwarded_substeps_unsupported`, and a batch's bound): `body_topology`, `batch`,
-            // any `expect` check, and the sketch and joint reads of `inspect_design`, which
-            // here reads the document alone.
-            acp::offer_single_step_tools(&mut tools);
+            let tools = acp::packaged_bridge_tools();
             params["_meta"]["intcad"]["cadBridge"] = json!({"version":1,"tools":tools});
         }
         self.request(Pending::SessionNew, "session/new", params);

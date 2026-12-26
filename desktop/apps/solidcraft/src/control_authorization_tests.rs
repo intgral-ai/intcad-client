@@ -749,3 +749,171 @@ mod disposal {
         }
     }
 }
+
+/// INT-1702: local permissions hide the file tools and refuse what the app will not run before
+/// any approval card. The account fixture proves the same behavior signed in and signed out;
+/// nothing here reaches a billing port or operation ledger (this local build has none).
+mod int_1702 {
+    use super::*;
+    use solidcraft_ui_egui::account::{AccountPort, AccountView, DeleteAccountGuide, DeviceCode, OwnModelView};
+    use intcad_entitlement::Refusal;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+    use ui::agent_chat as chat;
+
+    /// An inert account port: the view says whether the person is signed in, while any explicit
+    /// account action or status request is counted. Assistant file calls must trigger none.
+    struct AccountProbe {
+        signed_in: bool,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AccountProbe {
+        fn hit(&self) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl AccountPort for AccountProbe {
+        fn view(&self) -> AccountView {
+            let mut view = AccountView::signed_out();
+            view.signed_in = self.signed_in;
+            if self.signed_in {
+                view.sign_in_visible = false;
+                view.account_label = Some("Fixture account".into());
+            }
+            view
+        }
+
+        fn refresh_status(&mut self) -> Result<AccountView, Refusal> {
+            self.hit();
+            Ok(self.view())
+        }
+
+        fn sign_in(&mut self) -> Result<(), Refusal> {
+            self.hit();
+            Err(Refusal::new(RefusalCode::AuthUnavailable, "fixture accounts cannot sign in"))
+        }
+
+        fn sign_out(&mut self) -> Result<(), Refusal> {
+            self.hit();
+            Err(Refusal::new(RefusalCode::AuthUnavailable, "fixture accounts cannot sign out"))
+        }
+
+        fn switch_account(&mut self) -> Result<(), Refusal> {
+            self.hit();
+            Err(Refusal::new(RefusalCode::AuthUnavailable, "fixture accounts cannot switch"))
+        }
+
+        fn delete_account_guide(&self) -> DeleteAccountGuide {
+            DeleteAccountGuide { help_url: "", steps: &[] }
+        }
+
+        fn begin_device_code(&self) -> Result<DeviceCode, Refusal> {
+            self.hit();
+            Err(Refusal::new(RefusalCode::AuthUnavailable, "fixture accounts have no device code"))
+        }
+
+        fn own_model_view(&self) -> Option<OwnModelView> {
+            None
+        }
+    }
+
+    fn fixture(signed_in: bool) -> (Harness, Arc<AtomicUsize>) {
+        let mut h = Harness::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        h.app.account = ui::account::State::with_port(Box::new(AccountProbe {
+            signed_in,
+            calls: Arc::clone(&calls),
+        }));
+        // The in-app bridge calls are admitted under the bridge's own local bound; the
+        // harness entry keeps the one the older cases use.
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Harness, EntryCategory::Mastra, Duration::from_secs(30));
+        budget.set_verified(Capability::Mcp, EntryCategory::GuiBridgeMcp, Duration::from_secs(30));
+        h.app.install_budget(budget);
+        (h, calls)
+    }
+
+    /// Call one in-app tool through the bridge and pump the chat until it answers. A held
+    /// approval is counted and answered once, so a wrongly offered card is seen instead of
+    /// hanging; `allow` chooses the answer for the expected modelling case.
+    fn call_tool(h: &mut Harness, tool: &str, arguments: serde_json::Value, allow: bool) -> (serde_json::Value, bool) {
+        let document = h.app.session.document_stamp();
+        let reply = chat::test_packaged_cad_tool(&mut h.app, document, tool, arguments);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut card = false;
+        let mut answered = std::collections::HashSet::new();
+        loop {
+            if let Some(id) = chat::test_pump_in_app_tools(&mut h.app)
+                && answered.insert(id)
+            {
+                card = true;
+                let answer = h.call("ui.agent_chat", json!({"approve": allow}));
+                assert_eq!(answer["ok"], true, "approval {id} is answered: {answer}");
+            }
+            h.frames(1);
+            if let Ok(answer) = reply.try_recv() {
+                return (answer, card);
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for in-app tool `{tool}`");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn file_commands_are_refused_before_approval_signed_in_and_out() {
+        for signed_in in [false, true] {
+            let (mut h, account_calls) = fixture(signed_in);
+            h.app.run("solid.box", json!({"length":2,"width":3,"height":4})).unwrap();
+            let before = h.app.session.doc.features.len();
+            let path = h.dir.join("int1702-part.step");
+            for mode in [chat::agents::Mode::Ask, chat::agents::Mode::Edits, chat::agents::Mode::All] {
+                h.app.preferences.ai_permissions = mode;
+                for (command, params) in [
+                    ("file.export", json!({"path":path})),
+                    ("file.save_as", json!({"path":path})),
+                    ("doc.open", json!({"path":path})),
+                    ("file.new", json!({})),
+                ] {
+                    let (answer, card) = call_tool(&mut h, "execute", json!({"command":command,"params":params}), false);
+                    assert!(!card, "signed_in={signed_in} {command} in {mode:?} must not ask: {answer}");
+                    assert_eq!(answer["result"]["isError"], true, "signed_in={signed_in} {command} in {mode:?}: {answer}");
+                    assert!(!h.app.agent_chat.items.iter().any(|item| matches!(item, chat::Item::Approval { .. })), "signed_in={signed_in} {command} in {mode:?} left a card");
+                    assert!(!path.exists(), "signed_in={signed_in} {command} in {mode:?} wrote a file");
+                    assert_eq!(h.app.session.doc.features.len(), before, "signed_in={signed_in} {command} in {mode:?} changed the design");
+                    assert!(chat::test_pump_in_app_tools(&mut h.app).is_none(), "signed_in={signed_in} {command} in {mode:?} left a held request");
+                }
+            }
+            assert_eq!(account_calls.load(Ordering::Relaxed), 0, "signed_in={signed_in}: no account or billing request is made");
+            assert!(!path.exists(), "signed_in={signed_in}: no file was written");
+        }
+    }
+
+    #[test]
+    fn modelling_in_ask_mode_still_asks_and_runs_when_allowed() {
+        let (mut h, account_calls) = fixture(false);
+        h.app.preferences.ai_permissions = chat::agents::Mode::Ask;
+        let before = h.app.session.doc.features.len();
+        let (answer, card) = call_tool(&mut h, "execute", json!({"command":"solid.sphere","params":{"diameter":4}}), true);
+        assert!(card, "a modelling change in Ask asks first: {answer}");
+        assert_ne!(answer["result"]["isError"], true, "the approved modelling change runs: {answer}");
+        assert_eq!(h.app.session.doc.features.len(), before + 1);
+        assert_eq!(account_calls.load(Ordering::Relaxed), 0, "modelling needs no account or billing request");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn packaged_assistant_hides_file_tools_and_says_they_are_by_hand() {
+        let session = chat::test_packaged_session_new(false, true).to_string();
+        for tool in ["save", "open", "export", "new_design"] {
+            assert!(!session.contains(&format!("\"name\":\"{tool}\"")), "{tool} must not be offered: {session}");
+        }
+        assert!(session.contains("\"name\":\"execute\"") && session.contains("\"name\":\"measure\""), "{session}");
+        let by_hand = "You cannot save, open, import or export designs here, and approval does not change that";
+        let ask = "Saving, opening or exporting files waits for the user's approval in the chat.";
+        assert!(session.contains(by_hand), "the packaged note tells the assistant to hand files back: {session}");
+        assert!(!session.contains(ask), "the packaged note no longer promises an approval for files: {session}");
+        assert!(chat::acp::SYSTEM_NOTE.contains(ask), "the replaced sentence comes from the shared note: {}", chat::acp::SYSTEM_NOTE);
+    }
+}

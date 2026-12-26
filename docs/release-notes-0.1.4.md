@@ -64,6 +64,8 @@ Windows x64 and Apple silicon Macs only; read
 - Previews are temporary, not saved files. They do not cover separate
   skills such as Text to CAD. Crash recovery is limited to available
   design snapshots; it does not restore pending previews or chat history.
+- The built-in Assistant can't save, open, import or export designs. Do that
+  yourself from the File menu.
 
 ## Installing over 0.1.3
 

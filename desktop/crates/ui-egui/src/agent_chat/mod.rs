@@ -3244,8 +3244,7 @@ fn pump_tools(app: &mut SolveApp) {
         if req.chat_turn.is_none() {
             req.chat_turn = Some(Arc::clone(&turn.active));
         }
-        let turn = app.agent_chat.turn.as_mut().expect("the guard does not replace the turn");
-        turn.requests += 1;
+        app.agent_chat.turn.as_mut().expect("the guard does not replace the turn").requests += 1;
         // Requests without folders of their own stay inside the chat's working folder. A view
         // change names no file (INT-1651): the screenshot helper's `ui.view` must stay exactly
         // `{view}` to be a free helper, and a folder added here only made it refused.
@@ -3255,7 +3254,8 @@ fn pump_tools(app: &mut SolveApp) {
         {
             o.insert("allow_paths".into(), json!([working_dir().to_string_lossy()]));
         }
-        let undo_left = undo_len.saturating_sub(turn.start_undo);
+        let start_undo = app.agent_chat.turn.as_ref().map_or(undo_len, |turn| turn.start_undo);
+        let undo_left = undo_len.saturating_sub(start_undo);
         // The permission mode (the agent's own, else the global one) and "always allow" answers.
         let mode = agents::mode_for(&app.preferences, &app.agent_chat.running_id);
         let tool = gate::tool_key(&req.method, &req.params);
@@ -3273,19 +3273,40 @@ fn pump_tools(app: &mut SolveApp) {
             }
             v => v,
         };
+        // INT-1702: what the app refuses whatever the person answers is refused without asking.
+        // The same checks as after an approval ([`hand_over`]).
+        if matches!(verdict, gate::Verdict::Ask(_)) {
+            if let Some(reply) = crate::control::hold_unbound_save(app, &mut req) {
+                let _ = req.reply.send(reply);
+                continue;
+            }
+            if let Err(error) = crate::execution_guard::check_request(&req) {
+                crate::control::release_unstarted_with(app, &mut req, error.release_code());
+                let _ = req.reply.send(crate::execution_guard::refusal_json(&error));
+                continue;
+            }
+        }
         match verdict {
             gate::Verdict::Run { change } => {
                 if change {
-                    if turn.changes >= limit {
-                        let first = !turn.limit_told;
-                        turn.limit_told = true;
+                    let (reached, first) = {
+                        let turn = app.agent_chat.turn.as_mut().expect("the guard does not replace the turn");
+                        if turn.changes >= limit {
+                            let first = !turn.limit_told;
+                            turn.limit_told = true;
+                            (true, first)
+                        } else {
+                            turn.changes += 1;
+                            (false, false)
+                        }
+                    };
+                    if reached {
                         refuse(req, format!("the limit of {limit} changes for one message is reached: tell the user what is left to do"));
                         if first {
                             app.agent_chat.notice(Phrase::format("ui.agent_chat_limit", &[("limit", &limit.to_string())]), false);
                         }
                         continue;
                     }
-                    turn.changes += 1;
                 }
                 hand_over(app, req);
             }
