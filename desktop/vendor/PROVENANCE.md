@@ -8,14 +8,15 @@ protected root workspace is unchanged.
 ## Frozen source
 
 Every path listed in `PROVENANCE.tsv` with class `published-*`, `solidcraft-*` or
-`solidcraft-vendor-readme` is byte-identical to the frozen commit. The file hashes
+`solidcraft-vendor-readme` is byte-identical to the frozen commit, except the one
+file changed here since, named under "Local changes and attribution". The file hashes
 below are mirrored in `PROVENANCE.tsv`.
 
 | Crate | Frozen version | Frozen files | Published archive | Verbatim | Local delta | Added from another revision |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `egui-wgpu` | 0.36.2 | 11 | 12 | 4 | 5 | 2 licence texts |
 | `egui-winit` | 0.36.2 | 9 | 10 | 6 | 1 | 2 licence texts |
-| `winit` | 0.30.13 | 194 | 217 | 186 | 7 + 1 new | — |
+| `winit` | 0.30.13 | 194 | 217 | 185 | 8 + 1 new | — |
 | `accesskit_macos` | 0.26.3 | 16 | 15 | 10 | 2 | 4 tests + 3 licence texts |
 
 `README.md` is the frozen vendor guide (`1ff6d5df382d87ed5d7ae989c405d743b6996ab5394d6d8a31e7a2a393ac9be9`).
@@ -131,6 +132,9 @@ checked file by file against the published archives:
   `91faa47147b896c820e3f2345cb6b4ceec683594` (`INT-1497: Refresh the X11 pointer
   after leaving a window`), authored in this repository, and remains under the
   repository's MIT OR Apache-2.0 terms. The frozen file is retained unchanged.
+  One delta was made here after the frozen import, so that file differs from the
+  frozen commit too: `src/platform_impl/linux/x11/window.rs` keeps the window's
+  monitor in step with a DPI change (INT-1686), on the same terms.
 - `accesskit_macos`: `Cargo.toml` adds the 0.27.2 integration test target and
   `libtest-mimic` dev-dependency; `src/subclass.rs` is the 0.27.2 file with a
   four-line SolidCraft attribution header. The four `tests/integration/` files are

@@ -890,6 +890,9 @@ impl UnownedWindow {
         // Check if the self is on this monitor
         let monitor = self.shared_state_lock().last_monitor.clone();
         if monitor.name == new_monitor.name {
+            // SolidCraft (INT-1686): `scale_factor()` reads this. Without it the window kept its old
+            // scale until the window manager next reported a move.
+            self.shared_state_lock().last_monitor = new_monitor.clone();
             let (width, height) = self.inner_size_physical();
             let (new_width, new_height) = self.adjust_for_dpi(
                 // If we couldn't determine the previous scale
