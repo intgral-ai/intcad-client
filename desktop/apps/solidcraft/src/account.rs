@@ -23,7 +23,10 @@ use solidcraft_ui_egui::account::{
 
 const PRODUCT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const RESTORE_BUDGET: Duration = Duration::from_secs(20);
+// Three five-second status requests and two five-second polling gaps, plus five
+// seconds for local work, matching the pre-billing identity check budget. The
+// monotonic deadline also covers a stalled worker.
+const RESTORE_BUDGET: Duration = Duration::from_secs(30);
 const RESTORE_MAX_FAILURES: u8 = 3;
 const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_LOGIN_WORKERS: usize = 4;
@@ -605,6 +608,9 @@ struct DesktopAccountPort {
     next_check: Instant,
     check_started: Option<Instant>,
     check_failures: u8,
+    /// A signed-in view is in an unconfirmed periodic check window. Once the count or time
+    /// budget is spent the view falls back to recovering, while later checks may restore it.
+    signed_in_recovery: bool,
     active_account: Option<String>,
     lifecycle: Option<LifecycleEvent>,
     identity_expired: bool,
@@ -655,6 +661,7 @@ impl DesktopAccountPort {
             next_check: Instant::now(),
             check_started: None,
             check_failures: 0,
+            signed_in_recovery: false,
             active_account: startup.account_label(),
             lifecycle: None,
             identity_expired: false,
@@ -692,7 +699,9 @@ impl DesktopAccountPort {
             self.view = current_unavailable_view(&self.runtime, self.logout, self.secure_store);
             return;
         };
-        if !self.view.signed_in {
+        if self.view.signed_in {
+            self.signed_in_recovery = true;
+        } else {
             self.view = recovering_view(self.active_account.clone().or_else(|| self.view.account_label.clone()), false);
         }
         if self.check_started.is_none() {
@@ -731,10 +740,49 @@ impl DesktopAccountPort {
         self.check_seq = self.check_seq.wrapping_add(1);
         self.check_binding = None;
         self.check_in_flight = false;
+        self.signed_in_recovery = false;
+        self.check_failures = 0;
         if let Ok(mut slot) = self.check_rx.lock() {
             *slot = None;
         }
         self.check_started = None;
+    }
+
+    fn check_timed_out(&self, now: Instant) -> bool {
+        self.check_started
+            .and_then(|start| now.checked_duration_since(start))
+            .is_some_and(|elapsed| elapsed >= RESTORE_BUDGET)
+    }
+
+    fn check_exhausted(&self, now: Instant) -> bool {
+        self.check_failures >= RESTORE_MAX_FAILURES || self.check_timed_out(now)
+    }
+
+    /// Hold an already verified view through bounded unconfirmed checks. Once the consecutive
+    /// failure count or elapsed window is spent, present the kept identity as recovering without
+    /// revoking it; a later confirmed check returns to the signed-in view and resets the budget.
+    fn settle_unconfirmed_signed_in(&mut self, now: Instant) -> bool {
+        if !(self.view.signed_in || self.signed_in_recovery) {
+            return false;
+        }
+        self.signed_in_recovery = true;
+        if self.view.signed_in && !self.check_exhausted(now) {
+            self.next_check = now + IDENTITY_POLL_INTERVAL;
+        } else {
+            self.view = recovering_view(self.active_account.clone(), false);
+            self.next_check = now + IDENTITY_POLL_INTERVAL;
+        }
+        true
+    }
+
+    /// The elapsed budget ends a signed-in view even when the next check has not returned yet.
+    fn expire_signed_in_check(&mut self, now: Instant) -> Option<AccountView> {
+        if self.view.signed_in && self.signed_in_recovery && self.check_timed_out(now) {
+            self.view = recovering_view(self.active_account.clone(), false);
+            Some(self.view.clone())
+        } else {
+            None
+        }
     }
 
     fn fail_restore(&mut self, sign_in_error: Option<RefusalCode>) {
@@ -807,12 +855,15 @@ impl DesktopAccountPort {
                     self.identity_expired = false;
                     self.check_failures = 0;
                     self.check_started = None;
+                    self.signed_in_recovery = false;
                     self.next_check = now + IDENTITY_POLL_INTERVAL;
                     changed = true;
                 }
             }
             Ok(IdentityStatus::SignedOut) => {
                 self.check_started = None;
+                self.check_failures = 0;
+                self.signed_in_recovery = false;
                 let was_recovering = self.view.sign_in_state.recovering();
                 if self.view.signed_in || was_recovering {
                     // A failed signed-in identity or restore candidate the service permanently
@@ -844,12 +895,9 @@ impl DesktopAccountPort {
             }
             Ok(IdentityStatus::Recovering) => {
                 self.check_failures = self.check_failures.saturating_add(1);
-                if self.view.signed_in {
-                    self.next_check = now + IDENTITY_POLL_INTERVAL;
-                } else {
+                if !self.settle_unconfirmed_signed_in(now) {
                     self.view = recovering_view(self.active_account.clone(), false);
-                    let timed_out = self.check_started.is_some_and(|start| start.elapsed() >= RESTORE_BUDGET);
-                    if self.check_failures >= RESTORE_MAX_FAILURES || timed_out {
+                    if self.check_exhausted(now) {
                         self.fail_restore(None);
                     } else {
                         self.next_check = now + Duration::from_secs(1);
@@ -859,9 +907,14 @@ impl DesktopAccountPort {
             }
             Err(IdentityError::Throttled(delay)) => {
                 self.next_check = now + delay.min(IDENTITY_POLL_INTERVAL);
-                if !self.view.signed_in {
-                    let timed_out = self.check_started.is_some_and(|start| start.elapsed() >= RESTORE_BUDGET);
-                    if timed_out {
+                if self.check_timed_out(now) {
+                    if self.view.signed_in || self.signed_in_recovery {
+                        self.signed_in_recovery = true;
+                        if self.view.signed_in {
+                            self.view = recovering_view(self.active_account.clone(), false);
+                            changed = true;
+                        }
+                    } else {
                         self.fail_restore(None);
                         changed = true;
                     }
@@ -875,16 +928,13 @@ impl DesktopAccountPort {
                     }
                     None => {
                         self.check_failures = self.check_failures.saturating_add(1);
-                        if self.view.signed_in {
-                            self.next_check = now + IDENTITY_POLL_INTERVAL;
-                        } else if matches!(error, IdentityError::Storage | IdentityError::NotConfigured)
-                            || self.check_failures >= RESTORE_MAX_FAILURES
-                            || self.check_started.is_some_and(|start| start.elapsed() >= RESTORE_BUDGET)
-                        {
-                            self.fail_restore(None);
-                        } else {
-                            self.view = recovering_view(self.active_account.clone(), false);
-                            self.next_check = now + Duration::from_secs(1);
+                        if !self.settle_unconfirmed_signed_in(now) {
+                            if matches!(error, IdentityError::Storage | IdentityError::NotConfigured) || self.check_exhausted(now) {
+                                self.fail_restore(None);
+                            } else {
+                                self.view = recovering_view(self.active_account.clone(), false);
+                                self.next_check = now + Duration::from_secs(1);
+                            }
                         }
                     }
                 }
@@ -1413,8 +1463,11 @@ impl AccountPort for DesktopAccountPort {
         if let Some(view) = self.poll_check() {
             return Some(self.decorated(view));
         }
+        if let Some(view) = self.expire_signed_in_check(Instant::now()) {
+            return Some(self.decorated(view));
+        }
         if !self.check_in_flight
-            && self.view.signed_in
+            && (self.view.signed_in || self.signed_in_recovery)
             && Instant::now() >= self.next_check
             && self.runtime.identity.is_some()
         {
@@ -1672,6 +1725,7 @@ mod tests {
         AuthRequired,
         EmailUnverified,
         VersionUnsupported,
+        Unavailable,
     }
 
     #[derive(Clone)]
@@ -1703,6 +1757,7 @@ mod tests {
                 ProductReply::AuthRequired => (401, AUTH_REQUIRED_BODY),
                 ProductReply::EmailUnverified => (403, EMAIL_BODY),
                 ProductReply::VersionUnsupported => (200, VERSION_BODY),
+                ProductReply::Unavailable => (503, ""),
             };
             Ok(WireResponse::new(status, body.as_bytes().to_vec()))
         }
@@ -1863,8 +1918,35 @@ mod tests {
         DesktopAccountConfig::new("client_test", "https://product.example", "https://auth.example").unwrap()
     }
 
-    fn lifecycle_with_refresh(
-        config: &DesktopAccountConfig, store: &MemStore, root: &std::path::Path, product: ScriptedProduct, refresh: Box<dyn IdentityTransport>,
+    #[derive(Clone, Default)]
+    struct TestIdentityClock {
+        monotonic: Arc<Mutex<Duration>>,
+    }
+
+    impl TestIdentityClock {
+        fn advance(&self, by: Duration) {
+            let mut now = self.monotonic.lock().unwrap();
+            *now = now.saturating_add(by);
+        }
+    }
+
+    impl solidcraft_account_native::IdentityClock for TestIdentityClock {
+        fn now_unix_seconds(&self) -> u64 {
+            unix_seconds()
+        }
+
+        fn monotonic_now(&self) -> Duration {
+            *self.monotonic.lock().unwrap()
+        }
+    }
+
+    fn lifecycle_with_refresh_and_clock(
+        config: &DesktopAccountConfig,
+        store: &MemStore,
+        root: &std::path::Path,
+        product: ScriptedProduct,
+        refresh: Box<dyn IdentityTransport>,
+        clock: Box<dyn solidcraft_account_native::IdentityClock>,
     ) -> IdentityLifecycle {
         let domain = IdentityDomain::new("desktop", config.client.client_id(), config.product.base_url()).unwrap();
         let mut identity = IdentityLifecycle::new_with_transport(
@@ -1873,12 +1955,18 @@ mod tests {
             config.product.clone(),
             refresh,
             Box::new(StatusSessionVerifier::new(product, config.product.clone())),
-            Box::new(SystemIdentityClock::new()),
+            clock,
             root.to_owned(),
         )
         .unwrap();
         identity.set_refresh_preserves_binding(true);
         identity
+    }
+
+    fn lifecycle_with_refresh(
+        config: &DesktopAccountConfig, store: &MemStore, root: &std::path::Path, product: ScriptedProduct, refresh: Box<dyn IdentityTransport>,
+    ) -> IdentityLifecycle {
+        lifecycle_with_refresh_and_clock(config, store, root, product, refresh, Box::new(SystemIdentityClock::new()))
     }
 
     fn lifecycle(config: &DesktopAccountConfig, store: &MemStore, root: &std::path::Path, product: ScriptedProduct) -> IdentityLifecycle {
@@ -1888,8 +1976,18 @@ mod tests {
     fn runtime_with_refresh(
         store: &MemStore, scratch: &Scratch, product: ScriptedProduct, refresh: Box<dyn IdentityTransport>,
     ) -> AccountRuntime {
+        runtime_with_clock(store, scratch, product, refresh, Box::new(SystemIdentityClock::new()))
+    }
+
+    fn runtime_with_clock(
+        store: &MemStore,
+        scratch: &Scratch,
+        product: ScriptedProduct,
+        refresh: Box<dyn IdentityTransport>,
+        clock: Box<dyn solidcraft_account_native::IdentityClock>,
+    ) -> AccountRuntime {
         let config = config();
-        let identity = lifecycle_with_refresh(&config, store, &scratch.0, product, refresh);
+        let identity = lifecycle_with_refresh_and_clock(&config, store, &scratch.0, product, refresh, clock);
         AccountRuntime {
             credentials: CredentialSession::new(Box::new(store.clone())),
             identity: Some(identity),
@@ -1908,6 +2006,11 @@ mod tests {
     fn identity_refresh_key() -> String {
         let domain = IdentityDomain::new("desktop", "client_test", "https://product.example").unwrap();
         format!("identity/{}/session/1/refresh", domain.storage_key())
+    }
+
+    fn identity_commit_key() -> String {
+        let domain = IdentityDomain::new("desktop", "client_test", "https://product.example").unwrap();
+        format!("identity/{}/session/commit", domain.storage_key())
     }
 
     fn seed_identity(store: &MemStore, scratch: &Scratch, email: Option<&str>) {
@@ -1974,6 +2077,21 @@ mod tests {
 
     fn old_signed_in_port(store: &MemStore, scratch: &Scratch, product: ScriptedProduct, refresh: Box<dyn IdentityTransport>) -> DesktopAccountPort {
         let runtime = runtime_with_refresh(store, scratch, product, refresh);
+        signed_in_port(runtime)
+    }
+
+    fn clocked_signed_in_port(
+        store: &MemStore,
+        scratch: &Scratch,
+        product: ScriptedProduct,
+        refresh: Box<dyn IdentityTransport>,
+        clock: &TestIdentityClock,
+    ) -> DesktopAccountPort {
+        let runtime = runtime_with_clock(store, scratch, product, refresh, Box::new(clock.clone()));
+        signed_in_port(runtime)
+    }
+
+    fn signed_in_port(runtime: AccountRuntime) -> DesktopAccountPort {
         let startup = runtime.startup();
         let mut port = DesktopAccountPort::new(runtime, &startup);
         wait_until(&mut port, "old window signed in", |port| {
@@ -2025,6 +2143,21 @@ mod tests {
         h.app.install_budget(desktop_budget());
         h.app.account = State::with_port(Box::new(port));
         local_box_succeeds(&mut h.app);
+    }
+
+    /// Drive one periodic identity check on a port through the real worker and consume its
+    /// result on the window thread. The controllable clock moves one poll interval first, just
+    /// as the production periodic check does; no real sleep is needed for the interval.
+    fn run_identity_check(port: &mut DesktopAccountPort, clock: &TestIdentityClock) {
+        clock.advance(IDENTITY_POLL_INTERVAL);
+        assert!(!port.check_in_flight, "previous check finished before the next one starts");
+        port.refresh_status().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while port.check_in_flight {
+            assert!(Instant::now() < deadline, "identity check did not finish; view={:?}", port.view());
+            let _ = port.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn runner(exchange: ExchangeReply) -> (LoginRunner, Arc<AtomicUsize>) {
@@ -2919,6 +3052,124 @@ mod tests {
         let values = store.values();
         assert!(values.iter().any(|value| value == "rotated_refresh_token"), "the rotated refresh token is persisted: {values:?}");
         assert!(values.iter().all(|value| value != "refresh_old_0001"), "the spent refresh token is gone: {values:?}");
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn persistent_storage_failures_exit_the_verified_view_at_the_failure_limit_and_recovery_resets_it() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let clock = TestIdentityClock::default();
+        let mut port = clocked_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh), &clock);
+        store.fail_get(Some(&identity_commit_key()));
+        for attempt in 1..RESTORE_MAX_FAILURES {
+            run_identity_check(&mut port, &clock);
+            assert!(port.view().signed_in, "storage failure {attempt} of {RESTORE_MAX_FAILURES} keeps the verified view: {:?}", port.view());
+            assert_eq!(port.check_failures, attempt);
+            assert!(port.check_started.is_some(), "one continuous failure window is tracked");
+            assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding.clone())));
+            assert!(port.take_lifecycle_event().is_none());
+        }
+        run_identity_check(&mut port, &clock);
+        assert!(!port.view().signed_in, "continuous storage failures must exit the verified view at the limit: {:?}", port.view());
+        assert_eq!(port.view().sign_in_state, SignInState::Recovering);
+        assert_eq!(port.view().account_label.as_deref(), Some(ACCOUNT), "the recoverable account label stays");
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding.clone())), "the identity stays recoverable");
+        assert!(port.runtime.credentials.product_session_active());
+        assert!(!port.runtime.credentials.is_revoked(), "an unconfirmed sign-in is not revoked");
+        assert!(port.take_lifecycle_event().is_none(), "an unconfirmed sign-in is not a sign-out");
+        assert_eq!(store.entries.lock().unwrap().get("auth/product_session").map(String::as_str), Some("product_session_old_0000000000"));
+
+        store.fail_get(None);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in, "the kept identity confirms again when storage recovers: {:?}", port.view());
+        assert_eq!(port.check_failures, 0, "a confirmed check resets the consecutive failure count");
+        assert!(port.check_started.is_none(), "a confirmed check resets the failure window");
+
+        store.fail_get(Some(&identity_commit_key()));
+        for attempt in 1..RESTORE_MAX_FAILURES {
+            run_identity_check(&mut port, &clock);
+            assert!(port.view().signed_in, "after recovery, failure {attempt} within the fresh window keeps the view: {:?}", port.view());
+        }
+        store.fail_get(None);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in);
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn persistent_unavailability_past_the_time_budget_exits_the_verified_view_without_waiting_for_another_reply() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let product = ScriptedProduct::scripted(vec![ProductReply::Active, ProductReply::Unavailable, ProductReply::Active]);
+        let clock = TestIdentityClock::default();
+        let mut port = clocked_signed_in_port(&store, &scratch, product, Box::new(NoRefresh), &clock);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in, "a single transient unavailability keeps the verified view: {:?}", port.view());
+        assert_eq!(port.check_failures, 1);
+        assert!(port.check_started.is_some());
+
+        // A controlled monotonic instant ages the failure window past its deadline; no second
+        // worker reply is needed for the window thread to stop presenting a verified view.
+        let aged = Instant::now()
+            .checked_sub(RESTORE_BUDGET + Duration::from_millis(1))
+            .expect("the test process is older than the budget");
+        port.check_started = Some(aged);
+        port.next_check = Instant::now() + IDENTITY_POLL_INTERVAL;
+        let _ = port.poll();
+        assert!(!port.view().signed_in, "the time budget exits the verified view without another reply: {:?}", port.view());
+        assert_eq!(port.view().sign_in_state, SignInState::Recovering);
+        assert_eq!(port.view().account_label.as_deref(), Some(ACCOUNT), "the recoverable account label stays");
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding.clone())), "the identity stays recoverable");
+        assert!(port.runtime.credentials.product_session_active());
+        assert!(!port.runtime.credentials.is_revoked());
+        assert!(port.take_lifecycle_event().is_none(), "an unconfirmed sign-in is not a sign-out");
+
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in, "the same identity confirms again after the budget exits the view: {:?}", port.view());
+        assert_eq!(port.check_failures, 0);
+        assert!(port.check_started.is_none());
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn transient_unavailability_recovers_and_resets_the_consecutive_failure_count() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let product = ScriptedProduct::scripted(vec![
+            ProductReply::Active,
+            ProductReply::Unavailable,
+            ProductReply::Active,
+            ProductReply::Unavailable,
+            ProductReply::Unavailable,
+            ProductReply::Active,
+        ]);
+        let clock = TestIdentityClock::default();
+        let mut port = clocked_signed_in_port(&store, &scratch, product, Box::new(NoRefresh), &clock);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in);
+        assert_eq!(port.check_failures, 1);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in, "a short transient failure recovers on the next check: {:?}", port.view());
+        assert_eq!(port.check_failures, 0, "recovery resets the failure count");
+        assert!(port.check_started.is_none(), "recovery resets the failure window");
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in);
+        assert_eq!(port.check_failures, 1);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in);
+        assert_eq!(port.check_failures, 2);
+        run_identity_check(&mut port, &clock);
+        assert!(port.view().signed_in, "a second recovery resets the consecutive count: {:?}", port.view());
+        assert_eq!(port.check_failures, 0);
+        assert!(port.check_started.is_none());
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
         use_local_cad(port);
     }
 
