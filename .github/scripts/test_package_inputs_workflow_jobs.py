@@ -259,7 +259,7 @@ class InputJobTests(unittest.TestCase):
                     self.mapping(job, "outputs"),
                     {"pins": "${{ steps.pins.outputs.pins }}"})
         policy = (POLICY).read_text(encoding="utf-8")
-        self.assertIn('"enabled": false', policy)
+        self.assertIn('"enabled": true', policy)
 
     def test_job_env_passes_only_fixed_choice_and_exact_needs_outputs(self):
         for job, spec in LANES.items():
