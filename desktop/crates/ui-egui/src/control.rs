@@ -478,14 +478,31 @@ pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result
         release_unstarted_with(app, req, refusal.code);
         return Err(refusal);
     }
-    if let Some(admission) = &req.admission {
+    if req.admission.is_some() {
         if let Some(refusal) = local_deadline_refusal(req) {
             release_unstarted_with(app, req, refusal.code);
             return Err(refusal);
         }
-        return match admission {
-            Admission::Allowed => Ok(Admission::Allowed),
-            Admission::Refused(refusal) => Err(refusal.clone()),
+        // A held, reissued, forwarded or offloaded request reuses its admission, but the
+        // original deadline must still cover the whole request before it starts again.
+        if matches!(req.admission.as_ref(), Some(Admission::Allowed)) && !free_entry(req.entry) && req.helper.is_none() {
+            let required = match request_bound(app, req) {
+                Ok(required) => required,
+                Err(refusal) => {
+                    release_unstarted_with(app, req, refusal.code);
+                    return Err(refusal);
+                }
+            };
+            if req.deadline.as_ref().and_then(|deadline| deadline.remaining(local_now())).is_none_or(|remaining| remaining < required) {
+                let refusal = Refusal::new(RefusalCode::UnsafeToStart, "the remaining local authorization is shorter than the safe-stop bound");
+                release_unstarted_with(app, req, refusal.code);
+                return Err(refusal);
+            }
+        }
+        return match req.admission.as_ref() {
+            Some(Admission::Allowed) => Ok(Admission::Allowed),
+            Some(Admission::Refused(refusal)) => Err(refusal.clone()),
+            None => unreachable!(),
         };
     }
     let admission = admit_control_request(req, &app.budget);
@@ -493,7 +510,7 @@ pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result
         return Err(refusal.clone());
     }
     if !free_entry(req.entry) && req.helper.is_none() {
-        let required = required_bound(app, req)?;
+        let required = request_bound(app, req)?;
         let now = local_now();
         if let Some(existing) = req.deadline.as_ref() {
             if existing.remaining(now).is_none_or(|remaining| remaining < required) {
@@ -567,6 +584,30 @@ pub fn test_hold_chat_request(
     (rx, turn)
 }
 
+#[cfg(feature = "test-support")]
+std::thread_local! {
+    static TEST_BATCH_STEP_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn set_test_batch_step_delay(delay: Duration) {
+    TEST_BATCH_STEP_DELAY.with(|slot| slot.set(delay));
+}
+
+#[cfg(feature = "test-support")]
+fn test_batch_step_delay() {
+    let delay = TEST_BATCH_STEP_DELAY.with(std::cell::Cell::get);
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+}
+
+fn execute_batch_step(app: &mut SolveApp, id: &str, params: Value) -> Result<Value, String> {
+    #[cfg(feature = "test-support")]
+    test_batch_step_delay();
+    execute(app, id, params)
+}
+
 /// Host fixtures for exercising disposal of requests that already own a grant.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -588,6 +629,10 @@ pub mod disposal_test {
     pub fn expired(req: &mut ControlRequest) {
         let start = MonotonicInstant::from_millis(0);
         req.deadline = Some(ConservativeDeadline::new(start, Duration::from_secs(1)));
+    }
+
+    pub fn set_batch_step_delay(delay: Duration) {
+        super::set_test_batch_step_delay(delay);
     }
 
     pub fn has_admission(req: &ControlRequest) -> bool {
@@ -761,6 +806,25 @@ fn required_bound(app: &SolveApp, req: &ControlRequest) -> Result<Duration, Refu
     match app.budget.bound(capability, req.entry) {
         UpperBound::Verified(required) => Ok(required),
         UpperBound::Unverified => Err(Refusal::new(RefusalCode::UnsafeToStart, "this controlled entry has no verified safe-stop bound")),
+    }
+}
+
+/// The measured safe-stop bound for every step of a controlled batch, capped at the batch
+/// step limit and saturating on overflow.
+fn batch_bound(step_bound: Duration, steps: usize) -> Duration {
+    let steps = steps.clamp(1, MAX_BATCH);
+    step_bound.saturating_mul(u32::try_from(steps).unwrap_or(u32::MAX))
+}
+
+/// The measured safe-stop bound a controlled request must fit before it may start: one step
+/// for ordinary requests, every step for a controlled batch.
+fn request_bound(app: &SolveApp, req: &ControlRequest) -> Result<Duration, Refusal> {
+    let step_bound = required_bound(app, req)?;
+    if req.method == "engine.batch" && req.helper.is_none() && !free_entry(req.entry) {
+        let steps = req.params.get("commands").and_then(Value::as_array).map_or(1, Vec::len);
+        Ok(batch_bound(step_bound, steps))
+    } else {
+        Ok(step_bound)
     }
 }
 
@@ -1151,7 +1215,7 @@ fn batch_steps_refusal(steps: &[Value]) -> Option<Refusal> {
 /// Whether the local authorization left is too short for every step of a controlled batch.
 fn batch_time_refusal(app: &SolveApp, steps: &[Value], req: &ControlRequest) -> Option<Refusal> {
     let step_bound = required_bound(app, req).ok()?;
-    let total = step_bound.saturating_mul(u32::try_from(steps.len()).unwrap_or(u32::MAX));
+    let total = batch_bound(step_bound, steps.len());
     let remaining = req.deadline.as_ref().and_then(|deadline| deadline.remaining(local_now()));
     remaining.is_none_or(|remaining| remaining < total).then(|| {
         Refusal::new(RefusalCode::UnsafeToStart, "the remaining local authorization is shorter than the batch's safe-stop bound")
@@ -1193,14 +1257,14 @@ fn controlled_batch(app: &mut SolveApp, steps: &[Value], p: &Value, req: &Contro
         }
         let Some(remaining) = deadline.and_then(|deadline| deadline.remaining(local_now())) else { return Err("the local authorization expired".into()) };
         let left = steps.len().saturating_sub(index);
-        let needed = step_bound.saturating_mul(u32::try_from(left).unwrap_or(u32::MAX));
+        let needed = batch_bound(step_bound, left);
         if remaining < needed {
             return Err("the remaining local authorization is shorter than the steps left to run".into());
         }
         Ok(())
     };
     let before_stamp = app.session.document_stamp();
-    let reply = run_document_steps_gated(app, steps, p, execute, SolveApp::run, policy, Some(&mut gate));
+    let reply = run_document_steps_gated(app, steps, p, execute_batch_step, SolveApp::run, policy, Some(&mut gate));
     let completed = reply.get("completed").and_then(Value::as_u64).unwrap_or(0);
     let rolled_back = reply.get("rolled_back").and_then(Value::as_bool).unwrap_or(false);
     let failed = reply.get("failed").is_some();

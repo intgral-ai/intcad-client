@@ -337,6 +337,129 @@ mod disposal {
         }
     }
 
+    fn two_step_batch() -> serde_json::Value {
+        json!({"commands": [
+            {"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}},
+            {"command": "solid.cylinder", "params": {"diameter": 2, "height": 5}},
+        ]})
+    }
+
+    #[test]
+    fn controlled_batch_two_steps_fit_its_reserved_budget() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, "engine.batch", two_step_batch(), true);
+        h.frames(1);
+        let answer = reply.try_recv().expect("the batch answers");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["result"]["completed"], 2, "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 2);
+    }
+
+    #[test]
+    fn preview_controlled_batch_two_steps_fit_its_reserved_budget() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        let (req, reply) = ui::ControlRequest::trusted_mastra("engine.batch", two_step_batch());
+        ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+        let answer = reply.try_recv().expect("the preview batch answers");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["result"]["completed"], 2, "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 0, "the preview leaves the open design unchanged");
+        ui::agent_chat::review::test_preview_end(&mut h.app);
+        let id = ui::agent_chat::review::test_preview_id(&h.app).expect("the preview card waits");
+        ui::agent_chat::review::accept(&mut h.app, id).expect("the two-step preview accepts");
+        assert_eq!(h.app.session.doc.features.len(), 2);
+    }
+
+    #[test]
+    fn controlled_single_step_fits_one_reserved_bound() {
+        for (method, params) in [
+            ("engine.execute", json!({"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}})),
+            (
+                "engine.batch",
+                json!({"commands": [{"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}}]}),
+            ),
+        ] {
+            let mut h = Harness::new();
+            install(&mut h.app);
+            let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, method, params, true);
+            h.frames(1);
+            let answer = reply.try_recv().expect("the single-step request answers");
+            assert_eq!(answer["ok"], true, "{method}: {answer}");
+            if method == "engine.batch" {
+                assert_eq!(answer["result"]["completed"], 1, "{method}: {answer}");
+            }
+            assert_eq!(h.app.session.doc.features.len(), 1, "{method}");
+        }
+    }
+
+    #[test]
+    fn delayed_reuse_of_an_admission_refuses_before_execution_when_budget_is_short() {
+        for (method, params) in [
+            ("engine.execute", json!({"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}})),
+            ("engine.batch", two_step_batch()),
+        ] {
+            let mut h = Harness::new();
+            install(&mut h.app);
+            let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, method, params, true);
+            // Admission reserves 30 s per step plus 1 s slack; after this wait less than the
+            // reserved bound remains even though the original deadline has not expired.
+            std::thread::sleep(Duration::from_millis(1_200));
+            h.frames(1);
+            let answer = reply.try_recv().expect("the delayed request is refused");
+            assert_eq!(answer["ok"], false, "{method}: {answer}");
+            assert_eq!(answer["errorDetails"]["code"], "UnsafeToStart", "{method}: {answer}");
+            assert!(
+                answer["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("remaining local authorization is shorter than"),
+                "{method}: {answer}"
+            );
+            assert_eq!(h.app.session.doc.features.len(), 0, "{method}: refused before execution");
+        }
+    }
+
+    #[test]
+    fn controlled_batch_stops_midway_and_rolls_back_when_budget_runs_out() {
+        let mut h = Harness::new();
+        let mut budget = BudgetTable::unverified_default();
+        budget.set_verified(Capability::Harness, EntryCategory::Mastra, Duration::from_millis(1));
+        h.app.install_budget(budget);
+        let steps: Vec<_> = (0..100)
+            .map(|_| json!({"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}}))
+            .collect();
+        let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, "engine.batch", json!({"commands": steps}), true);
+        seam::set_batch_step_delay(Duration::from_millis(20));
+        h.frames(1);
+        seam::set_batch_step_delay(Duration::ZERO);
+        let answer = reply.try_recv().expect("the stopped batch answers");
+        assert_eq!(answer["ok"], true, "{answer}");
+        let result = &answer["result"];
+        assert_eq!(result["stopped"], true, "{answer}");
+        assert_eq!(result["rolled_back"], true, "{answer}");
+        let completed = result["completed"].as_u64().unwrap_or(0);
+        assert!(completed > 0 && completed < 100, "the batch stopped midway after {completed} steps: {answer}");
+        assert_eq!(result["failed"]["stage"], "safe_stop", "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 0, "the stopped batch rolled back");
+    }
+
+    #[test]
+    fn controlled_batch_keeps_the_step_limit_before_budget_work() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        let steps: Vec<_> = (0..10_001)
+            .map(|_| json!({"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}}))
+            .collect();
+        let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, "engine.batch", json!({"commands": steps}), true);
+        h.frames(1);
+        let answer = reply.try_recv().expect("the over-limit batch answers");
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(answer["error"].as_str().unwrap_or_default().contains("at most 10000 steps"), "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 0);
+    }
+
     fn preview(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
         install(&mut h.app);
         let (mut req, reply) = request();
