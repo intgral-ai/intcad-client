@@ -232,14 +232,20 @@ impl Server {
                 let open = self.backend.design_path();
                 self.scope = self.scope.take().map(|s| s.with_design(open.as_deref()));
                 let scope = self.scope.clone();
-                let backend = self.backend.as_mut();
-                let mut result = vfs::scoped(scope.clone(), || call_tool(backend, name, &args));
+                let helper = crate::account::tool_is_free(name).then_some(name);
+                self.backend.begin_tool_call(helper);
+                let result = {
+                    let backend = self.backend.as_mut();
+                    vfs::scoped(scope.clone(), || call_tool(backend, name, &args))
+                };
+                self.backend.end_tool_call();
+                let mut result = result;
                 if result["isError"] != true {
                     for file in design_files(name, &args).iter().filter(|f| std::path::Path::new(f).is_absolute()) {
                         self.scope = self.scope.take().map(|s| s.with_design_file(file));
                     }
                 }
-                if let Some(note) = backend.notice()
+                if let Some(note) = self.backend.notice()
                     && let Some(content) = result.get_mut("content").and_then(Value::as_array_mut)
                 {
                     content.push(json!({"type": "text", "text": note}));
@@ -254,12 +260,17 @@ impl Server {
             "prompts/list" => Ok(json!({"prompts": []})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                let v = match uri {
+                self.backend.begin_tool_call(Some("@resource"));
+                let read = match uri {
                     "solidcraft://design" | "solvecraft://design" => self.backend.call("document.inspect", json!({"measure": true})),
                     "solidcraft://commands" | "solvecraft://commands" => self.backend.call("engine.commands", json!({})),
-                    _ => return Err((RESOURCE_NOT_FOUND, format!("unknown resource `{uri}`"))),
-                }
-                .map_err(|e| (INTERNAL_ERROR, e))?;
+                    _ => {
+                        self.backend.end_tool_call();
+                        return Err((RESOURCE_NOT_FOUND, format!("unknown resource `{uri}`")));
+                    }
+                };
+                self.backend.end_tool_call();
+                let v = read.map_err(|e| (INTERNAL_ERROR, e))?;
                 Ok(json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": v.to_string()}]}))
             }
             _ => Err((METHOD_NOT_FOUND, format!("method `{method}` not found"))),

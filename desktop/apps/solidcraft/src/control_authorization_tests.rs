@@ -337,6 +337,147 @@ mod disposal {
         }
     }
 
+    fn in_app_tool_call(h: &mut Harness, name: &str, arguments: serde_json::Value) -> (serde_json::Value, usize) {
+        let reply = ui::agent_chat::test_in_app_tool_request(
+            &mut h.app,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut approvals = 0;
+        loop {
+            if ui::agent_chat::test_pump_in_app_tools(&mut h.app).is_some() {
+                approvals += 1;
+                let approved = h.call("ui.agent_chat", json!({"approve": true}));
+                assert_eq!(approved["ok"], true, "the held request approves: {approved}");
+            }
+            h.frame_with(vec![egui::Event::Screenshot {
+                viewport_id: egui::ViewportId::ROOT,
+                user_data: egui::UserData::new(1_u64),
+                image: Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)),
+            }]);
+            if let Ok(answer) = reply.try_recv() {
+                return (answer, approvals);
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for in-app tool `{name}`");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn tool_picture(answer: &serde_json::Value) -> (&serde_json::Value, Option<serde_json::Value>) {
+        let content = answer["result"]["content"].as_array().unwrap_or_else(|| panic!("the MCP tool answered content: {answer}"));
+        let picture = content.iter().find(|block| block["type"] == "image").unwrap_or_else(|| panic!("the MCP tool returned a picture: {answer}"));
+        let info = content
+            .iter()
+            .find_map(|block| (block["type"] == "text").then(|| block["text"].as_str()).flatten())
+            .and_then(|text| serde_json::from_str(text).ok());
+        (picture, info)
+    }
+
+    /// The in-app Assistant's `screenshot` tool over the real bridge and control gate. A window
+    /// source is answered from the synthetic frame the test harness presents (never the desktop);
+    /// a model source is drawn by the CPU picture renderer.
+    #[test]
+    fn in_app_screenshot_window_source_uses_a_presented_frame() {
+        let mut h = Harness::new();
+        let (answer, approvals) = in_app_tool_call(&mut h, "screenshot", json!({"source": "window"}));
+        assert_eq!(approvals, 0, "the host scratch picture needs no approval: {answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        let (picture, info) = tool_picture(&answer);
+        assert_eq!(picture["mimeType"], "image/png");
+        assert!(picture["data"].as_str().is_some_and(|data| data.starts_with("iVBORw0KGgo")), "{answer}");
+        let info = info.expect("the screenshot tool reports its source");
+        assert_eq!(info["source"], "window", "{info}");
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(2), Some(2)), "{info}");
+    }
+
+    #[test]
+    fn in_app_screenshot_model_source_renders_with_the_cpu_renderer() {
+        ui::gpu::install_cpu_picture_renderer();
+        let mut h = Harness::new();
+        h.app.run("solid.box", json!({"length": 10, "width": 20, "height": 5})).unwrap();
+        let (answer, approvals) = in_app_tool_call(
+            &mut h,
+            "screenshot",
+            json!({"source": "model", "view": "iso", "width": 64, "height": 48}),
+        );
+        assert_eq!(approvals, 0, "the host scratch render needs no approval: {answer}");
+        assert_ne!(answer["result"]["isError"], true, "{answer}");
+        let (picture, info) = tool_picture(&answer);
+        assert_eq!(picture["mimeType"], "image/png");
+        assert!(picture["data"].as_str().is_some_and(|data| data.starts_with("iVBORw0KGgo")), "{answer}");
+        let info = info.expect("the screenshot tool reports its source");
+        assert_eq!(info["source"], "model", "{info}");
+        assert_eq!((info["width"].as_u64(), info["height"].as_u64()), (Some(64), Some(48)), "{info}");
+        assert_eq!(info["renderer"], "cpu", "{info}");
+        assert!(info["warning"].as_str().is_some_and(|warning| warning.contains("CPU rasterizer")), "{info}");
+    }
+
+    #[test]
+    fn in_app_screenshot_keeps_path_approval_and_refuses_an_outside_path() {
+        let mut h = Harness::new();
+        let outside = h.dir.join("outside-shot.png");
+        let (answer, approvals) = in_app_tool_call(&mut h, "screenshot", json!({"source": "model", "path": outside}));
+        assert_eq!(approvals, 1, "a picture path outside the host folders asks first: {answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert!(answer["result"].to_string().contains("outside the folders this agent may use"), "{answer}");
+        assert!(!outside.exists(), "the refused render wrote no picture");
+    }
+
+    #[test]
+    fn an_ordinary_in_app_bridge_picture_and_command_stay_restricted() {
+        let mut refused = h_for_refusal();
+        for (method, params) in [
+            ("ui.screenshot", json!({"path": "/tmp/ordinary-shot.png"})),
+            ("ui.render", json!({"path": "/tmp/ordinary-render.png"})),
+        ] {
+            let (mut req, _rx) = ui::ControlRequest::trusted_bridge(method, params);
+            let refusal = seam::admit(&mut refused.app, &mut req).unwrap_err();
+            assert_eq!(refusal.code, RefusalCode::UnsafeToStart, "{method}: {refusal:?}");
+            assert!(refusal.message.contains("host-approved screenshot or render helper"), "{method}: {}", refusal.message);
+        }
+        // An ordinary `execute` call naming the exact screenshot camera still carries no host
+        // helper marker, so without a verified bound it is refused before running.
+        let mut h = Harness::new();
+        let (answer, approvals) = in_app_tool_call(
+            &mut h,
+            "execute",
+            json!({"command": "view.apply", "params": {"camera": {"target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 10}}}),
+        );
+        assert_eq!(approvals, 0, "{answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("safe-stop bound"), "ordinary execute is not a free screenshot helper: {answer}");
+    }
+
+    fn h_for_refusal() -> Harness {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        h
+    }
+
+    #[test]
+    fn a_cancelled_in_app_screenshot_runs_nothing() {
+        let mut h = Harness::new();
+        let reply = ui::agent_chat::test_in_app_tool_request(
+            &mut h.app,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screenshot","arguments":{"source":"model"}}}),
+        );
+        ui::agent_chat::test_stop_turn(&mut h.app);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let answer = loop {
+            let _ = ui::agent_chat::test_pump_in_app_tools(&mut h.app);
+            h.frames(1);
+            if let Ok(answer) = reply.try_recv() {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "the cancelled tool did not answer");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert!(answer["result"]["content"].as_array().is_some_and(|blocks| blocks.iter().all(|b| b["type"] == "text")), "{answer}");
+        assert!(answer["result"].to_string().contains("not run:"), "{answer}");
+    }
+
     fn two_step_batch() -> serde_json::Value {
         json!({"commands": [
             {"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}},

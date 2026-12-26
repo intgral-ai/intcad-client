@@ -51,6 +51,12 @@ pub trait Backend {
     fn param_check(&self) -> ParamCheck {
         ParamCheck::Off
     }
+    /// Told by the host which published free helper (or `@resource`) this MCP tool call belongs to.
+    /// The backend keeps it for this one request only, so control admits only that helper's exact
+    /// fixed methods and ordinary calls never inherit it. Cleared by [`Backend::end_tool_call`].
+    fn begin_tool_call(&mut self, _helper: Option<&str>) {}
+    /// The request using this tool-call marker has ended.
+    fn end_tool_call(&mut self) {}
 }
 
 /// Longest reply line accepted from the app.

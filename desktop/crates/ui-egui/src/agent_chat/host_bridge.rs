@@ -88,23 +88,26 @@ struct ChatBackend {
     next_call: Arc<AtomicU64>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    /// The published free helper (or `@resource`) this host MCP tool call belongs to.
+    helper: Option<String>,
 }
 
 impl ChatBackend {
     fn raw_call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
-        if let Some(stamp) = self.acp_document.as_ref()
-            && let Some(envelope) = params.as_object_mut()
-        {
-            let guarded = matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision");
-            if guarded && envelope.get("expectedDocument").is_none() {
-                envelope.insert("expectedDocument".into(), json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()}));
-                stamped = true;
+        if let Some(envelope) = params.as_object_mut() {
+            if let Some(stamp) = self.acp_document.as_ref() {
+                let guarded = matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision");
+                if guarded && envelope.get("expectedDocument").is_none() {
+                    envelope.insert("expectedDocument".into(), json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()}));
+                    stamped = true;
+                }
             }
             // A view change names no file (INT-1651): the screenshot helper's `ui.view` must stay
             // exactly `{view}` to be a free helper, and the folders would only make it refused.
-            if method != "ui.view"
+            if (self.acp_document.is_some() || self.helper.is_some())
+                && method != "ui.view"
                 && let Some(scope) = solidcraft_engine::io::vfs::current_scope()
             {
                 envelope.insert("allow_paths".into(), json!(scope.roots().iter().map(|root| root.to_string_lossy()).collect::<Vec<_>>()));
@@ -125,7 +128,10 @@ impl ChatBackend {
                 output: None,
             },
         );
-        let (mut request, reply) = ControlRequest::trusted_bridge(method, params);
+        let (mut request, reply) = match self.helper.as_deref() {
+            Some(helper) => ControlRequest::trusted_bridge_helper(method, params, helper),
+            None => ControlRequest::trusted_bridge(method, params),
+        };
         request.chat_turn = Some(turn.active);
         if self.tools.send(request).is_err() {
             push_event(&self.events, bridge_result(&id, &title, false, Some("the agent chat bridge is closed")));
@@ -223,6 +229,13 @@ impl Backend for ChatBackend {
         ParamCheck::Off
     }
 
+    fn begin_tool_call(&mut self, helper: Option<&str>) {
+        self.helper = helper.map(str::to_owned);
+    }
+
+    fn end_tool_call(&mut self) {
+        self.helper = None;
+    }
 }
 
 /// Host tests: an in-app MCP server over the chat's control queue.
@@ -230,7 +243,8 @@ impl Backend for ChatBackend {
 pub(super) fn test_in_app_server(tools: Sender<ControlRequest>, active: Arc<AtomicBool>) -> Server {
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
-    Server::new(Box::new(ChatBackend { tools, state, events: Arc::default(), next_call: Arc::default(), acp_document: None }))
+    Server::new(Box::new(ChatBackend { tools, state, events: Arc::default(), next_call: Arc::default(), acp_document: None, helper: None }))
+        .with_path_scope(Some(solidcraft_mcp::agent_scope([super::working_dir()])))
 }
 
 /// Serve one ACP reverse request on a worker. The child supplies only the
@@ -255,6 +269,7 @@ pub(crate) fn serve_acp_cad(
         events: Arc::new(Mutex::new(VecDeque::new())),
         next_call: Arc::new(AtomicU64::new(0)),
         acp_document: Some(document),
+        helper: None,
     };
     let mut server = Server::new(Box::new(backend))
         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
@@ -286,6 +301,7 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         events: Arc::new(Mutex::new(VecDeque::new())),
         next_call: Arc::new(AtomicU64::new(0)),
         acp_document: Some(stamp),
+        helper: None,
     })
 }
 
@@ -362,13 +378,15 @@ impl HostBridge {
                 events: Arc::clone(&events),
                 next_call: Arc::new(AtomicU64::new(0)),
                 acp_document: None,
+                helper: None,
             };
             let reported = Arc::clone(&error);
             let close_state = Arc::clone(&state);
             std::thread::Builder::new()
                 .name("mastra-bridge".into())
                 .spawn(move || {
-                    let mut server = Server::new(Box::new(backend));
+                    let mut server = Server::new(Box::new(backend))
+                        .with_path_scope(Some(solidcraft_mcp::agent_scope([super::working_dir()])));
                     let failure = match server.serve(BufReader::new(reader), BufWriter::new(writer)) {
                         // EOF after the runtime normally retired its turn is not an error.
                         Ok(()) if close_state.current().is_err() => None,
