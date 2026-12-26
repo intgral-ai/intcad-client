@@ -788,7 +788,11 @@ impl DesktopAccountPort {
             Ok(IdentityStatus::SignedOut) => {
                 self.check_started = None;
                 let was_recovering = self.view.sign_in_state.recovering();
-                if self.view.signed_in {
+                if self.view.signed_in || was_recovering {
+                    // A failed signed-in identity or restore candidate the service permanently
+                    // invalidated (for example invalid_grant during refresh) retires its stored
+                    // credentials through the existing fenced sign-out; the expired state is
+                    // shown once cleanup is confirmed.
                     match self.revoke(LifecycleEvent::SignedOut) {
                         Ok(()) => self.identity_expired = true,
                         Err(error) => {
@@ -798,12 +802,6 @@ impl DesktopAccountPort {
                         }
                     }
                 } else {
-                    // A restore candidate the service permanently invalidated (for example
-                    // invalid_grant during refresh) must say the sign-in expired, not read as an
-                    // ordinary signed-out start.
-                    if was_recovering {
-                        self.identity_expired = true;
-                    }
                     self.view = if self.identity_expired {
                         AccountView { sign_in_state: SignInState::IdentityExpired, ..AccountView::signed_out() }
                     } else {
@@ -1903,6 +1901,15 @@ mod tests {
             .unwrap();
     }
 
+    fn seed_product_session(store: &MemStore) {
+        let credentials = CredentialSession::new(Box::new(store.clone()));
+        credentials
+            .complete_provider_login("provider_account", "access_token_SECRET_000000000000000000000000")
+            .unwrap();
+        credentials.activate_product_session(&FakeExchange(ExchangeReply::Accept)).unwrap();
+        assert!(credentials.product_session_active());
+    }
+
     fn runner(exchange: ExchangeReply) -> (LoginRunner, Arc<AtomicUsize>) {
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&attempts);
@@ -2252,6 +2259,7 @@ mod tests {
         let store = MemStore::default();
         let scratch = Scratch::new();
         seed_identity(&store, &scratch, Some(EMAIL));
+        seed_product_session(&store);
         let product = ScriptedProduct::new(ProductReply::AuthRequired);
         let refresh = ScriptedRefresh::transient();
         let runtime = runtime_with_refresh(&store, &scratch, product.clone(), Box::new(refresh.clone()));
@@ -2267,6 +2275,13 @@ mod tests {
             Some("refresh_token_test"),
             "a temporary failure keeps the stored refresh token for retry"
         );
+        assert_eq!(
+            store.entries.lock().unwrap().get("auth/product_session").map(String::as_str),
+            Some("product_session_test_0000000000"),
+            "a temporary failure keeps the stored product session for retry"
+        );
+        assert!(port.runtime.credentials.product_session_active(), "a temporary failure keeps the identity usable for retry");
+        assert!(port.runtime.credentials.bound_account().is_some());
         assert!(!port.runtime.credentials.is_revoked());
         let mut h = Harness::new();
         h.app.install_budget(desktop_budget());
@@ -2589,14 +2604,20 @@ mod tests {
         let store = MemStore::default();
         let scratch = Scratch::new();
         seed_identity(&store, &scratch, Some(EMAIL));
+        seed_product_session(&store);
         let product = ScriptedProduct::scripted(vec![ProductReply::AuthRequired]);
         let refresh = TerminalRefresh::default();
         let runtime = runtime_with_refresh(&store, &scratch, product.clone(), Box::new(refresh.clone()));
         let startup = runtime.startup();
         assert!(startup.pending_restore);
+        assert!(runtime.credentials.product_session_active(), "the saved product session is restorable before the check");
         let mut port = DesktopAccountPort::new(runtime, &startup);
         wait_until(&mut port, "invalid_grant expiry", |port| {
-            refresh.calls.load(Ordering::SeqCst) == 1 && !port.check_in_flight && !port.view().signed_in
+            refresh.calls.load(Ordering::SeqCst) == 1
+                && !port.check_in_flight
+                && !port.view().signed_in
+                && !port.view().sign_out_pending
+                && (port.view().sign_in_state == SignInState::IdentityExpired || port.view().sign_out_error.is_some())
         });
         assert_eq!(refresh.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
@@ -2604,10 +2625,27 @@ mod tests {
             SignInState::IdentityExpired,
             "invalid_grant is a permanent invalidation and must be visibly expired, not plain signed out"
         );
+        assert_eq!(port.view().sign_out_error, None, "the saved credentials are cleaned without a failure message");
         assert!(!port.view().signed_in);
         assert!(port.view().sign_in_visible, "the expired state offers an explicit new sign-in");
         assert_eq!(product.requests().len(), 1, "no fallback request follows invalid_grant");
         assert!(matches!(port.runtime.identity.as_ref().unwrap().status(), IdentityStatus::SignedOut));
+        assert!(!port.runtime.credentials.product_session_active(), "invalid_grant retires the saved product session");
+        assert!(port.runtime.credentials.product_session().is_none());
+        assert!(port.runtime.credentials.bound_account().is_none());
+        assert!(port.runtime.credentials.provider_account().is_none());
+        assert!(!port.runtime.credentials.is_revoked(), "confirmed cleanup clears the in-process revocation");
+        assert!(!port.runtime.credentials.logout_pending().unwrap(), "confirmed cleanup removes the sign-out marker");
+        assert!(store.entries.lock().unwrap().get(&identity_refresh_key()).is_none(), "the old identity record is cleared");
+        assert!(store.entries.lock().unwrap().get("auth/product_session").is_none(), "the old product session is cleared");
+        let values = store.values();
+        assert!(
+            values.iter().all(|value| !matches!(
+                value.as_str(),
+                "refresh_token_test" | "access_token_SECRET_000000000000000000000000" | "product_session_test_0000000000"
+            )),
+            "old identity or product credentials remain: {values:?}"
+        );
         let mut h = Harness::new();
         h.app.install_budget(desktop_budget());
         h.app.account = State::with_port(Box::new(port));
@@ -2616,10 +2654,58 @@ mod tests {
         let restarted = make_runtime(&store, &scratch, ScriptedProduct::new(ProductReply::Active));
         let startup = restarted.startup();
         assert!(!startup.pending_restore, "a permanently invalidated identity must not be restored");
+        assert!(!restarted.credentials.product_session_active(), "the cleared product session cannot restore on restart");
         let mut restarted_port = DesktopAccountPort::new(restarted, &startup);
         let _ = restarted_port.poll();
         assert!(!restarted_port.view().signed_in);
+        assert!(!restarted_port.runtime.credentials.product_session_active());
         assert!(!matches!(restarted_port.runtime.identity.as_ref().unwrap().status(), IdentityStatus::Active { .. }));
+        let mut h = Harness::new();
+        h.app.install_budget(desktop_budget());
+        h.app.account = State::with_port(Box::new(restarted_port));
+        local_box_succeeds(&mut h.app);
+    }
+
+    #[test]
+    fn invalid_grant_cleanup_failure_keeps_the_marker_failure_and_local_cad_usable() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        seed_identity(&store, &scratch, Some(EMAIL));
+        seed_product_session(&store);
+        let product = ScriptedProduct::scripted(vec![ProductReply::AuthRequired]);
+        let refresh = TerminalRefresh::default();
+        let runtime = runtime_with_refresh(&store, &scratch, product, Box::new(refresh.clone()));
+        let startup = runtime.startup();
+        assert!(startup.pending_restore);
+        store.fail_delete(true);
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "invalid_grant cleanup failure", |port| {
+            refresh.calls.load(Ordering::SeqCst) == 1
+                && !port.check_in_flight
+                && !port.view().signed_in
+                && !port.view().sign_out_pending
+                && (port.view().sign_out_error.is_some() || port.view().sign_in_state == SignInState::IdentityExpired)
+        });
+        assert_eq!(port.view().sign_out_error, Some(RefusalCode::AuthUnavailable), "failed cleanup reports why");
+        assert!(!port.view().sign_in_visible, "failed cleanup stays fail-closed");
+        assert!(port.runtime.credentials.logout_pending().unwrap(), "the durable sign-out marker is kept for retry");
+        assert!(port.runtime.credentials.is_revoked(), "failed cleanup keeps the in-process barrier");
+        assert!(!port.runtime.credentials.product_session_active(), "the retired session is not active");
+        assert!(store.entries.lock().unwrap().get("auth/product_session").is_some(), "failed delete leaves the credentials for the next cleanup try");
+        let mut h = Harness::new();
+        h.app.install_budget(desktop_budget());
+        h.app.account = State::with_port(Box::new(port));
+        local_box_succeeds(&mut h.app);
+
+        store.fail_delete(false);
+        let restarted = make_runtime(&store, &scratch, ScriptedProduct::new(ProductReply::Active));
+        let startup = restarted.startup();
+        assert!(!startup.pending_restore, "the sign-out marker prevents restoring the invalidated identity");
+        assert!(!restarted.credentials.product_session_active(), "the revoked commit blocks the remaining stored session");
+        let mut restarted_port = DesktopAccountPort::new(restarted, &startup);
+        let _ = restarted_port.poll();
+        assert!(!restarted_port.view().signed_in);
+        assert!(restarted_port.view().sign_out_recovery, "the kept marker offers cleanup recovery");
         let mut h = Harness::new();
         h.app.install_budget(desktop_budget());
         h.app.account = State::with_port(Box::new(restarted_port));
