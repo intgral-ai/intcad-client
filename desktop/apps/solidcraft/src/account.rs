@@ -5,7 +5,9 @@
 //! credit, balance, billing, ledger, installation or operation state. Local CAD never requires
 //! a signed-in account and an account failure leaves local work available.
 
+use std::collections::HashSet;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +31,9 @@ const RESTART_STATUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const RESTORE_BUDGET: Duration = Duration::from_secs(30);
 const RESTORE_MAX_FAILURES: u8 = 3;
 const IDENTITY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+// Pre-billing application shutdown budget: one bounded request plus one second to persist a
+// replacement already returned by an in-flight rotation. Distinct from the 30s restore budget.
+const SHUTDOWN_TIMEOUT: Duration = PRODUCT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(1));
 const MAX_LOGIN_WORKERS: usize = 4;
 
 /// The durable sign-out state read once before the window exists.
@@ -615,6 +620,9 @@ struct DesktopAccountPort {
     lifecycle: Option<LifecycleEvent>,
     identity_expired: bool,
     workers: Vec<std::thread::JoinHandle<()>>,
+    check_worker_id: Option<std::thread::ThreadId>,
+    check_worker_ids: HashSet<std::thread::ThreadId>,
+    check_cancel: Arc<AtomicBool>,
     login_attempt: u64,
     login_status: Arc<Mutex<LoginStatus>>,
     open_when_ready: Option<(u64, Instant)>,
@@ -666,6 +674,9 @@ impl DesktopAccountPort {
             lifecycle: None,
             identity_expired: false,
             workers: Vec::new(),
+            check_worker_id: None,
+            check_worker_ids: HashSet::new(),
+            check_cancel: Arc::new(AtomicBool::new(false)),
             login_attempt: 0,
             login_status: Arc::new(Mutex::new(LoginStatus::default())),
             open_when_ready: None,
@@ -716,8 +727,10 @@ impl DesktopAccountPort {
         }
         self.check_in_flight = true;
         self.next_check = Instant::now() + IDENTITY_POLL_INTERVAL;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.check_cancel = Arc::clone(&cancel);
         let worker = std::thread::Builder::new().name("intcad-account-check".into()).spawn(move || {
-            let result = match identity.recheck_status(RESTORE_BUDGET) {
+            let result = match identity.recheck_status_cancellable(RESTORE_BUDGET, cancel.as_ref()) {
                 Ok(_) => Ok(identity.status()),
                 Err(IdentityError::SignedOut) => Ok(IdentityStatus::SignedOut),
                 Err(error) => Err(error),
@@ -725,7 +738,12 @@ impl DesktopAccountPort {
             let _ = tx.send(CheckResult { seq, result });
         });
         match worker {
-            Ok(handle) => self.workers.push(handle),
+            Ok(handle) => {
+                let id = handle.thread().id();
+                self.check_worker_id = Some(id);
+                self.check_worker_ids.insert(id);
+                self.workers.push(handle);
+            }
             Err(_) => {
                 self.check_in_flight = false;
                 if let Ok(mut slot) = self.check_rx.lock() {
@@ -740,6 +758,8 @@ impl DesktopAccountPort {
         self.check_seq = self.check_seq.wrapping_add(1);
         self.check_binding = None;
         self.check_in_flight = false;
+        self.check_worker_id = None;
+        self.check_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         self.signed_in_recovery = false;
         self.check_failures = 0;
         if let Ok(mut slot) = self.check_rx.lock() {
@@ -1375,16 +1395,64 @@ impl DesktopAccountPort {
         self.lifecycle.get_or_insert(LifecycleEvent::SignInRefused);
     }
 
-    fn join_workers(&mut self) {
+    /// Wait for the current identity check only up to the application shutdown deadline. A
+    /// retired check is never joined on exit; cancellation already fenced its late publication,
+    /// while an in-flight refresh is allowed its bounded time to persist a replacement.
+    fn shutdown_check_workers(&mut self, current: Option<std::thread::ThreadId>, deadline: Instant) {
+        let workers = std::mem::take(&mut self.workers);
+        let mut cleanup = Vec::new();
+        let mut timed_out = false;
+        for worker in workers {
+            let id = worker.thread().id();
+            if self.check_worker_ids.remove(&id) {
+                if Some(id) != current || timed_out {
+                    continue;
+                }
+                while !worker.is_finished() {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        solidcraft_engine::note!("account: current sign-in check exceeded the shutdown deadline");
+                        timed_out = true;
+                        break;
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                if !timed_out {
+                    let _ = worker.join();
+                }
+            } else {
+                cleanup.push(worker);
+            }
+        }
+        self.workers = cleanup;
+    }
+
+    fn join_workers(&mut self, deadline: Instant) {
         let gate_holder = Arc::clone(&self.persist_gate);
         let gate = gate_holder.lock();
         let status = Arc::clone(&self.login_status);
         self.invalidate_login(status.lock().ok().as_deref_mut());
         drop(gate);
-        let login_workers = std::mem::take(&mut self.login_workers);
-        for worker in login_workers {
-            let _ = worker.join();
+        let mut timed_out = false;
+        for worker in std::mem::take(&mut self.login_workers) {
+            if timed_out {
+                continue;
+            }
+            while !worker.is_finished() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    solidcraft_engine::note!("account: sign-in worker exceeded the shutdown deadline");
+                    timed_out = true;
+                    break;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            if !timed_out {
+                let _ = worker.join();
+            }
         }
+        // Sign-out cleanup is a durable write barrier; exit waits for it to finish rather than
+        // detaching a worker that could still touch stored credentials.
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -1514,8 +1582,11 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn shutdown(&mut self) {
+        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+        let current_check = self.check_worker_id.take();
         self.cancel_check();
-        self.join_workers();
+        self.shutdown_check_workers(current_check, deadline);
+        self.join_workers(deadline);
     }
 }
 
@@ -1733,15 +1804,22 @@ mod tests {
         default: ProductReply,
         replies: Arc<Mutex<VecDeque<ProductReply>>>,
         requests: Arc<Mutex<Vec<WireRequest>>>,
+        gate: Arc<Mutex<Option<(usize, mpsc::Receiver<()>, mpsc::Sender<()>)>>>,
     }
 
     impl ScriptedProduct {
         fn new(reply: ProductReply) -> Self {
-            Self { default: reply, replies: Arc::default(), requests: Arc::default() }
+            Self { default: reply, replies: Arc::default(), requests: Arc::default(), gate: Arc::default() }
         }
         fn scripted(replies: Vec<ProductReply>) -> Self {
             let default = replies.last().copied().unwrap_or(ProductReply::Active);
-            Self { default, replies: Arc::new(Mutex::new(replies.into())), requests: Arc::default() }
+            Self { default, replies: Arc::new(Mutex::new(replies.into())), requests: Arc::default(), gate: Arc::default() }
+        }
+        fn gate_on_request(&self, index: usize) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            *self.gate.lock().unwrap() = Some((index, release_rx, entered_tx));
+            (entered_rx, release_tx)
         }
         fn requests(&self) -> Vec<WireRequest> {
             self.requests.lock().unwrap().clone()
@@ -1751,6 +1829,15 @@ mod tests {
     impl Transport for ScriptedProduct {
         fn send(&self, request: &WireRequest) -> Result<WireResponse, TransportFailure> {
             self.requests.lock().unwrap().push(request.clone());
+            let call = self.requests.lock().unwrap().len().saturating_sub(1);
+            let gate = {
+                let mut slot = self.gate.lock().unwrap();
+                if slot.as_ref().is_some_and(|(index, _, _)| *index == call) { slot.take() } else { None }
+            };
+            if let Some((_, release, entered)) = gate {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(Duration::from_secs(30));
+            }
             let reply = self.replies.lock().unwrap().pop_front().unwrap_or(self.default);
             let (status, body) = match reply {
                 ProductReply::Active => (200, ACTIVE_BODY),
@@ -3053,6 +3140,171 @@ mod tests {
         assert!(values.iter().any(|value| value == "rotated_refresh_token"), "the rotated refresh token is persisted: {values:?}");
         assert!(values.iter().all(|value| value != "refresh_old_0001"), "the spent refresh token is gone: {values:?}");
         use_local_cad(port);
+    }
+
+    #[test]
+    fn shutdown_bounds_a_slow_verification_and_cancels_a_late_refresh() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let product = ScriptedProduct::scripted(vec![ProductReply::Active, ProductReply::AuthRequired]);
+        let (entered, release) = product.gate_on_request(1);
+        let refresh = ScriptedRefresh::rotating();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let clock = TestIdentityClock::default();
+        let mut port = clocked_signed_in_port(&store, &scratch, product.clone(), Box::new(refresh.clone()), &clock);
+        clock.advance(IDENTITY_POLL_INTERVAL);
+        port.refresh_status().unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).expect("slow verification request reached the transport");
+        let started = Instant::now();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done_tx.send(());
+            });
+            let received = done_rx.recv_timeout(Duration::from_secs(8));
+            let elapsed = started.elapsed();
+            let _ = release.send(());
+            assert!(received.is_ok(), "slow identity verification held shutdown beyond the exit budget: {elapsed:?}");
+            assert!(elapsed >= Duration::from_secs(5), "shutdown did not wait its bounded budget for the current verification: {elapsed:?}");
+            assert!(elapsed < Duration::from_secs(8), "shutdown exceeded its bounded exit deadline: {elapsed:?}");
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(refresh.calls.load(Ordering::SeqCst), 0, "a late rejected verification cannot start a refresh after shutdown");
+        assert_eq!(product.requests().len(), 2, "the canceled check performed no later identity request");
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)), "the old session binding remains");
+        assert_eq!(
+            store.entries.lock().unwrap().get(&identity_refresh_key()).map(String::as_str),
+            Some("refresh_old_0001"),
+            "no late refresh token was written after exit"
+        );
+    }
+
+    #[test]
+    fn shutdown_bounds_a_slow_login_transport_and_a_late_success_cannot_persist() {
+        let (device, release) = ScriptedDevice::blocked_success();
+        let probe = device.clone();
+        let (runner, _attempts) = device_runner(vec![device], ExchangeReply::Accept);
+        let (mut port, _browser, _scratch) = desktop_port(runner);
+        port.sign_in().unwrap();
+        wait_until(&mut port, "blocked provider poll", |_| probe.calls() >= 2);
+        let started = Instant::now();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done_tx.send(());
+            });
+            let received = done_rx.recv_timeout(Duration::from_secs(8));
+            let elapsed = started.elapsed();
+            let _ = release.send(());
+            assert!(received.is_ok(), "slow sign-in transport held shutdown beyond the exit budget: {elapsed:?}");
+            assert!(elapsed >= Duration::from_secs(5), "shutdown did not bound its wait for the slow sign-in worker: {elapsed:?}");
+            assert!(elapsed < Duration::from_secs(8), "shutdown exceeded its bounded exit deadline: {elapsed:?}");
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(probe.calls(), 2, "the canceled sign-in sent no further provider request");
+        assert!(!port.runtime.credentials.product_session_active(), "a late sign-in success cannot persist after shutdown");
+        assert!(port.runtime.credentials.provider_account().is_none());
+        assert!(port.runtime.credentials.bound_account().is_none());
+        assert!(!port.view().signed_in);
+    }
+
+    #[test]
+    fn shutdown_waits_for_an_in_flight_rotation_and_defers_replacement_verification() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let product = ScriptedProduct::scripted(vec![ProductReply::Active, ProductReply::AuthRequired, ProductReply::Active]);
+        let (refresh, entered, release) = GatedRefresh::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let clock = TestIdentityClock::default();
+        let mut port = clocked_signed_in_port(&store, &scratch, product.clone(), Box::new(refresh.clone()), &clock);
+        clock.advance(IDENTITY_POLL_INTERVAL);
+        port.refresh_status().unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).expect("in-flight refresh reached the transport");
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done_tx.send(());
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(done_rx.try_recv().is_err(), "shutdown returned before the in-flight refresh settled");
+            let _ = release.send(());
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("shutdown returned only after the in-flight rotation persisted");
+        });
+        assert_eq!(refresh.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(product.requests().len(), 2, "shutdown must defer replacement verification");
+        let values = store.values();
+        assert!(
+            values.iter().any(|value| value == "late_refresh_token"),
+            "the in-flight rotated refresh token was persisted: {values:?}"
+        );
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
+    }
+
+    #[test]
+    fn shutdown_waits_for_a_blocked_login_promotion_and_accepts_its_commit() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let runtime = make_runtime(&store, &scratch, ScriptedProduct::new(ProductReply::Active));
+        let (mut port, _attempts, _browser) = port_with(runtime, ExchangeReply::Accept);
+        let mut entries = Some(store.entries.lock().unwrap());
+        port.sign_in().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while port.persist_gate.try_lock().is_ok() {
+            assert!(Instant::now() < deadline, "sign-in did not reach the promotion gate");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done_tx.send(());
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(done_rx.try_recv().is_err(), "shutdown invalidated the attempt before the active promotion finished");
+            drop(entries.take());
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("shutdown returned after the serialized promotion committed");
+        });
+        assert!(port.runtime.credentials.product_session_active(), "the promotion that won the gate committed");
+        assert_eq!(port.runtime.credentials.bound_account().as_deref(), Some(ACCOUNT));
+    }
+
+    #[test]
+    fn shutdown_waits_for_sign_out_cleanup_and_leaves_no_active_barrier() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
+        let mut entries = Some(store.entries.lock().unwrap());
+        port.sign_out().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                port.shutdown();
+                let _ = done_tx.send(());
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(done_rx.try_recv().is_err(), "shutdown returned before the sign-out cleanup finished");
+            drop(entries.take());
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("shutdown returned after cleanup completed");
+        });
+        assert!(port.cleanup.lock().unwrap().pending.is_none());
+        assert!(port.cleanup.lock().unwrap().error.is_none());
+        assert!(!port.runtime.credentials.is_revoked(), "completed cleanup lifted the in-process barrier");
+        assert!(port.runtime.credentials.bound_identity().is_none());
+        assert_eq!(port.take_lifecycle_event(), Some(LifecycleEvent::SignedOut));
     }
 
     #[test]
