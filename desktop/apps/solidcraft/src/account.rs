@@ -795,10 +795,18 @@ impl DesktopAccountPort {
         true
     }
 
-    /// The elapsed budget ends a signed-in view even when the next check has not returned yet.
+    /// The elapsed recovery budget ends a signed-in or startup-restore view even when the next
+    /// check has not returned yet. A signed-in view stays recoverable; a startup restore stops
+    /// its automatic checks and offers the existing manual retry.
     fn expire_signed_in_check(&mut self, now: Instant) -> Option<AccountView> {
-        if self.view.signed_in && self.signed_in_recovery && self.check_timed_out(now) {
+        if !self.check_timed_out(now) {
+            return None;
+        }
+        if self.view.signed_in && self.signed_in_recovery {
             self.view = recovering_view(self.active_account.clone(), false);
+            Some(self.view.clone())
+        } else if self.view.sign_in_state == SignInState::Recovering && !self.signed_in_recovery {
+            self.fail_restore(None);
             Some(self.view.clone())
         } else {
             None
@@ -1535,7 +1543,7 @@ impl AccountPort for DesktopAccountPort {
             return Some(self.decorated(view));
         }
         if !self.check_in_flight
-            && (self.view.signed_in || self.signed_in_recovery)
+            && (self.view.signed_in || self.signed_in_recovery || self.view.sign_in_state == SignInState::Recovering)
             && Instant::now() >= self.next_check
             && self.runtime.identity.is_some()
         {
@@ -2627,6 +2635,131 @@ mod tests {
     }
 
     #[test]
+    fn startup_restore_retries_transient_failure_and_signs_in() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        seed_identity(&store, &scratch, Some(EMAIL));
+        let product = ScriptedProduct::scripted(vec![ProductReply::Unavailable, ProductReply::Active]);
+        let runtime = make_runtime(&store, &scratch, product.clone());
+        let startup = runtime.startup();
+        assert!(startup.pending_restore, "a saved login starts in recovery");
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "first startup check failure", |port| {
+            !port.check_in_flight && port.check_failures == 1 && !port.view().signed_in
+        });
+        assert_eq!(port.view().sign_in_state, SignInState::Recovering);
+        assert_eq!(product.requests().len(), 1, "the first startup check ran once");
+        assert_eq!(
+            poll_repaint_after(&port.view()),
+            Some(Duration::from_secs(1)),
+            "a recovering view keeps the window waking for the retry"
+        );
+        port.next_check = Instant::now();
+        let _ = port.poll();
+        assert!(port.check_in_flight, "startup recovery starts another check at next_check");
+        wait_until(&mut port, "automatic startup restore", |port| {
+            port.view().signed_in && port.view().account_email.as_deref() == Some(EMAIL)
+        });
+        assert_eq!(port.view().account_label.as_deref(), Some(ACCOUNT));
+        assert_eq!(product.requests().len(), 2, "the automatic retry verified the saved identity");
+        assert_eq!(port.check_failures, 0, "a restored identity resets the failure budget");
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn startup_restore_failure_limit_keeps_saved_login_for_manual_retry() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let product = ScriptedProduct::scripted(vec![
+            ProductReply::Unavailable,
+            ProductReply::Unavailable,
+            ProductReply::Unavailable,
+            ProductReply::Active,
+        ]);
+        let runtime = make_runtime(&store, &scratch, product.clone());
+        let startup = runtime.startup();
+        assert!(startup.pending_restore, "a saved login starts in recovery");
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "first startup check failure", |port| {
+            !port.check_in_flight && port.check_failures == 1 && port.view().sign_in_state == SignInState::Recovering
+        });
+        for attempt in 2..RESTORE_MAX_FAILURES {
+            port.next_check = Instant::now();
+            let _ = port.poll();
+            assert!(port.check_in_flight, "startup recovery starts attempt {attempt}");
+            wait_until(&mut port, "startup retry failure", |port| {
+                !port.check_in_flight && port.check_failures == attempt && port.view().sign_in_state == SignInState::Recovering
+            });
+        }
+        port.next_check = Instant::now();
+        let _ = port.poll();
+        assert!(port.check_in_flight, "the last automatic startup attempt starts");
+        wait_until(&mut port, "startup recovery failure limit", |port| {
+            !port.check_in_flight && port.view().sign_in_state == SignInState::RecoveryFailed
+        });
+        assert!(!port.view().signed_in, "the failure limit leaves the saved login unverified");
+        assert_eq!(port.check_failures, 0);
+        assert!(port.check_started.is_none());
+        assert_eq!(product.requests().len(), usize::from(RESTORE_MAX_FAILURES), "startup recovery stops at the failure limit");
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding.clone())));
+        assert!(port.runtime.credentials.product_session_active(), "the saved login is not cleared by automatic retries");
+        assert!(!port.runtime.credentials.is_revoked());
+        assert_eq!(
+            store.entries.lock().unwrap().get(&identity_refresh_key()).map(String::as_str),
+            Some("refresh_old_0001"),
+            "the saved refresh token remains for manual retry"
+        );
+        assert_eq!(poll_repaint_after(&port.view()), None, "the manual retry state does not keep auto-polling");
+        port.next_check = Instant::now();
+        let _ = port.poll();
+        assert!(!port.check_in_flight, "an exhausted startup recovery does not retry again");
+        assert_eq!(product.requests().len(), usize::from(RESTORE_MAX_FAILURES));
+
+        port.refresh_status().unwrap();
+        assert!(port.check_in_flight, "an explicit retry starts a fresh identity check");
+        wait_until(&mut port, "manual startup retry", |port| port.view().signed_in);
+        assert_eq!(product.requests().len(), usize::from(RESTORE_MAX_FAILURES) + 1);
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
+        use_local_cad(port);
+    }
+
+    #[test]
+    fn startup_restore_time_budget_ends_automatic_checks_and_keeps_login() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        let (binding, _) =
+            login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let product = ScriptedProduct::new(ProductReply::Unavailable);
+        let runtime = make_runtime(&store, &scratch, product.clone());
+        let startup = runtime.startup();
+        assert!(startup.pending_restore, "a saved login starts in recovery");
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        wait_until(&mut port, "first startup check failure", |port| {
+            !port.check_in_flight && port.check_failures == 1 && port.view().sign_in_state == SignInState::Recovering
+        });
+        let aged = Instant::now()
+            .checked_sub(RESTORE_BUDGET + Duration::from_millis(1))
+            .expect("the test process is older than the restore budget");
+        port.check_started = Some(aged);
+        port.next_check = Instant::now();
+        let _ = port.poll();
+        assert_eq!(
+            port.view().sign_in_state,
+            SignInState::RecoveryFailed,
+            "the 30 s startup restore budget ends automatic checks without another reply"
+        );
+        assert!(!port.check_in_flight, "no check starts after the startup restore budget elapsed");
+        assert_eq!(product.requests().len(), 1, "the timed-out startup restore sends no further request");
+        assert_eq!(port.check_failures, 0);
+        assert!(port.check_started.is_none());
+        assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
+        assert!(port.runtime.credentials.product_session_active(), "the time limit keeps the saved login for manual retry");
+        assert!(!port.runtime.credentials.is_revoked(), "an exhausted startup restore is not a sign-out");
+    }
+
+    #[test]
     fn late_refresh_after_sign_out_cannot_restore_the_old_identity() {
         let store = MemStore::default();
         let scratch = Scratch::new();
@@ -2975,6 +3108,10 @@ mod tests {
         assert!(!port.runtime.credentials.logout_pending().unwrap(), "confirmed cleanup removes the sign-out marker");
         assert!(store.entries.lock().unwrap().get(&identity_refresh_key()).is_none(), "the old identity record is cleared");
         assert!(store.entries.lock().unwrap().get("auth/product_session").is_none(), "the old product session is cleared");
+        port.next_check = Instant::now();
+        let _ = port.poll();
+        assert!(!port.check_in_flight, "a permanently invalidated identity does not start automatic restore retries");
+        assert_eq!(product.requests().len(), 1, "no further restore request follows invalid_grant");
         let values = store.values();
         assert!(
             values.iter().all(|value| !matches!(

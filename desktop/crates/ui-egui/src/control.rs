@@ -473,8 +473,9 @@ pub fn admit_control_request(req: &ControlRequest, budget: &BudgetTable) -> Admi
 
 /// Local authorization headroom beyond a controlled request's safe-stop bound, covering the
 /// handoff into dispatch and deferred computing or cursor animation. Before local billing was
-/// removed, the admission fixture left 30 s of a 60 s server grant beyond a 30 s step bound
-/// (production authorizations were 300 s). Reuse never extends this deadline.
+/// removed, production authorizations lasted 300 s while Control, MCP, DFM and Harness entries
+/// had a 280 s safe-stop budget, leaving 20 s; local admission keeps 30 s. Reuse never extends
+/// this deadline.
 const AUTHORIZATION_HEADROOM: Duration = Duration::from_secs(30);
 
 /// Take local admission once, at the first trusted host seam. A stored marker is reused by held,
