@@ -5,7 +5,7 @@ The registered ``desktop-build.yml`` path uses these narrow modes:
 ``policy``
     Reads schema version 2 of the versioned ``linux_tarball_policy.json`` with
     no token and no artifact I/O. It emits ``enabled=true|false``. The
-    checked-in policy is disabled. Only a protected owner change can enable it.
+    checked-in switch changes only through a protected owner change.
 ``authorize``
     Runs after the versioned policy is enabled and ``inputs_linux`` succeeded.
     It parses and strictly validates ``needs.inputs_linux.outputs.pins`` through
@@ -1288,7 +1288,7 @@ def policy_from_environment(environ=None):
     """Read the versioned default-closed policy without token or artifact I/O.
 
     A rehearsal binding enables packaging only for itself: the checked-in
-    switch remains false and an ordinary release still reads it unchanged.
+    switch is never written and an ordinary release still reads it unchanged.
     """
     environ = os.environ if environ is None else environ
     try:

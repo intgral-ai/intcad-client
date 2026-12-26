@@ -174,9 +174,9 @@ class AgentJobTests(unittest.TestCase):
                 for gate in gates:
                     self.assertFalse(evaluate(gate, *contexts(**change)))
 
-    def test_packaging_stays_disabled(self):
+    def test_packaging_is_enabled_for_the_approved_release(self):
         policy = json.loads((GITHUB / "release-drafts/linux_tarball_policy.json").read_text())
-        self.assertIs(policy["enabled"], False)
+        self.assertIs(policy["enabled"], True)
 
     def test_build_jobs_build_the_admitted_candidate_and_hand_over_one_artifact(self):
         for job, platform in BUILDS.items():

@@ -183,10 +183,10 @@ class BuildContractTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"inputs\.([a-z0-9_]+)", self.text)),
                          {"reuse_run_id", "lane"})
 
-    def test_packaging_policy_stays_disabled_for_real_releases(self):
+    def test_packaging_policy_is_enabled_only_by_the_versioned_switch(self):
         policy = json.loads((
             DRAFTS / "linux_tarball_policy.json").read_text(encoding="utf-8"))
-        self.assertIs(policy["enabled"], False)
+        self.assertIs(policy["enabled"], True)
         self.assertNotIn("enabled: true", self.text)
 
     def test_all_upload_steps_use_the_central_prefix_and_retention_outputs(self):

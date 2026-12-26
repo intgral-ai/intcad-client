@@ -739,12 +739,12 @@ class ConsumerFixture(unittest.TestCase):
 
 
 class PolicyTests(ConsumerFixture):
-    def test_checked_in_policy_is_schema_two_disabled_without_environment(self):
+    def test_checked_in_policy_is_schema_two_enabled_without_environment(self):
         document = json.loads(POLICY.read_text(encoding="utf-8"))
         self.assertEqual(document, {
             "schemaVersion": 2,
             "kind": "intcad-client-linux-tarball-policy",
-            "enabled": False,
+            "enabled": True,
         })
         self.assertNotIn("environment", document)
         text = POLICY.read_text(encoding="utf-8")

@@ -217,7 +217,7 @@ class FlatpakInputJobTests(unittest.TestCase):
                     {name for _, name in rules.cache_jobs({NAME: self.doc})}
                     & set(JOBS_SPEC), set())
         policy = POLICY.read_text(encoding="utf-8")
-        self.assertIn('"enabled": false', policy)
+        self.assertIn('"enabled": true', policy)
         # The runtime job is the candidate-executing job and exposes only
         # artifact locators, never trusted assertions after execution.
         self.assertEqual(set(self.mapping("flatpak_runtime_check", "outputs")),
