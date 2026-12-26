@@ -785,10 +785,17 @@ impl CredentialSession {
     /// Hold login replacement out while attempting both logout fences.
     pub(crate) fn fence_logout_with<T>(
         &self,
+        expected_binding: Option<&(String, String)>,
         identity_fence: impl FnOnce() -> T,
     ) -> Result<(T, Result<CredentialLogoutFence, CredentialError>), CredentialError> {
         let _write = lock_product_authority_write()?;
         let mut state = self.lock()?;
+        if let Some(expected) = expected_binding {
+            let current = committed_account(&state).zip(read_session_binding(&state));
+            if current.as_ref() != Some(expected) {
+                return Err(attempt_superseded());
+            }
+        }
         let identity = identity_fence();
         let product = (|| {
             let mut id = [0; 16];
@@ -1646,11 +1653,25 @@ mod tests {
     fn a_logout_fence_only_clears_the_login_it_fenced() {
         let store = BoundedStore::default();
         let session = signed_in_session(store.clone());
-        let (identity, product) = session.fence_logout_with(|| 7u8).unwrap();
+        let (identity, product) = session.fence_logout_with(None, || 7u8).unwrap();
         assert_eq!(identity, 7);
         session.sign_out_fenced_with(product.unwrap(), || Ok(())).unwrap();
         assert!(!session.logout_pending().unwrap());
         assert_identity_cleared(&store);
+    }
+
+    #[test]
+    fn a_logout_fence_refuses_a_newer_login_before_it_marks_or_deletes() {
+        let store = BoundedStore::default();
+        let session = signed_in_session(store.clone());
+        let old = session.bound_identity().unwrap();
+        let peer = CredentialSession::new(Box::new(store.clone()));
+        peer.persist_verified_login(&provider(), &product("account_two"), 2, &|| true).unwrap();
+        let newer = peer.bound_identity().unwrap();
+        assert_ne!(old, newer);
+        assert!(session.fence_logout_with(Some(&old), || 7u8).is_err(), "the old fence must not capture the newer login");
+        assert!(store.value(LOGOUT_KEY).is_none(), "a refused fence writes no logout marker");
+        assert_eq!(peer.bound_identity(), Some(newer));
     }
 
     #[test]

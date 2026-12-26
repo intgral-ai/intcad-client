@@ -674,6 +674,15 @@ impl IdentityLifecycle {
         self.ensure(IdentityTrigger::Background, wait)
     }
 
+    /// The session binding of the newest committed login journal record. Reads only the local
+    /// journal and never the credential store, so a window poll may compare it without keyring IO.
+    pub fn current_login_binding(&self) -> Option<String> {
+        let record = self.journal.read_current_login().ok()??;
+        (record.version == RECORD_VERSION && record.domain == self.domain.storage_key() && record.login_generation > 0)
+            .then_some(record.session_binding)
+            .flatten()
+    }
+
     /// A non-network readiness check for renewal of an already admitted operation.
     pub fn verified_generation_for(&self, account: &str, binding: &str) -> Option<(u64, u64)> {
         let _barrier = self.barrier_lock(&LockWait::new(Duration::ZERO)).ok()?;
@@ -704,6 +713,7 @@ impl IdentityLifecycle {
     pub fn mark_logout_pending_with_credentials(
         &self,
         credentials: &CredentialSession,
+        expected_binding: Option<&(String, String)>,
     ) -> Result<(IdentityLogoutFence, CredentialLogoutFence), IdentityError> {
         self.revoked.store(true, Ordering::Release);
         self.clear_readiness();
@@ -715,7 +725,9 @@ impl IdentityLifecycle {
                 return Err(error);
             }
         };
-        let (identity, product) = credentials.fence_logout_with(|| self.mark_logout_pending_locked()).map_err(|_| IdentityError::Storage)?;
+        let (identity, product) = credentials
+            .fence_logout_with(expected_binding, || self.mark_logout_pending_locked())
+            .map_err(|_| IdentityError::Storage)?;
         Ok((identity?, product.map_err(|_| IdentityError::Storage)?))
     }
 

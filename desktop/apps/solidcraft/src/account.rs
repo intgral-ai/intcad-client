@@ -591,6 +591,8 @@ struct CleanupStatus {
 
 struct CheckResult {
     seq: u64,
+    binding: Option<(String, String)>,
+    journal_binding: Option<String>,
     result: Result<IdentityStatus, IdentityError>,
 }
 
@@ -607,7 +609,6 @@ struct DesktopAccountPort {
     generation: u64,
     cleanup: Arc<Mutex<CleanupStatus>>,
     check_seq: u64,
-    check_binding: Option<(String, String)>,
     check_in_flight: bool,
     check_rx: Mutex<Option<Receiver<CheckResult>>>,
     next_check: Instant,
@@ -663,7 +664,6 @@ impl DesktopAccountPort {
             generation: 0,
             cleanup: Arc::new(Mutex::new(CleanupStatus::default())),
             check_seq: 0,
-            check_binding: None,
             check_in_flight: false,
             check_rx: Mutex::new(None),
             next_check: Instant::now(),
@@ -720,7 +720,6 @@ impl DesktopAccountPort {
         }
         self.check_seq = self.check_seq.wrapping_add(1);
         let seq = self.check_seq;
-        self.check_binding = self.runtime.credentials.bound_identity();
         let (tx, rx) = mpsc::channel();
         if let Ok(mut slot) = self.check_rx.lock() {
             *slot = Some(rx);
@@ -729,13 +728,34 @@ impl DesktopAccountPort {
         self.next_check = Instant::now() + IDENTITY_POLL_INTERVAL;
         let cancel = Arc::new(AtomicBool::new(false));
         self.check_cancel = Arc::clone(&cancel);
+        let credentials = self.runtime.credentials.clone();
         let worker = std::thread::Builder::new().name("intcad-account-check".into()).spawn(move || {
+            let before = credentials.bound_identity();
+            let journal_before = identity.current_login_binding();
             let result = match identity.recheck_status_cancellable(RESTORE_BUDGET, cancel.as_ref()) {
                 Ok(_) => Ok(identity.status()),
                 Err(IdentityError::SignedOut) => Ok(IdentityStatus::SignedOut),
                 Err(error) => Err(error),
             };
-            let _ = tx.send(CheckResult { seq, result });
+            let after = credentials.bound_identity();
+            let journal_after = identity.current_login_binding();
+            let (binding, result) = if before != after || journal_before != journal_after {
+                (before, Err(IdentityError::SessionChanged))
+            } else {
+                (before, result)
+            };
+            let stale_active = match &result {
+                Ok(IdentityStatus::Active { account_id, login_generation, token_generation, .. }) => match &binding {
+                    Some((account, binding)) => {
+                        account != account_id
+                            || identity.verified_generation_for(account, binding) != Some((*login_generation, *token_generation))
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            let result = if stale_active { Err(IdentityError::SessionChanged) } else { result };
+            let _ = tx.send(CheckResult { seq, binding, journal_binding: journal_before, result });
         });
         match worker {
             Ok(handle) => {
@@ -756,7 +776,6 @@ impl DesktopAccountPort {
 
     fn cancel_check(&mut self) {
         self.check_seq = self.check_seq.wrapping_add(1);
-        self.check_binding = None;
         self.check_in_flight = false;
         self.check_worker_id = None;
         self.check_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -840,7 +859,12 @@ impl DesktopAccountPort {
             slot.as_ref().and_then(|rx| match rx.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(CheckResult { seq: self.check_seq, result: Err(IdentityError::Protocol) }),
+                Err(TryRecvError::Disconnected) => Some(CheckResult {
+                    seq: self.check_seq,
+                    binding: None,
+                    journal_binding: None,
+                    result: Err(IdentityError::Protocol),
+                }),
             })
         });
         let Some(mut check) = received else { return None };
@@ -853,40 +877,23 @@ impl DesktopAccountPort {
         self.check_in_flight = false;
         let now = Instant::now();
         let mut changed = false;
-        let checked_binding = self.check_binding.clone();
-        // A check may return after another process switched accounts or completed a new login.
-        // Its answer belongs to the credential binding captured when the check started, so a
-        // changed local binding makes every answer stale; rejecting it here keeps a late
-        // SignedOut from clearing the new session and an Active from presenting the old one.
-        if checked_binding != self.runtime.credentials.bound_identity() {
+        let checked_binding = check.binding.clone();
+        let current_journal = self.runtime.identity.as_ref().and_then(IdentityLifecycle::current_login_binding);
+        if check.journal_binding != current_journal {
             check.result = Err(IdentityError::SessionChanged);
         }
         match check.result {
-            Ok(IdentityStatus::Active { account_id, email, login_generation, token_generation, .. }) => {
-                let checked_generation = match &checked_binding {
-                    Some((account, binding)) => {
-                        self.runtime.identity.as_ref().and_then(|identity| identity.verified_generation_for(account, binding))
-                    }
-                    None => None,
-                };
-                if checked_binding.as_ref().is_some_and(|(account, _)| account != &account_id)
-                    || (checked_binding.is_some() && checked_generation != Some((login_generation, token_generation)))
-                {
-                    self.active_account = None;
-                    self.signed_out_failed(RefusalCode::AuthRequired);
-                    changed = true;
-                } else {
-                    let same_account = self.view.same_account_returned;
-                    self.active_account = Some(account_id.clone());
-                    self.view = signed_in_view(account_id, email);
-                    self.view.same_account_returned = same_account;
-                    self.identity_expired = false;
-                    self.check_failures = 0;
-                    self.check_started = None;
-                    self.signed_in_recovery = false;
-                    self.next_check = now + IDENTITY_POLL_INTERVAL;
-                    changed = true;
-                }
+            Ok(IdentityStatus::Active { account_id, email, .. }) => {
+                let same_account = self.view.same_account_returned;
+                self.active_account = Some(account_id.clone());
+                self.view = signed_in_view(account_id, email);
+                self.view.same_account_returned = same_account;
+                self.identity_expired = false;
+                self.check_failures = 0;
+                self.check_started = None;
+                self.signed_in_recovery = false;
+                self.next_check = now + IDENTITY_POLL_INTERVAL;
+                changed = true;
             }
             Ok(IdentityStatus::SignedOut) => {
                 self.check_started = None;
@@ -898,7 +905,7 @@ impl DesktopAccountPort {
                     // invalidated (for example invalid_grant during refresh) retires its stored
                     // credentials through the existing fenced sign-out; the expired state is
                     // shown once cleanup is confirmed.
-                    match self.revoke(LifecycleEvent::SignedOut) {
+                    match self.revoke(LifecycleEvent::SignedOut, checked_binding.clone()) {
                         Ok(()) => self.identity_expired = true,
                         Err(error) => {
                             self.runtime.credentials.revoke_in_process();
@@ -1048,7 +1055,7 @@ impl DesktopAccountPort {
 
     fn start_switch_account(&mut self, at: Option<Instant>) -> Result<(), Refusal> {
         let account = self.view.account_label.clone().filter(|label| !label.is_empty());
-        self.revoke(LifecycleEvent::AccountSwitched)?;
+        self.revoke(LifecycleEvent::AccountSwitched, None)?;
         self.switch_pending = Some(SwitchPending { account, at });
         Ok(())
     }
@@ -1306,7 +1313,7 @@ impl DesktopAccountPort {
         Ok(())
     }
 
-    fn revoke(&mut self, event: LifecycleEvent) -> Result<(), Refusal> {
+    fn revoke(&mut self, event: LifecycleEvent, expected_binding: Option<(String, String)>) -> Result<(), Refusal> {
         if !self.secure_store || (self.runtime.config.is_some() && self.runtime.identity.is_none()) {
             return Err(account_unavailable("no secure credential store is available"));
         }
@@ -1361,7 +1368,7 @@ impl DesktopAccountPort {
         let worker = std::thread::Builder::new().name("intcad-account-cleanup".into()).spawn(move || {
             let result = match &identity {
                 Some(identity) => identity
-                    .mark_logout_pending_with_credentials(&credentials)
+                    .mark_logout_pending_with_credentials(&credentials, expected_binding.as_ref())
                     .and_then(|(identity_fence, product_fence)| identity.sign_out_fenced_with_credentials(identity_fence, &credentials, product_fence))
                     .is_ok(),
                 None => credentials.sign_out_keeping_revocation().is_ok(),
@@ -1557,7 +1564,7 @@ impl AccountPort for DesktopAccountPort {
     }
 
     fn sign_out(&mut self) -> Result<(), Refusal> {
-        self.revoke(LifecycleEvent::SignedOut)
+        self.revoke(LifecycleEvent::SignedOut, None)
     }
 
     fn switch_account(&mut self) -> Result<(), Refusal> {
@@ -1739,6 +1746,12 @@ mod tests {
         }
     }
 
+    struct BlockedGet {
+        key: String,
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
     #[derive(Clone, Default)]
     struct MemStore {
         entries: Arc<Mutex<BTreeMap<String, String>>>,
@@ -1746,6 +1759,7 @@ mod tests {
         fail_get_key: Arc<Mutex<Option<String>>>,
         fail_value: Arc<Mutex<Option<(String, String)>>>,
         fail_delete: Arc<std::sync::atomic::AtomicBool>,
+        blocked_get: Arc<Mutex<Option<BlockedGet>>>,
     }
 
     impl MemStore {
@@ -1764,12 +1778,29 @@ mod tests {
         fn values(&self) -> Vec<String> {
             self.entries.lock().unwrap().values().cloned().collect()
         }
+        fn block_get(&self, key: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            *self.blocked_get.lock().unwrap() = Some(BlockedGet { key: key.to_owned(), entered: entered_tx, release: release_rx });
+            (entered_rx, release_tx)
+        }
+        fn clear_blocked_get(&self) {
+            self.blocked_get.lock().unwrap().take();
+        }
     }
 
     impl CredentialStore for MemStore {
         fn get(&self, key: &str) -> Result<Option<String>, CredentialError> {
             if self.fail_get_key.lock().unwrap().as_deref() == Some(key) {
                 return Err(CredentialError { code: CredentialErrorCode::Unavailable, message: "inert test store read failure".into() });
+            }
+            let blocked = {
+                let mut slot = self.blocked_get.lock().unwrap();
+                if slot.as_ref().is_some_and(|blocked| blocked.key == key) { slot.take() } else { None }
+            };
+            if let Some(blocked) = blocked {
+                let _ = blocked.entered.send(());
+                let _ = blocked.release.recv_timeout(Duration::from_secs(5));
             }
             Ok(self.entries.lock().unwrap().get(key).cloned())
         }
@@ -2757,6 +2788,86 @@ mod tests {
         assert_eq!(port.runtime.credentials.bound_identity(), Some((ACCOUNT.to_owned(), binding)));
         assert!(port.runtime.credentials.product_session_active(), "the time limit keeps the saved login for manual retry");
         assert!(!port.runtime.credentials.is_revoked(), "an exhausted startup restore is not a sign-out");
+    }
+
+    #[test]
+    fn start_identity_check_returns_while_credential_read_is_blocked() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+        let (read_started, release) = store.block_get("auth/session_binding");
+        let returned = std::thread::scope(|scope| {
+            let (done_tx, done_rx) = mpsc::channel();
+            let port_ref = &mut port;
+            scope.spawn(move || {
+                let _ = done_tx.send(port_ref.refresh_status().is_ok());
+            });
+            read_started.recv_timeout(Duration::from_secs(5)).expect("credential binding read was attempted");
+            let first = done_rx.recv_timeout(Duration::from_millis(250));
+            let _ = release.send(());
+            if first.is_err() {
+                let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            }
+            first.is_ok()
+        });
+        store.clear_blocked_get();
+        wait_until(&mut port, "identity check finishes after the credential read is released", |port| !port.check_in_flight);
+        port.shutdown();
+        assert!(returned, "start_identity_check must return while the credential store read is blocked");
+    }
+
+    #[test]
+    fn poll_check_returns_while_credential_read_is_blocked() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let mut port = old_signed_in_port(&store, &scratch, ScriptedProduct::new(ProductReply::Active), Box::new(NoRefresh));
+        start_check_and_wait_for_worker(&mut port);
+        let (_read_started, release) = store.block_get("auth/session_binding");
+        let returned = std::thread::scope(|scope| {
+            let (done_tx, done_rx) = mpsc::channel();
+            let port_ref = &mut port;
+            scope.spawn(move || {
+                let _ = port_ref.poll();
+                let _ = done_tx.send(());
+            });
+            let first = done_rx.recv_timeout(Duration::from_millis(250));
+            let _ = release.send(());
+            if first.is_err() {
+                let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            }
+            first.is_ok()
+        });
+        store.clear_blocked_get();
+        port.shutdown();
+        assert!(returned, "poll_check must return while the credential store read is blocked");
+    }
+
+    #[test]
+    fn startup_restore_blocked_credential_read_times_out_to_manual_retry() {
+        let store = MemStore::default();
+        let scratch = Scratch::new();
+        login_in_another_process(&store, &scratch, ACCOUNT, "product_session_old_0000000000", "refresh_old_0001", Some(EMAIL));
+        let runtime = make_runtime(&store, &scratch, ScriptedProduct::new(ProductReply::Active));
+        let startup = runtime.startup();
+        assert!(startup.pending_restore);
+        let (read_started, release) = store.block_get("auth/session_binding");
+        let mut port = DesktopAccountPort::new(runtime, &startup);
+        read_started.recv_timeout(Duration::from_secs(5)).expect("startup check reached the blocked credential read");
+        assert!(port.check_in_flight);
+        let aged = Instant::now()
+            .checked_sub(RESTORE_BUDGET + Duration::from_millis(1))
+            .expect("the test process is older than the restore budget");
+        port.check_started = Some(aged);
+        port.next_check = Instant::now();
+        assert!(port.poll().is_some(), "the timeout returns an updated view");
+        assert_eq!(port.view().sign_in_state, SignInState::RecoveryFailed);
+        assert!(!port.check_in_flight, "the timed-out startup check is retryable again");
+        assert!(port.runtime.credentials.bound_identity().is_none() || !port.runtime.credentials.is_revoked());
+        let _ = release.send(());
+        store.clear_blocked_get();
+        port.shutdown();
     }
 
     #[test]
