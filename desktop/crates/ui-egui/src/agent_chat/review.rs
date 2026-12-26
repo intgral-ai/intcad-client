@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::{Document, ModelState};
+use solidcraft_engine::io::vfs;
 use solidcraft_engine::{DocumentStamp, Session};
 
 use super::{Item, gate, summary};
@@ -188,12 +189,18 @@ pub struct Step {
     id: String,
     params: Value,
     reply: Option<Value>,
+    scope: Option<vfs::PathScope>,
 }
 
 impl Step {
     /// A step: the command that ran, its parameters and its reply.
     pub fn new(id: impl Into<String>, params: Value, reply: Option<Value>) -> Self {
-        Self { id: id.into(), params, reply }
+        Self { id: id.into(), params, reply, scope: None }
+    }
+
+    fn with_scope(mut self, scope: Option<&vfs::PathScope>) -> Self {
+        self.scope = scope.cloned();
+        self
     }
 
     /// The step in words, in this thread's language and order now.
@@ -230,8 +237,8 @@ impl Copy {
         self.after.clone()
     }
 
-    fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
-        self.record_step(Step::new(id, params.clone(), result.cloned()));
+    fn record(&mut self, id: &str, params: &Value, result: Option<&Value>, scope: Option<&vfs::PathScope>) {
+        self.record_step(Step::new(id, params.clone(), result.cloned()).with_scope(scope));
     }
 
     fn record_step(&mut self, step: Step) {
@@ -359,14 +366,14 @@ fn changes_the_design(id: &str, params: &Value) -> bool {
 
 /// Run one of the agent's requests (`method`, `params`) on the copy and answer it as the window
 /// would have. `now`: the step computing, counted from 1.
-fn answer(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize) -> Value {
+fn answer(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     let started = crate::now_ms();
-    let reply = answer_inner(copy, method, params, now);
+    let reply = answer_inner(copy, method, params, now, scope);
     copy.busy_ms += crate::now_ms() - started;
     reply
 }
 
-fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize) -> Value {
+fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     // The stale-edit guard holds on the copy as it does on the design: a write that names the
     // revision it read runs only on that revision of the copy.
     let expected = match crate::execution_guard::parse_expected_document(params) {
@@ -397,7 +404,7 @@ fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize
     if let Some(level) = level {
         copy.session.param_check = level;
     }
-    let mut reply = run(copy, method, &p, now);
+    let mut reply = run(copy, method, &p, now, scope);
     copy.session.param_check = own;
     if let (Some(level), Some(o)) = (level, reply.as_object_mut()) {
         o.insert("param_check".into(), json!(level.name()));
@@ -424,13 +431,14 @@ struct Counting<'a> {
     session: &'a mut Session,
     now: &'a AtomicUsize,
     ran: &'a mut Vec<Step>,
+    scope: Option<&'a vfs::PathScope>,
 }
 
 fn execute_counting(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
     c.now.fetch_add(1, Ordering::Relaxed);
     let value = c.session.execute(id, &params).map_err(|e| e.to_string())?;
     if changes_the_design(id, &params) {
-        c.ran.push(Step::new(id, params, Some(value.clone())));
+        c.ran.push(Step::new(id, params, Some(value.clone())).with_scope(c.scope));
     }
     Ok(value)
 }
@@ -439,7 +447,7 @@ fn execute_history(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Valu
     c.session.execute(id, &params).map_err(|e| e.to_string())
 }
 
-fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
+fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     match method {
         "engine.execute" | "command" => {
             let Some(id) = crate::control::execute_command(p) else { return err("missing `command`") };
@@ -448,7 +456,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             match copy.session.execute(id, &params) {
                 Ok(v) => {
                     if changes_the_design(id, &params) {
-                        copy.record(id, &params, Some(&v));
+                        copy.record(id, &params, Some(&v), scope);
                     }
                     ok(v)
                 }
@@ -467,7 +475,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             }
             let mut ran = Vec::new();
             let reply = solidcraft_engine::batch::run_document_steps(
-                &mut Counting { session: &mut copy.session, now, ran: &mut ran },
+                &mut Counting { session: &mut copy.session, now, ran: &mut ran, scope },
                 steps,
                 p,
                 execute_counting,
@@ -493,7 +501,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
 
 /// What a worker is asked to do with the copy.
 enum Ask {
-    Request { method: String, params: Value },
+    Request { method: String, params: Value, scope: Option<vfs::PathScope> },
     Card { before: Option<Arc<ModelState>> },
 }
 
@@ -501,10 +509,12 @@ enum Ask {
 /// error reply: the copy always comes back.
 fn compute(copy: &mut Copy, ask: Ask, now: &AtomicUsize) -> Done {
     match ask {
-        Ask::Request { method, params } => {
+        Ask::Request { method, params, scope } => {
             let saved = Box::new(copy.save());
-            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(copy, &method, &params, now)))
-                .unwrap_or_else(|_| err(format!("`{method}` failed on the copy of the design")));
+            let reply = vfs::scoped(scope.clone(), || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(copy, &method, &params, now, scope.as_ref())))
+                    .unwrap_or_else(|_| err(format!("`{method}` failed on the copy of the design")))
+            });
             // The overlay's model, worked out here rather than on the window thread.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy.after()));
             Done::Reply(reply, saved)
@@ -642,10 +652,19 @@ fn start_request(app: &mut SolveApp, mut req: ControlRequest) {
         go_on(app);
         return;
     }
+    let scope = match crate::control::request_scope(app, &req.params) {
+        Ok(scope) => scope,
+        Err(error) => {
+            crate::control::release_unstarted(app, &mut req);
+            let _ = req.reply.send(json!({"ok": false, "error": error}));
+            go_on(app);
+            return;
+        }
+    };
     let Some(preview) = app.agent_chat.preview.as_mut() else { return };
     req.started.store(true, Ordering::Relaxed);
     let labels = labels(&req.method, &req.params);
-    let ask = Ask::Request { method: req.method.clone(), params: req.params.clone() };
+    let ask = Ask::Request { method: req.method.clone(), params: req.params.clone(), scope };
     match send_away(preview, Work::Request(Box::new(req)), ask, labels) {
         Sent::Back(back) => {
             let (copy, done, work) = *back;
@@ -921,7 +940,8 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
         super::preview_not_committed(app, id);
         return Err(why);
     }
-    let steps: Vec<(String, Value)> = copy.steps.iter().map(|step| (step.id.clone(), step.params.clone())).collect();
+    let steps: Vec<(String, Value, Option<vfs::PathScope>)> =
+        copy.steps.iter().map(|step| (step.id.clone(), step.params.clone(), step.scope.clone())).collect();
     let start_doc = copy.start_doc.clone();
     let start_undo = app.session.undo.len();
     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {
@@ -929,8 +949,8 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
         _ => None,
     });
     let checkpoint = app.session.checkpoint();
-    for (i, (command, params)) in steps.iter().enumerate() {
-        if let Err(e) = app.run(command, params.clone()) {
+    for (i, (command, params, scope)) in steps.iter().enumerate() {
+        if let Err(e) = vfs::scoped(scope.clone(), || app.run(command, params.clone())) {
             let _ = app.session.restore_checkpoint(checkpoint);
             let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);
@@ -972,6 +992,19 @@ pub fn test_stop(app: &mut SolveApp) -> bool {
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+pub fn test_preview_id(app: &SolveApp) -> Option<u64> {
+    app.agent_chat.preview.as_ref().map(|p| p.id)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_preview_end(app: &mut SolveApp) {
+    end(&mut app.agent_chat);
+    settle(app);
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub fn test_box_preview(app: &mut SolveApp) -> u64 {
     begin(app);
     let preview = app.agent_chat.preview.as_mut().unwrap();
@@ -981,6 +1014,7 @@ pub fn test_box_preview(app: &mut SolveApp) -> u64 {
         "engine.execute",
         &json!({"command":"solid.box","params":{"length":2,"width":3,"height":4}}),
         &AtomicUsize::new(0),
+        None,
     );
     assert_eq!(reply["ok"], true);
     assert_eq!(copy.steps.len(), 1);

@@ -336,4 +336,152 @@ mod disposal {
             assert_eq!(reply["errorDetails"]["code"], "INVALID_REQUEST");
         }
     }
+
+    fn preview(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
+        install(&mut h.app);
+        let (mut req, reply) = request();
+        req.method = method.into();
+        req.params = params;
+        ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+        reply.try_recv().unwrap()
+    }
+
+    #[test]
+    fn preview_enforces_allow_paths_on_file_commands() {
+        for allowed in [false, true] {
+            let mut h = Harness::new();
+            let allowed_dir = h.dir.join("allowed");
+            let outside_dir = h.dir.join("outside");
+            std::fs::create_dir_all(&allowed_dir).unwrap();
+            std::fs::create_dir_all(&outside_dir).unwrap();
+            let target = if allowed { allowed_dir.join("bom.csv") } else { outside_dir.join("bom.csv") };
+            let reply = preview(
+                &mut h,
+                "engine.execute",
+                json!({
+                    "command": "assembly.bom",
+                    "params": {"path": target},
+                    "allow_paths": [allowed_dir],
+                }),
+            );
+            if allowed {
+                assert_eq!(reply["ok"], true, "{reply}");
+                assert!(target.is_file(), "a file inside allow_paths is written: {reply}");
+            } else {
+                assert_eq!(reply["ok"], false, "{reply}");
+                assert!(
+                    reply["error"].as_str().unwrap_or_default().contains("outside the folders this agent may use"),
+                    "{reply}"
+                );
+                assert!(!target.exists(), "a file outside allow_paths was written");
+            }
+        }
+    }
+
+    #[test]
+    fn preview_refuses_malformed_scope_parameters() {
+        for (allow_paths, design_folders, expected) in [
+            (json!([42]), None, "`allow_paths` must be a list of folders"),
+            (
+                json!(["."]),
+                Some(json!(vec!["."; 17])),
+                "`design_folders` must be a list of at most 16 folders",
+            ),
+        ] {
+            let mut h = Harness::new();
+            let mut params = json!({
+                "command": "solid.box",
+                "params": {"length": 2, "width": 3, "height": 4},
+                "allow_paths": allow_paths,
+            });
+            if let Some(design_folders) = design_folders {
+                params["design_folders"] = design_folders;
+            }
+            let reply = preview(&mut h, "engine.execute", params);
+            assert_eq!(reply, json!({"ok": false, "error": expected}));
+        }
+    }
+
+    #[test]
+    fn preview_batch_refuses_paths_outside_allow_paths() {
+        let mut h = Harness::new();
+        let allowed_dir = h.dir.join("allowed");
+        let outside = h.dir.join("outside.csv");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        let (req, reply) = ui::ControlRequest::trusted_gui(
+            "engine.batch",
+            json!({
+                "commands": [{"command": "assembly.bom", "params": {"path": outside}}],
+                "allow_paths": [allowed_dir],
+            }),
+        );
+        ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+        let reply = reply.try_recv().unwrap();
+        let result = &reply["result"];
+        assert_eq!(result["completed"], 0, "{reply}");
+        assert!(
+            result["failed"]["error"].as_str().unwrap_or_default().contains("outside the folders this agent may use"),
+            "{reply}"
+        );
+        assert!(!outside.exists(), "a batch wrote a file outside allow_paths");
+    }
+
+    fn write_hdr(path: &std::path::Path) {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\nPRIMARIES=0.64 0.33 0.30 0.60 0.15 0.06 0.3127 0.3290\n\n-Y 2 +X 4\n".to_vec();
+        for _ in 0..8 {
+            bytes.extend_from_slice(&[128, 64, 32, 129]);
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accept_replays_steps_under_their_request_path_scope() {
+        for batch in [false, true] {
+            let mut h = Harness::new();
+            let allowed = h.dir.join("allowed");
+            let outside = h.dir.join("outside");
+            std::fs::create_dir_all(&allowed).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            let allowed_hdr = allowed.join("env.hdr");
+            write_hdr(&allowed_hdr);
+            write_hdr(&outside.join("env.hdr"));
+            let command = json!({
+                "command": "render.preflight",
+                "params": {
+                    "integrator": "raytrace",
+                    "settings": {"width": 4, "height": 4},
+                    "environment": {"path": allowed_hdr},
+                },
+            });
+            let reply = if batch {
+                let (req, reply) = ui::ControlRequest::trusted_gui(
+                    "engine.batch",
+                    json!({"commands": [command], "allow_paths": [allowed]}),
+                );
+                ui::agent_chat::test_preview_hand_over(&mut h.app, req);
+                reply.try_recv().unwrap()
+            } else {
+                preview(
+                    &mut h,
+                    "engine.execute",
+                    json!({"command": command["command"], "params": command["params"], "allow_paths": [allowed]}),
+                )
+            };
+            assert_eq!(reply["ok"], true, "{reply}");
+            if batch {
+                assert_eq!(reply["result"]["completed"], 1, "{reply}");
+            }
+            ui::agent_chat::review::test_preview_end(&mut h.app);
+            let id = ui::agent_chat::review::test_preview_id(&h.app).expect("a preview is waiting");
+            // The recorded path now leads outside the scope saved with the step.
+            std::fs::rename(&allowed, h.dir.join("moved")).unwrap();
+            std::os::unix::fs::symlink(&outside, &allowed).unwrap();
+            let error = ui::agent_chat::review::accept(&mut h.app, id).expect_err("accept must refuse a path outside the step's scope");
+            assert!(
+                error.reading().contains("outside the folders this agent may use"),
+                "{error:?}"
+            );
+        }
+    }
 }
