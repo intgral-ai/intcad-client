@@ -33,7 +33,7 @@ pub(crate) enum GuardRefusal {
 }
 
 impl GuardRefusal {
-    /// The billing reason for releasing an admission this refusal stopped before dispatch.
+    /// The reason for releasing an admission this refusal stopped before dispatch.
     pub(crate) fn release_code(&self) -> RefusalCode {
         RefusalCode::UnsafeToStart
     }
@@ -344,7 +344,9 @@ fn check_nested_stamps(method: &str, envelope: &Value) -> Result<(), GuardRefusa
     Ok(())
 }
 
-pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Result<Option<DocumentStamp>, GuardRefusal> {
+/// The checks of a request that do not depend on which design it runs on (the open one, or the
+/// preview's copy). The stamp it expects, if it names one.
+pub(crate) fn check_request(req: &ControlRequest) -> Result<Option<DocumentStamp>, GuardRefusal> {
     // The trusted turn flag belongs to the request that carries it. Check it for every request,
     // including unguarded reads and mutations, and never consult the current turn instead: a
     // late request from a replaced turn must not inherit the new turn's permission.
@@ -366,6 +368,11 @@ pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Res
         },
     };
     check_supported(&req.method, &req.params)?;
+    Ok(Some(expected))
+}
+
+pub(crate) fn check_application(app: &mut SolveApp, req: &ControlRequest) -> Result<Option<DocumentStamp>, GuardRefusal> {
+    let Some(expected) = check_request(req)? else { return Ok(None) };
     let target_open = app.session.document_id == expected.document_id || app.docs.background().any(|s| s.document_id == expected.document_id);
     let current = target_open.then(|| app.session.document_stamp());
     let context_live = req.guarded.as_ref().is_none_or(|a| a.context.load(Ordering::Relaxed));

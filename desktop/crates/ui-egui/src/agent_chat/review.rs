@@ -35,6 +35,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use solidcraft_engine::doc::{Document, ModelState};
+use solidcraft_engine::io::vfs;
 use solidcraft_engine::{DocumentStamp, Session};
 
 use super::{Item, gate, summary};
@@ -153,6 +154,8 @@ pub(crate) struct Preview {
     /// The copy's newest steps, as many as the running card names ([`RECENT`]), also while the copy
     /// is away.
     pub(crate) last: Vec<Step>,
+    /// The copy's own stamp: what the turn's next call builds on.
+    stamp: DocumentStamp,
     /// How many steps Accept would replay.
     pub(crate) steps: usize,
     /// Time spent computing on the copy (ms).
@@ -186,12 +189,18 @@ pub struct Step {
     id: String,
     params: Value,
     reply: Option<Value>,
+    scope: Option<vfs::PathScope>,
 }
 
 impl Step {
     /// A step: the command that ran, its parameters and its reply.
     pub fn new(id: impl Into<String>, params: Value, reply: Option<Value>) -> Self {
-        Self { id: id.into(), params, reply }
+        Self { id: id.into(), params, reply, scope: None }
+    }
+
+    fn with_scope(mut self, scope: Option<&vfs::PathScope>) -> Self {
+        self.scope = scope.cloned();
+        self
     }
 
     /// The step in words, in this thread's language and order now.
@@ -228,8 +237,8 @@ impl Copy {
         self.after.clone()
     }
 
-    fn record(&mut self, id: &str, params: &Value, result: Option<&Value>) {
-        self.record_step(Step::new(id, params.clone(), result.cloned()));
+    fn record(&mut self, id: &str, params: &Value, result: Option<&Value>, scope: Option<&vfs::PathScope>) {
+        self.record_step(Step::new(id, params.clone(), result.cloned()).with_scope(scope));
     }
 
     fn record_step(&mut self, step: Step) {
@@ -304,6 +313,7 @@ impl Preview {
         let Slot::Here(copy) = &mut self.slot else { return };
         self.first = copy.steps.iter().take(MAX_WORDS).cloned().collect();
         self.last = copy.steps[copy.steps.len().saturating_sub(RECENT)..].to_vec();
+        self.stamp = copy.session.document_stamp();
         self.steps = copy.steps.len();
         self.busy_ms = copy.busy_ms;
         // Worked out with the copy, on its worker. Not there (the copy went back to before a
@@ -356,14 +366,14 @@ fn changes_the_design(id: &str, params: &Value) -> bool {
 
 /// Run one of the agent's requests (`method`, `params`) on the copy and answer it as the window
 /// would have. `now`: the step computing, counted from 1.
-fn answer(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize) -> Value {
+fn answer(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     let started = crate::now_ms();
-    let reply = answer_inner(copy, method, params, now);
+    let reply = answer_inner(copy, method, params, now, scope);
     copy.busy_ms += crate::now_ms() - started;
     reply
 }
 
-fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize) -> Value {
+fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     // The stale-edit guard holds on the copy as it does on the design: a write that names the
     // revision it read runs only on that revision of the copy.
     let expected = match crate::execution_guard::parse_expected_document(params) {
@@ -394,7 +404,7 @@ fn answer_inner(copy: &mut Copy, method: &str, params: &Value, now: &AtomicUsize
     if let Some(level) = level {
         copy.session.param_check = level;
     }
-    let mut reply = run(copy, method, &p, now);
+    let mut reply = run(copy, method, &p, now, scope);
     copy.session.param_check = own;
     if let (Some(level), Some(o)) = (level, reply.as_object_mut()) {
         o.insert("param_check".into(), json!(level.name()));
@@ -421,13 +431,14 @@ struct Counting<'a> {
     session: &'a mut Session,
     now: &'a AtomicUsize,
     ran: &'a mut Vec<Step>,
+    scope: Option<&'a vfs::PathScope>,
 }
 
 fn execute_counting(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Value, String> {
     c.now.fetch_add(1, Ordering::Relaxed);
     let value = c.session.execute(id, &params).map_err(|e| e.to_string())?;
     if changes_the_design(id, &params) {
-        c.ran.push(Step::new(id, params, Some(value.clone())));
+        c.ran.push(Step::new(id, params, Some(value.clone())).with_scope(c.scope));
     }
     Ok(value)
 }
@@ -436,7 +447,7 @@ fn execute_history(c: &mut Counting<'_>, id: &str, params: Value) -> Result<Valu
     c.session.execute(id, &params).map_err(|e| e.to_string())
 }
 
-fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
+fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize, scope: Option<&vfs::PathScope>) -> Value {
     match method {
         "engine.execute" | "command" => {
             let Some(id) = crate::control::execute_command(p) else { return err("missing `command`") };
@@ -445,7 +456,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             match copy.session.execute(id, &params) {
                 Ok(v) => {
                     if changes_the_design(id, &params) {
-                        copy.record(id, &params, Some(&v));
+                        copy.record(id, &params, Some(&v), scope);
                     }
                     ok(v)
                 }
@@ -464,7 +475,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
             }
             let mut ran = Vec::new();
             let reply = solidcraft_engine::batch::run_document_steps(
-                &mut Counting { session: &mut copy.session, now, ran: &mut ran },
+                &mut Counting { session: &mut copy.session, now, ran: &mut ran, scope },
                 steps,
                 p,
                 execute_counting,
@@ -490,7 +501,7 @@ fn run(copy: &mut Copy, method: &str, p: &Value, now: &AtomicUsize) -> Value {
 
 /// What a worker is asked to do with the copy.
 enum Ask {
-    Request { method: String, params: Value },
+    Request { method: String, params: Value, scope: Option<vfs::PathScope> },
     Card { before: Option<Arc<ModelState>> },
 }
 
@@ -498,10 +509,12 @@ enum Ask {
 /// error reply: the copy always comes back.
 fn compute(copy: &mut Copy, ask: Ask, now: &AtomicUsize) -> Done {
     match ask {
-        Ask::Request { method, params } => {
+        Ask::Request { method, params, scope } => {
             let saved = Box::new(copy.save());
-            let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(copy, &method, &params, now)))
-                .unwrap_or_else(|_| err(format!("`{method}` failed on the copy of the design")));
+            let reply = vfs::scoped(scope.clone(), || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(copy, &method, &params, now, scope.as_ref())))
+                    .unwrap_or_else(|_| err(format!("`{method}` failed on the copy of the design")))
+            });
             // The overlay's model, worked out here rather than on the window thread.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy.after()));
             Done::Reply(reply, saved)
@@ -593,6 +606,7 @@ fn send_away(preview: &mut Preview, work: Work, ask: Ask, labels: Vec<String>) -
 /// is dropped when it ends.
 fn refuse_lost(work: Work) {
     if let Work::Request(req) = work {
+        crate::control::discard_preview(&req);
         let _ = req.reply.send(err("the copy of the design was lost while it computed; nothing was applied"));
     }
 }
@@ -613,7 +627,7 @@ fn lost(app: &mut SolveApp) {
 
 /// Run one of the agent's requests for the copy, now or after the one computing.
 pub(crate) fn hand_over(app: &mut SolveApp, req: ControlRequest) {
-    if !crate::control::free_entry(req.entry) {
+    if !crate::control::preview_carries(&req) {
         let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
         return;
     }
@@ -627,18 +641,30 @@ pub(crate) fn hand_over(app: &mut SolveApp, req: ControlRequest) {
     }
 }
 
-fn start_request(app: &mut SolveApp, req: ControlRequest) {
+fn start_request(app: &mut SolveApp, mut req: ControlRequest) {
     if req.refuse_cancelled_chat() {
         return;
     }
-    if !crate::control::free_entry(req.entry) {
-        let _ = req.reply.send(crate::control::async_controlled_refusal(&req).unwrap_or_else(|| json!({"ok":false,"error":"refused"})));
+    if !crate::control::free_entry(req.entry)
+        && let Err(reply) = crate::control::prepare_preview(app, &mut req)
+    {
+        let _ = req.reply.send(reply);
+        go_on(app);
         return;
     }
+    let scope = match crate::control::request_scope(app, &req.params) {
+        Ok(scope) => scope,
+        Err(error) => {
+            crate::control::release_unstarted(app, &mut req);
+            let _ = req.reply.send(json!({"ok": false, "error": error}));
+            go_on(app);
+            return;
+        }
+    };
     let Some(preview) = app.agent_chat.preview.as_mut() else { return };
     req.started.store(true, Ordering::Relaxed);
     let labels = labels(&req.method, &req.params);
-    let ask = Ask::Request { method: req.method.clone(), params: req.params.clone() };
+    let ask = Ask::Request { method: req.method.clone(), params: req.params.clone(), scope };
     match send_away(preview, Work::Request(Box::new(req)), ask, labels) {
         Sent::Back(back) => {
             let (copy, done, work) = *back;
@@ -651,26 +677,34 @@ fn start_request(app: &mut SolveApp, req: ControlRequest) {
 
 /// The copy is back with what it did: put it here, answer the request (or make the card), and go
 /// on with what waited for it.
-fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stopped: bool) {
-    let Some(preview) = app.agent_chat.preview.as_mut() else { return };
-    preview.slot = Slot::Here(copy);
+fn come_back(app: &mut SolveApp, mut copy: Box<Copy>, done: Done, work: Work, stopped: bool) {
     match (work, done) {
         (Work::Request(req), Done::Reply(reply, saved)) => {
             // Stopped, or its turn went: the copy goes back to how it was, the reply was given.
             let gone = stopped || crate::control::chat_turn_cancelled(req.chat_turn.as_deref());
             if gone {
-                if let Slot::Here(copy) = &mut preview.slot {
-                    copy.restore(*saved);
-                }
+                copy.restore(*saved);
                 if !stopped {
+                    crate::control::discard_preview(&req);
                     let _ = req.refuse_cancelled_chat();
                 }
+            } else if crate::control::free_entry(req.entry) {
+                let _ = req.reply.send(reply);
             } else {
+                let failed = reply.get("ok") != Some(&Value::Bool(true));
+                let (reply, kept) = crate::control::finish_preview(app, &req, reply);
+                if failed || !kept {
+                    copy.restore(*saved);
+                }
                 let _ = req.reply.send(reply);
             }
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
             preview.mirror();
         }
         (Work::Card, Done::Card((made, changed, removed))) => {
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
             preview.mirror();
             preview.phase = Phase::Review;
             let id = preview.id;
@@ -679,7 +713,10 @@ fn come_back(app: &mut SolveApp, copy: Box<Copy>, done: Done, work: Work, stoppe
             app.agent_chat.push(Item::Review(Card { id, steps, more, made, changed, removed, outcome: Outcome::Waiting }));
             return;
         }
-        _ => {}
+        _ => {
+            let Some(preview) = app.agent_chat.preview.as_mut() else { return };
+            preview.slot = Slot::Here(copy);
+        }
     }
     go_on(app);
 }
@@ -741,6 +778,7 @@ pub(crate) fn stop(chat: &mut super::AgentChat) -> bool {
     let Work::Request(req) = &away.work else { return false };
     away.stopped = true;
     let label = away.shown();
+    crate::control::discard_preview(req);
     let _ = req.reply.send(crate::control::stopped_command_response(&req.method, &req.params, req.guarded.is_some(), &label));
     true
 }
@@ -784,8 +822,10 @@ pub(crate) fn begin(app: &mut SolveApp) {
     }
     chat.next_preview += 1;
     let id = chat.next_preview;
+    let copy = Copy::of(&mut app.session);
     chat.preview = Some(Preview {
-        slot: Slot::Here(Box::new(Copy::of(&mut app.session))),
+        stamp: copy.start.clone(),
+        slot: Slot::Here(Box::new(copy)),
         phase: Phase::Running,
         id,
         wait: app.apply_off_thread,
@@ -860,6 +900,16 @@ pub(crate) fn running(chat: &super::AgentChat) -> bool {
     chat.preview.as_ref().is_some_and(|p| p.phase == Phase::Running)
 }
 
+/// The preview now shown, if any.
+pub(crate) fn id(chat: &super::AgentChat) -> Option<u64> {
+    chat.preview.as_ref().map(|p| p.id)
+}
+
+/// The copy's stamp while a turn runs on it: the design the turn's calls work on.
+pub(crate) fn stamp(chat: &super::AgentChat) -> Option<DocumentStamp> {
+    chat.preview.as_ref().filter(|p| p.phase == Phase::Running).map(|p| p.stamp.clone())
+}
+
 /// The running card: the steps so far and what computes now. `None`: no turn runs on a copy, or
 /// it has not changed it yet.
 pub(crate) fn progress(chat: &super::AgentChat) -> Option<(Vec<Step>, usize, Option<(f64, String)>)> {
@@ -890,16 +940,18 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
         super::preview_not_committed(app, id);
         return Err(why);
     }
-    let steps: Vec<(String, Value)> = copy.steps.iter().map(|step| (step.id.clone(), step.params.clone())).collect();
+    let steps: Vec<(String, Value, Option<vfs::PathScope>)> =
+        copy.steps.iter().map(|step| (step.id.clone(), step.params.clone(), step.scope.clone())).collect();
     let start_doc = copy.start_doc.clone();
     let start_undo = app.session.undo.len();
+    let start_sketch = app.session.active_sketch;
     let label = app.agent_chat.items.iter().rev().find_map(|i| match i {
         Item::User { text, .. } => Some(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(48).collect::<String>()),
         _ => None,
     });
     let checkpoint = app.session.checkpoint();
-    for (i, (command, params)) in steps.iter().enumerate() {
-        if let Err(e) = app.run(command, params.clone()) {
+    for (i, (command, params, scope)) in steps.iter().enumerate() {
+        if let Err(e) = vfs::scoped(scope.clone(), || app.run(command, params.clone())) {
             let _ = app.session.restore_checkpoint(checkpoint);
             let why = Phrase::format("ui.agent_chat_review_failed", &[("n", &(i + 1).to_string()), ("error", &e)]);
             app.agent_chat.notice(why.clone(), true);
@@ -909,7 +961,7 @@ pub fn accept(app: &mut SolveApp, id: u64) -> Result<(), Phrase> {
     }
     app.session.drop_checkpoint(checkpoint);
     let label = trf("ui.agent_chat_undo_label", &[("message", label.as_deref().unwrap_or(""))]);
-    let merged = super::merge_undo(&mut app.session.undo, &start_doc, start_undo, &label);
+    let merged = super::merge_message_undo(&mut app.session.undo, &start_doc, start_undo, start_sketch, &label);
     let chat = &mut app.agent_chat;
     chat.preview = None;
     set_outcome(chat, id, Outcome::Accepted);
@@ -935,6 +987,25 @@ pub fn test_accept_substituted_step(app: &mut SolveApp, replacement: &str) -> Re
 
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
+pub fn test_stop(app: &mut SolveApp) -> bool {
+    stop(&mut app.agent_chat)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_preview_id(app: &SolveApp) -> Option<u64> {
+    app.agent_chat.preview.as_ref().map(|p| p.id)
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_preview_end(app: &mut SolveApp) {
+    end(&mut app.agent_chat);
+    settle(app);
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub fn test_box_preview(app: &mut SolveApp) -> u64 {
     begin(app);
     let preview = app.agent_chat.preview.as_mut().unwrap();
@@ -944,6 +1015,7 @@ pub fn test_box_preview(app: &mut SolveApp) -> u64 {
         "engine.execute",
         &json!({"command":"solid.box","params":{"length":2,"width":3,"height":4}}),
         &AtomicUsize::new(0),
+        None,
     );
     assert_eq!(reply["ok"], true);
     assert_eq!(copy.steps.len(), 1);
@@ -976,6 +1048,7 @@ pub(crate) fn forget(chat: &mut super::AgentChat) {
             && matches!(&away.work, Work::Request(_))
         {
             let Work::Request(req) = away.work else { return };
+            crate::control::discard_preview(&req);
             let _ = req.reply.send(refusal());
         }
         set_outcome(chat, preview.id, Outcome::Rejected);

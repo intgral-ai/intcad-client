@@ -781,6 +781,20 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The shown design's tab.
+pub(crate) fn shown(app: &SolveApp) -> usize {
+    app.docs.active
+}
+
+/// Take back the tab [`open_tab`] just opened beside tab `shown`, and show that one again.
+pub(crate) fn drop_new_tab(app: &mut SolveApp, shown: usize) {
+    let new = app.docs.active;
+    if new != shown {
+        switch_now(app, shown);
+        close_now(app, new, true);
+    }
+}
+
 /// Is the active design an untouched new one (it can be replaced instead of opening a tab)?
 pub fn active_is_blank(app: &SolveApp) -> bool {
     let s = &app.session;

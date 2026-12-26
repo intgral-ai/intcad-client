@@ -117,7 +117,7 @@ winit/src/platform_impl/linux/x11/util/randr.rs	220d9343b2b3987c77fd346154fdfd9a
 winit/src/platform_impl/linux/x11/util/window_property.rs	a079a7c6a7ed75e39b35cc76e4f55aff54b1cb6887711d1323fd60bc36ab4e4a	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/util/window_property.rs	
 winit/src/platform_impl/linux/x11/util/wm.rs	09ec80c212ce2110022c8d2d81731e1f7c90438722cff8fae8dbbcc5e92ae220	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/util/wm.rs	
 winit/src/platform_impl/linux/x11/util/xmodmap.rs	1bd99ff1891b79ff59f38773a1ab5ad3fb9a60fc55643a3787dd3c02b6afb48d	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/util/xmodmap.rs	
-winit/src/platform_impl/linux/x11/window.rs	caa0e303e2d1956020b1c27ead24dbe9c45fa73559ab38fea9a71d5e111ba8c7	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/window.rs	
+winit/src/platform_impl/linux/x11/window.rs	351267f6ce5b7f5c8150388c6a60e1bb7b36ccb2784ff1686e72f9df92c5ab36	published-plus-solidcraft	winit-0.30.13:src/platform_impl/linux/x11/window.rs	SolidCraft first-party patch (INT-1686): keep the window's monitor in step with a DPI change; made here after the frozen import, not in the frozen tree or vendor/README.md
 winit/src/platform_impl/linux/x11/xdisplay.rs	ddfa5f2140c8cded23e14247011a5fdcc6c2a83d2523584f50d2da49b8a094d6	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/xdisplay.rs	
 winit/src/platform_impl/linux/x11/xsettings.rs	3429aea240688c0faaab7f9725b586b6cd2f3332d6f9b19ac8da7689605713b0	published-verbatim	winit-0.30.13:src/platform_impl/linux/x11/xsettings.rs	
 winit/src/platform_impl/macos/app.rs	14ba9f49d955a906a115c34fd12fdbbda13ac9b75740606e9fe0daeffa903c5b	published-verbatim	winit-0.30.13:src/platform_impl/macos/app.rs	

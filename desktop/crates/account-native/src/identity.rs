@@ -142,6 +142,7 @@ pub enum VerifyError {
     RetryAfter(Duration),
     TokenRejected,
     Rejected,
+    EmailUnverified,
     VersionUnsupported,
     Protocol,
 }
@@ -205,6 +206,7 @@ pub enum IdentityError {
     VerificationPending,
     SessionChanged,
     Rejected,
+    EmailUnverified,
     VersionUnsupported,
     Protocol,
     Storage,
@@ -221,6 +223,7 @@ impl fmt::Display for IdentityError {
             Self::VerificationPending => "identity verification is pending",
             Self::SessionChanged => "identity session changed",
             Self::Rejected => "identity verification was rejected",
+            Self::EmailUnverified => "the account email is not verified",
             Self::VersionUnsupported => "the client version is not supported",
             Self::Protocol => "identity service response is invalid",
             Self::Storage => "identity storage could not be used",
@@ -248,6 +251,7 @@ impl From<VerifyError> for IdentityError {
         match error {
             VerifyError::Transient | VerifyError::RetryAfter(_) => Self::Transient,
             VerifyError::TokenRejected | VerifyError::Rejected => Self::Rejected,
+            VerifyError::EmailUnverified => Self::EmailUnverified,
             VerifyError::VersionUnsupported => Self::VersionUnsupported,
             VerifyError::Protocol => Self::Protocol,
         }
@@ -670,6 +674,15 @@ impl IdentityLifecycle {
         self.ensure(IdentityTrigger::Background, wait)
     }
 
+    /// The session binding of the newest committed login journal record. Reads only the local
+    /// journal and never the credential store, so a window poll may compare it without keyring IO.
+    pub fn current_login_binding(&self) -> Option<String> {
+        let record = self.journal.read_current_login().ok()??;
+        (record.version == RECORD_VERSION && record.domain == self.domain.storage_key() && record.login_generation > 0)
+            .then_some(record.session_binding)
+            .flatten()
+    }
+
     /// A non-network readiness check for renewal of an already admitted operation.
     pub fn verified_generation_for(&self, account: &str, binding: &str) -> Option<(u64, u64)> {
         let _barrier = self.barrier_lock(&LockWait::new(Duration::ZERO)).ok()?;
@@ -700,6 +713,7 @@ impl IdentityLifecycle {
     pub fn mark_logout_pending_with_credentials(
         &self,
         credentials: &CredentialSession,
+        expected_binding: Option<&(String, String)>,
     ) -> Result<(IdentityLogoutFence, CredentialLogoutFence), IdentityError> {
         self.revoked.store(true, Ordering::Release);
         self.clear_readiness();
@@ -711,7 +725,9 @@ impl IdentityLifecycle {
                 return Err(error);
             }
         };
-        let (identity, product) = credentials.fence_logout_with(|| self.mark_logout_pending_locked()).map_err(|_| IdentityError::Storage)?;
+        let (identity, product) = credentials
+            .fence_logout_with(expected_binding, || self.mark_logout_pending_locked())
+            .map_err(|_| IdentityError::Storage)?;
         Ok((identity?, product.map_err(|_| IdentityError::Storage)?))
     }
 

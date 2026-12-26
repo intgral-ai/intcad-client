@@ -948,7 +948,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
     }
     // How calls that break a command's parameter contract are treated, headless or bridged.
     let param_check = parse_param_check("mcp", args)?;
-    let (backend, route): (Box<dyn solidcraft_mcp::Backend>, account::McpRoute) = match (flag(args, "--connect"), flag(args, "--in")) {
+    let backend: Box<dyn solidcraft_mcp::Backend> = match (flag(args, "--connect"), flag(args, "--in")) {
         (Some(_), Some(_)) => return Err("mcp: use either --connect or --in, not both".into()),
         (Some(addr), None) => {
             let Some(port) = addr.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != 0) else {
@@ -962,14 +962,14 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
                      (or SOLIDCRAFT_CONTROL_PORT={port}), tool calls connect once it runs"
                 );
             }
-            (Box::new(remote), account::McpRoute::GuiBridge)
+            Box::new(remote)
         }
         (None, Some(path)) => {
             let mut headless = solidcraft_mcp::Headless::new(load_checked(path, param_check, mass.unwrap_or_default())?);
             if render_gpu {
                 headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }
-            (Box::new(headless), account::McpRoute::Headless)
+            Box::new(headless)
         }
         (None, None) => {
             // With `--unassigned-material-mass` the session is this server's own: switching to a
@@ -981,7 +981,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             if auto && let Some(port) = discover_app() {
                 solidcraft_engine::note!("solidcraft mcp: bridged to the running app at 127.0.0.1:{port} (--headless starts a session of its own)");
                 let remote = solidcraft_mcp::Remote::new(&format!("127.0.0.1:{port}"), flag(args, "--token")).with_param_check(param_check);
-                return serve_mcp(Box::new(remote), scope, account::McpRoute::GuiBridge);
+                return serve_mcp(Box::new(remote), scope);
             }
             let mut headless = solidcraft_mcp::Headless::new(new_session());
             headless.session.param_check = param_check;
@@ -991,31 +991,19 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
             }
             if auto {
                 // The app may start after the agent: look for it again until there is work here.
-                // Treat the automatic backend as bridged because it may switch to the app after
-                // this account decision; a local charge must not race an app-side settlement.
-                (Box::new(solidcraft_mcp::Auto::new(headless, Box::new(discover_app), flag(args, "--token"))), account::McpRoute::GuiBridge)
+                Box::new(solidcraft_mcp::Auto::new(headless, Box::new(discover_app), flag(args, "--token")))
             } else {
-                (Box::new(headless), account::McpRoute::Headless)
+                Box::new(headless)
             }
         }
     };
-    serve_mcp(backend, scope, route)
+    serve_mcp(backend, scope)
 }
 
-fn serve_mcp(
-    backend: Box<dyn solidcraft_mcp::Backend>,
-    scope: Option<solidcraft_engine::io::vfs::PathScope>,
-    route: account::McpRoute,
-) -> Result<(), String> {
+fn serve_mcp(backend: Box<dyn solidcraft_mcp::Backend>, scope: Option<solidcraft_engine::io::vfs::PathScope>) -> Result<(), String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let account = match route {
-        account::McpRoute::Headless => account::McpAccount::configured(),
-        account::McpRoute::GuiBridge => account::McpAccount::closed(),
-    };
-    // Measured entries land separately; a live session is not a safe-stop measurement.
-    let budget = intcad_entitlement::BudgetTable::unverified_default();
-    account::compose_mcp_server(backend, scope, account, route, budget).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
+    account::compose_mcp_server(backend, scope).serve(stdin.lock(), stdout.lock()).map_err(|e| e.to_string())
 }
 
 /// The port of the running desktop app: the one its discovery file names, if something listens

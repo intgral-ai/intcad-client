@@ -238,6 +238,7 @@ fn send_repair(app: &mut SolveApp, prompt: String) {
             active: Arc::clone(&active),
             start_doc: app.session.doc.clone(),
             start_undo: app.session.undo.len(),
+            start_sketch: app.session.active_sketch,
             changes: 0,
             requests: 0,
             limit_told: false,
@@ -328,33 +329,8 @@ mod tests {
     use crate::agent_chat::backend::{ChatBackend, Event, PromptPart};
     use crate::agent_chat::{Item, State, Turn, skill};
     use crate::control::{ControlRequest, Outcome};
-    use intcad_entitlement::{
-        BillingPort, BillingResult, BudgetTable, Capability, EntryCategory, Grant, GrantId, MonotonicInstant, OperationId, Refusal, RefusalCode,
-    };
-    use std::sync::Mutex;
+    use intcad_entitlement::{BudgetTable, Capability, EntryCategory};
     use std::sync::atomic::{AtomicBool, Ordering};
-
-    /// A local test double at the billing boundary. It grants only inside this test module; no
-    /// production path installs it, and the platform budget below is test-only evidence.
-    #[derive(Default)]
-    struct TaskBilling {
-        admits: usize,
-    }
-
-    impl BillingPort for TaskBilling {
-        fn admit(&mut self, operation: &OperationId, capability: Capability, _entry: EntryCategory) -> Result<Grant, Refusal> {
-            self.admits = self.admits.saturating_add(1);
-            Ok(Grant::from_server(GrantId::new(format!("grant_test_{}", operation.as_str())), capability, MonotonicInstant::from_millis(60_000)))
-        }
-
-        fn commit(&mut self, _operation: &OperationId, result: BillingResult) -> Result<BillingResult, Refusal> {
-            Ok(result)
-        }
-
-        fn release(&mut self, _operation: &OperationId, _reason: RefusalCode) -> Result<(), Refusal> {
-            Ok(())
-        }
-    }
 
     fn verified_budget() -> BudgetTable {
         let mut budget = BudgetTable::unverified_default();
@@ -380,8 +356,7 @@ mod tests {
 
     fn start(app: &mut SolveApp) -> (Arc<AtomicBool>, skill::Binding) {
         app.session = bracket();
-        app.install_billing(Box::<TaskBilling>::default(), verified_budget());
-        crate::control::test_support::TestAuthority::new("test-account", "test-installation", "test-session").install(app);
+        app.install_budget(verified_budget());
         let active = Arc::new(AtomicBool::new(true));
         let stamp = app.session.document_stamp();
         app.agent_chat.turn = Some(Turn {
@@ -389,6 +364,7 @@ mod tests {
             active: Arc::clone(&active),
             start_doc: app.session.doc.clone(),
             start_undo: app.session.undo.len(),
+            start_sketch: app.session.active_sketch,
             changes: 0,
             requests: 0,
             limit_told: false,

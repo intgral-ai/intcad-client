@@ -1,4 +1,4 @@
-//! Conservative monotonic time and authorization deadlines.
+//! Conservative monotonic time and local authorization deadlines.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -32,67 +32,35 @@ pub trait MonotonicClock {
     fn wall_now(&self) -> SystemTime;
 }
 
-/// A deadline anchored when the request was sent, never when its response arrived.
+/// A local authorization deadline anchored when the request was started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConservativeDeadline {
-    anchored_at_send: MonotonicInstant,
+    anchored_at: MonotonicInstant,
     expires_at: MonotonicInstant,
 }
 
 impl ConservativeDeadline {
-    pub fn new(sent_at: MonotonicInstant, server_remaining: Duration) -> Self {
-        Self { anchored_at_send: sent_at, expires_at: sent_at.saturating_add(server_remaining) }
+    pub fn new(anchored_at: MonotonicInstant, remaining: Duration) -> Self {
+        Self { anchored_at, expires_at: anchored_at.saturating_add(remaining) }
     }
 
     /// Remaining time before the half-open deadline, or `None` at/after it or on a clock anomaly.
     pub fn remaining(&self, now: MonotonicInstant) -> Option<Duration> {
-        if now < self.anchored_at_send || now >= self.expires_at {
+        if now < self.anchored_at || now >= self.expires_at {
             return None;
         }
         Some(self.expires_at.as_duration().saturating_sub(now.as_duration()))
     }
 
-    /// The half-open deadline instant. For a server-known expiry this is the local upper bound.
+    /// The half-open deadline instant.
     pub fn expires_at(&self) -> MonotonicInstant {
         self.expires_at
     }
 
-    /// Whether a request at `at` is at or after the known deadline. Unlike [`Self::remaining`], a
-    /// clock that moved backwards before the anchor does not turn an early request into an
-    /// expired one; only the local known expiry decides.
+    /// Whether a request at `at` is at or after the known deadline.
     pub fn expired_at(&self, at: MonotonicInstant) -> bool {
         at >= self.expires_at
     }
-
-    /// A valid renewal re-anchors at send. A late, rejected or anomalous exchange keeps the old bound.
-    pub fn renewed(&self, attempt: &RenewalAttempt, server_remaining: Duration) -> Result<ConservativeDeadline, DeadlineError> {
-        if !attempt.still_valid {
-            return Err(DeadlineError::Rejected);
-        }
-        if attempt.old_deadline != *self || attempt.sent_at < self.anchored_at_send || attempt.received_at < attempt.sent_at {
-            return Err(DeadlineError::ClockAnomaly);
-        }
-        if attempt.sent_at >= self.expires_at || attempt.received_at >= self.expires_at {
-            return Err(DeadlineError::Expired);
-        }
-        Ok(Self::new(attempt.sent_at, server_remaining))
-    }
-}
-
-/// One renewal exchange, with both client-side timestamps.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenewalAttempt {
-    pub sent_at: MonotonicInstant,
-    pub received_at: MonotonicInstant,
-    pub old_deadline: ConservativeDeadline,
-    pub still_valid: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeadlineError {
-    Expired,
-    Rejected,
-    ClockAnomaly,
 }
 
 /// A controllable test clock. Suspend advances time; backward movement makes deadlines fail closed.
@@ -117,12 +85,10 @@ impl FakeMonotonicClock {
         self.elapsed.set(self.elapsed.get().saturating_sub(delta));
     }
 
-    /// Device suspend is counted in monotonic time, so a deadline still expires.
     pub fn suspend(&self, delta: Duration) {
         self.advance(delta);
     }
 
-    /// Wall time has no bearing on deadlines; this exists to show diagnostics-only use.
     pub fn wall_jump(&self, delta: Duration) {
         self.wall_offset.set(self.wall_offset.get().saturating_add(delta));
     }

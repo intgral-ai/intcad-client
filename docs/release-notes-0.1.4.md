@@ -25,16 +25,17 @@ Windows x64 and Apple silicon Macs only; read
 
 ## Accounts
 
-- An Intcad trial does not include model usage. Your model provider's
-  subscription limits or API charges still apply.
-- One title-bar button shows your initial and available credits, and opens
-  the account panel to sign out, switch accounts, or learn how to delete your
-  account.
+- Local CAD and the built-in Assistant work without signing in to Intcad. A
+  local model can work offline; a remote model, including one using your own
+  API key, still needs its provider and may incur the provider's subscription
+  limits or API charges.
+- Signing in is optional. The title-bar account button opens the account panel
+  to sign in, switch accounts, sign out, or learn how to delete your account.
 - **Sign in with browser** opens a page that already shows your code. Check
   that it matches Intcad, then confirm in the browser.
 - Intcad renews your sign-in automatically. If it can't restore a saved
   sign-in, the panel says so and offers to try again.
-- If your version is too old for billed tools, the panel shows **Get the
+- If this version of Intcad is no longer supported, the panel shows **Get the
   latest version**.
 
 ## Packages and updates
@@ -64,6 +65,8 @@ Windows x64 and Apple silicon Macs only; read
 - Previews are temporary, not saved files. They do not cover separate
   skills such as Text to CAD. Crash recovery is limited to available
   design snapshots; it does not restore pending previews or chat history.
+- The built-in Assistant can't save, open, import or export designs. Do that
+  yourself from the File menu.
 
 ## Installing over 0.1.3
 

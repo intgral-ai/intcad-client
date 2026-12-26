@@ -3551,7 +3551,9 @@ fn select_theme(app: &mut SolveApp, id: &str) {
     app.preferences.theme = id.to_string();
     match crate::theme_files::find(id, &app.preferences.custom_themes) {
         Some(f) => app.ui.dark = f.base.is_dark(),
-        None if id != "system" => app.ui.dark = id == "dark",
+        // The unresolved Black first-run palette has no theme file (INT-1480); its own
+        // established look is dark, not the light fallback of an unknown file id.
+        None if id != "system" => app.ui.dark = id == "dark" || id == FIRST_RUN_THEME,
         None => {}
     }
 }

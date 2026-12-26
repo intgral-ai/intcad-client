@@ -15,11 +15,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use solidcraft_engine::DocumentStamp;
-use intcad_entitlement::{
-    AuthenticatedHostScope, BridgeScopeCheck, Capability, ConservativeDeadline, EntryCategory, MonotonicInstant, OperationId, TrustedContext,
-};
 use solidcraft_engine::schema::ParamCheck;
-use solidcraft_mcp::{Backend, GuardedCallError, GuardedReply, Server, ToolCallContext};
+use solidcraft_mcp::{Backend, GuardedCallError, GuardedReply, Server};
 
 use super::backend::{Event, ToolStatus};
 use crate::control::ControlRequest;
@@ -31,101 +28,6 @@ use std::os::unix::net::UnixStream;
 
 /// Longest a single MCP tool call may wait for the app's answer.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3_600);
-
-/// The host-owned provenance a bridge may bind forwarded calls to.
-///
-/// It is created only by the host composition root from an authenticated
-/// [`AuthenticatedHostScope`]. Each Intcad logical tool call gets a fresh operation; Mastra's own
-/// prompt/plan tools never reach the bridge and therefore never mint one.
-#[derive(Clone)]
-pub(crate) struct HostProvenance {
-    scope: AuthenticatedHostScope,
-    deadline: Option<ConservativeDeadline>,
-    now: Option<MonotonicInstant>,
-    minted: Arc<AtomicUsize>,
-}
-
-impl HostProvenance {
-    /// Bind a bridge to the host's authenticated account, installation and session.
-    pub(crate) fn new(scope: AuthenticatedHostScope) -> Self {
-        Self { scope, deadline: None, now: None, minted: Arc::new(AtomicUsize::new(0)) }
-    }
-
-    /// The host's conservative authorization window, when the composition root has one. A
-    /// forwarded call with a window that has already passed is refused before dispatch.
-    #[cfg(test)]
-    pub(crate) fn with_deadline(mut self, deadline: ConservativeDeadline, now: MonotonicInstant) -> Self {
-        self.deadline = Some(deadline);
-        self.now = Some(now);
-        self
-    }
-
-    pub(crate) fn scope(&self) -> &AuthenticatedHostScope {
-        &self.scope
-    }
-
-    #[cfg(test)]
-    pub(crate) fn minted(&self) -> usize {
-        self.minted.load(Ordering::Relaxed)
-    }
-
-    /// Mint one logical operation for one Intcad tool call. The operation comes from host
-    /// entropy; the caller cannot supply it.
-    pub(crate) fn begin_logical_call(&self, entry: EntryCategory, tool: &str) -> Result<LogicalCall, String> {
-        if !tool.is_empty() && solidcraft_mcp::tool_is_free(tool) {
-            return Err("a free helper does not create a billed logical operation".into());
-        }
-        let capability: Capability = crate::control::entry_capability(entry).ok_or_else(|| "this host entry has no billed capability".to_string())?;
-        let mut entropy = [0_u8; 16];
-        getrandom::fill(&mut entropy).map_err(|error| format!("the host could not mint an operation: {error}"))?;
-        let operation = OperationId::mint_from_entropy(&entropy).map_err(|_| "the host could not mint a valid operation id".to_string())?;
-        let trusted = TrustedContext::mint(&self.scope, operation.as_str(), capability, entry)
-            .map_err(|_| "the host could not mint a trusted operation context".to_string())?;
-        self.minted.fetch_add(1, Ordering::Relaxed);
-        Ok(LogicalCall { trusted, remaining: None, deadline: self.deadline.clone(), now: self.now })
-    }
-}
-
-/// One logical Intcad tool call. Its internal substeps share this operation id.
-#[derive(Clone)]
-pub(crate) struct LogicalCall {
-    trusted: TrustedContext,
-    remaining: Option<Duration>,
-    deadline: Option<ConservativeDeadline>,
-    now: Option<MonotonicInstant>,
-}
-
-impl LogicalCall {
-    #[cfg(test)]
-    pub(crate) fn operation_id(&self) -> &OperationId {
-        self.trusted.operation()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn trusted(&self) -> &TrustedContext {
-        &self.trusted
-    }
-
-    /// A substep of the same logical call, for example `validate` then `apply` inside one bridge
-    /// tool call. It keeps the operation, capability, entry and host binding.
-    pub(crate) fn substep(&self, _step: &str) -> ToolCallContext {
-        let mut context = ToolCallContext::from_trusted(self.trusted.clone());
-        if let Some(remaining) = self.remaining {
-            context = context.with_safe_stop(remaining);
-        }
-        if let Some(deadline) = &self.deadline {
-            context = context.with_deadline(deadline.clone());
-        }
-        if let Some(now) = self.now {
-            context = context.with_now(now);
-        }
-        context
-    }
-
-    pub(crate) fn context(&self) -> ToolCallContext {
-        self.substep("call")
-    }
-}
 
 /// The turn currently allowed to use the lane.
 #[derive(Clone)]
@@ -184,34 +86,28 @@ struct ChatBackend {
     state: Arc<BridgeState>,
     events: Arc<Mutex<VecDeque<Event>>>,
     next_call: Arc<AtomicU64>,
-    /// Host-minted provenance. Without a verified desktop scope the bridge stays closed to
-    /// charged calls. Provenance is never read from the runtime's wire messages.
-    provenance: Option<HostProvenance>,
-    /// The logical call the server announced for the current request. Replaced on every call
-    /// and cleared at [`Backend::end_tool_call`], so protocol/resource paths cannot inherit it.
-    forwarded: Option<ToolCallContext>,
-    /// This request is a host-selected free helper or protocol read, named so control can admit
-    /// only that tool's exact methods. It never mints or bills.
-    helper: Option<String>,
     /// The ACP worker binds each request to the stamp captured by the owning window.
     acp_document: Option<DocumentStamp>,
+    /// The published free helper (or `@resource`) this host MCP tool call belongs to.
+    helper: Option<String>,
 }
 
 impl ChatBackend {
     fn raw_call(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
         let turn = self.state.current()?;
         let mut stamped = false;
-        if let Some(stamp) = self.acp_document.as_ref()
-            && let Some(envelope) = params.as_object_mut()
-        {
-            let guarded = matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision");
-            if guarded && envelope.get("expectedDocument").is_none() {
-                envelope.insert("expectedDocument".into(), json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()}));
-                stamped = true;
+        if let Some(envelope) = params.as_object_mut() {
+            if let Some(stamp) = self.acp_document.as_ref() {
+                let guarded = matches!(method, "engine.execute" | "engine.batch" | "document.inspect" | "document.revision");
+                if guarded && envelope.get("expectedDocument").is_none() {
+                    envelope.insert("expectedDocument".into(), json!({"documentId": stamp.document_id, "revision": stamp.revision.to_string()}));
+                    stamped = true;
+                }
             }
             // A view change names no file (INT-1651): the screenshot helper's `ui.view` must stay
             // exactly `{view}` to be a free helper, and the folders would only make it refused.
-            if method != "ui.view"
+            if (self.acp_document.is_some() || self.helper.is_some())
+                && method != "ui.view"
                 && let Some(scope) = solidcraft_engine::io::vfs::current_scope()
             {
                 envelope.insert("allow_paths".into(), json!(scope.roots().iter().map(|root| root.to_string_lossy()).collect::<Vec<_>>()));
@@ -232,25 +128,9 @@ impl ChatBackend {
                 output: None,
             },
         );
-        let forwarded = self.forwarded.as_ref().map(|context| {
-            let trusted = context.trusted().cloned();
-            (trusted, context.deadline().cloned(), context.now())
-        });
-        let (mut request, reply) = if let Some(helper) = self.helper.as_deref() {
-            // A published free helper or resource read: no operation, no billing. The tool name
-            // lets control accept only that tool's exact fixed methods.
-            ControlRequest::trusted_bridge_helper(method, params, helper)
-        } else {
-            match forwarded {
-                Some((Some(trusted), deadline, now)) => ControlRequest::trusted_bridge_forwarded(method, params, trusted, deadline, now),
-                // A charged call through an authenticated bridge must have its host context.
-                // Nothing else may quietly mint a substitute operation.
-                Some((None, ..)) | None if self.provenance.is_some() => {
-                    push_event(&self.events, bridge_result(&id, &title, false, Some("not run: this call has no host operation context")));
-                    return Err("not run: this call has no host operation context".into());
-                }
-                _ => ControlRequest::trusted_bridge(method, params),
-            }
+        let (mut request, reply) = match self.helper.as_deref() {
+            Some(helper) => ControlRequest::trusted_bridge_helper(method, params, helper),
+            None => ControlRequest::trusted_bridge(method, params),
         };
         request.chat_turn = Some(turn.active);
         if self.tools.send(request).is_err() {
@@ -349,60 +229,31 @@ impl Backend for ChatBackend {
         ParamCheck::Off
     }
 
-    fn tool_context(&self, tool: &str) -> Option<ToolCallContext> {
-        if solidcraft_mcp::tool_is_free(tool) {
-            return None;
-        }
-        let provenance = self.provenance.as_ref()?;
-        provenance.begin_logical_call(EntryCategory::GuiBridgeMcp, tool).ok().map(|call| call.context())
-    }
-
-    fn begin_tool_call(&mut self, context: Option<&ToolCallContext>, helper: Option<&str>) {
-        self.forwarded = context.cloned();
+    fn begin_tool_call(&mut self, helper: Option<&str>) {
         self.helper = helper.map(str::to_owned);
     }
 
     fn end_tool_call(&mut self) {
-        self.forwarded = None;
         self.helper = None;
     }
-
 }
 
+/// Host tests: an in-app MCP server over the chat's control queue.
 #[cfg(feature = "test-support")]
-pub(super) fn test_in_app_server(
-    tools: Sender<ControlRequest>, active: Arc<AtomicBool>, scope: AuthenticatedHostScope,
-) -> Server {
+pub(super) fn test_in_app_server(tools: Sender<ControlRequest>, active: Arc<AtomicBool>) -> Server {
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
-    Server::with_forwarded_authority(Box::new(ChatBackend {
-        tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: Some(HostProvenance::new(scope)), forwarded: None, helper: None, acp_document: None,
-    }))
-}
-
-/// Host tests: an in-app bridge with no host provenance, as a lane that cannot prove the
-/// desktop's account gets it.
-#[cfg(feature = "test-support")]
-pub(super) fn test_in_app_server_without_provenance(
-    tools: Sender<ControlRequest>, active: Arc<AtomicBool>,
-) -> Server {
-    let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
-    state.begin(active);
-    Server::new(Box::new(ChatBackend {
-        tools, state, events: Arc::default(), next_call: Arc::default(),
-        provenance: None, forwarded: None, helper: None, acp_document: None,
-    }))
+    Server::new(Box::new(ChatBackend { tools, state, events: Arc::default(), next_call: Arc::default(), acp_document: None, helper: None }))
+        .with_path_scope(Some(solidcraft_mcp::agent_scope([super::working_dir()])))
 }
 
 /// Serve one ACP reverse request on a worker. The child supplies only the
-/// tool and arguments; transport, account scope, document, and cancellation
-/// are supplied by the desktop. This uses the same server as the inherited lane.
-/// The flag says the call may have changed the design (or its outcome is unknown):
-/// such a turn must not be replayed automatically after a provider sign-in.
+/// tool and arguments; transport, document, and cancellation are supplied by the desktop.
+/// This uses the same server as the inherited lane. The flag says the call may have changed the
+/// design (or its outcome is unknown): such a turn must not be replayed automatically after a
+/// provider sign-in.
 pub(crate) fn serve_acp_cad(
     tools: Sender<ControlRequest>,
-    check: Option<BridgeScopeCheck>,
     active: Arc<AtomicBool>,
     document: DocumentStamp,
     working_dir: std::path::PathBuf,
@@ -410,8 +261,6 @@ pub(crate) fn serve_acp_cad(
     arguments: Value,
 ) -> (Result<Value, String>, bool) {
     let free = solidcraft_mcp::tool_is_free(&name);
-    let provenance = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable)
-        .map(HostProvenance::new);
     let state = Arc::new(BridgeState { turn: Mutex::new(None), generation: AtomicU64::new(0) });
     state.begin(active);
     let backend = ChatBackend {
@@ -419,12 +268,10 @@ pub(crate) fn serve_acp_cad(
         state,
         events: Arc::new(Mutex::new(VecDeque::new())),
         next_call: Arc::new(AtomicU64::new(0)),
-        provenance: provenance.clone(),
-        forwarded: None,
-        helper: None,
         acp_document: Some(document),
+        helper: None,
     };
-    let mut server = if provenance.is_some() { Server::with_forwarded_authority(Box::new(backend)) } else { Server::new(Box::new(backend)) }
+    let mut server = Server::new(Box::new(backend))
         .with_path_scope(Some(solidcraft_mcp::agent_scope([working_dir])));
     let mut reply = match server
         .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
@@ -453,10 +300,8 @@ pub(crate) fn acp_backend_for_tests(tools: Sender<ControlRequest>, stamp: Docume
         state,
         events: Arc::new(Mutex::new(VecDeque::new())),
         next_call: Arc::new(AtomicU64::new(0)),
-        provenance: None,
-        forwarded: None,
-        helper: None,
         acp_document: Some(stamp),
+        helper: None,
     })
 }
 
@@ -502,31 +347,15 @@ pub(crate) struct HostBridge {
     state: Arc<BridgeState>,
     error: Arc<Mutex<Option<String>>>,
     events: Arc<Mutex<VecDeque<Event>>>,
-    provenance: Arc<OnceLock<HostProvenance>>,
 }
 
 impl HostBridge {
     /// Create the lane and start serving MCP on the host end. `tools` is the chat's existing
-    /// control queue; test fixtures may supply their own provenance.
-    #[cfg(test)]
-    pub(crate) fn open(tools: Sender<ControlRequest>, provenance: Option<HostProvenance>) -> Result<Self, String> {
-        let slot = Arc::new(OnceLock::new());
-        if let Some(provenance) = provenance {
-            let _ = slot.set(provenance);
-        }
-        Self::open_lane(tools, slot, None)
-    }
-
-    /// Run the host's live credential check on the MCP worker immediately before choosing the
-    /// server's authority. A missing or failed check preserves the default closed server.
-    pub(crate) fn open_checked(tools: Sender<ControlRequest>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
-        Self::open_lane(tools, Arc::new(OnceLock::new()), check)
-    }
-
-    fn open_lane(tools: Sender<ControlRequest>, provenance: Arc<OnceLock<HostProvenance>>, check: Option<BridgeScopeCheck>) -> Result<Self, String> {
+    /// control queue.
+    pub(crate) fn open(tools: Sender<ControlRequest>) -> Result<Self, String> {
         #[cfg(not(unix))]
         {
-            let _ = (tools, provenance, check);
+            let _ = tools;
             return Err("the Mastra bridge lane is unavailable on this platform".into());
         }
         #[cfg(unix)]
@@ -543,30 +372,21 @@ impl HostBridge {
             let reader = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let writer = host.try_clone().map_err(|error| format!("the Mastra bridge lane could not be cloned: {error}"))?;
             let events = Arc::new(Mutex::new(VecDeque::new()));
-            let mut backend = ChatBackend {
+            let backend = ChatBackend {
                 tools,
                 state: Arc::clone(&state),
                 events: Arc::clone(&events),
                 next_call: Arc::new(AtomicU64::new(0)),
-                provenance: None,
-                forwarded: None,
-                helper: None,
                 acp_document: None,
+                helper: None,
             };
             let reported = Arc::clone(&error);
             let close_state = Arc::clone(&state);
-            let lane_provenance = Arc::clone(&provenance);
             std::thread::Builder::new()
                 .name("mastra-bridge".into())
                 .spawn(move || {
-                    if let Some(scope) = check.and_then(|check| check()).filter(AuthenticatedHostScope::is_provable) {
-                        let _ = lane_provenance.set(HostProvenance::new(scope));
-                    }
-                    backend.provenance = lane_provenance.get().cloned();
-                    let mut server = match lane_provenance.get() {
-                        Some(_) => Server::with_forwarded_authority(Box::new(backend)),
-                        None => Server::new(Box::new(backend)),
-                    };
+                    let mut server = Server::new(Box::new(backend))
+                        .with_path_scope(Some(solidcraft_mcp::agent_scope([super::working_dir()])));
                     let failure = match server.serve(BufReader::new(reader), BufWriter::new(writer)) {
                         // EOF after the runtime normally retired its turn is not an error.
                         Ok(()) if close_state.current().is_err() => None,
@@ -580,7 +400,7 @@ impl HostBridge {
                     }
                 })
                 .map_err(|error| format!("the Mastra bridge server could not start: {error}"))?;
-            Ok(Self { host, child: Some(child), state, error, events, provenance })
+            Ok(Self { host, child: Some(child), state, error, events })
         }
     }
 
@@ -629,23 +449,6 @@ impl HostBridge {
         self.events.lock().map(|mut events| events.drain(..).collect()).unwrap_or_default()
     }
 
-    /// The authenticated host scope this lane can bind. `None` keeps it closed.
-    pub(crate) fn scope(&self) -> Option<AuthenticatedHostScope> {
-        self.provenance.get().map(|provenance| provenance.scope().clone())
-    }
-
-    /// Mint one logical call for the host bridge itself. Tests and the host composition root use
-    /// this to prove that sub-steps share an id while separate calls do not.
-    #[cfg(test)]
-    pub(crate) fn begin_logical_call(&self, entry: EntryCategory, tool: &str) -> Result<LogicalCall, String> {
-        self.provenance.get().ok_or_else(|| "the bridge has no authenticated host provenance".to_string())?.begin_logical_call(entry, tool)
-    }
-
-    /// How many logical operations this lane has minted (test evidence only).
-    #[cfg(test)]
-    pub(crate) fn minted_operations(&self) -> usize {
-        self.provenance.get().map_or(0, HostProvenance::minted)
-    }
 }
 
 impl Drop for HostBridge {
@@ -746,7 +549,7 @@ mod tests {
     fn the_host_end_serves_mcp_initialize_over_the_inherited_lane() {
         use std::io::{BufRead, BufReader, Write};
         let (tools, _rx) = std::sync::mpsc::channel();
-        let mut bridge = HostBridge::open(tools, None).expect("the bridge opens");
+        let mut bridge = HostBridge::open(tools).expect("the bridge opens");
         let child = bridge.take_child().expect("the child end");
         let active = Arc::new(AtomicBool::new(true));
         bridge.begin_turn(Arc::clone(&active));
@@ -766,7 +569,7 @@ mod tests {
     #[cfg(unix)]
     fn a_closed_bridge_lane_reports_an_actionable_error() {
         let (tools, _rx) = std::sync::mpsc::channel();
-        let mut bridge = HostBridge::open(tools, None).expect("the bridge opens");
+        let mut bridge = HostBridge::open(tools).expect("the bridge opens");
         bridge.begin_turn(Arc::new(AtomicBool::new(true)));
         drop(bridge.take_child());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

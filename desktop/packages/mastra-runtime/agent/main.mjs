@@ -20,6 +20,7 @@ import { Connections, KEYS } from './connections.mjs';
 import { deniedFolders, keepFilesFrom } from './fence.mjs';
 import { attachmentReader, releaseDates } from './models.mjs';
 import { keepKeysFromCommands, keyVariables, withoutParams } from './secrets.mjs';
+import { identifyToOpenCodeGo } from './opencode.mjs';
 import { predictionToolGuard, sessionBuilder, sweepSessionFolders } from './session.mjs';
 import { OPENAI_TOKEN_URL, watchExchange } from './signin.mjs';
 import { installSkillSets, setsToInstall } from './skills.mjs';
@@ -191,6 +192,8 @@ const connections = new Connections({
 });
 // What the ChatGPT sign-in's token endpoint answers is told to the sign-in under way (signin.mjs).
 globalThis.fetch = watchExchange(globalThis.fetch, OPENAI_TOKEN_URL, answer => connections.exchanged(answer));
+// OpenCode Go refuses a request that does not say which conversation it belongs to (opencode.mjs).
+globalThis.fetch = identifyToOpenCodeGo(globalThis.fetch);
 // Until the app hands over its custom addresses there are none: Mastra's own settings file is not read for them.
 customSource.setCustomProvidersSource(() => []);
 
