@@ -213,7 +213,7 @@ class PayloadRecordJobTests(unittest.TestCase):
         self.assertEqual(
             {name for _, name in rules.cache_jobs({NAME: self.doc})}
             & {JOB}, set())
-        self.assertIn('"enabled": false', POLICY_PATH.read_text(encoding="utf-8"))
+        self.assertIn('"enabled": true', POLICY_PATH.read_text(encoding="utf-8"))
         self.assertEqual(
             package_inputs.CALLER_PREFIX + self.scalar(JOB, "name"),
             record.RECORD_JOB_NAME)
