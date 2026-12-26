@@ -543,11 +543,12 @@ mod disposal {
         ] {
             let mut h = Harness::new();
             install(&mut h.app);
-            let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, method, params, true);
-            // Admission reserves 30 s per step plus 1 s slack; after this wait less than the
-            // reserved bound remains even though the original deadline has not expired.
-            std::thread::sleep(Duration::from_millis(1_200));
-            h.frames(1);
+            let (mut req, reply) = ui::ControlRequest::trusted_mastra(method, params);
+            assert_eq!(seam::admit(&mut h.app, &mut req), Ok(ui::control::Admission::Allowed));
+            // The deadline is still open, but less than the reserved safe-stop bound remains when
+            // the admitted request is reused.
+            seam::deadline_after(&mut req, Duration::from_secs(10));
+            seam::poll_ahead(&mut h.app, req);
             let answer = reply.try_recv().expect("the delayed request is refused");
             assert_eq!(answer["ok"], false, "{method}: {answer}");
             assert_eq!(answer["errorDetails"]["code"], "UnsafeToStart", "{method}: {answer}");
@@ -563,6 +564,51 @@ mod disposal {
     }
 
     #[test]
+    fn deferred_dispatch_after_valid_authorization_still_runs() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        let (mut req, reply) = request();
+        assert_eq!(seam::admit(&mut h.app, &mut req), Ok(ui::control::Admission::Allowed));
+        // An ahead job or cursor animation can hold the admitted request for more than the
+        // handoff's original one second before finish_control_ahead re-enters local admission.
+        std::thread::sleep(Duration::from_millis(1_400));
+        seam::poll_ahead(&mut h.app, req);
+        let answer = reply.try_recv().expect("the delayed request dispatches");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 1);
+    }
+
+    #[test]
+    fn deferred_dispatch_after_a_slow_precompute_still_runs() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        let (mut req, reply) = request();
+        assert_eq!(seam::admit(&mut h.app, &mut req), Ok(ui::control::Admission::Allowed));
+        // A slower model's ahead computation holds the admitted request for about five seconds
+        // before finish_control_ahead re-enters local admission.
+        std::thread::sleep(Duration::from_secs(5));
+        seam::poll_ahead(&mut h.app, req);
+        let answer = reply.try_recv().expect("the delayed request dispatches");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 1);
+    }
+
+    #[test]
+    fn cursor_animation_after_valid_authorization_still_runs() {
+        let mut h = Harness::new();
+        install(&mut h.app);
+        assert_eq!(h.call("ui.agent_cursor", json!({"show": true, "speed": 1}))["ok"], true);
+        let (mut req, reply) = request();
+        assert!(ui::agent_cursor::intercept(&mut h.app, &mut req), "the pointer acts the command out");
+        // A normal-speed animation with two stops lasts about 1.4 s before dispatch.
+        std::thread::sleep(Duration::from_millis(1_400));
+        h.frames(120);
+        let answer = reply.try_recv().expect("the animated request dispatches");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(h.app.session.doc.features.len(), 1);
+    }
+
+    #[test]
     fn controlled_batch_stops_midway_and_rolls_back_when_budget_runs_out() {
         let mut h = Harness::new();
         let mut budget = BudgetTable::unverified_default();
@@ -571,9 +617,12 @@ mod disposal {
         let steps: Vec<_> = (0..100)
             .map(|_| json!({"command": "solid.box", "params": {"length": 2, "width": 3, "height": 4}}))
             .collect();
-        let (reply, _turn) = ui::control::test_hold_chat_request(&mut h.app, "engine.batch", json!({"commands": steps}), true);
+        let (mut req, reply) = ui::ControlRequest::trusted_mastra("engine.batch", json!({"commands": steps}));
+        // The 100 steps reserve 100 ms. A deadline one second from now passes the pre-check but
+        // runs out while the delayed steps execute, so the batch stops midway and rolls back.
+        seam::deadline_after(&mut req, Duration::from_secs(1));
         seam::set_batch_step_delay(Duration::from_millis(20));
-        h.frames(1);
+        seam::queued(&mut h.app, req);
         seam::set_batch_step_delay(Duration::ZERO);
         let answer = reply.try_recv().expect("the stopped batch answers");
         assert_eq!(answer["ok"], true, "{answer}");

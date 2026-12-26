@@ -471,6 +471,12 @@ pub fn admit_control_request(req: &ControlRequest, budget: &BudgetTable) -> Admi
     Admission::Allowed
 }
 
+/// Local authorization headroom beyond a controlled request's safe-stop bound, covering the
+/// handoff into dispatch and deferred computing or cursor animation. Before local billing was
+/// removed, the admission fixture left 30 s of a 60 s server grant beyond a 30 s step bound
+/// (production authorizations were 300 s). Reuse never extends this deadline.
+const AUTHORIZATION_HEADROOM: Duration = Duration::from_secs(30);
+
 /// Take local admission once, at the first trusted host seam. A stored marker is reused by held,
 /// reissued, forwarded or offloaded requests; no server hold, grant or settlement is involved.
 pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result<Admission, Refusal> {
@@ -517,7 +523,9 @@ pub(crate) fn admit_once(app: &mut SolveApp, req: &mut ControlRequest) -> Result
                 return Err(Refusal::new(RefusalCode::UnsafeToStart, "the remaining local authorization is shorter than the safe-stop bound"));
             }
         } else {
-            req.deadline = Some(ConservativeDeadline::new(now, required.saturating_add(Duration::from_secs(1))));
+            // Local admission must keep enough time for the handoff and deferred computing, while
+            // reuse still requires the full safe-stop bound and never extends this deadline.
+            req.deadline = Some(ConservativeDeadline::new(now, required.saturating_add(AUTHORIZATION_HEADROOM)));
         }
     }
     req.admission = Some(Admission::Allowed);
@@ -629,6 +637,11 @@ pub mod disposal_test {
     pub fn expired(req: &mut ControlRequest) {
         let start = MonotonicInstant::from_millis(0);
         req.deadline = Some(ConservativeDeadline::new(start, Duration::from_secs(1)));
+    }
+
+    /// Host fixture: give the request a local deadline `remaining` from now.
+    pub fn deadline_after(req: &mut ControlRequest, remaining: Duration) {
+        req.deadline = Some(ConservativeDeadline::new(local_now(), remaining));
     }
 
     pub fn set_batch_step_delay(delay: Duration) {
