@@ -189,7 +189,7 @@ class CallerPublishJobTests(unittest.TestCase):
             "./.github/workflows/release-publish.yml")
         self.assertEqual(self.caller.mapping("jobs", self.job, "permissions"), {
             "actions": "read", "contents": "read"})
-        for key in ("environment", "secrets", "runs-on", "steps", "container",
+        for key in ("environment", "runs-on", "steps", "container",
                     "services", "strategy", "continue-on-error"):
             self.assertIsNone(self.caller.doc.get(("jobs", self.job, key)), key)
         self.assertEqual(self.caller.mapping("jobs", self.job, "with"), {
@@ -202,6 +202,12 @@ class CallerPublishJobTests(unittest.TestCase):
                 "${{ needs.qualify.outputs.release_manifest_archive_sha256 }}",
             "manifest_sha256":
                 "${{ needs.qualify.outputs.release_manifest_sha256 }}",
+        })
+        self.assertEqual(self.caller.mapping("jobs", self.job, "secrets"), {
+            "MINISIGN_SECRET_KEY": "${{ secrets.MINISIGN_SECRET_KEY }}",
+            "MINISIGN_PASSWORD": "${{ secrets.MINISIGN_PASSWORD }}",
+            "RELEASE_APP_PRIVATE_KEY":
+                "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
         })
         self.assertNotIn("environment:", self.caller.text)
         self.assertIsNone(re.search(
@@ -316,6 +322,24 @@ class ReusablePublisherTests(unittest.TestCase):
             "manifest_sha256": {
                 "description": "SHA-256 of the staged release manifest",
                 "required": "true", "type": "string"},
+        })
+        secrets = {}
+        for name in self.publish.doc.children(("on", "workflow_call", "secrets")):
+            secrets[name] = self.publish.mapping(
+                "on", "workflow_call", "secrets", name)
+        self.assertEqual(secrets, {
+            "MINISIGN_SECRET_KEY": {
+                "description":
+                    "Minisign secret key that signs the release checksums",
+                "required": "true"},
+            "MINISIGN_PASSWORD": {
+                "description":
+                    "Password that unlocks the minisign secret key",
+                "required": "true"},
+            "RELEASE_APP_PRIVATE_KEY": {
+                "description":
+                    "Private key of the intcad-releases publisher App",
+                "required": "true"},
         })
         permissions = self.publish.doc.get(("permissions",))
         self.assertEqual((permissions.kind, permissions.raw), ("map", "{}"))
@@ -467,7 +491,10 @@ class ReusablePublisherTests(unittest.TestCase):
         self.assertEqual(
             self.publish.text.count("${{ steps.app.outputs.token }}"), 0)
         self.assertEqual(
-            self.publish.text.count("RELEASE_APP_PRIVATE_KEY"), 2)
+            self.publish.text.count("RELEASE_APP_PRIVATE_KEY"), 3)
+        self.assertEqual(
+            self.publish.text.count(
+                "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"), 2)
         self.assertNotIn("RELEASE_APP_ID", self.publish.text)
         self.assertNotIn("RELEASE_APP_CLIENT_ID:", self.publish.text)
         self.assertNotIn("toJSON(", self.publish.text)
@@ -785,6 +812,11 @@ class RepositoryRuleTests(unittest.TestCase):
         reads = rules.secret_reads(self.docs)
         self.assertEqual(reads[(CALLER_NAME, "qualify")],
                          {"secrets.PLATFORM_EVIDENCE_TOKEN"})
+        self.assertEqual(reads[(CALLER_NAME, "publish")], {
+            "secrets.MINISIGN_SECRET_KEY",
+            "secrets.MINISIGN_PASSWORD",
+            "secrets.RELEASE_APP_PRIVATE_KEY",
+        })
         self.assertNotIn((CALLER_NAME, "publish_preflight"), reads)
         self.assertEqual(reads[(PUBLISH_NAME, "publish")], {
             "secrets.MINISIGN_SECRET_KEY",

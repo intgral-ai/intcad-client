@@ -29,6 +29,16 @@ on:
         description: SHA-256 of the staged release manifest
         required: true
         type: string
+    secrets:
+      MINISIGN_SECRET_KEY:
+        description: Minisign secret key that signs the release checksums
+        required: true
+      MINISIGN_PASSWORD:
+        description: Password that unlocks the minisign secret key
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
+        description: Private key of the intcad-releases publisher App
+        required: true
 
 permissions: {}
 

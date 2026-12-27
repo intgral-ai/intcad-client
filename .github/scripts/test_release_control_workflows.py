@@ -115,6 +115,12 @@ class RepositoryTests(unittest.TestCase):
             reads[caller, "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
         self.assertEqual(
+            reads[caller, "publish"], {
+                "secrets.MINISIGN_SECRET_KEY",
+                "secrets.MINISIGN_PASSWORD",
+                "secrets.RELEASE_APP_PRIVATE_KEY",
+            })
+        self.assertEqual(
             reads["workflows/desktop-rehearsal.yml", "qualify"],
             {"secrets.PLATFORM_EVIDENCE_TOKEN"})
         self.assertNotIn((caller, "publish_preflight"), reads)
