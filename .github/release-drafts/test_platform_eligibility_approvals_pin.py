@@ -17,12 +17,12 @@ APPROVALS = HERE / "platform_eligibility_approvals.json"
 FIXTURES = HERE / "fixtures"
 RECORD = FIXTURES / "platform-release-eligibility-51110723708.json"
 ARCHIVE = FIXTURES / "platform-release-eligibility-51110723708.zip"
-CLIENT_LOCK = FIXTURES / "client-304a54a-desktop-Cargo.lock"
+CLIENT_LOCK = FIXTURES / "client-4bcdb87-desktop-Cargo.lock"
 CONTRACT = HERE / "client_release_formats.v1.json"
 
 SOURCE_REF = "refs/heads/release-candidate/0.1.4"
-SOURCE_REVISION = "304a54a364f0def819e770972299980ba034a5f7"
-SOURCE_TREE = "05f51c0ff0793ad5ad871629fbd583a9f5485d51"
+SOURCE_REVISION = "4bcdb87ff99abca300ca6abd54fc6eed49f52243"
+SOURCE_TREE = "8ad07de755c26a7319300559864ee46d1ee5fbd0"
 ENGINE = "a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
 PLATFORM_RUN = 51110723708
 GATE_JOB = 157876762597

@@ -12,8 +12,8 @@ from unittest.mock import patch
 import desktop_build_policy as policy
 
 
-SOURCE = "304a54a364f0def819e770972299980ba034a5f7"
-TREE = "05f51c0ff0793ad5ad871629fbd583a9f5485d51"
+SOURCE = "4bcdb87ff99abca300ca6abd54fc6eed49f52243"
+TREE = "8ad07de755c26a7319300559864ee46d1ee5fbd0"
 REF = "refs/heads/release-candidate/0.1.4"
 CONTROL = "a" * 40
 ENGINE = "git+https://github.com/intgral-ai/intcad-platform?rev=a8afbe1e4edaeecb3e6331c102b0e58996a3737a#a8afbe1e4edaeecb3e6331c102b0e58996a3737a"
@@ -159,7 +159,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_source_ref(payload)
 
     def test_checkout_requires_exact_commit_tree_and_lock_digest(self):
-        lock = "86f5d9988988a258897e9dbd03e9d53d16fee5f3a1b3518d96fdd756fb94acc8"
+        lock = "2fca839509a241ffed1f33d7236f1123e718d8ba3bd3c4257cebbc285f1a6dd3"
         policy.require_source(SOURCE, TREE, lock)
         for facts in [(CONTROL, TREE, lock), (SOURCE, CONTROL, lock), (SOURCE, TREE, "c" * 64)]:
             with self.subTest(facts=facts), self.assertRaises(policy.PolicyError):
