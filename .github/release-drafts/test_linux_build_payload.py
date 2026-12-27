@@ -107,7 +107,7 @@ def producer_run(*, purpose="release", lane=None, run_id=RUN, workflow_sha=CONTR
     event = {
         "repository": {
             "id": policy.REPOSITORY_ID, "full_name": policy.REPOSITORY,
-            "private": True, "default_branch": "main",
+            "private": False, "default_branch": "main",
         },
         "sender": {"id": policy.ACTOR_ID},
     }
