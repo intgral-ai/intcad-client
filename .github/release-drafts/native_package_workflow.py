@@ -844,16 +844,49 @@ REFUSED_MESSAGE = (
     "Native package step refused. Check the approved inputs and fixed "
     "artifact identities.")
 FAILED_MESSAGE = "Native package failed: unexpected control error."
+PHASE_CHOICES = ("prepare", "stage", "readback")
+
+
+class _ArgumentRefused(Refused):
+    """Invalid command-line arguments print only a fixed diagnostic."""
+
+
+class _RefusingArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _ArgumentRefused("invalid command line")
+
+
+def _refusal_category(error):
+    if isinstance(error, intake.Held):
+        return "policy-held"
+    reason = str(error)
+    if reason == "release run is not in progress":
+        return "run-status"
+    if reason.endswith(" is unavailable"):
+        return "unavailable"
+    return "refused"
+
+
+def _diagnostic(message, *, kind, phase, category):
+    """Return a fixed refusal/failure line with whitelisted fields only."""
+    return (f"{message} phase={phase if phase in PHASE_CHOICES else 'unknown'} "
+            f"lane={kind if kind in LANES else 'unknown'} "
+            f"category={category}")
 
 
 def main(argv=None, environ=None):
     source = os.environ if environ is None else environ
     env = dict(source)
     token = _take_token(env, None)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=LANES)
-    parser.add_argument("phase", choices=("prepare", "stage", "readback"))
-    args = parser.parse_args(argv)
+    parser = _RefusingArgumentParser(description=__doc__)
+    parser.add_argument("kind", choices=tuple(LANES))
+    parser.add_argument("phase", choices=PHASE_CHOICES)
+    try:
+        args = parser.parse_args(argv)
+    except _ArgumentRefused:
+        print(_diagnostic(REFUSED_MESSAGE, kind=None, phase=None,
+                          category="arguments"), file=sys.stderr)
+        return 1
     try:
         intake._load_policy(env, require_enabled=True)
         context = intake._current_context(env)
@@ -864,11 +897,15 @@ def main(argv=None, environ=None):
         else:
             {"prepare": prepare, "readback": readback}[args.phase](
                 args.kind, env, work, context, token=token)
-    except (intake.Refused, Refused, intake.Held):
-        print(REFUSED_MESSAGE, file=sys.stderr)
+    except (intake.Refused, Refused, intake.Held) as error:
+        print(_diagnostic(REFUSED_MESSAGE, kind=args.kind, phase=args.phase,
+                          category=_refusal_category(error)),
+              file=sys.stderr)
         return 1
     except Exception:
-        print(FAILED_MESSAGE, file=sys.stderr)
+        print(_diagnostic(FAILED_MESSAGE, kind=args.kind, phase=args.phase,
+                          category="unexpected"),
+              file=sys.stderr)
         return 1
     return 0
 

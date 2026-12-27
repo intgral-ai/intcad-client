@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 SCRIPTS = str(Path(__file__).resolve().parents[1] / "scripts")
@@ -508,6 +509,29 @@ class ReusePositiveTests(ReuseFixture):
                 self.assertEqual(result.facts, row["facts"]["binaries"])
                 self.assertEqual(result.reuse, self.reuse)
                 self.assertTrue(result.build_info)
+
+    def test_dmg_reuse_retries_a_lagged_pre_start_current_run_status(self):
+        run_route = f"{self.prefix()}/runs/{NEW_RUN_ID}"
+        lagged = deepcopy(self.new_run)
+        lagged.update({"status": "queued", "conclusion": None})
+        routes = self.routes()
+        routes[run_route] = [encode(lagged), routes[run_route]]
+        with patch.object(package_inputs, "RUN_STATUS_RETRY_DELAYS",
+                          (0.0,), create=True):
+            result = self.load_reuse("dmg", routes=routes)
+        self.assertEqual(result.shared.run_id, NEW_RUN_ID)
+
+    def test_current_run_that_stays_queued_is_refused(self):
+        run_route = f"{self.prefix()}/runs/{NEW_RUN_ID}"
+        lagged = deepcopy(self.new_run)
+        lagged.update({"status": "queued", "conclusion": None})
+        routes = self.routes()
+        routes[run_route] = encode(lagged)
+        with patch.object(package_inputs, "RUN_STATUS_RETRY_DELAYS",
+                          (0.0, 0.0), create=True):
+            with self.assertRaisesRegex(
+                    package_inputs.Refused, "release run is not in progress"):
+                self.load_reuse("dmg", routes=routes)
 
     def test_resolved_record_locator_matches_pinned_verification(self):
         reader = FakeReader(self.routes())
