@@ -674,7 +674,7 @@ class ReuseWorkflowJobTests(unittest.TestCase):
             "inputs": {},
             "repository": {
                 "id": int(REPOSITORY_ID), "full_name": REPOSITORY,
-                "private": True, "default_branch": "main",
+                "private": False, "default_branch": "main",
             },
             "sender": {"id": int(ACTOR_ID)},
         }

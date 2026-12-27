@@ -192,7 +192,7 @@ def admit_run(env, event):
                     and inputs["reuse_run_id"] == "",
                     "inputs are not allowed")
     require_fields(event.get("repository"), {
-        "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": True, "default_branch": "main",
+        "id": REPOSITORY_ID, "full_name": REPOSITORY, "private": False, "default_branch": "main",
     }, "event repository")
     require_fields(event.get("sender"), {"id": ACTOR_ID}, "event sender")
     return {

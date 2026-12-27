@@ -38,7 +38,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             "inputs": None,
             "repository": {
                 "id": 1472230509, "full_name": "intgral-ai/intcad-client",
-                "private": True, "default_branch": "main",
+                "private": False, "default_branch": "main",
             },
             "sender": {"id": 61653609},
         }
@@ -71,6 +71,15 @@ class DesktopBuildPolicyTests(unittest.TestCase):
         with self.assertRaises(policy.PolicyError):
             policy.admit_run(self.env | {"GITHUB_RUN_ID": []}, self.event)
 
+    def test_admission_requires_the_public_repository(self):
+        self.assertEqual(
+            policy.admit_run(self.env, self.event)["run_id"], 12345)
+        for value in (True, 1, "false", None):
+            event = self.event | {
+                "repository": self.event["repository"] | {"private": value}}
+            with self.subTest(value=value), self.assertRaises(policy.PolicyError):
+                policy.admit_run(self.env, event)
+
     def test_admits_workflow_call_with_the_same_protected_facts(self):
         called = self.env | {"GITHUB_EVENT_NAME": "workflow_call"}
         run = policy.admit_run(called, self.event)
@@ -89,7 +98,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
                 policy.admit_run(called | {field: value}, self.event)
         for event in (
             self.event | {"inputs": {"source": SOURCE}},
-            self.event | {"repository": self.event["repository"] | {"private": False}},
+            self.event | {"repository": self.event["repository"] | {"private": True}},
             self.event | {"repository": self.event["repository"] | {"id": 42}},
             self.event | {"sender": {"id": 99}},
         ):
@@ -138,7 +147,7 @@ class DesktopBuildPolicyTests(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaises(policy.PolicyError):
                 policy.admit_run(self.env, self.event | {key: value})
         for key, value in [
-            ("id", 1472230509.0), ("id", 42), ("private", 1), ("private", False),
+            ("id", 1472230509.0), ("id", 42), ("private", 1), ("private", True),
             ("default_branch", "dev"),
         ]:
             event = self.event | {"repository": self.event["repository"] | {key: value}}

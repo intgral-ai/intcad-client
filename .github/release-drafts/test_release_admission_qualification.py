@@ -33,7 +33,7 @@ def release_event():
         "inputs": None,
         "repository": {
             "id": 1472230509, "full_name": "intgral-ai/intcad-client",
-            "private": True, "default_branch": "main",
+            "private": False, "default_branch": "main",
         },
         "sender": {"id": 61653609},
     }
