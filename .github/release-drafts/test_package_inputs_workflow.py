@@ -2307,28 +2307,71 @@ class RehearsalPackageInputsTests(PackageInputsWorkflowFixture):
 
 
 class NativeCliCategoryTests(PackageInputsWorkflowFixture):
-    def test_native_main_prints_fixed_refusal_and_unexpected_categories(self):
+    def test_native_main_prints_fixed_phase_and_error_categories(self):
         sentinel = "intcad-native-cli-sentinel"
+
+        def expected(message, *, lane="msi", phase="prepare", category):
+            return (f"{message} phase={phase} lane={lane} "
+                    f"category={category}")
+
         cases = (
             (native_workflow.intake.Refused(f"{sentinel} /secret/path"),
-             native_workflow.REFUSED_MESSAGE),
+             expected(native_workflow.REFUSED_MESSAGE, category="refused")),
             (native_workflow.Refused(f"{sentinel} /secret/path"),
-             native_workflow.REFUSED_MESSAGE),
+             expected(native_workflow.REFUSED_MESSAGE, category="refused")),
+            (native_workflow.intake.Refused("release run is not in progress"),
+             expected(native_workflow.REFUSED_MESSAGE,
+                      category="run-status")),
+            (native_workflow.intake.Refused(
+                "release run record is unavailable"),
+             expected(native_workflow.REFUSED_MESSAGE,
+                      category="unavailable")),
+            (native_workflow.intake.Held(f"{sentinel} held"),
+             expected(native_workflow.REFUSED_MESSAGE,
+                      category="policy-held")),
             (RuntimeError(f"{sentinel} https://example.test/api"),
-             native_workflow.FAILED_MESSAGE),
+             expected(native_workflow.FAILED_MESSAGE,
+                      category="unexpected")),
         )
-        for error, expected in cases:
-            with self.subTest(error=type(error).__name__):
+        for error, wanted in cases:
+            with self.subTest(error=type(error).__name__, wanted=wanted):
                 stdout, stderr = io.StringIO(), io.StringIO()
                 with patch.object(native_workflow.intake, "_load_policy",
                                   side_effect=error), \
                         redirect_stdout(stdout), redirect_stderr(stderr):
-                    code = native_workflow.main(["msi", "prepare"], environ={})
+                    code = native_workflow.main(
+                        ["msi", "prepare"],
+                        environ={"INTCAD_NATIVE_SENTINEL": sentinel})
                 self.assertEqual(code, 1)
                 self.assertEqual(stdout.getvalue(), "")
-                self.assertEqual(stderr.getvalue(), expected + "\n")
-                self.assertNotIn(sentinel, stderr.getvalue())
-                self.assertNotIn("example.test", stderr.getvalue())
+                self.assertEqual(stderr.getvalue(), wanted + "\n")
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn(sentinel, output)
+                self.assertNotIn("example.test", output)
+                self.assertNotIn("/secret/path", output)
+
+    def test_native_main_argument_errors_echo_no_input(self):
+        sentinel = "intcad-native-argv-sentinel"
+        wanted = (native_workflow.REFUSED_MESSAGE
+                  + " phase=unknown lane=unknown category=arguments\n")
+        for argv in (
+                ["msi"],
+                ["msi", "forged-" + sentinel],
+                ["invalid-" + sentinel, "prepare"],
+                ["--" + sentinel],
+                ["msi", "prepare", "extra-" + sentinel]):
+            with self.subTest(argv=argv):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    code = native_workflow.main(
+                        argv, environ={"INTCAD_NATIVE_SENTINEL": sentinel})
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue(), wanted)
+                output = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn(sentinel, output)
+                self.assertNotIn("usage", output.lower())
+                self.assertNotIn("intcad-native-argv-sentinel", output)
 
 
 class RehearsalNativePrepareTests(PackageInputsWorkflowFixture):

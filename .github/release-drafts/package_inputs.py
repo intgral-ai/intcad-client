@@ -137,6 +137,11 @@ NATIVE_ARCHIVE = "native-payload-{kind}.zip"
 NATIVE_RECEIPT_ARCHIVE = "native-receipt-{kind}.zip"
 
 MIN_LIFETIME = timedelta(hours=72)
+# GitHub's REST API can briefly report a run as not started after its jobs
+# already execute. Retry only those pre-start statuses with no conclusion; a
+# terminal, concluded, unknown or malformed response is refused immediately.
+RUN_STATUS_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
+_PENDING_RUN_STATUSES = frozenset({"queued", "requested", "waiting", "pending"})
 MAX_NATIVE_PINS_BYTES = 64 * 1024
 MAX_RUN_BYTES = 1024 * 1024
 MAX_JOBS_BYTES = 4 * 1024 * 1024
@@ -365,9 +370,7 @@ def _load_current_shared(reader, run_id, root, *, control, trusted_control_sha,
                          admission_locator, job_names, now, min_lifetime,
                          purpose="release"):
     """Validate the current run and load its fresh admission and binding."""
-    state = _validate_same_run(
-        _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
-                  "release run record"), run_id, purpose=purpose)
+    state = _load_current_run(reader, run_id, purpose=purpose)
     intake._require(state["workflow_sha"] == trusted_control_sha,
                     "release run is not at the trusted control revision")
     _validate_selected_jobs(
@@ -830,6 +833,32 @@ def _validate_same_run(run, run_id, purpose="release"):
     return state
 
 
+def _load_current_run(reader, run_id, *, purpose="release"):
+    """Read the current run, retrying a transient pre-start status snapshot.
+
+    A job executing inside the run proves the run is in progress, so a read
+    that briefly reports ``queued``/``waiting``/``pending``/``requested`` with
+    no conclusion is a lagged API read and is read again. Identity changes,
+    terminal or concluded statuses, unknown statuses and malformed responses
+    are refused immediately. Only ``in_progress`` with no conclusion is
+    accepted.
+    """
+    path = RUN_ROUTE.format(run_id=run_id)
+    delays = RUN_STATUS_RETRY_DELAYS
+    for attempt in range(len(delays) + 1):
+        run = _document(reader, path, MAX_RUN_BYTES, "release run record")
+        state = _validate_run_identity(run, run_id, purpose=purpose)
+        if state["status"] == "in_progress" and run.get("conclusion") is None:
+            return state
+        if (attempt < len(delays)
+                and state["status"] in _PENDING_RUN_STATUSES
+                and run.get("conclusion") is None):
+            time.sleep(delays[attempt])
+            continue
+        break
+    intake._require(False, "release run is not in progress")
+
+
 def _validate_run_identity(run, run_id, purpose="release"):
     try:
         rehearsal.validate_purpose(purpose)
@@ -943,9 +972,7 @@ def _validate_selected_jobs(document, names, *, run_id, workflow_sha):
 
 
 def _recheck_inputs_run(reader, run_id, state, purpose="release"):
-    run = _document(reader, RUN_ROUTE.format(run_id=run_id), MAX_RUN_BYTES,
-                    "release run record")
-    current = _validate_same_run(run, run_id, purpose=purpose)
+    current = _load_current_run(reader, run_id, purpose=purpose)
     intake._require(current == state,
                     "release run changed while its inputs were loaded")
 

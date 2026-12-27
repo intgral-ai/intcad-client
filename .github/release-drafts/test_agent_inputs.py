@@ -745,6 +745,83 @@ class LoadAgentInputsTests(AgentFixture):
                 with self.refusal():
                     self.load_agent("linux", routes=routes)
 
+    def test_agent_end_recheck_retries_a_transient_pending_status(self):
+        run_route = f"{self.prefix()}/runs/{RUN_ID}"
+        for status in ("queued", "requested", "waiting", "pending"):
+            with self.subTest(status=status):
+                self.setUp()
+                lane_inputs = self.load_inputs("linux")
+                routes = self.routes()
+                pending = self.run | {"status": status, "conclusion": None}
+                routes[run_route] = [
+                    encode(self.run), encode(pending), encode(self.run)]
+                reader = base.FakeReader(routes)
+                with patch.object(
+                        package_inputs, "RUN_STATUS_RETRY_DELAYS",
+                        (0.0,), create=True):
+                    result = agent_inputs.load_agent_inputs(
+                        lane_inputs, reader, self.next_path("guard-end"),
+                        control=self.control,
+                        trusted_control_sha=self.head_sha,
+                        locators=deepcopy(self.agent_locators["linux"]),
+                        repository=self.source, now=base.NOW)
+                self.assertEqual(result.lane, "linux")
+                self.assertEqual(reader.requests.count(run_route), 3)
+
+    def test_agent_run_guard_retry_exhaustion_refuses(self):
+        run_route = f"{self.prefix()}/runs/{RUN_ID}"
+        lane_inputs = self.load_inputs("linux")
+        routes = self.routes()
+        routes[run_route] = encode(
+            self.run | {"status": "queued", "conclusion": None})
+        reader = base.FakeReader(routes)
+        with patch.object(package_inputs, "RUN_STATUS_RETRY_DELAYS",
+                          (0.0, 0.0), create=True):
+            with self.assertRaisesRegex(
+                    package_inputs.Refused, "release run is not in progress"):
+                agent_inputs.load_agent_inputs(
+                    lane_inputs, reader, self.next_path("guard-exhaust"),
+                    control=self.control, trusted_control_sha=self.head_sha,
+                    locators=deepcopy(self.agent_locators["linux"]),
+                    repository=self.source, now=base.NOW)
+        self.assertEqual(reader.requests.count(run_route), 3)
+
+    def test_agent_run_guard_refuses_terminal_concluded_unknown_or_malformed_immediately(self):
+        run_route = f"{self.prefix()}/runs/{RUN_ID}"
+        cases = (
+            ("terminal", self.run | {"status": "completed",
+                                     "conclusion": None}),
+            ("concluded pending", self.run | {"status": "queued",
+                                              "conclusion": "success"}),
+            ("concluded in-progress", self.run | {
+                "status": "in_progress", "conclusion": "failure"}),
+            ("unknown", self.run | {"status": "mystery", "conclusion": None}),
+            ("missing status", {key: value for key, value in self.run.items()
+                                if key != "status"}),
+            ("identity attempt", self.run | {"run_attempt": 2}),
+            ("identity head", self.run | {"head_sha": "f" * 40}),
+            ("malformed json", b"{"),
+            ("malformed type", encode([])),
+        )
+        for label, response in cases:
+            with self.subTest(label=label):
+                self.setUp()
+                lane_inputs = self.load_inputs("linux")
+                routes = self.routes()
+                routes[run_route] = (
+                    encode(response) if isinstance(response, dict) else response)
+                reader = base.FakeReader(routes)
+                with patch.object(package_inputs, "RUN_STATUS_RETRY_DELAYS",
+                                  (0.0, 0.0), create=True):
+                    with self.assertRaises(package_inputs.Refused):
+                        agent_inputs.load_agent_inputs(
+                            lane_inputs, reader, self.next_path("guard-now"),
+                            control=self.control,
+                            trusted_control_sha=self.head_sha,
+                            locators=deepcopy(self.agent_locators["linux"]),
+                            repository=self.source, now=base.NOW)
+                self.assertEqual(reader.requests.count(run_route), 1)
+
 
 class CandidateContextTests(AgentFixture):
     def export_read(self, release, destination):

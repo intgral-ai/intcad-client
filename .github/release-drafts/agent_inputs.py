@@ -136,11 +136,7 @@ def load_agent_inputs(
 
     run_id = shared.run_id
     workflow_sha = shared.workflow_sha
-    run = package._document(
-        reader, package.RUN_ROUTE.format(run_id=run_id), package.MAX_RUN_BYTES,
-        "release run record",
-    )
-    state = package._validate_same_run(run, run_id, purpose=purpose)
+    state = package._load_current_run(reader, run_id, purpose=purpose)
     intake._require(
         state["workflow_sha"] == workflow_sha
         and state["created_at"] == shared.created_at,
