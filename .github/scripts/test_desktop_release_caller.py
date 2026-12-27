@@ -312,7 +312,12 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
 
     def test_caller_passes_only_named_secrets_without_inheritance(self):
         secrets = re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", self.text)
-        self.assertEqual(secrets, ["PLATFORM_EVIDENCE_TOKEN"])
+        self.assertEqual(secrets, [
+            "PLATFORM_EVIDENCE_TOKEN",
+            "MINISIGN_SECRET_KEY",
+            "MINISIGN_PASSWORD",
+            "RELEASE_APP_PRIVATE_KEY",
+        ])
         self.assertIn(
             "    secrets:\n"
             "      PLATFORM_EVIDENCE_TOKEN: ${{ secrets.PLATFORM_EVIDENCE_TOKEN }}\n",
@@ -327,7 +332,13 @@ class ProtectedReleaseCallerTests(unittest.TestCase):
             "          INTCAD_RELEASE_PUBLISH_CLIENT_TOKEN: ${{ github.token }}\n",
             self.jobs["publish_preflight"],
         )
-        self.assertNotIn("    secrets:", self.jobs["publish"])
+        self.assertIn(
+            "    secrets:\n"
+            "      MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}\n"
+            "      MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}\n"
+            "      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}\n",
+            self.jobs["publish"],
+        )
         self.assertNotIn("secrets: inherit", self.text)
         self.assertIsNone(re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", self.text))
 

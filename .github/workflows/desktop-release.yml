@@ -106,3 +106,7 @@ jobs:
       manifest_artifact_id: ${{ needs.qualify.outputs.release_manifest_artifact_id }}
       manifest_archive_sha256: ${{ needs.qualify.outputs.release_manifest_archive_sha256 }}
       manifest_sha256: ${{ needs.qualify.outputs.release_manifest_sha256 }}
+    secrets:
+      MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+      MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
