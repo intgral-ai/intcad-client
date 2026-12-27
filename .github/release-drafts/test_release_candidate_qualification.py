@@ -13,8 +13,8 @@ from test_platform_release_eligibility import SOURCE, digest
 
 
 CLIENT_REF = "refs/heads/release-candidate/0.1.4"
-CLIENT_SHA = "304a54a364f0def819e770972299980ba034a5f7"
-CLIENT_TREE = "05f51c0ff0793ad5ad871629fbd583a9f5485d51"
+CLIENT_SHA = "4bcdb87ff99abca300ca6abd54fc6eed49f52243"
+CLIENT_TREE = "8ad07de755c26a7319300559864ee46d1ee5fbd0"
 LOCK = b"# a synthetic desktop Cargo.lock\r\nversion = 4\r\n"
 SECOND_REF = "refs/heads/int1501/desktop-test-0.1.5"
 SECOND_SHA = "9" * 40
