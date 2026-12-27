@@ -149,16 +149,16 @@ against the named baselines; product builds, tests, and launches do not apply.
   Follow [Repository roles and development workflow][workflow]
   ([Wiki workflow guide][workflow-wiki]) for the shared handoff format.
 
-[wiki]: https://intcad-doc-wiki-staging.up.railway.app/
+[wiki]: https://intcad-doc-wiki-wiki.up.railway.app/
 [client-root]: https://github.com/intgral-ai/intcad-client/blob/main/AGENTS.md
 [checkout-policy]: https://github.com/intgral-ai/intcad-client/blob/main/.github/scripts/desktop_build_policy.py
 [desktop-build]: https://github.com/intgral-ai/intcad-client/blob/main/.github/workflows/desktop-build.yml
 [docs-lifecycle]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/repository-workflow.md#documentation-lifecycle-and-publication
 [setup]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/desktop-contributor-setup.md#build-the-split-desktop-client
-[setup-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/desktop-contributor-setup/#build-the-split-desktop-client
+[setup-wiki]: https://intcad-doc-wiki-wiki.up.railway.app/system/desktop-contributor-setup/#build-the-split-desktop-client
 [workflow]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/repository-workflow.md
-[workflow-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/repository-workflow/
+[workflow-wiki]: https://intcad-doc-wiki-wiki.up.railway.app/system/repository-workflow/
 [signin]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/system/desktop-sign-in.md
-[signin-wiki]: https://intcad-doc-wiki-staging.up.railway.app/system/desktop-sign-in/
+[signin-wiki]: https://intcad-doc-wiki-wiki.up.railway.app/system/desktop-sign-in/
 [renewal]: https://github.com/intgral-ai/intcad-doc/blob/main/docs/future/identity-renewal.md
-[renewal-wiki]: https://intcad-doc-wiki-staging.up.railway.app/future/identity-renewal/
+[renewal-wiki]: https://intcad-doc-wiki-wiki.up.railway.app/future/identity-renewal/
